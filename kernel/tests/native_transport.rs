@@ -36,6 +36,7 @@ struct State {
     input_params: Vec<Value>,
     turn_error: Option<Value>,
     item_page_size: usize,
+    history_unavailable: bool,
 }
 #[derive(Clone)]
 struct Factory(Rc<RefCell<State>>);
@@ -103,7 +104,23 @@ impl Provider for Connection {
                     Ok(json!({"turn":turn}))
                 }
             }
-            "thread/turns/list" => Ok(json!({"data":s.turns,"nextCursor":null})),
+            "thread/turns/list" => {
+                if s.history_unavailable {
+                    return Err("PROVIDER_DELIVERY_UNKNOWN".into());
+                }
+                let start = p["cursor"]
+                    .as_str()
+                    .map(|c| c.parse::<usize>().unwrap())
+                    .unwrap_or(0);
+                let end = (start + p["limit"].as_u64().unwrap() as usize).min(s.turns.len());
+                let page = json!({"data":s.turns[start..end],"nextCursor":if end < s.turns.len() {json!(end.to_string())}else{Value::Null}});
+                if serde_json::to_vec(&page).unwrap().len()
+                    > clinx_decision_kernel::provider::MAX_MESSAGE
+                {
+                    return Err("PROVIDER_MESSAGE_TOO_LARGE".into());
+                }
+                Ok(page)
+            }
             "thread/items/list" => {
                 let items = s.turns.iter().find(|t| t["id"] == p["turnId"]).unwrap()["items"]
                     .as_array()
@@ -179,6 +196,86 @@ fn start(api: &mut Api, key: &str, task: Option<&str>) -> Value {
         &format!("start-{key}"),
     )
     .unwrap()
+}
+#[test]
+fn recovery_reads_one_complete_turn_without_loading_oversized_neighbor_history() {
+    let (dir, mut api, factory) = environment("large-neighbor-history");
+    let e = start(&mut api, "large-neighbors", None);
+    let eid = e["execution_ref"].as_str().unwrap();
+    let mut worker = NativeTransport::new(api, factory.clone());
+    worker.dispatch(eid, false).unwrap();
+    factory.0.borrow_mut().history_unavailable = true;
+    let unknown = worker.observe(eid).unwrap();
+    assert_eq!(unknown["status"], "RECOVERY_REQUIRED");
+    assert_eq!(unknown["resource_state"], "HELD");
+    worker
+        .authority
+        .call(
+            "cancel",
+            json!({"execution_ref":eid,"approved":true}),
+            "cancel-large",
+        )
+        .unwrap();
+    let exact = {
+        let mut state = factory.0.borrow_mut();
+        state.history_unavailable = false;
+        state.turns[0]["items"].as_array_mut().unwrap().push(json!({
+            "id":"command-output", "type":"commandExecution", "aggregatedOutput":"x".repeat(1_300_000)
+        }));
+        let exact = state.turns[0].clone();
+        for n in 1..20 {
+            state
+                .turns
+                .push(json!({"id":format!("old-{n}"),"status":"completed",
+                "items":[{"type":"commandExecution","aggregatedOutput":"y".repeat(900_000)}]}));
+        }
+        assert!(
+            serde_json::to_vec(&state.turns).unwrap().len()
+                > clinx_decision_kernel::provider::MAX_MESSAGE
+        );
+        exact
+    };
+    let recovered = worker.recover_execution(eid).unwrap();
+    assert_eq!(recovered["status"], "SUCCEEDED");
+    assert_eq!(recovered["resource_state"], "RELEASED");
+    assert_eq!(recovered["dispatch_state"], "ACKED");
+    assert_eq!(recovered["cancel_requested"], true);
+    assert_eq!(
+        recovered["execution_result"]["response_text"],
+        "Exact native result"
+    );
+    let duplicate = worker.recover_execution(eid).unwrap();
+    for field in [
+        "execution_ref",
+        "status",
+        "resource_state",
+        "execution_result",
+    ] {
+        assert_eq!(duplicate[field], recovered[field]);
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        dir.join("authority.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let task: String = db
+        .query_row(
+            "SELECT value FROM business_rows WHERE kind='task' AND id=?",
+            [e["task_ref"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&task).unwrap()["native_checkpoint"]["turn"],
+        exact
+    );
+    assert_eq!(factory.0.borrow().sent, 1);
+    assert_eq!(factory.0.borrow().created, 1);
+    assert_eq!(factory.0.borrow().interrupted, 0);
+    worker.authority.store.verify_business().unwrap();
+    drop(db);
+    drop(worker);
+    fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn long_native_turn_recovery_scans_six_pages_and_rejects_late_duplicate_without_resend() {

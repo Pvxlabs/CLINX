@@ -278,10 +278,14 @@ pub trait Provider {
         Ok(thread)
     }
     fn exact_turn(&mut self, tid: &str, turn: &str) -> Result<Value> {
+        // Full turns contain tool output: batching unrelated long turns can
+        // exceed the wire limit even when the exact evidence fits comfortably.
+        // Keep the existing 100-turn search horizon (formerly 5 x 20), with
+        // one complete turn per response and the same wire/cursor safeguards.
         let mut params =
-            json!({"threadId":tid,"limit":20,"sortDirection":"desc","itemsView":"full"});
+            json!({"threadId":tid,"limit":1,"sortDirection":"desc","itemsView":"full"});
         let mut seen = BTreeSet::new();
-        for _ in 0..5 {
+        for _ in 0..100 {
             let page = self.request("thread/turns/list", params.clone())?;
             let data = page["data"].as_array().ok_or("NATIVE_HISTORY_INVALID")?;
             let matches: Vec<_> = data.iter().filter(|t| t["id"] == turn).collect();
@@ -924,5 +928,51 @@ fn history_scan_rejects_cursor_cycles_exhaustion_and_capacity() {
             error
         );
         assert!(source.calls <= MAX_HISTORY_PAGES);
+    }
+}
+
+#[test]
+fn exact_turn_retains_search_horizon_and_rejects_incomplete_or_ambiguous_history() {
+    struct History {
+        calls: usize,
+        mode: u8,
+    }
+    impl Provider for History {
+        fn request(&mut self, method: &str, p: Value) -> Result<Value> {
+            assert_eq!(method, "thread/turns/list");
+            assert_eq!(p["threadId"], "thread");
+            assert_eq!(p["itemsView"], "full");
+            assert_eq!(p["limit"], 1);
+            self.calls += 1;
+            Ok(match self.mode {
+                0 if self.calls == 100 => {
+                    json!({"data":[{"id":"exact","status":"completed","items":[{"text":"complete"}]}],"nextCursor":null})
+                }
+                1 => json!({"data":[],"nextCursor":"cycle"}),
+                2 => json!({"data":[{"id":"exact"},{"id":"exact"}],"nextCursor":null}),
+                3 => json!({"data":[],"nextCursor":null}),
+                4 => json!({"data":[],"nextCursor":5}),
+                _ => {
+                    json!({"data":[{"id":format!("other-{}",self.calls)}],"nextCursor":self.calls.to_string()})
+                }
+            })
+        }
+    }
+    let mut source = History { calls: 0, mode: 0 };
+    assert_eq!(
+        source.exact_turn("thread", "exact").unwrap(),
+        json!({"id":"exact","status":"completed","items":[{"text":"complete"}]})
+    );
+    assert_eq!(source.calls, 100);
+    for (mode, error) in [
+        (1, "NATIVE_HISTORY_SCAN_INCOMPLETE"),
+        (2, "NATIVE_TURN_IDENTITY_CONFLICT"),
+        (3, "EXACT_NATIVE_TURN_UNAVAILABLE"),
+        (4, "NATIVE_HISTORY_SCAN_INCOMPLETE"),
+        (5, "NATIVE_HISTORY_SCAN_INCOMPLETE"),
+    ] {
+        let mut source = History { calls: 0, mode };
+        assert_eq!(source.exact_turn("thread", "exact").unwrap_err(), error);
+        assert!(source.calls <= 100);
     }
 }

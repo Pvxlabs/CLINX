@@ -50,6 +50,11 @@ Collector 回归覆盖“旧 RUNNING + 最新 COMPLETED”不再占据活跃采�
 macOS `NetworkObservationTests` 验证采集证明过期不改变 Codex 运行态及 Active，列表徽标与详情一致；
 最终仍需从实际 HTTP endpoint 核对 live proof 年龄和正在运行的精确 thread/turn。
 特权 `recover` 的参数、route 白名单与单 Execution 恢复路径需测试，不允许通过普通 tick 恢复。
+`native_transport::recovery_reads_one_complete_turn_without_loading_oversized_neighbor_history`
+以超过 16 MiB 的相邻历史复现旧分页故障，要求原 RECOVERY_REQUIRED/HELD 在完整精确终态
+证据下收口、释放并保留完全一致的 checkpoint；取消意图不覆盖已完成结果，无重发或 interrupt。
+`provider::exact_turn_retains_search_horizon_and_rejects_incomplete_or_ambiguous_history`
+覆盖第 100 个 turn、分页耗尽、重复/无效 cursor、重复目标及缺失，容量与 deadline 不放宽。
 
 | 层级 | 覆盖与入口 |
 | --- | --- |

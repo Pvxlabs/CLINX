@@ -3,6 +3,12 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-10-27
+
+- 精确终态恢复按一个完整 turn 分页，保留最近 100 个 turn 的查询范围；避免批量长历史
+  超过 Provider 消息上限后一直停留 RECOVERY_REQUIRED/HELD。保留完整 checkpoint、容量、
+  nonce/deadline、取消和幂等语义，不重发输入或直接释放 lease。
+
 ## 0.3.2 (295) — 发布候选 2026-10-26
 
 - macOS Recorded updates 改为逐条懒布局，不再展开时同时布局全部长文和表格。

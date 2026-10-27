@@ -26,6 +26,10 @@ Provider IO 的绝对 deadline 保持不变；非阻塞读写配合 poll，对�
 输入恢复必须完整读取分页并唯一匹配原 `clientId`、prompt、thread 和 turn。历史扫描最多
 1024 页、累计 16 MiB，重复/无效 cursor 或未读到末页均拒绝确认；不能找到第一个匹配后
 提前承认 ACK。原 Authority nonce/boot/deadline 校验保持不变，未知发送不得重放。
+精确终态读取逐页请求一个完整 turn，最多查找最近 100 个 turn；避免把多个长 turn
+的工具输出聚合成超限 Provider 消息。16 MiB Provider 消息、4 MiB authenticated evidence
+commit、原 Authority nonce/deadline 和完整 checkpoint 均保持原限制；单 turn 超限仍拒绝，
+不能截断或仅以 idle 释放资源。重复/无效 cursor 和同页重复目标身份继续拒绝。
 Collector 的实时采样优先级只取最新 turn，旧未完成记录继续保留为历史证据。Monitor 的
 状态直接映射 Codex 原生 TurnStatus；观测过期只标注更新延迟，不改写任务状态。
 
