@@ -227,6 +227,9 @@ fn native_writer_rejects_foreign_home_and_injected_io_always_uses_native_program
         Ok(match e["operation"].as_str().unwrap() {
             "writer_probe.worker_uid" | "writer_probe.open" => json!(12345),
             "writer_probe.initialize" => Value::Null,
+            // Older native endpoints may lack status reads; writer observation
+            // must still use the original native probe without inventing status.
+            "writer_probe.read" => json!({}),
             "writer_probe.request" => {
                 let a = &e["arguments"];
                 let argv = a["command"].as_array().unwrap();
@@ -250,7 +253,7 @@ fn native_writer_rejects_foreign_home_and_injected_io_always_uses_native_program
         )
         .unwrap();
     assert_eq!(r, json!({"liveness":"UNKNOWN","reason":"fixture"}));
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(calls.lock().unwrap().len(), 5);
 }
 
 struct Local {

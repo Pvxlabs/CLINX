@@ -5,6 +5,10 @@
 
 ## 未发布 — 2026-10-27
 
+- 修复 Monitor 把旧任务长期列为 Running 的原生状态采集缺口：在已验证 UID 的本地
+  Codex socket 上精确读取 thread/cwd/latest turn，接收真实 completed/interrupted/failed
+  修正过时 inProgress 索引。卸载聊天不再因无活跃 writer 丢失终态；不推导完成时间、
+  不改写原生历史库、不执行新任务、不确认或释放 Authority lease。
 - 精确终态恢复按一个完整 turn 分页，保留最近 100 个 turn 的查询范围；避免批量长历史
   超过 Provider 消息上限后一直停留 RECOVERY_REQUIRED/HELD。保留完整 checkpoint、容量、
   nonce/deadline、取消和幂等语义，不重发输入或直接释放 lease。

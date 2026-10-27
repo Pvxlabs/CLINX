@@ -72,6 +72,13 @@ ThreadStatus 的 `active / idle / notLoaded / systemError` 以及 activeFlags �
 借用上一轮身份。真实 Codex completed/interrupted/failed 到达后才改变原生任务主状态。
 `DISCONNECTED/TIMED_OUT` 等旧来源值保留为观察信息，不证明用户取消或任务完成。
 
+原生历史索引可能在聊天卸载后仍保留 `inProgress`。Collector 在已验证本地 socket peer UID
+后，通过 `thread/read` 核对 thread/cwd，再用 `thread/turns/list` 的最新一条无 item 元数据
+核对 exact turn。原生 `completed/interrupted/failed` 可修正同一 turn 的旧索引状态；
+`notLoaded/idle` 本身、错 thread/cwd/turn、空页或重复结果均不能作为终态。
+此读取不要求活跃 writer；终态状态证据保持 liveness UNKNOWN，不确认发送、取消或释放
+Authority lease。原生读取不可用时保留原 writer 观察与上次状态，不从断连推导终态。
+
 `liveness`、`liveness_reason`、`liveness_valid_until` 只用于观测质量诊断：
 LIVE 要求在线节点、无身份冲突、精确 thread/turn、源证明年龄在 `[0,30)` 秒。
 期限取源时间加 30 秒，不从 `received_at` 重新计时。HTTP Connected 仅代表 Observer 可达。

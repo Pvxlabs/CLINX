@@ -553,6 +553,38 @@ fn managed_lifecycle_prioritizes_observation_without_inventing_live_evidence() {
 }
 
 #[test]
+fn exact_native_terminal_corrects_stale_running_index_without_live_writer_permission() {
+    for status in ["COMPLETED", "INTERRUPTED", "FAILED"] {
+        for identity in ["turn", "foreign"] {
+            let value = observation_source::invoke("source.sample",
+                &json!({"metadata":{"id":"thread","cwd":"/approved"},"state":{},"live_enabled":true}),
+                |op,args| Ok(match op {
+                    "source.native_turns" => json!([[{"turn_id":"turn","ordinal":1,"native_state":"RUNNING"}],"INDEXED",args["state"]]),
+                    "source.canonical_turns" => json!([[],args["state"]]),
+                    "source.observe_live" => json!({"thread_id":"thread","turn_id":identity,"liveness":"UNKNOWN","reason":"EXACT_NATIVE_TURN_TERMINAL","native_state":status}),
+                    "source.generation" => json!("generation"),
+                    _ => panic!("unexpected operation: {op}"),
+                })
+            ).unwrap();
+            assert_eq!(
+                value[0][0]["turn"]["native_state"],
+                if identity == "turn" {
+                    status
+                } else {
+                    "RUNNING"
+                }
+            );
+            assert_eq!(value[1]["active"], identity != "turn");
+            assert_eq!(
+                value[0][0]["turn"]["live_observation"]["liveness"],
+                "UNKNOWN"
+            );
+            assert!(value[0][0]["turn"]["execution_ref"].is_null());
+        }
+    }
+}
+
+#[test]
 fn missing_managed_history_can_only_use_an_exact_codex_turn_status() {
     for (identity, status) in [
         ("turn", json!("RUNNING")),

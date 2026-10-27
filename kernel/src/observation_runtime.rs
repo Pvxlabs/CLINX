@@ -189,10 +189,21 @@ impl Source {
             let mut evidence = native_writer(
                 &json!({"root":self.config["native_home"],"thread_id":tid,"turn_id":turn,"project":project}),
             )?;
-            if evidence["liveness"] != "LIVE" && truth(&self.config["native_observer_socket"]) {
-                evidence = self.probe_writer(a).unwrap_or_else(
-                    |_| json!({"liveness":"UNKNOWN","reason":"NATIVE_WRITER_PROBE_UNAVAILABLE"}),
-                );
+            if truth(&self.config["native_observer_socket"]) {
+                match self.probe_writer(a) {
+                    Ok(proof)
+                        if proof["native_state"] != "RUNNING"
+                            && !proof["native_state"].is_null() =>
+                    {
+                        evidence = proof
+                    }
+                    Ok(proof) if evidence["liveness"] != "LIVE" => evidence = proof,
+                    Ok(proof) => evidence["native_state"] = proof["native_state"].clone(),
+                    Err(_) if evidence["liveness"] != "LIVE" => {
+                        evidence = json!({"liveness":"UNKNOWN","reason":"NATIVE_WRITER_PROBE_UNAVAILABLE"});
+                    }
+                    Err(_) => (),
+                }
             }
             evidence
         } else {
@@ -294,6 +305,45 @@ impl Source {
         } else {
             call("writer_probe.initialize", info)?;
         }
+        // The history index may retain inProgress after Codex has interrupted an
+        // unloaded thread. Read the exact latest turn from Codex before probing
+        // its writer. Native status is evidence, never ownership/release authority.
+        let native_state = (|| -> Result<Value> {
+            let mut read = |method: &str, params: Value| {
+                if let Some(c) = client.as_mut() {
+                    c.request(method, params)
+                } else {
+                    call("writer_probe.read", json!({"method":method,"params":params}))
+                }
+            };
+            let thread = read("thread/read", json!({"threadId":a["tid"],"includeTurns":false}))?;
+            if thread["thread"]["id"] != a["tid"]
+                || thread["thread"]["cwd"] != a["project"]
+            {
+                return Err("NATIVE_IDENTITY_CONFLICT".into());
+            }
+            let page = read("thread/turns/list", json!({"threadId":a["tid"],"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}))?;
+            let turns = page["data"].as_array().ok_or("NATIVE_HISTORY_INVALID")?;
+            if turns.len() != 1 || turns[0]["id"] != a["turn_id"] || !truth(&a["turn_id"]) {
+                return Err("NATIVE_IDENTITY_CONFLICT".into());
+            }
+            // Only Codex TurnStatus values qualify; thread idle/notLoaded and
+            // legacy timeout/disconnection values cannot manufacture a terminal.
+            Ok(match text(&turns[0]["status"]) {
+                "inProgress" => json!("RUNNING"),
+                "completed" => json!("COMPLETED"),
+                "interrupted" => json!("INTERRUPTED"),
+                "failed" => json!("FAILED"),
+                _ => return Err("NATIVE_HISTORY_INVALID".into()),
+            })
+        })().ok();
+        if let Some(status) = &native_state
+            && status != "RUNNING"
+        {
+            return Ok(
+                json!({"liveness":"UNKNOWN","reason":"EXACT_NATIVE_TURN_TERMINAL","native_state":status}),
+            );
+        }
         let program = self.config["probe_program"]
             .as_str()
             .map(PathBuf::from)
@@ -324,12 +374,16 @@ impl Source {
         {
             return Err("NATIVE_WRITER_PROBE_UNAVAILABLE".into());
         }
-        Ok(Value::Object(
+        let mut evidence = Value::Object(
             ["liveness", "reason", "writer_pid"]
                 .iter()
                 .filter_map(|k| value.get(*k).map(|v| ((*k).into(), v.clone())))
                 .collect(),
-        ))
+        );
+        if let Some(status) = native_state {
+            evidence["native_state"] = status;
+        }
+        Ok(evidence)
     }
 }
 fn expand(p: &str) -> PathBuf {
@@ -696,6 +750,100 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unloaded_native_terminal_status_does_not_require_or_grant_writer_ownership() {
+        for (native, expected) in [
+            ("interrupted", "INTERRUPTED"),
+            ("failed", "FAILED"),
+            ("completed", "COMPLETED"),
+        ] {
+            let source = Source::new(json!({
+                "native_home":"/nonexistent", "injected_probe":true,
+                "injected_home":"/nonexistent-home", "native_observer_socket":"/fixture"
+            }))
+            .unwrap();
+            let mut methods = Vec::new();
+            let proof = source.probe_writer_with(
+                &json!({"tid":"thread", "turn_id":"turn", "project":"/approved"}),
+                |op, args| Ok(match op {
+                    "writer_probe.worker_uid" | "writer_probe.open" => json!(12345),
+                    "writer_probe.initialize" => Value::Null,
+                    "writer_probe.read" => {
+                        methods.push(args["method"].clone());
+                        match text(&args["method"]) {
+                            "thread/read" => json!({"thread":{"id":"thread", "cwd":"/approved", "status":{"type":"notLoaded"}}}),
+                            "thread/turns/list" => {
+                                assert_eq!(args["params"]["limit"], 1);
+                                assert_eq!(args["params"]["itemsView"], "notLoaded");
+                                json!({"data":[{"id":"turn", "status":native}], "nextCursor":null})
+                            }
+                            _ => panic!("unexpected native operation: {args}"),
+                        }
+                    }
+                    _ => panic!("terminal observation must not execute a writer probe: {op}"),
+                }),
+            ).unwrap();
+            assert_eq!(proof["native_state"], expected);
+            assert_eq!(proof["liveness"], "UNKNOWN");
+            assert!(proof.get("writer_pid").is_none());
+            assert_eq!(methods, [json!("thread/read"), json!("thread/turns/list")]);
+        }
+    }
+    #[test]
+    fn native_status_probe_rejects_foreign_ambiguous_and_non_turn_evidence() {
+        let valid_thread = json!({"id":"thread","cwd":"/approved","status":{"type":"notLoaded"}});
+        let valid_turn = json!({"id":"turn","status":"interrupted"});
+        for (thread, turns) in [
+            (
+                json!({"id":"foreign","cwd":"/approved"}),
+                json!([valid_turn]),
+            ),
+            (json!({"id":"thread","cwd":"/foreign"}), json!([valid_turn])),
+            (
+                valid_thread.clone(),
+                json!([{"id":"foreign","status":"interrupted"}]),
+            ),
+            (valid_thread.clone(), json!([valid_turn, valid_turn])),
+            (valid_thread.clone(), json!([])),
+            (
+                valid_thread.clone(),
+                json!([{"id":"turn","status":"notLoaded"}]),
+            ),
+            (valid_thread.clone(), json!([{"id":"turn","status":"idle"}])),
+            (
+                valid_thread.clone(),
+                json!([{"id":"turn","status":"disconnected"}]),
+            ),
+        ] {
+            let source = Source::new(json!({"native_home":"/nonexistent", "injected_probe":true,
+                "injected_home":"/nonexistent-home", "native_observer_socket":"/fixture"}))
+            .unwrap();
+            let mut probes = 0;
+            let proof = source.probe_writer_with(
+                &json!({"tid":"thread","turn_id":"turn","project":"/approved"}),
+                |op,args| Ok(match op {
+                    "writer_probe.worker_uid" | "writer_probe.open" => json!(12345),
+                    "writer_probe.initialize" => Value::Null,
+                    "writer_probe.read" => match text(&args["method"]) {
+                        "thread/read" => json!({"thread":thread}),
+                        "thread/turns/list" => json!({"data":turns}),
+                        _ => panic!("unexpected read: {args}"),
+                    },
+                    "writer_probe.request" => {
+                        probes += 1;
+                        json!({"exitCode":0,"stdout":json!({"observer_uid":12345,"liveness":"UNKNOWN","reason":"fixture"}).to_string()})
+                    }
+                    _ => panic!("unexpected operation: {op}"),
+                }),
+            ).unwrap();
+            assert_eq!(
+                probes, 1,
+                "Unproven native status must retain the original writer probe"
+            );
+            assert!(proof["native_state"].is_null());
+            assert_eq!(proof["liveness"], "UNKNOWN");
+        }
+    }
     #[test]
     fn live_cache_bounds_exact_identity_expiry_and_restart() {
         let source =

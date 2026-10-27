@@ -13,6 +13,14 @@ macOS 执行 `cd MonitorApp && swift test`：`NetworkObservationTests` 验证实
 实机验收需同时记录 native turn、Codex status、proof timestamp、received_at 和界面；
 不能把上述私有回归或短观察窗口当作长时间生产稳定性证明。
 
+`observation_runtime::tests::unloaded_native_terminal_status_does_not_require_or_grant_writer_ownership`
+复现原生索引仍为 inProgress、Codex 已返回卸载聊天终态的情况，要求只读精确
+thread/cwd/latest turn 后接受 completed/interrupted/failed，且不执行 command/exec writer probe
+或产生 LIVE/释放权限。相邻负向用例拒绝身份冲突、重复/空结果和 ThreadStatus 冒充 TurnStatus；
+`collector_qualification::exact_native_terminal_corrects_stale_running_index_without_live_writer_permission`
+验证修正进入原 observation 及采样分类，不新增 Task/Execution。旧端点缺少读取能力时
+沿用原生 writer probe 的回归仍由 `observation_python_retirement_qualification` 保留。
+
 adoption 撤销回归位于 `native_routing` 与 `mcp_retirement_qualification`：验证精确目标、
 批准/API 身份、幂等回执、迟到 nonce 提交拒绝、已登记请求拒绝、其他任务/lease 不变，
 以及 MCP 不调用 Provider。沿用下述私有状态执行两套测试和完整 Rust 回归。
