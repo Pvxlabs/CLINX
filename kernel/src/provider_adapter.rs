@@ -17,8 +17,10 @@ use std::collections::BTreeMap;
 
 pub mod acp;
 pub mod claude_stream;
+pub mod desktop;
 pub mod dsh_sdk;
 pub mod fixture;
+pub mod gemini_cli;
 pub mod ndjson;
 
 pub type Result<T> = std::result::Result<T, String>;

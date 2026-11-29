@@ -1003,8 +1003,10 @@
    "dependencies": [
     "kernel/src/provider_adapter/acp.rs",
     "kernel/src/provider_adapter/claude_stream.rs",
+    "kernel/src/provider_adapter/desktop.rs",
     "kernel/src/provider_adapter/dsh_sdk.rs",
     "kernel/src/provider_adapter/fixture.rs",
+    "kernel/src/provider_adapter/gemini_cli.rs",
     "kernel/src/provider_adapter/ndjson.rs"
    ]
   },
@@ -1569,6 +1571,36 @@
   "kernel/src/bin/clinx_acp_fixture_agent.rs": {
    "role": "tool",
    "dependencies": []
+  },
+  "kernel/src/provider_adapter/desktop.rs": {
+   "role": "runtime",
+   "dependencies": []
+  },
+  "kernel/src/provider_adapter/gemini_cli.rs": {
+   "role": "runtime",
+   "dependencies": []
+  },
+  "kernel/src/bin/clinx_stream_fixture.rs": {
+   "role": "tool",
+   "dependencies": []
+  },
+  "kernel/tests/provider_adapter_gemini_cli.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/provider_adapter.rs"
+   ]
+  },
+  "kernel/tests/provider_adapter_desktop.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/provider_adapter.rs"
+   ]
+  },
+  "kernel/tests/provider_adapter_cli_stream_live.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/provider_adapter.rs"
+   ]
   }
  }
 }

@@ -3,6 +3,28 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-11-29
+
+- P2 扩展：新增两个 provider adapter（均不接入 dispatch 路径）：
+  - `GeminiCliAdapter`（`provider_adapter/gemini_cli.rs`）：headless
+    stream-json 通道，按 P620 实测的 agy
+    `--input-format/--output-format stream-json` 协议实现——`init`
+    事件的 `conversation_id` 作为 opaque provider handle、`user` 输入行、
+    `step_update`/`result` 事件流、`--conversation` 跨进程恢复（恢复后
+    `init` 必须回报同一 id，否则拒绝）、interrupt 以终止子进程并把 EOF
+    作为 cancel 证据。profile 的 `bin`/`resume_arg`/`model_arg` 可指向
+    `agy` 或 `gemini`；gemini CLI 的 stream-json schema 未实测，标记为
+    未 qualification。P620 live qualification 通过（agy 1.5.20：
+    create/turn/resume 上下文回忆，`CLINX_CLI_STREAM_LIVE=agy` 门控）。
+  - `GeminiDesktopAdapter`（`provider_adapter/desktop.rs`）：macOS 桌面
+    GUI 通道原型——`open -a` 激活、`pbcopy`/`pbpaste` 剪贴板注入与保护、
+    System Events 按键（焦点热键/粘贴/提交/Escape）。输出捕获未实现，
+    `turn.observe`/`turn.exact_read` 显式 Unsupported；非 macOS 全部
+    fail closed。GUI 注入路径 NOT_RUN（P620 为 Linux，无 macOS 验证）。
+  - fixture：`clinx_stream_fixture`（excluded dev binary）模拟 agy
+    stream-json 线协议；契约测试覆盖 handshake/turn/resume 代际围栏/
+    in-flight 拒绝/interrupt cancel 证据/ERROR 终态。
+
 ## 未发布 — 2026-11-25
 
 - 新增 `provider_adapter` 模块：provider-neutral 的 ProviderAdapter trait 与

@@ -33,7 +33,8 @@
   "clinx-kernel-eval",
   "clinx-kernel-bench",
   "clinx-owner-client",
-  "clinx_acp_fixture_agent"
+  "clinx_acp_fixture_agent",
+  "clinx_stream_fixture"
  ],
  "python_source_retirement": "COMPLETE_SOURCE_ONLY_NOT_DEPLOYED"
 }
