@@ -120,6 +120,19 @@ Provider completed、Host exit 0、网络 ACK、Execution terminal 和业务验�
 
 ## 错误、幂等与恢复
 
+Tunnel 的原有快速恢复预算仍为 `max_restarts + 1` 代。显式策略
+`exhausted_retry` 启用低频 poll 恢复：仅活着的 transport 通过原 loopback metrics
+报告实际 poll 错误，且旧子进程及整个进程组已确认退出后，预算耗尽才进入
+`RETRY_WAIT / POLL_RECOVERY_RATE_LIMITED`。持有同一锁，完整单调等待后只启动一代；
+快速预算保持耗尽，仍须 `stable_for` 时间内 fresh poll 持续推进才复位。
+进程重启不能跳过等待，持久的 `next_retry_at` 仅供显示，不是启动许可。
+无该策略的既有 CLI 保留原 HOLD/78 行为及身份编码。当前发布策略选择 300 秒等待，
+这是候选策略，不证明已经部署。配置/身份/锁异常、未知启动结果、退出失败及无 poll
+错误证据的健康探测失败继续 fail closed；不会采纳旧进程、重复消费者或重放 Task。
+上游错误计数未区分网络和认证失败，两者在低频试探期间均不得显示 HEALTHY。
+恢复只调用原 Tunnel transport，只有当前代的成功 poll 可证明通道健康；
+网页真实工具查询和业务结果仍分别验收。
+
 错误码以源码返回值为唯一名称；MCP 只输出经清理的公共 code，不泄露上游正文或凭据。
 下表是处理规则，不是完整错误枚举；完整边界见 `mcp::tool_error` 和各入口解析器。
 

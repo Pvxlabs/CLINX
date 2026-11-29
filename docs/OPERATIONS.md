@@ -132,6 +132,16 @@ clinx-maintenance extend-business-policy --state /absolute/canonical/authority \
 
 ## P620 固定免密运维入口
 
+Tunnel user unit 的候选恢复策略通过 `--exhausted-retry 300` 显式启用。
+出现 RETRY_WAIT 时先读取 `reason`、`next_retry_at` 和原日志；这表示原监督器仍持锁
+等待下一次低频尝试，不要另起 consumer、清空 state.json 或重发业务任务。
+HOLD/78 的身份、锁、未知 spawn、进程组退出不明仍需人工调查。
+新策略参与原 identity hash；升级前必须在停止并确认原消费者退出后，封存原 state，
+在原 supervisor.lock 下核对旧身份并以 CAS 转换策略身份，保留 launches/launch_sequence。
+不能直接换 unit 后删除预算文件，也不能用新的 state-dir 绕开原消费者锁。
+该状态转换不属于旧三文件配置回退胶囊；回退须按当前事实检查，不能覆盖升级后新状态。
+候选包、状态转换及仅 Tunnel 的启停分别记录，部署仍须针对本次候选明确授权。
+
 决策：用 root 所有的 [clinx-admin](../kernel/src/admin_tools.rs) 统一 CLINX 运维权限。
 它只接受下表中的固定操作，清除子进程环境，不解释 Shell、任意 SQL、输出路径或外部服务。
 部署授权仍来自用户当前任务；存在免密能力不代表允许自行部署、删数据或重放任务。

@@ -27,6 +27,12 @@ fn policy(p: &Value) -> Result<()> {
     if p["max_restarts"].as_u64().is_none() {
         return Err("INVALID_RESTART_LIMIT".into());
     }
+    if let Some(delay) = p.get("exhausted_retry") {
+        let delay = number(delay)?;
+        if delay <= 0. || delay < number(&p["cooldown"])? {
+            return Err("INVALID_EXHAUSTED_RETRY".into());
+        }
+    }
     Ok(())
 }
 pub fn process_start(pid: &Value) -> Option<String> {
@@ -184,6 +190,26 @@ fn step(a: &Value) -> Result<Value> {
     let exited = a["exited"] == true;
     let fresh =
         sample["fresh"] == true && number(&sample["last_poll"])? >= number(&a["launched_wall"])?;
+    if p.get("exhausted_retry").is_some() {
+        // Only an alive transport reporting actual poll failures may enter the
+        // slow retry lane. A broken health endpoint or an exited child is not
+        // network evidence. Authentication failures are not separately exposed
+        // by this upstream metric; they remain unhealthy during bounded retries.
+        state["retryable_poll_failure"] = json!(
+            !exited
+                && !fresh
+                && (sample["probe_error"].is_null()
+                    || sample["probe_error"] == "INVALID_POLL_SAMPLE")
+                && sample["poll_errors"].as_object().is_some_and(|errors| {
+                    ["timeout", "other"].iter().any(|key| {
+                        errors
+                            .get(*key)
+                            .and_then(Value::as_f64)
+                            .is_some_and(|n| n.is_finite() && n > 0.)
+                    })
+                })
+        );
+    }
     let (status, reason, action);
     if fresh && !exited {
         if timing["healthy_since"].is_null() {
@@ -248,9 +274,26 @@ pub fn invoke(op: &str, a: &Value) -> Result<Value> {
                 .unwrap()
                 .checked_add(1)
                 .ok_or("INVALID_RESTART_LIMIT")?;
-            let allowed = n < limit;
+            let retryable = a["policy"].get("exhausted_retry").is_some()
+                && n == limit
+                && state["retryable_poll_failure"] == true
+                && state["child_pid"].is_null()
+                && matches!(
+                    (state["status"].as_str(), state["reason"].as_str()),
+                    (Some("BACKOFF"), Some("POLL_STALE_OR_UNAVAILABLE"))
+                        | (Some("RETRY_WAIT"), Some("POLL_RECOVERY_RATE_LIMITED"))
+                        | (Some("STOPPED"), Some("SUPERVISOR_STOP_REQUESTED"))
+                );
+            let slow_retry = retryable
+                && state["status"] == "RETRY_WAIT"
+                && a["retry_waited_seconds"].as_f64().is_some_and(|waited| {
+                    waited.is_finite() && waited >= a["policy"]["exhausted_retry"].as_f64().unwrap()
+                });
+            let allowed = n < limit || slow_retry;
             if allowed {
-                state["launches"] = json!(n + 1);
+                // A slow trial does not replenish the rapid-restart budget.
+                // Only the original stable, advancing-poll test can reset it.
+                state["launches"] = json!(if slow_retry { limit } else { n + 1 });
                 state["launch_sequence"] = json!(
                     state["launch_sequence"]
                         .as_u64()
@@ -259,7 +302,9 @@ pub fn invoke(op: &str, a: &Value) -> Result<Value> {
                         .ok_or("STATE_IDENTITY_OR_BUDGET_INVALID")?
                 );
             }
-            Ok(json!({"allowed":allowed,"state":state}))
+            Ok(
+                json!({"allowed":allowed,"state":state,"retry_after":if retryable && !allowed {a["policy"]["exhausted_retry"].clone()} else {Value::Null}}),
+            )
         }
         "tunnel.status" => {
             let path =
@@ -360,6 +405,52 @@ mod tests {
     fn prior_generation_poll_is_not_a_fresh_recovery() {
         let a = json!({"policy":p(),"state":{"launches":1},"timing":{"healthy_since":null,"healthy_start_poll":null,"failure_started":0},"sample":{"fresh":true,"last_poll":998},"now":100,"launched_wall":999,"launched_mono":0,"exited":false});
         assert_eq!(step(&a).unwrap()["action"], "recover");
+    }
+    #[test]
+    fn slow_retry_requires_current_poll_failure_evidence_and_a_full_wait() {
+        let mut policy = p();
+        policy["exhausted_retry"] = json!(300);
+        let base = json!({"policy":policy,"state":{"launches":4,"launch_sequence":9,"child_pid":null},"timing":{"healthy_since":null,"healthy_start_poll":null,"failure_started":0},"sample":{"fresh":false,"last_poll":null,"probe_error":"INVALID_POLL_SAMPLE","poll_errors":{"timeout":1}},"now":200,"launched_wall":1000,"launched_mono":0,"exited":false});
+        for fault in ["none", "exited", "health", "no_errors", "bad_counter"] {
+            let mut a = base.clone();
+            match fault {
+                "exited" => a["exited"] = json!(true),
+                "health" => a["sample"]["probe_error"] = json!("PROBE_UNAVAILABLE"),
+                "no_errors" => a["sample"]["poll_errors"] = json!({}),
+                "bad_counter" => a["sample"]["poll_errors"] = json!({"timeout":-1}),
+                _ => (),
+            }
+            let result = step(&a).unwrap();
+            let mut state = result["state"].clone();
+            state["status"] = result["status"].clone();
+            state["reason"] = result["reason"].clone();
+            let mut launch = json!({"policy":policy,"state":state});
+            let denied = invoke("tunnel.launch", &launch).unwrap();
+            assert_eq!(denied["allowed"], false);
+            assert_eq!(denied["retry_after"].is_number(), fault == "none");
+            if fault != "none" {
+                continue;
+            }
+            launch["state"]["status"] = json!("RETRY_WAIT");
+            launch["state"]["reason"] = json!("POLL_RECOVERY_RATE_LIMITED");
+            for wait in [0., 299.999, 300.] {
+                launch["retry_waited_seconds"] = json!(wait);
+                let r = invoke("tunnel.launch", &launch).unwrap();
+                assert_eq!(r["allowed"], wait >= 300.);
+                assert_eq!(r["state"]["launches"], 4);
+                assert_eq!(
+                    r["state"]["launch_sequence"],
+                    if wait >= 300. { 10 } else { 9 }
+                );
+            }
+            launch["state"]["child_pid"] = json!(std::process::id());
+            assert_eq!(invoke("tunnel.launch", &launch).unwrap()["allowed"], false);
+        }
+        for value in [json!(0), json!(-1), json!(9), Value::Null, json!("300")] {
+            let mut invalid = policy.clone();
+            invalid["exhausted_retry"] = value;
+            assert!(super::policy(&invalid).is_err());
+        }
     }
     #[test]
     fn receipt_is_durable_and_unknown_state_rejected() {

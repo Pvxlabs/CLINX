@@ -8,20 +8,26 @@
     "cooldown": 10,
     "failure_grace": 15,
     "max_restarts": 3,
-    "stable_for": 300
+    "stable_for": 300,
+    "exhausted_retry": 300
   },
   "budget": {
-    "max_generations_per_incident": 4,
+    "max_fast_generations_per_incident": 4,
     "reset_requires_advancing_fresh_poll_seconds": 300,
     "exhaustion_exit": 78,
-    "exhaustion_state": "HOLD",
+    "exhaustion_state": "HOLD unless poll-failure evidence and drained ownership permit RETRY_WAIT",
+    "poll_failure_retry_seconds": 300,
+    "poll_failure_trials_per_wait": 1,
+    "slow_trial_does_not_replenish_fast_budget": true,
+    "supervisor_restart_repeats_full_retry_wait": true,
     "restart_does_not_reset_budget": true
   },
   "slo": {
     "approval": "OPEN",
     "production_qualification": "NOT_PROVEN",
-    "poll_recovery_logic_bound_seconds": 224,
-    "permanent_failure_hold_logic_bound_seconds": 390,
+    "fast_poll_recovery_logic_bound_seconds": 224,
+    "slow_retry_recovery_bound": "NOT_PROVEN; includes the full retry wait and upstream poll availability",
+    "non_poll_failure_hold_logic_bound_seconds": 390,
     "assumptions": [
       "Path is available when the next generation starts for recovery bound",
       "OS scheduling, process creation and storage operations remain bounded",

@@ -30,6 +30,11 @@ Provider 本机身份以已连接 Unix socket 的内核凭据为准，平台适�
 
 ## 运行职责
 
+Tunnel supervisor 的显式低频恢复策略复用原锁、进程组 drain、持久预算和健康证据。
+实际 poll 失败耗尽快速额度后可以进入 RETRY_WAIT，每次完整等待后只试启动一代；
+未知 ownership 仍 HOLD，不接触 Task/Execution 数据。策略及恢复条件见
+[当前契约](CONTRACTS.md#错误幂等与恢复)，部署与源码状态分开记录。
+
 | 位置 / 程序 | 职责 |
 | --- | --- |
 | `kernel/src/business*.rs`、`authority_state.rs`、`clinx-runtime` | 唯一 Task Authority；身份、许可、任务状态、事务、持久化 receipt、幂等和恢复 |

@@ -53,6 +53,14 @@ git diff --check
 
 ## 分层与覆盖
 
+`tunnel_runtime` 新增真实私有子进程故障窗口：耗尽快速预算后保持原锁进入
+RETRY_WAIT，持续故障每个完整等待只启动一代；移除私有 outage 后自动恢复 poll，
+满 stable_for 才复位预算。还验证等待期间重启不能加速、失效身份/未知启动/终止不明
+及非 poll 错误不会获得低频许可。`tunnel_supervisor::tests` 以独立时间边界核对
+等待不足、损坏计数、无错误证据和活着的旧 child 均拒绝试探。
+这些 fixture 不连接生产代理或 MCP，原有 HOLD/78、PID reuse、TERM/KILL、URL/deadline
+和身份编码回归继续原样执行。新策略进入发布包不等于已部署或解决运营商/代理入口故障。
+
 长任务恢复回归必须覆盖超过 500 条历史 item、末页重复输入拒绝以及发送次数仍为一。
 Collector 回归覆盖“旧 RUNNING + 最新 COMPLETED”不再占据活跃采样优先级，同时历史行不删除。
 macOS `NetworkObservationTests` 验证采集证明过期不改变 Codex 运行态及 Active，列表徽标与详情一致；

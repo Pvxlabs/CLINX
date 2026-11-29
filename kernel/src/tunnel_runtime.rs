@@ -327,19 +327,32 @@ impl<I: Io> Engine<I> {
         )?;
         Ok(())
     }
-    fn launch(&mut self) -> Result<bool> {
+    fn launch(&mut self, retry_waited: Option<f64>) -> Result<bool> {
         let r = invoke(
             "tunnel.launch",
-            &json!({"state":self.state,"policy":self.config["policy"]}),
+            &json!({"state":self.state,"policy":self.config["policy"],"retry_waited_seconds":retry_waited}),
         )?;
         self.state = r["state"].clone();
         if r["allowed"] != true {
+            if let Some(delay) = r["retry_after"].as_f64() {
+                let next_retry_at = seconds(&self.call("time", Value::Null)?)? + delay;
+                self.record(
+                    "RETRY_WAIT",
+                    "POLL_RECOVERY_RATE_LIMITED",
+                    json!({"child_pid":null,"fresh":false,"next_retry_at":next_retry_at}),
+                )?;
+                return Ok(false);
+            }
             self.record(
                 "HOLD",
                 "RECOVERY_BUDGET_EXHAUSTED",
                 json!({"child_pid":null}),
             )?;
             return Ok(false);
+        }
+        if self.config["policy"].get("exhausted_retry").is_some() {
+            self.state["retryable_poll_failure"] = json!(false);
+            self.state["next_retry_at"] = Value::Null;
         }
         self.record("STARTING","LAUNCH_INTENT",json!({"child_pid":null,"child_start":null,"last_poll":null,"poll_age":null,"poll_errors":{},"probe_error":null,"probe_seconds":null,"fresh":false,"recovery_seconds":null}))?;
         let file =
@@ -423,9 +436,21 @@ impl<I: Io> Engine<I> {
     }
     fn cycle(&mut self) -> Result<i32> {
         while self.call("stopped", Value::Null)? != true {
-            if self.child.is_none() && !self.launch()? {
+            if self.child.is_none() && !self.launch(None)? {
                 if self.state["status"] == "HOLD" {
                     return Ok(78);
+                }
+                if self.state["status"] == "RETRY_WAIT" {
+                    // Keep the original lock throughout a monotonic wait.
+                    // A supervisor restart must wait a full interval again;
+                    // next_retry_at is display evidence, never a launch permit.
+                    let started = self.mono()?;
+                    if self.wait("exhausted_retry")? {
+                        break;
+                    }
+                    let waited = self.mono()? - started;
+                    self.launch(Some(waited))?;
+                    continue;
                 }
                 if self.wait("cooldown")? {
                     break;
@@ -728,7 +753,7 @@ fn cli(args: Vec<String>) -> Result<i32> {
             "timeout" => timeout = value.parse::<f64>().map_err(|_| "INVALID_POLICY")?,
             _ => {
                 let key = key.replace('-', "_");
-                if policy.get(&key).is_none() {
+                if policy.get(&key).is_none() && key != "exhausted_retry" {
                     return Err("INVALID_OPTION".into());
                 }
                 policy[&key] = if key == "max_restarts" {

@@ -37,6 +37,10 @@ fn main() {
             .map(|p| p[1].clone())
             .unwrap()
     };
+    let outage_file = args
+        .windows(2)
+        .find(|p| p[0] == "--outage-file")
+        .map(|p| std::path::PathBuf::from(&p[1]));
     let mut child = Descendant(
         Command::new(std::env::current_exe().unwrap())
             .arg("--descendant")
@@ -72,13 +76,17 @@ fn main() {
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut req = [0; 4096];
         let _ = peer.read(&mut req);
-        let body = format!(
-            "commands_poll_last_successful_timestamp_seconds {}\n",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs_f64()
-        );
+        let body = if outage_file.as_ref().is_some_and(|p| p.exists()) {
+            "commands_poll_last_successful_timestamp_seconds 0\ncommands_poll_errors_total{error_kind=\"timeout\"} 1\n".to_owned()
+        } else {
+            format!(
+                "commands_poll_last_successful_timestamp_seconds {}\n",
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs_f64()
+            )
+        };
         let _ = write!(
             peer,
             "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",

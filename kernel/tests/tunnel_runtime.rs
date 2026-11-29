@@ -408,3 +408,167 @@ fn invalid_urls_reject_without_network() {
         );
     }
 }
+
+fn retry_args(dir: &Path) -> Vec<String> {
+    let mut command = args(dir);
+    command.pop();
+    command.extend(
+        [
+            "--exhausted-retry",
+            "0.6",
+            "--startup-grace",
+            "0.2",
+            "--stable-for",
+            "0.25",
+            "--",
+        ]
+        .map(str::to_owned),
+    );
+    command
+}
+
+fn outage_command(dir: &Path, outage: &Path, pid: &Path) -> Vec<String> {
+    let mut command = retry_args(dir);
+    command.extend([
+        Path::new(BIN)
+            .parent()
+            .unwrap()
+            .join("examples/qualification_tunnel")
+            .display()
+            .to_string(),
+        "--outage-file".into(),
+        outage.display().to_string(),
+        "--pid-file".into(),
+        pid.display().to_string(),
+    ]);
+    command
+}
+
+#[test]
+fn exhausted_poll_failures_recover_automatically_without_replenishing_burst_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let outage = temp.path().join("outage");
+    let pid = temp.path().join("descendant.pid");
+    fs::write(&outage, b"private simulated upstream outage").unwrap();
+    let command = outage_command(&dir, &outage, &pid);
+    let mut owner = Owned(
+        Command::new(BIN)
+            .args(&command)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| receipt(&dir)["status"] == "RETRY_WAIT");
+    let first = receipt(&dir);
+    assert_eq!(first["launch_sequence"], 3);
+    assert_eq!(first["launches"], 3);
+    assert!(first["child_pid"].is_null());
+    let descendant = fs::read_to_string(&pid).unwrap().parse::<u32>().unwrap();
+    assert!(clinx_decision_kernel::tunnel_supervisor::process_start(&json!(descendant)).is_none());
+    // The slow wait still holds the one original consumer lock.
+    assert_eq!(
+        Command::new(BIN)
+            .args(&command)
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(78)
+    );
+    assert_eq!(receipt(&dir)["launch_sequence"], 3);
+    assert!(
+        !Command::new(BIN)
+            .args(["status", "--state-dir", dir.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let waited = Instant::now();
+    until(|| receipt(&dir)["launch_sequence"] == 4);
+    assert!(waited.elapsed() >= Duration::from_millis(400));
+    until(|| receipt(&dir)["status"] == "RETRY_WAIT");
+    let second = receipt(&dir);
+    assert_eq!(second["launch_sequence"], 4);
+    assert_eq!(
+        second["launches"], 3,
+        "slow trial must not refill the rapid budget"
+    );
+    fs::remove_file(&outage).unwrap();
+    until(|| receipt(&dir)["status"] == "HEALTHY");
+    let recovered = receipt(&dir);
+    assert_eq!(recovered["launch_sequence"], 5);
+    assert_eq!(
+        recovered["launches"], 3,
+        "first good poll is not a budget reset"
+    );
+    assert!(recovered["last_poll"].as_f64().unwrap() > first["updated_at"].as_f64().unwrap());
+    until(|| receipt(&dir)["launches"] == 1);
+    assert_eq!(receipt(&dir)["launch_sequence"], 5);
+    stop(&mut owner.0);
+    assert!(receipt(&dir)["child_pid"].is_null());
+}
+
+#[test]
+fn supervisor_restart_during_retry_wait_cannot_bypass_the_full_wait() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let outage = temp.path().join("outage");
+    fs::write(&outage, b"outage").unwrap();
+    let command = outage_command(&dir, &outage, &temp.path().join("descendant.pid"));
+    let start = || {
+        Owned(
+            Command::new(BIN)
+                .args(&command)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut owner = start();
+    until(|| receipt(&dir)["status"] == "RETRY_WAIT");
+    let before = receipt(&dir);
+    stop(&mut owner.0);
+    assert_eq!(receipt(&dir)["status"], "STOPPED");
+    fs::remove_file(&outage).unwrap();
+    let restarted_at = Instant::now();
+    let mut successor = start();
+    until(|| receipt(&dir)["status"] == "RETRY_WAIT");
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(receipt(&dir)["launch_sequence"], before["launch_sequence"]);
+    assert_eq!(receipt(&dir)["launches"], 3);
+    until(|| receipt(&dir)["status"] == "HEALTHY");
+    assert!(restarted_at.elapsed() >= Duration::from_millis(600));
+    assert_eq!(receipt(&dir)["launch_sequence"], 4);
+    assert_eq!(receipt(&dir)["identity"], before["identity"]);
+    stop(&mut successor.0);
+}
+
+#[test]
+fn exited_children_and_invalid_health_do_not_gain_automatic_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("state");
+    let mut command = retry_args(&dir);
+    command.push("/bin/true".into());
+    let r = Command::new(BIN).args(&command).output().unwrap();
+    assert_eq!(r.status.code(), Some(78));
+    assert_eq!(receipt(&dir)["launch_sequence"], 3);
+    assert_eq!(receipt(&dir)["reason"], "RECOVERY_BUDGET_EXHAUSTED");
+    assert!(!String::from_utf8(r.stdout).unwrap().contains("RETRY_WAIT"));
+    let saved = receipt(&dir);
+    for fault in ["LAUNCH_INTENT", "CHILD_TERMINATION_UNCONFIRMED", "foreign"] {
+        let mut state = saved.clone();
+        state["retryable_poll_failure"] = json!(true);
+        if fault == "foreign" {
+            state["identity"] = json!("foreign");
+        } else {
+            state["reason"] = json!(fault);
+        }
+        fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let r = Command::new(BIN).args(&command).output().unwrap();
+        assert_eq!(r.status.code(), Some(78));
+        assert_eq!(receipt(&dir)["launch_sequence"], 3);
+        assert!(!String::from_utf8(r.stdout).unwrap().contains("RETRY_WAIT"));
+    }
+}
