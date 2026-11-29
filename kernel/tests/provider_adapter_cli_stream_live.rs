@@ -1,11 +1,11 @@
 //! Live qualification for GeminiCliAdapter against real stream-json CLIs on
 //! P620.
 //!
-//! Opt-in: runs only when `CLINX_CLI_STREAM_LIVE` names a provider
-//! (`agy` or `gemini`) and spends real provider quota. Default
-//! `cargo test` runs skip it. Evidence class: LIVE_CLI_QUALIFICATION.
-//! The agy stream-json wire was verified 2026-11-29; `gemini` CLI schema
-//! parity is unverified and may fail at `init`.
+//! Opt-in: runs only when `CLINX_CLI_STREAM_LIVE=agy` and spends real
+//! provider quota. Default `cargo test` runs skip it. Evidence class:
+//! LIVE_CLI_QUALIFICATION. Only `agy` is qualified: the deployment has no
+//! `gemini` CLI (personal subscriptions route through agy), and gemini
+//! schema parity was never verified.
 use clinx_decision_kernel::provider_adapter::gemini_cli::{GeminiCliAdapter, GeminiCliProfile};
 use clinx_decision_kernel::provider_adapter::{
     CapabilityState, OperationContext, Outcome, ProviderAdapter, ProviderSessionRef,
@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 fn profile_for(provider: &str, cwd: &std::path::Path) -> GeminiCliProfile {
     let (bin, resume_arg) = match provider {
         "agy" => ("agy", Some("--conversation".to_owned())),
-        "gemini" => ("gemini", Some("--resume".to_owned())),
         other => panic!("unknown CLINX_CLI_STREAM_LIVE provider: {other}"),
     };
     GeminiCliProfile {
@@ -68,7 +67,7 @@ fn observe_until_terminal(
 #[test]
 fn cli_stream_live_qualification() {
     let Ok(provider) = std::env::var("CLINX_CLI_STREAM_LIVE") else {
-        eprintln!("SKIP: set CLINX_CLI_STREAM_LIVE=agy|gemini to run live qualification");
+        eprintln!("SKIP: set CLINX_CLI_STREAM_LIVE=agy to run live qualification");
         return;
     };
     let work = std::env::temp_dir().join(format!("clinx-cli-live-{}", std::process::id()));

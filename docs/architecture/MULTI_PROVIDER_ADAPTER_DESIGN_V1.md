@@ -39,7 +39,7 @@ JSON-RPC 2.0/NDJSON）是统一接入面。** 已在本机实测：
   已实测；Claude 也可经 claude-agent-acp 走 ACP，但原生 stream-json
   信息量更大，故 Claude 走前者。
 - `DshSdkAdapter`：`dsh --profile sdk` stdio JSON-RPC（P2 实现；原计划的 `/api`+WS mux 方案被更简单的官方 SDK 通道取代）。
-- `GeminiCliAdapter`（2026-11-29 增补）：headless `--input-format/--output-format stream-json` 通道，agy wire 已实测并 live qualification 通过；`gemini` CLI 同名 flag 但 schema 未验证。另有 `GeminiDesktopAdapter` macOS GUI 通道原型（仅输入注入、输出捕获未实现，非 macOS fail closed）。
+- `GeminiCliAdapter`（2026-11-29 增补）：headless `--input-format/--output-format stream-json` 通道，agy wire 已实测并 live qualification 通过。部署环境只有 `agy` CLI（个人订阅统一走 Antigravity），无 `gemini` CLI；profile 的 `bin`/`resume_arg`/`model_arg` 保留通用性但 gemini 分支未验证、不列入 qualification。另有 `GeminiDesktopAdapter` macOS GUI 通道原型（仅输入注入、输出捕获未实现，非 macOS fail closed）。
 - `CodexNativeAdapter`：现有 app-server client（P3）。
 
 会话连续性按协议区分：ACP 用 `session/load`；Claude stream-json 用
