@@ -95,6 +95,7 @@ REFERENCE 中的历史 implementation mapping 也不是当前路径定义，使�
 | [docs/architecture/ADR-007-rust-source-policy.md](architecture/ADR-007-rust-source-policy.md) | CURRENT | ADR-007：Rust 后端唯一实现与文档权威；现行入口；按用途维护 |
 | [docs/architecture/ADR-008-additive-device-routes.md](architecture/ADR-008-additive-device-routes.md) | REFERENCE | 设备执行路由的离线增配；当前命令见运维指南，部署另行验收 |
 | [docs/architecture/EXECUTION_CORE_STATE_CONTRACT_V1.md](architecture/EXECUTION_CORE_STATE_CONTRACT_V1.md) | REFERENCE | 第二阶段：执行核心状态契约 v1；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/architecture/MULTI_PROVIDER_ADAPTER_DESIGN_V1.md](architecture/MULTI_PROVIDER_ADAPTER_DESIGN_V1.md) | REFERENCE | 多 Provider 适配设计提案 V1（PROPOSED，未批准）；评审通过前不改动契约与运行时 |
 | [docs/architecture/RUST_RUNTIME_PROTOTYPE_STAGE3.md](architecture/RUST_RUNTIME_PROTOTYPE_STAGE3.md) | SUPERSEDED | 第三阶段：隔离 Rust Runtime 原型；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/architecture/v2-review.md](architecture/v2-review.md) | SUPERSEDED | CLINX V2 Architecture Review；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/cleanup/REPOSITORY_CONVERGENCE_PHASE5.md](cleanup/REPOSITORY_CONVERGENCE_PHASE5.md) | HISTORICAL | 第五轮：按目标架构收敛源码、入口和发布边界；保留原基准、阶段结果和失败；不推导现状 |

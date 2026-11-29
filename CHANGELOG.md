@@ -3,6 +3,44 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-11-25
+
+- 新增 `provider_adapter` 模块：provider-neutral 的 ProviderAdapter trait 与
+  Capabilities/SessionRef/OperationContext/NormalizedEvent/Outcome 契约类型，
+  语义继承自已 SUPERSEDED 的 ADR-004；附 scripted NDJSON fixture 与覆盖全部
+  Outcome 类的契约测试。当前仅为契约与测试基建，不接入任何 dispatch 路径，
+  不改变 Codex Provider 行为；多 Provider 设计提案见
+  [MULTI_PROVIDER_ADAPTER_DESIGN_V1](docs/architecture/MULTI_PROVIDER_ADAPTER_DESIGN_V1.md)（PROPOSED）。
+- P1 落地 `ClaudeCodeStreamJsonAdapter`（`provider_adapter/claude_stream.rs`）
+  与通用 `NdjsonChild` stdio 传输（`provider_adapter/ndjson.rs`）：按实测
+  wire 协议实现 handshake（`--version` 探测 + 能力声明）、`--session-id`
+  客户端选定会话、`control_request initialize` 就绪证明、stream-json turn
+  观察至 `result` 终态、`--resume` 断线恢复、interrupt 与 `can_use_tool`
+  权限回调应答。P620 真实 CLI（`claude-deepseek`）live qualification 通过：
+  create/turn/resume 上下文回忆/终态关联 Exact 全部验证；cancel 路径为
+  协议实现、live 未覆盖。不接入任何 dispatch 路径，不改变 Codex Provider
+  行为；live 测试仅在 `CLINX_CLAUDE_LIVE=1` 时运行并消耗真实额度。
+- P2 落地两个新 adapter（均不接入 dispatch 路径）：
+  - `AcpAdapter`（`provider_adapter/acp.rs`）：Agent Client Protocol v1
+    stdio JSON-RPC，覆盖 `devin acp`/`agy acp`/`gemini --acp`；实现
+    initialize/session-new/session-load/session-prompt/session-cancel、
+    `session/update` 事件流、`session/request_permission` 策略应答、
+    `authenticate`（`_meta` 扩展凭据）。`PermissionPolicy` 上移至契约层共用。
+    agy live qualification 通过（create/turn/resume）；devin 握手与
+    session 建立成功但 prompt 被服务端 permission_denied 拒绝（账号凭据
+    问题，非协议问题）；gemini CLI 未安装、缺凭据，均未 qualification。
+  - `DshSdkAdapter`（`provider_adapter/dsh_sdk.rs`）：DeepSeek Harness
+    `dsh --profile sdk` stdio JSON-RPC（dsh-sdk-protocol）；实现
+    initialize/session-prompt/session-resume/session-event 流、
+    `turn/end` 终态证据、approval/request 应答。SDK 无 cancel 方法，
+    interrupt 按协议以关闭 runtime 进程实现。P620 live qualification 通过
+    （create/turn/turn.end completed/exact_turn/resume 新代际）。
+  - ACP fixture agent 改为 Rust 实现
+    （`kernel/src/bin/clinx_acp_fixture_agent.rs`，excluded dev binary），
+    替代被源码策略禁止的 shell fixture。
+  - live 测试：`CLINX_ACP_LIVE=devin|agy|gemini`、`CLINX_DSH_LIVE=1`，
+    默认 cargo test 跳过。
+
 ## 未发布 — 2026-10-28
 
 - Tunnel 增加显式低频 poll 恢复：快速预算耗尽后保持原锁，每300秒最多试启动一代，

@@ -1657,6 +1657,7 @@ pub mod observation_source;
 
 pub mod native_observer_bridge;
 pub mod node_observation_router;
+pub mod provider_adapter;
 pub mod provider_client;
 
 pub mod tunnel_supervisor;
