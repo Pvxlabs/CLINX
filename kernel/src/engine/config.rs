@@ -148,7 +148,8 @@ fn load_or_create_token(path: &PathBuf) -> Result<String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| "ENGINE_CONFIG_DIR_UNAVAILABLE")?;
     }
-    let token = model::random_hex(24)?;
+    // token_valid requires 32..=256 characters; 48 hex characters is 192 bits.
+    let token = model::random_hex(48)?;
     let mut file = fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -183,4 +184,17 @@ fn env_pairs(name: &str) -> Result<Vec<(String, String)>> {
         pairs.push((key.clone(), value.to_owned()));
     }
     Ok(pairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_token_satisfies_the_observer_contract() {
+        let token = model::random_hex(48).unwrap();
+        assert_eq!(token.len(), 48);
+        assert!(token_valid(&token));
+        assert!(!token_valid(&"a".repeat(24)));
+    }
 }
