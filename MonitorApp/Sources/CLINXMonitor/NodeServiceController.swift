@@ -17,8 +17,8 @@ final class NodeServiceController: ObservableObject {
 
         var label: String {
             switch self {
-            case .notInstalled: return "Node service not installed"
-            case .disabled: return "Node service disabled"
+            case .notInstalled: return "Not installed (Manual connection mode)"
+            case .disabled: return "Disabled (Manual connection mode)"
             case .starting: return "Starting node service…"
             case .running: return "Node service running"
             case .degraded(let reason): return "Node service running · observation degraded (\(reason))"
@@ -141,6 +141,10 @@ final class NodeServiceController: ObservableObject {
         case "running": return .running
         case "degraded": return .degraded(reason)
         case "blocked": return .requiresApproval("Node service blocked (\(reason)).")
+        case "offline" where reason == "NODE_RESPONSE_UNAVAILABLE":
+            // The retired helper is absent, not unhealthy. Manual HTTPS is the
+            // supported mode, so present it neutrally instead of as a failure.
+            return .notInstalled
         case "offline": return .failed("Node service offline (\(reason)).")
         case "stopped": return .disabled
         default: return nil

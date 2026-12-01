@@ -29,7 +29,13 @@ final class DeviceConnectionStore: ObservableObject {
             backendReady = reply.backend == "OPAQUE_V1"
             backendChecked = true
         } catch is CancellationError { }
-        catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        catch DeviceConnectionError.runtimeUnavailable {
+            // The legacy local node helper is not installed. Manual HTTPS
+            // connection is the supported mode; do not surface a red error.
+            backendChecked = true
+            backendReady = false
+            error = nil
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 
     func connect(_ device: NearbyDevice, pin: String? = nil, monitor: MonitorStore) {
@@ -98,8 +104,7 @@ struct DeviceBootstrap {
     init(reply: DeviceResponse, expectedNodeID: String) throws {
         guard reply.nodeId == expectedNodeID, reply.readOnly == true,
               let endpoint = reply.endpoint, let url = URL(string: endpoint),
-              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
-              url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/",
+              ObserverEndpointPolicy.validates(url),
               let credential = reply.credential,
               credential.range(of: "^[A-Za-z0-9_-]{32,256}$", options: .regularExpression) != nil
         else { throw DeviceConnectionError.failed("INVALID_OBSERVER_CONNECTION") }

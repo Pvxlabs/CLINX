@@ -25,8 +25,12 @@ struct DevicesSettingsView: View {
             localNodeService
             currentConnection
             if devices.backendChecked && !devices.backendReady {
-                Text("Secure pairing is unavailable. Reinstall the discovery runtime to pair a new device.")
-                    .font(DS.Font.meta).foregroundStyle(DS.Palette.error)
+                let manualOnly = nodeService.state == .notInstalled
+                Text(manualOnly
+                     ? "Manual connection mode — the local CLINX node is not installed."
+                     : "Secure pairing is unavailable. Reinstall the discovery runtime to pair a new device.")
+                    .font(DS.Font.meta)
+                    .foregroundStyle(manualOnly ? DS.Palette.textSecondary : DS.Palette.error)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {

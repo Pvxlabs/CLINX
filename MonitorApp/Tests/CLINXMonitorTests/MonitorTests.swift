@@ -57,9 +57,26 @@ final class MonitorModelTests: XCTestCase {
 
     func testInvalidEndpointIsRejected() {
         for value in ["http://example.test", "https://user@example.test", "https://example.test/path",
-                      "https://example.test/?q=sample"] {
+                      "https://example.test/?q=sample", "https://example.com:18789"] {
             XCTAssertThrowsError(try ObserverClient(baseURL: URL(string: value)!))
         }
+    }
+
+    func testTailnetEndpointIsAcceptedOnTheEnginePort() throws {
+        let tailnet = try XCTUnwrap(URL(string: "https://workstation-p620.tail691100.ts.net:18789"))
+        XCTAssertTrue(ObserverEndpointPolicy.validates(tailnet))
+        XCTAssertNoThrow(try ObserverClient(baseURL: tailnet,
+                                            candidateCredential: String(repeating: "x", count: 48)))
+        XCTAssertTrue(ObserverEndpointPolicy.validates(
+            try XCTUnwrap(URL(string: "https://p620.example.ts.net"))))
+        XCTAssertTrue(ObserverEndpointPolicy.validates(
+            try XCTUnwrap(URL(string: "https://127.0.0.1:18789"))))
+        XCTAssertTrue(ObserverEndpointPolicy.validates(
+            try XCTUnwrap(URL(string: "https://p620:18789"))))
+        XCTAssertFalse(ObserverEndpointPolicy.validates(
+            try XCTUnwrap(URL(string: "http://workstation-p620.tail691100.ts.net:18789"))))
+        XCTAssertFalse(ObserverEndpointPolicy.validates(
+            try XCTUnwrap(URL(string: "https://example.com:18789"))))
     }
 }
 

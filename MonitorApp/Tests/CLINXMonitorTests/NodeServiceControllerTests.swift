@@ -56,6 +56,8 @@ final class NodeServiceControllerTests: XCTestCase {
                        .requiresApproval("Node service blocked (SHARING_AUTHORIZATION_REVOKED)."))
         XCTAssertEqual(NodeServiceController.healthState(["status": "offline", "reason": "TimeoutError"]),
                        .failed("Node service offline (TimeoutError)."))
+        XCTAssertEqual(NodeServiceController.healthState(["status": "offline", "reason": "NODE_RESPONSE_UNAVAILABLE"]),
+                       .notInstalled)
         XCTAssertEqual(NodeServiceController.healthState(["status": "stopped"]), .disabled)
         XCTAssertNil(NodeServiceController.healthState(["status": "unrecognized"]))
     }

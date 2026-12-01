@@ -6,6 +6,47 @@ public enum MonitorError: Error, Equatable {
     case server(Int)
 }
 
+
+/// Endpoint policy for the private, read-only Observer.
+///
+/// Tailnet MagicDNS names (`.ts.net`) are first-class private hosts: Tailscale
+/// issues them a publicly trusted certificate, so URLSession validates the TLS
+/// chain with the system trust store — no pinning, ATS exception or proxy.
+/// A non-standard port (the engine uses 18789) is only accepted for these
+/// private hosts, `.local`/`.lan`/`.internal` names, localhost or IP literals.
+enum ObserverEndpointPolicy {
+    static let privateSuffixes = [".ts.net", ".local", ".lan", ".internal", ".home.arpa"]
+
+    static func isPrivateHost(_ rawHost: String) -> Bool {
+        var host = rawHost.lowercased()
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return false }
+        if host == "localhost" { return true }
+        // Single-label MagicDNS/host names (for example `p620`) are LAN-local.
+        if !host.contains(".") { return true }
+        if privateSuffixes.contains(where: { host.hasSuffix($0) }) { return true }
+        if host.contains(":") { return true } // IPv6 literal
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4,
+           parts.allSatisfy({ part in
+               !part.isEmpty && part.allSatisfy(\.isNumber) && (Int(part) ?? 256) <= 255
+           }) {
+            return true
+        }
+        return false
+    }
+
+    static func validates(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil,
+              (url.path.isEmpty || url.path == "/")
+        else { return false }
+        return (url.port ?? 443) == 443 || isPrivateHost(host)
+    }
+}
+
 public protocol ObserverServing: Sendable {
     func health() async throws -> ObserverHealth
     func tasks(active: Bool, offset: Int) async throws -> TaskPage
@@ -86,10 +127,7 @@ public actor ObserverClient: ObserverServing, ActivityServing, NetworkObservatio
     }
     // Internal injection permits transport tests without a real endpoint or credential.
     init(baseURL: URL, session: URLSession, credential: @escaping @Sendable () throws -> String) throws {
-        guard baseURL.scheme == "https", baseURL.host != nil,
-              baseURL.user == nil, baseURL.password == nil,
-              baseURL.query == nil, baseURL.fragment == nil,
-              (baseURL.path.isEmpty || baseURL.path == "/")
+        guard ObserverEndpointPolicy.validates(baseURL)
         else { throw MonitorError.invalidEndpoint }
         self.baseURL = baseURL
         self.session = session

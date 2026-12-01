@@ -26,6 +26,12 @@
     及 `clinx_claude_stream_fixture`，覆盖跨 workspace 并行、同 workspace 串行、
     事件落库与 HTTP 契约。
 
+- MonitorApp 适配单进程引擎：Observer 端点策略显式接受 `.ts.net`、`.local`、
+  `.lan`、`.internal`、单标签主机名与 IP 字面量（非 443 端口仅对这些私有主机
+  开放），并为 Tailnet + 18789 增加回归测试；退役的本地 node helper 缺失或返回
+  `NODE_RESPONSE_UNAVAILABLE` 时显示中性的 “Not installed (Manual connection mode)”，
+  不再渲染红色错误。
+
 ## 未发布 — 2026-11-29
 
 - P2 扩展：新增两个 provider adapter（均不接入 dispatch 路径）：
