@@ -1,0 +1,346 @@
+//! Store rows, identifiers and the small formatting helpers shared by the
+//! engine modules. Nothing here touches a connection.
+
+use crate::provider::Result;
+use rusqlite::Row;
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub const TASK_QUEUED: &str = "QUEUED";
+pub const TASK_RUNNING: &str = "RUNNING";
+pub const TASK_COMPLETED: &str = "COMPLETED";
+pub const TASK_FAILED: &str = "FAILED";
+pub const TASK_CANCELLED: &str = "CANCELLED";
+
+pub const EXEC_STARTING: &str = "STARTING";
+pub const EXEC_RUNNING: &str = "RUNNING";
+
+pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provider, model, prompt, \
+     effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
+     updated_at, started_at, last_progress_at, completed_at, cancel_requested_at, error_code, \
+     error_message, result_status, result_text, parent_task_id";
+
+pub const EXEC_COLUMNS: &str = "execution_ref, task_ref, attempt, provider, provider_handle, \
+     connection_generation, state, pid, started_at, completed_at, exit_code, cancel_requested, \
+     error_code";
+
+pub const EVENT_COLUMNS: &str =
+    "seq, task_ref, execution_ref, kind, correlation, occurred_at, recorded_at, payload, payload_bytes";
+
+#[derive(Clone, Debug)]
+pub struct TaskRow {
+    pub task_ref: String,
+    pub workspace: String,
+    pub project: String,
+    pub title: String,
+    pub host: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub prompt: String,
+    pub effective_prompt: String,
+    pub state: String,
+    pub stage: String,
+    pub queue_reason: Option<String>,
+    pub priority: i64,
+    pub retry_required: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub last_progress_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub cancel_requested_at: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub result_status: Option<String>,
+    pub result_text: Option<String>,
+    pub parent_task_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExecutionRow {
+    pub execution_ref: String,
+    pub task_ref: String,
+    pub attempt: i64,
+    pub provider: String,
+    pub provider_handle: Option<String>,
+    pub connection_generation: i64,
+    pub state: String,
+    pub pid: Option<i64>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub exit_code: Option<i64>,
+    pub cancel_requested: bool,
+    pub error_code: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EventRow {
+    pub seq: i64,
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub kind: String,
+    pub correlation: String,
+    pub occurred_at: Option<String>,
+    pub recorded_at: String,
+    pub payload: String,
+    pub payload_bytes: i64,
+}
+
+pub fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
+    Ok(TaskRow {
+        task_ref: row.get(0)?,
+        workspace: row.get(1)?,
+        project: row.get(2)?,
+        title: row.get(3)?,
+        host: row.get(4)?,
+        provider: row.get(5)?,
+        model: row.get(6)?,
+        prompt: row.get(7)?,
+        effective_prompt: row.get(8)?,
+        state: row.get(9)?,
+        stage: row.get(10)?,
+        queue_reason: row.get(11)?,
+        priority: row.get(12)?,
+        retry_required: row.get::<_, i64>(13)? != 0,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
+        started_at: row.get(16)?,
+        last_progress_at: row.get(17)?,
+        completed_at: row.get(18)?,
+        cancel_requested_at: row.get(19)?,
+        error_code: row.get(20)?,
+        error_message: row.get(21)?,
+        result_status: row.get(22)?,
+        result_text: row.get(23)?,
+        parent_task_id: row.get(24)?,
+    })
+}
+
+pub fn execution_from_row(row: &Row<'_>) -> rusqlite::Result<ExecutionRow> {
+    Ok(ExecutionRow {
+        execution_ref: row.get(0)?,
+        task_ref: row.get(1)?,
+        attempt: row.get(2)?,
+        provider: row.get(3)?,
+        provider_handle: row.get(4)?,
+        connection_generation: row.get(5)?,
+        state: row.get(6)?,
+        pid: row.get(7)?,
+        started_at: row.get(8)?,
+        completed_at: row.get(9)?,
+        exit_code: row.get(10)?,
+        cancel_requested: row.get::<_, i64>(11)? != 0,
+        error_code: row.get(12)?,
+    })
+}
+
+pub fn event_from_row(row: &Row<'_>) -> rusqlite::Result<EventRow> {
+    Ok(EventRow {
+        seq: row.get(0)?,
+        task_ref: row.get(1)?,
+        execution_ref: row.get(2)?,
+        kind: row.get(3)?,
+        correlation: row.get(4)?,
+        occurred_at: row.get(5)?,
+        recorded_at: row.get(6)?,
+        payload: row.get(7)?,
+        payload_bytes: row.get(8)?,
+    })
+}
+
+pub fn now() -> String {
+    chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn seconds_between(start: &str, end: &str) -> Option<i64> {
+    let start = chrono::DateTime::parse_from_rfc3339(start).ok()?;
+    let end = chrono::DateTime::parse_from_rfc3339(end).ok()?;
+    Some((end - start).num_seconds().max(0))
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|_| "ENGINE_RANDOM_UNAVAILABLE")?;
+    Ok(bytes)
+}
+
+pub fn random_hex(len: usize) -> Result<String> {
+    let bytes = random_bytes::<16>()?;
+    let mut out = String::with_capacity(len);
+    for byte in bytes.iter().cycle() {
+        if out.len() >= len {
+            break;
+        }
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out.truncate(len);
+    Ok(out)
+}
+
+pub fn random_below(max: u64) -> Result<u64> {
+    if max == 0 {
+        return Ok(0);
+    }
+    let bytes = random_bytes::<8>()?;
+    Ok(u64::from_le_bytes(bytes) % max)
+}
+
+pub fn new_task_ref() -> Result<String> {
+    Ok(format!("tsk_{}", random_hex(24)?))
+}
+
+pub fn new_execution_ref() -> Result<String> {
+    Ok(format!("exe_{}", random_hex(24)?))
+}
+
+pub fn normalize_workspace(value: &str) -> Result<PathBuf> {
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err("WORKSPACE_REQUIRES_ABSOLUTE_PATH".into());
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|_| "WORKSPACE_NOT_FOUND")?;
+    if !canonical.is_dir() {
+        return Err("WORKSPACE_NOT_DIRECTORY".into());
+    }
+    Ok(canonical)
+}
+
+pub fn project_name(workspace: &Path) -> String {
+    workspace
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| workspace.to_string_lossy().into_owned())
+}
+
+pub fn default_title(prompt: &str) -> String {
+    let line = prompt.lines().next().unwrap_or("").trim();
+    let mut title: String = line.chars().take(80).collect();
+    if title.is_empty() {
+        title = "Untitled task".into();
+    }
+    title
+}
+
+pub fn provider_supported(provider: &str) -> bool {
+    matches!(provider, "claude" | "agy")
+}
+
+pub fn terminal(state: &str) -> bool {
+    matches!(state, TASK_COMPLETED | TASK_FAILED | TASK_CANCELLED)
+}
+
+/// Persist bounded evidence. Oversized provider payloads are replaced by a
+/// hash-and-size record instead of being silently truncated mid-JSON.
+pub fn bounded_payload(value: &Value, limit: usize) -> (String, i64) {
+    let encoded = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
+    if encoded.len() <= limit {
+        let bytes = encoded.len() as i64;
+        (encoded, bytes)
+    } else {
+        let digest = crate::read_projection::sha(encoded.as_bytes());
+        let summary = serde_json::json!({
+            "truncated": true,
+            "original_bytes": encoded.len(),
+            "sha256": digest,
+        });
+        (summary.to_string(), encoded.len() as i64)
+    }
+}
+
+/// Compose the effective prompt with an upstream task's result.
+pub fn compose_prompt(original: &str, parent: Option<&TaskRow>) -> String {
+    let Some(parent) = parent else {
+        return original.to_owned();
+    };
+    let status = parent.state.clone();
+    let mut result = parent
+        .result_text
+        .clone()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "(no result text)".into());
+    if result.len() > crate::engine::MAX_UPSTREAM_CONTEXT {
+        let mut end = crate::engine::MAX_UPSTREAM_CONTEXT;
+        while !result.is_char_boundary(end) {
+            end -= 1;
+        }
+        result.truncate(end);
+        result.push_str("\n…[truncated]");
+    }
+    format!(
+        "[Upstream Task Context: {}]\nstatus: {}\nresult:\n{}\n\n[Your Task]\n{}",
+        parent.task_ref, status, result, original
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_is_injected_only_with_parent_context() {
+        assert_eq!(compose_prompt("do work", None), "do work");
+        let parent = TaskRow {
+            task_ref: "tsk_parent".into(),
+            workspace: "/tmp".into(),
+            project: "tmp".into(),
+            title: "parent".into(),
+            host: "p620".into(),
+            provider: "agy".into(),
+            model: None,
+            prompt: "research".into(),
+            effective_prompt: "research".into(),
+            state: TASK_COMPLETED.into(),
+            stage: TASK_COMPLETED.into(),
+            queue_reason: None,
+            priority: 0,
+            retry_required: false,
+            created_at: now(),
+            updated_at: now(),
+            started_at: None,
+            last_progress_at: None,
+            completed_at: None,
+            cancel_requested_at: None,
+            error_code: None,
+            error_message: None,
+            result_status: Some("PASS".into()),
+            result_text: Some("findings".into()),
+            parent_task_id: None,
+        };
+        let composed = compose_prompt("do work", Some(&parent));
+        assert!(composed.starts_with("[Upstream Task Context: tsk_parent]"));
+        assert!(composed.contains("findings"));
+        assert!(composed.ends_with("[Your Task]\ndo work"));
+    }
+
+    #[test]
+    fn oversized_payload_is_replaced_by_digest() {
+        let value = serde_json::json!({"text": "x".repeat(200)});
+        let (encoded, bytes) = bounded_payload(&value, 64);
+        assert_eq!(bytes, serde_json::to_string(&value).unwrap().len() as i64);
+        assert!(encoded.contains("truncated"));
+    }
+
+    #[test]
+    fn random_ids_have_expected_shape() {
+        let task = new_task_ref().unwrap();
+        assert!(task.starts_with("tsk_"));
+        assert_eq!(task.len(), 28);
+        assert!(task[4..].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+}

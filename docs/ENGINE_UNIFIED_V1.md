@@ -1,0 +1,146 @@
+# 统一单进程任务引擎 V1（M0）
+
+用途：P620 用户态单进程多路并行任务引擎的现状、契约与操作入口。
+适用范围：`kernel/src/engine/`、`clinx-engine`、`clinx-mcp` 与新 `clinx/mcp/engine-registry.json`。
+状态：CURRENT（M0 垂直切片）。验证：`cargo test --test engine_*`、`clinx-engine` 冒烟流程。
+
+## 1. 边界
+
+一个用户态进程同时承担：
+
+- **调度器**：SQLite 队列、最多 4 个并行任务、同 workspace 互斥、批量启动阶梯错峰；
+- **执行器**：复用 `ClaudeStreamAdapter` / `GeminiCliAdapter` 驱动 `claude-go` 与 `agy`；
+- **只读投影**：复用 `observer_http` 的 Bearer 鉴权与 GET-only 路由，供 MonitorApp 直接连接。
+
+旧 `authority` / `centre` / `tunnel` / `mDNS` 模块在 M0 仍编译但不可达（回滚安全）；
+M1 再物理删除。`clinx-runtime` 等旧二进制不属于本引擎的启动路径。
+
+## 2. 存储
+
+路径：`~/.local/share/clinx/engine.sqlite3`（`XDG_DATA_HOME` 可用；目录 0700、文件 0600）。
+
+WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
+
+| 表 | 作用 |
+| --- | --- |
+| `meta` | `schema_version = engine-1` |
+| `tasks` | 任务、父任务、原始/生效 prompt、状态、队列原因、结果 |
+| `executions` | 每次尝试的 provider、opaque handle、代际、起止 |
+| `events` | 自增 `seq` 游标、kind、correlation、有界 payload（>64 KiB 存摘要） |
+
+写者纪律：引擎是状态机唯一写者；`clinx-mcp` 只做入队与取消请求两条短事务。
+
+## 3. 调度语义
+
+- 全局并发上限 `4`（`CLINX_ENGINE_MAX_CONCURRENT`，1..16）。
+- 同一 `workspace`（canonicalize 后）只允许 1 个 RUNNING；其余 `queue_reason=WORKSPACE_BUSY`。
+- 一轮选中 ≥2 个任务时，第 i 个延迟 `i × 1500ms + rand(0..300ms)`（`CLINX_ENGINE_JITTER_MS`）。
+- **不自动重试**：失败即 `FAILED` + `retry_required=1`；重新执行需新提交任务。
+- 取消：QUEUED 直接 `CANCELLED`；RUNNING 调用 adapter `interrupt`，claude 等终态 `result`，
+  agy 以子进程 EOF 为取消证据；10 秒未确认则强制关闭。
+- 崩溃恢复：启动时把遗留 RUNNING/STARTING 标为 `FAILED`（`ENGINE_RESTARTED`）并写
+  `engine.recovered` 事件。
+
+## 4. 上游上下文（任务接力）
+
+`clinx_submit_task` 可带 `parent_task_id`。提交时注入父任务当时的 `result_text`；
+执行开始前会重新读取父任务结果并刷新 `effective_prompt`：
+
+```text
+[Upstream Task Context: tsk_…]
+status: COMPLETED
+result:
+<父任务 result_text，最多 16 KiB>
+
+[Your Task]
+<原始 prompt>
+```
+
+`clinx_get_task` 同时返回 `parent_task_id` 与完整 `result_text`。
+
+## 5. MCP 工具
+
+| 工具 | 说明 |
+| --- | --- |
+| `clinx_submit_task` | `provider`(claude\|agy)、`workspace`、`prompt`、可选 `title/project/model/parent_task_id` |
+| `clinx_list_tasks` | `state`(active\|recent\|all)、`limit`、`offset` |
+| `clinx_get_task` | 任务、execution、result、父任务 |
+| `clinx_get_events` | 按 `after` 游标分页，返回 kind/correlation/payload |
+| `clinx_cancel_task` | `approved=true` |
+
+注册到 Claude Code：
+
+```sh
+claude mcp add clinx -- "$HOME/dev/clinx/kernel/target/release/clinx-mcp" --stdio
+```
+
+`--db` 可显式指定数据库；默认读取 `CLINX_ENGINE_DB` 或 XDG 路径。
+
+## 6. 运行
+
+```sh
+# 构建（CARGO_TARGET_DIR 指向 /work/cache）
+CARGO_TARGET_DIR=/work/cache/clinx-engine-target \
+  cargo build --locked --manifest-path kernel/Cargo.toml --bins
+
+# 前台启动；token 首次运行自动生成到 ~/.config/clinx/engine-token (0600)
+CLINX_ENGINE_PORT=18788 /work/cache/clinx-engine-target/debug/clinx-engine
+
+# 读取 token（用于 Mac Keychain）
+/work/cache/clinx-engine-target/debug/clinx-engine --print-token
+```
+
+### systemd（用户级）
+
+`systemd/clinx-engine.service` 为模板；安装到 `~/.config/systemd/user/` 后：
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now clinx-engine
+```
+
+### MonitorApp 接入
+
+App 只接受 HTTPS。引擎只监听 `127.0.0.1:18788`，经 Tailnet TLS 暴露：
+
+```sh
+tailscale serve --bg --https=18789 http://127.0.0.1:18788
+```
+
+Mac 上将同一 token 写入 Keychain（account 固定为 `p620-observer`）：
+
+```sh
+security add-generic-password -U -a p620-observer \
+  -s com.pvxlabs.clinx.monitor.observer -w '<token>'
+```
+
+App → Settings → Connection → `https://<host>.<tailnet>.ts.net:18789`。
+
+## 7. HTTP 契约
+
+| 路由 | 行为 |
+| --- | --- |
+| `GET /v1/health` | `schema_version=1`、`read_only=true`、`authority_liveness=LIVE/STALE` |
+| `GET /v1/tasks?state=active\|recent&offset=` | `TaskPage`，每页 100 |
+| `GET /v1/tasks/{ref}` | `ObservedTask` |
+| `GET /v1/tasks/{ref}/events?after=` | 事件游标页；游标 `sha256(task_ref)[0..8] hex . seq` |
+| `GET /v1/tasks/{ref}/activity` | 合法空页，`availability=UNAVAILABLE` |
+| `GET /v2/observations` | 合法空页（MonitorApp 每次刷新都会读取） |
+
+投影兼容点：`QUEUED` 在线上映射为 `DISPATCHING`（Active 视图可见），`stage` 保留真实状态；
+`mutation_boundary` 恒为只读，`allowed_actions=[]`。
+
+## 8. 测试
+
+```sh
+cargo test --locked --manifest-path kernel/Cargo.toml \
+  --test engine_store --test engine_mcp --test engine_http --test engine_scheduler
+```
+
+- `engine_store`：迁移、入队、父任务注入、原子认领、游标。
+- `engine_mcp`：5 个工具、参数校验、取消、父任务回读。
+- `engine_http`：Bearer/方法限制、`/v1` 字段与游标形状、`/v2` 空页。
+- `engine_scheduler`：跨 workspace 并行、同 workspace 串行、事件落库（fixture 驱动，无真实额度）。
+
+Fixture：`clinx_stream_fixture`（agy wire）与 `clinx_claude_stream_fixture`（Claude wire），
+支持 `eager/slow/hang/error` 模式，仅测试使用。

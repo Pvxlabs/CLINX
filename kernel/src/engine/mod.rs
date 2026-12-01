@@ -1,0 +1,34 @@
+//! Unified user-space task engine.
+//!
+//! One process owns the SQLite store, the parallel scheduler and the read-only
+//! Observer HTTP projection. Provider adapters remain evidence-only; this
+//! module is the only writer of task/execution/event state.
+//!
+//! The legacy authority/centre/tunnel modules stay compiled but are not
+//! reachable from this engine (M0 keeps them for rollback).
+
+pub mod config;
+pub mod http;
+pub mod mcp_surface;
+pub mod model;
+pub mod projection;
+pub mod providers;
+pub mod runner;
+pub mod scheduler;
+pub mod store;
+
+/// Maximum concurrently executing tasks on this machine.
+pub const MAX_CONCURRENT: usize = 4;
+/// Stagger applied to the i-th task of a multi-task scheduling batch.
+pub const SPAWN_JITTER_MS: u64 = 1_500;
+/// Stored event payload ceiling (the full provider message is not persisted).
+pub const EVENT_PAYLOAD_LIMIT: usize = 64 * 1024;
+/// Maximum accepted prompt size in bytes.
+pub const MAX_PROMPT_BYTES: usize = 200_000;
+/// Maximum upstream result text injected into a downstream prompt.
+pub const MAX_UPSTREAM_CONTEXT: usize = 16 * 1024;
+/// Store schema marker written into `meta`.
+pub const SCHEMA_VERSION: &str = "engine-1";
+
+pub use config::EngineConfig;
+pub use store::Store;

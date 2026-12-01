@@ -3,6 +3,29 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-12-01
+
+- 新增统一用户态单进程任务引擎 M0（`kernel/src/engine/`、`clinx-engine`）：
+  - SQLite WAL 存储（`~/.local/share/clinx/engine.sqlite3`）持久化 tasks /
+    executions / events（自增 `seq` 游标）；引擎为状态机唯一写者。
+  - 并行调度：全局上限 4；同一 canonical workspace 互斥排队；批量启动按
+    `i × 1500ms + rand(0..300ms)` 阶梯错峰；失败不自动重试；启动时恢复遗留
+    RUNNING 为 FAILED。
+  - 复用 `ClaudeStreamAdapter`（经 `claude-go`）与 `GeminiCliAdapter`（`agy`），
+    适配器仍只产出证据，不写任务状态。
+  - 任务接力：`tasks.parent_task_id` + 提交/启动时把父任务 `result_text` 以
+    `[Upstream Task Context: …]` 注入 `effective_prompt`。
+  - `clinx-mcp --stdio` 改为直连引擎库，提供 `clinx_submit_task` /
+    `clinx_list_tasks` / `clinx_get_task` / `clinx_get_events` /
+    `clinx_cancel_task`；移除 `CLINX_RUST_SOCKET` / authority 依赖。
+  - Observer HTTP 复用 `observer_http`，默认端口 `18788`；投影兼容现有
+    MonitorApp `/v1` 契约（游标 `16hex.seq`、QUEUED→DISPATCHING、只读边界），
+    并为 `/v1/tasks/{ref}/activity` 与 `/v2/observations` 提供合法空页。
+  - 旧 authority / centre / tunnel / mDNS 模块在 M0 继续编译但不可达，M1 再删除。
+  - 测试：`engine_store` / `engine_mcp` / `engine_http` / `engine_scheduler`
+    及 `clinx_claude_stream_fixture`，覆盖跨 workspace 并行、同 workspace 串行、
+    事件落库与 HTTP 契约。
+
 ## 未发布 — 2026-11-29
 
 - P2 扩展：新增两个 provider adapter（均不接入 dispatch 路径）：

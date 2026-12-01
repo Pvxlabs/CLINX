@@ -1,0 +1,181 @@
+//! Engine MCP tool surface: five tools, validation, parent context and
+//! cancellation.
+
+use clinx_decision_kernel::engine::{
+    Store, mcp_surface::Surface, model,
+    store::{Finish, SubmitRequest},
+};
+use serde_json::json;
+use std::sync::Arc;
+
+fn setup() -> (tempfile::TempDir, Arc<Store>, Surface) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("engine.sqlite3")).unwrap());
+    let surface = Surface::new(store.clone());
+    (dir, store, surface)
+}
+
+#[test]
+fn registry_exposes_exactly_five_tools() {
+    let registry = clinx_decision_kernel::engine::mcp_surface::registry();
+    let names = registry["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            "clinx_submit_task",
+            "clinx_list_tasks",
+            "clinx_get_task",
+            "clinx_get_events",
+            "clinx_cancel_task"
+        ]
+    );
+}
+
+#[test]
+fn submit_list_get_events_cancel_roundtrip() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let submitted = surface
+        .invoke(
+            "clinx_submit_task",
+            &json!({"provider": "agy", "workspace": workspace, "prompt": "map the api"}),
+        )
+        .unwrap();
+    let task_ref = submitted["task_ref"].as_str().unwrap().to_owned();
+    assert_eq!(submitted["state"], "QUEUED");
+    assert_eq!(submitted["parent_task_id"], serde_json::Value::Null);
+    assert_eq!(submitted["upstream_context_injected"], false);
+
+    let listed = surface
+        .invoke("clinx_list_tasks", &json!({"state": "active"}))
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["task_ref"], task_ref);
+
+    let detail = surface
+        .invoke("clinx_get_task", &json!({"task_ref": task_ref}))
+        .unwrap();
+    assert_eq!(detail["parent_task_id"], serde_json::Value::Null);
+    assert_eq!(detail["result_text"], serde_json::Value::Null);
+    assert_eq!(detail["execution"], serde_json::Value::Null);
+
+    let events = surface
+        .invoke("clinx_get_events", &json!({"task_ref": task_ref}))
+        .unwrap();
+    assert_eq!(events["items"][0]["kind"], "task.queued");
+    assert!(events["items"][0]["cursor"].is_string());
+
+    let cancelled = surface
+        .invoke(
+            "clinx_cancel_task",
+            &json!({"task_ref": task_ref, "approved": true}),
+        )
+        .unwrap();
+    assert_eq!(cancelled["state"], "CANCELLED");
+    assert_eq!(cancelled["cancel_requested"], true);
+    assert_eq!(store.get_task(&task_ref).unwrap().unwrap().state, "CANCELLED");
+}
+
+#[test]
+fn parent_task_context_and_full_result_are_returned() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let parent = store
+        .submit(SubmitRequest {
+            provider: "agy".into(),
+            workspace: workspace.clone(),
+            prompt: "research".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+        })
+        .unwrap();
+    store
+        .finish(
+            &parent.task_ref,
+            "exe_parent",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("API uses bearer auth".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+
+    let child = surface
+        .invoke(
+            "clinx_submit_task",
+            &json!({
+                "provider": "claude",
+                "workspace": workspace,
+                "prompt": "implement the client",
+                "parent_task_id": parent.task_ref,
+            }),
+        )
+        .unwrap();
+    assert_eq!(child["parent_task_id"], parent.task_ref);
+    assert_eq!(child["upstream_context_injected"], true);
+
+    let detail = surface
+        .invoke("clinx_get_task", &json!({"task_ref": child["task_ref"]}))
+        .unwrap();
+    assert_eq!(detail["parent_task_id"], parent.task_ref);
+    let stored = store
+        .get_task(child["task_ref"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(stored.effective_prompt.contains("API uses bearer auth"));
+}
+
+#[test]
+fn invalid_arguments_are_rejected() {
+    let (dir, _store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({"provider": "gpt", "workspace": workspace, "prompt": "x"}),
+            )
+            .unwrap_err(),
+        "PROVIDER_UNSUPPORTED"
+    );
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({"provider": "claude", "workspace": "relative/path", "prompt": "x"}),
+            )
+            .unwrap_err(),
+        "WORKSPACE_REQUIRES_ABSOLUTE_PATH"
+    );
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({"provider": "claude", "workspace": workspace, "prompt": "   "}),
+            )
+            .unwrap_err(),
+        "PROMPT_REQUIRED"
+    );
+    assert_eq!(
+        surface
+            .invoke("clinx_cancel_task", &json!({"task_ref": "tsk_x"}))
+            .unwrap_err(),
+        "APPROVAL_REQUIRED"
+    );
+    assert_eq!(
+        surface
+            .invoke("clinx_get_task", &json!({"task_ref": "tsk_missing"}))
+            .unwrap_err(),
+        "TASK_NOT_FOUND"
+    );
+}

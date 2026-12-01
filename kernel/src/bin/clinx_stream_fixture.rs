@@ -7,6 +7,7 @@
 //! Behavior is selected by `FIXTURE_STREAM_MODE`:
 //!   eager  - step_update ACTIVE/DONE then result status SUCCESS.
 //!   hang   - step_update ACTIVE then never completes (interrupt testing).
+//!   slow   - step_update ACTIVE/DONE, wait 1200 ms, then result SUCCESS.
 //!   error  - result status ERROR.
 //!
 //! `--conversation <id>` is echoed back as `conversation_id` so resume
@@ -25,6 +26,10 @@ fn send(out: &mut impl Write, msg: Value) {
 fn main() {
     let mode = std::env::var("FIXTURE_STREAM_MODE").unwrap_or_else(|_| "eager".into());
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|argument| argument == "--version") {
+        println!("agy-fixture 0.0.0");
+        return;
+    }
     let conversation_id = args
         .windows(2)
         .find(|w| w[0] == "--conversation")
@@ -68,6 +73,9 @@ fn main() {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             }
+        }
+        if mode == "slow" {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
         }
         send(
             &mut out,
