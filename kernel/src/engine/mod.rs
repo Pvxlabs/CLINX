@@ -17,6 +17,11 @@ pub mod runner;
 pub mod scheduler;
 pub mod store;
 
+/// Engine-local error type. Engine modules must not depend on the legacy
+/// authority/provider error alias; errors are stable uppercase codes.
+pub type Result<T> = std::result::Result<T, String>;
+/// Maximum accepted newline-delimited MCP frame in bytes.
+pub const MAX_FRAME_BYTES: usize = 1_048_576;
 /// Maximum concurrently executing tasks on this machine.
 pub const MAX_CONCURRENT: usize = 4;
 /// Stagger applied to the i-th task of a multi-task scheduling batch.

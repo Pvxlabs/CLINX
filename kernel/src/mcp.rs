@@ -526,16 +526,7 @@ mod tests {
         assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
     }
     #[test]
-    fn public_scrub_preserves_exact_native_and_workspace_seals() {
-        let input = json!({"thread_id":"thread","turn_id":"turn","cwd":"/cwd","task_id":"internal","authorization":"secret","nested":{"token":"secret","branch":"internal","value":1},"workspace_contract":{"cwd":"/cwd","branch":"sealed","head":"abc"},"workspace_resolution":{"cwd":"/cwd","branch":"observed","observer_uid":1000}});
-        let v = public_json(input);
-        assert_eq!(v["thread_id"], "thread");
-        assert_eq!(v["turn_id"], "turn");
-        assert_eq!(v["workspace_contract"]["branch"], "sealed");
-        assert_eq!(v["workspace_resolution"]["branch"], "observed");
-        assert!(v.get("task_id").is_none());
-        assert!(v["nested"].get("token").is_none());
-        assert!(v["nested"].get("branch").is_none());
+    fn provider_error_is_scrubbed() {
         let e = tool_error(
             Error {
                 code: "PROVIDER: authorization bearer SECRET".into(),

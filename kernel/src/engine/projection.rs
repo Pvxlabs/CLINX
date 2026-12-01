@@ -4,12 +4,9 @@
 //! invariants (schema version, read-only mutation boundary, cursor shape).
 //! Everything here is presentation only: no state is written.
 
-use crate::{
-    engine::{
-        Store,
-        model::{EventRow, ExecutionRow, TaskRow, seconds_between, terminal},
-    },
-    provider::Result,
+use crate::engine::{
+    Result, Store,
+    model::{EventRow, ExecutionRow, TaskRow, seconds_between, terminal},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -4,14 +4,10 @@
 //! own thread. The database is the shared truth, so a restarted engine can
 //! recover interrupted work without trusting in-memory state.
 
-use crate::{
-    engine::{
-        EngineConfig, Store,
-        model::{self, TaskRow},
-        store::Finish,
-        runner,
-    },
-    provider::Result,
+use crate::engine::{
+    EngineConfig, Result, Store, runner,
+    model::{self, TaskRow},
+    store::Finish,
 };
 use serde_json::json;
 use std::{

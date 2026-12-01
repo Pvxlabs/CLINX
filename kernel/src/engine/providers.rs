@@ -5,8 +5,7 @@
 //! own login state. The engine never injects credentials.
 
 use crate::{
-    engine::EngineConfig,
-    provider::Result,
+    engine::{EngineConfig, Result},
     provider_adapter::{
         PermissionPolicy, ProviderAdapter,
         claude_stream::{ClaudeStreamAdapter, ClaudeStreamProfile},

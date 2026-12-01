@@ -4,15 +4,11 @@
 //! `clinx-mcp`, but the tool surface is the five engine tools. No authority
 //! socket or provider credential crosses this boundary.
 
-use crate::{
-    engine::{
-        Store,
-        model,
-        projection,
-        store::{CancelOutcome, SubmitRequest},
-    },
-    mcp,
-    provider::Result,
+use crate::engine::{
+    Result, Store,
+    model,
+    projection,
+    store::{CancelOutcome, SubmitRequest},
 };
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +19,11 @@ use std::{
 pub fn registry() -> Value {
     serde_json::from_str(include_str!("../../../clinx/mcp/engine-registry.json"))
         .expect("compiled engine MCP registry")
+}
+
+/// Wrap a tool payload in the MCP `tools/call` result envelope.
+pub fn tool_result(v: Value, error: bool) -> Value {
+    json!({"resultType":"complete","content":[{"type":"text","text":serde_json::to_string(&v).unwrap()}],"structuredContent":v,"isError":error})
 }
 
 pub struct Surface {
@@ -277,13 +278,13 @@ pub fn serve_stdio(store: Arc<Store>) -> Result<()> {
     loop {
         let mut frame = Vec::new();
         let read = (&mut input)
-            .take((crate::MAX_FRAME_BYTES + 1) as u64)
+            .take((super::MAX_FRAME_BYTES + 1) as u64)
             .read_until(b'\n', &mut frame)
             .map_err(|_| "MCP_INPUT_UNAVAILABLE")?;
         if read == 0 {
             return Ok(());
         }
-        if frame.len() > crate::MAX_FRAME_BYTES {
+        if frame.len() > super::MAX_FRAME_BYTES {
             return Err("REQUEST_TOO_LARGE".into());
         }
         if frame.iter().all(u8::is_ascii_whitespace) {
@@ -346,12 +347,12 @@ fn handle(surface: &Surface, registry: &Value, request: Value) -> Option<Value> 
                 Ok(value) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": mcp::tool_result(value, false),
+                    "result": tool_result(value, false),
                 }),
                 Err(code) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": mcp::tool_result(
+                    "result": tool_result(
                         json!({"error_code": code, "read_only": true, "retry_required": false}),
                         true,
                     ),
@@ -373,4 +374,24 @@ fn write_line(output: &mut impl Write, value: &Value) -> Result<()> {
         .and_then(|_| output.flush())
         .map_err(|_| "MCP_OUTPUT_UNAVAILABLE".to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_result_wraps_structured_content_and_text() {
+        let value = json!({"task_ref": "tsk_1", "state": "QUEUED"});
+        let result = tool_result(value.clone(), false);
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"], value);
+        assert_eq!(result["content"][0]["type"], "text");
+        assert_eq!(
+            result["content"][0]["text"],
+            serde_json::to_string(&value).unwrap()
+        );
+        assert_eq!(tool_result(json!({"error_code": "X"}), true)["isError"], true);
+    }
 }

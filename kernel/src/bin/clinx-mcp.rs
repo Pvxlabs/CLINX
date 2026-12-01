@@ -3,9 +3,11 @@
 //! No authority socket, no provider credentials: the server enqueues tasks and
 //! reads task/event state directly from the engine SQLite store.
 #![forbid(unsafe_code)]
-use clinx_decision_kernel::{
-    engine::{config::EngineConfig, mcp_surface::serve_stdio, store::Store},
-    provider::Result,
+use clinx_decision_kernel::engine::{
+    Result,
+    config::EngineConfig,
+    mcp_surface::serve_stdio,
+    store::Store,
 };
 use std::{path::PathBuf, sync::Arc};
 

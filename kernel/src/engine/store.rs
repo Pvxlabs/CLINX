@@ -4,12 +4,9 @@
 //! cross-process writes (enqueue and cancel-request) in an IMMEDIATE
 //! transaction; WAL plus a five-second busy timeout serialize those.
 
-use crate::{
-    engine::{
-        EVENT_PAYLOAD_LIMIT, MAX_PROMPT_BYTES, SCHEMA_VERSION,
-        model::{self, EventRow, ExecutionRow, TaskRow, TASK_COLUMNS, EXEC_COLUMNS, EVENT_COLUMNS},
-    },
-    provider::Result,
+use crate::engine::{
+    EVENT_PAYLOAD_LIMIT, MAX_PROMPT_BYTES, Result, SCHEMA_VERSION,
+    model::{self, EventRow, ExecutionRow, TaskRow, TASK_COLUMNS, EXEC_COLUMNS, EVENT_COLUMNS},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};

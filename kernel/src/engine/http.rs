@@ -4,10 +4,7 @@
 //! GET-only, bounded responses) and supplies the engine store as the read
 //! source. Routes are unchanged from the existing MonitorApp contract.
 
-use crate::{
-    engine::{Store, model, projection},
-    provider::Result,
-};
+use crate::engine::{Result, Store, model, projection};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,

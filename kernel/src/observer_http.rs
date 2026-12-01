@@ -1,9 +1,19 @@
 //! Loopback Observer HTTP lifecycle, authentication and route policy. Read-only
 //! callbacks use existing Rust projections; no task writer or Provider start.
-use crate::{
-    node_tls::Result,
-    read_projection::{text, truth},
-};
+pub type Result<T> = std::result::Result<T, String>;
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+fn truth(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+    }
+}
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -381,7 +391,7 @@ fn ascii_json(value: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        _ => crate::read_projection::compact(value),
+        _ => value.to_string(),
     }
 }
 fn response(result: Response, token: &Value) -> (u16, Vec<u8>) {
@@ -546,7 +556,8 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
         505 => "HTTP Version Not Supported",
         _ => "Error",
     };
-    let now = chrono::DateTime::from_timestamp(crate::read_projection::now() as i64, 0).unwrap();
+    // `clock` is disabled for this crate, so build UTC from the system clock.
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
     let date = now.format("%a, %d %b %Y %H:%M:%S GMT");
     let headers = format!(
         "HTTP/1.0 {status} {reason}\r\nServer: CLINXObserver/1 \r\nDate: {date}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",

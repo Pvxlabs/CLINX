@@ -5,9 +5,8 @@
 //! participates.
 #![forbid(unsafe_code)]
 use clinx_decision_kernel::{
-    engine::{EngineConfig, Store, http, scheduler::Scheduler},
+    engine::{EngineConfig, Result, Store, http, scheduler::Scheduler},
     observer_http,
-    provider::Result,
 };
 use serde_json::json;
 use std::{

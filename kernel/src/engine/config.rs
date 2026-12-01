@@ -4,8 +4,7 @@
 //! supply it without a parser that writes files. The token file is the only
 //! file this module creates; it is written 0600 on first use.
 
-use crate::engine::{MAX_CONCURRENT, SPAWN_JITTER_MS, model};
-use crate::provider::Result;
+use crate::engine::{MAX_CONCURRENT, Result, SPAWN_JITTER_MS, model};
 use std::{
     fs,
     io::Write,

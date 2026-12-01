@@ -1,5 +1,5 @@
 //! Private loopback HTTP fixture; no production configuration or service access.
-use clinx_decision_kernel::{node_tls::Result, observer_http::Runtime};
+use clinx_decision_kernel::observer_http::{Result, Runtime};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

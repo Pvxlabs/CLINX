@@ -3,12 +3,11 @@
 
 use crate::{
     engine::{
-        EngineConfig, Store,
+        EngineConfig, Result, Store,
         model::{self, TaskRow},
         store::Finish,
         providers,
     },
-    provider::Result,
     provider_adapter::{Correlation, NormalizedEvent, OperationContext},
 };
 use serde_json::{Value, json};
@@ -143,7 +142,7 @@ fn persist_event(store: &Store, task: &TaskRow, execution_ref: &str, event: &Nor
         Correlation::Stale => "stale",
     };
     // Never persist provider credential keys even if a provider echoes them.
-    let payload = crate::mcp::public_json(event.payload.clone());
+    let payload = model::public_json(event.payload.clone());
     let _ = store.append_event(
         &task.task_ref,
         Some(execution_ref),

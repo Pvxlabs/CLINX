@@ -1,9 +1,10 @@
 //! Store rows, identifiers and the small formatting helpers shared by the
 //! engine modules. Nothing here touches a connection.
 
-use crate::provider::Result;
+use crate::engine::Result;
 use rusqlite::Row;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::Read,
@@ -245,6 +246,11 @@ pub fn terminal(state: &str) -> bool {
     matches!(state, TASK_COMPLETED | TASK_FAILED | TASK_CANCELLED)
 }
 
+/// Stable hex SHA-256 digest used by bounded evidence records.
+pub fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 /// Persist bounded evidence. Oversized provider payloads are replaced by a
 /// hash-and-size record instead of being silently truncated mid-JSON.
 pub fn bounded_payload(value: &Value, limit: usize) -> (String, i64) {
@@ -253,13 +259,72 @@ pub fn bounded_payload(value: &Value, limit: usize) -> (String, i64) {
         let bytes = encoded.len() as i64;
         (encoded, bytes)
     } else {
-        let digest = crate::read_projection::sha(encoded.as_bytes());
+        let digest = sha(encoded.as_bytes());
         let summary = serde_json::json!({
             "truncated": true,
             "original_bytes": encoded.len(),
             "sha256": digest,
         });
         (summary.to_string(), encoded.len() as i64)
+    }
+}
+
+/// Recursively strip internal identifiers and credentials from a provider
+/// payload before it is persisted or returned over the engine surface.
+pub fn public_json(v: Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .filter(|(k, _)| {
+                    ![
+                        "turn_ids",
+                        "item_ids",
+                        "message_ids",
+                        "execution_ids",
+                        "task_id",
+                        "taskId",
+                        "origin",
+                        "repository_origin",
+                        "branch",
+                        "raw_result",
+                        "credentials",
+                        "token",
+                        "api_key",
+                        "authorization",
+                    ]
+                    .contains(&k.as_str())
+                })
+                .map(|(k, v)| {
+                    let preserved = v.as_object().is_some_and(|o| {
+                        if k == "workspace_contract" {
+                            o.contains_key("cwd")
+                                && o.keys()
+                                    .all(|k| ["cwd", "branch", "head"].contains(&k.as_str()))
+                        } else if k == "workspace_resolution" {
+                            o.keys().all(|k| {
+                                [
+                                    "cwd",
+                                    "branch",
+                                    "head",
+                                    "repository_identity",
+                                    "repository_root",
+                                    "repository_common_dir",
+                                    "worktree",
+                                    "observer_uid",
+                                    "observer_source",
+                                ]
+                                .contains(&k.as_str())
+                            })
+                        } else {
+                            false
+                        }
+                    });
+                    (k, if preserved { v } else { public_json(v) })
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(public_json).collect()),
+        _ => v,
     }
 }
 
@@ -291,6 +356,7 @@ pub fn compose_prompt(original: &str, parent: Option<&TaskRow>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn prompt_is_injected_only_with_parent_context() {
@@ -350,5 +416,18 @@ mod tests {
         assert_eq!(token.len(), 48);
         assert_ne!(token[..16], token[32..48]);
         assert_ne!(random_hex(48).unwrap(), token);
+    }
+
+    #[test]
+    fn public_scrub_preserves_exact_native_and_workspace_seals() {
+        let input = json!({"thread_id":"thread","turn_id":"turn","cwd":"/cwd","task_id":"internal","authorization":"secret","nested":{"token":"secret","branch":"internal","value":1},"workspace_contract":{"cwd":"/cwd","branch":"sealed","head":"abc"},"workspace_resolution":{"cwd":"/cwd","branch":"observed","observer_uid":1000}});
+        let v = public_json(input);
+        assert_eq!(v["thread_id"], "thread");
+        assert_eq!(v["turn_id"], "turn");
+        assert_eq!(v["workspace_contract"]["branch"], "sealed");
+        assert_eq!(v["workspace_resolution"]["branch"], "observed");
+        assert!(v.get("task_id").is_none());
+        assert!(v["nested"].get("token").is_none());
+        assert!(v["nested"].get("branch").is_none());
     }
 }
