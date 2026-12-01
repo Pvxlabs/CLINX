@@ -180,12 +180,12 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 }
 
 pub fn random_hex(len: usize) -> Result<String> {
-    let bytes = random_bytes::<16>()?;
-    let mut out = String::with_capacity(len);
-    for byte in bytes.iter().cycle() {
-        if out.len() >= len {
-            break;
-        }
+    let mut bytes = vec![0u8; len.div_ceil(2)];
+    File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|_| "ENGINE_RANDOM_UNAVAILABLE")?;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
         out.push_str(&format!("{byte:02x}"));
     }
     out.truncate(len);
@@ -342,5 +342,13 @@ mod tests {
         assert!(task.starts_with("tsk_"));
         assert_eq!(task.len(), 28);
         assert!(task[4..].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn long_hex_does_not_repeat_its_prefix() {
+        let token = random_hex(48).unwrap();
+        assert_eq!(token.len(), 48);
+        assert_ne!(token[..16], token[32..48]);
+        assert_ne!(random_hex(48).unwrap(), token);
     }
 }
