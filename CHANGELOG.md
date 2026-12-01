@@ -26,6 +26,17 @@
     及 `clinx_claude_stream_fixture`，覆盖跨 workspace 并行、同 workspace 串行、
     事件落库与 HTTP 契约。
 
+- M1 前置解耦（PR-1 / PR-2）：在物理删除旧模块前先切断引擎侧依赖。
+  - 引擎与 Observer HTTP 改用本地 `Result` / `MAX_FRAME_BYTES`；
+    `public_json` / `tool_result` 移入 `engine/model.rs` 与
+    `engine/mcp_surface.rs`；`observer_http` 内联 `text` / `truth` /
+    `compact` / `now`，不再引用旧 `provider` / `mcp` / `node_tls` /
+    `read_projection` 定义（旧模块定义暂留，M1 再删）。
+  - 源码审计门禁对齐：`clinx-engine` 列为 standalone 二进制；补录 M0 的
+    16 个源文件并收敛 5 条依赖声明；新增 `ENGINE_LEGACY_DEPENDENCY_FORBIDDEN`
+    反向门禁，防止引擎面重新依赖旧模块；`docs()` 增加
+    `docs/ENGINE_UNIFIED_V1.md`。
+
 - MonitorApp 适配单进程引擎：Observer 端点策略显式接受 `.ts.net`、`.local`、
   `.lan`、`.internal`、单标签主机名与 IP 字面量（非 443 端口仅对这些私有主机
   开放），并为 Tailnet + 18789 增加回归测试；退役的本地 node helper 缺失或返回

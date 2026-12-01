@@ -14,7 +14,8 @@
   "clinx-device"
  ],
  "standalone_binaries": [
-  "clinx-tunnel"
+  "clinx-tunnel",
+  "clinx-engine"
  ],
  "sources": {
   "scripts/install-clinx-admin.sh": {
@@ -357,10 +358,7 @@
   "kernel/src/bin/clinx-mcp.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/mcp.rs",
-    "kernel/src/mcp_api.rs",
-    "kernel/src/native_transport.rs",
-    "kernel/src/provider.rs"
+    "kernel/src/engine/mod.rs"
    ]
   },
   "kernel/src/bin/clinx-native-transport.rs": {
@@ -661,7 +659,8 @@
     "kernel/src/runtime_lab.rs",
     "kernel/src/tunnel_runtime.rs",
     "kernel/src/tunnel_supervisor.rs",
-    "kernel/src/workspace_probe.rs"
+    "kernel/src/workspace_probe.rs",
+    "kernel/src/engine/mod.rs"
    ]
   },
   "kernel/src/maintenance_transfer.rs": {
@@ -940,10 +939,8 @@
   "kernel/src/observer_http.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/node_tls.rs",
     "kernel/src/platform.rs",
-    "kernel/src/python_numeric.rs",
-    "kernel/src/read_projection.rs"
+    "kernel/src/python_numeric.rs"
    ]
   },
   "kernel/src/observer_projection.rs": {
@@ -1358,7 +1355,6 @@
   "kernel/tests/observer_http_qualification.rs": {
    "role": "qualification",
    "dependencies": [
-    "kernel/src/node_tls.rs",
     "kernel/src/observer_http.rs",
     "kernel/tests/support/observer_fixture.rs"
    ]
@@ -1479,7 +1475,6 @@
   "kernel/tests/support/observer_fixture.rs": {
    "role": "qualification",
    "dependencies": [
-    "kernel/src/node_tls.rs",
     "kernel/src/observer_http.rs"
    ]
   },
@@ -1600,6 +1595,112 @@
    "role": "qualification",
    "dependencies": [
     "kernel/src/provider_adapter.rs"
+   ]
+  },
+  "kernel/src/engine/config.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/http.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/mcp_surface.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/model.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/mod.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/config.rs",
+    "kernel/src/engine/http.rs",
+    "kernel/src/engine/mcp_surface.rs",
+    "kernel/src/engine/model.rs",
+    "kernel/src/engine/projection.rs",
+    "kernel/src/engine/providers.rs",
+    "kernel/src/engine/runner.rs",
+    "kernel/src/engine/scheduler.rs",
+    "kernel/src/engine/store.rs"
+   ]
+  },
+  "kernel/src/engine/projection.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/providers.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/provider_adapter.rs"
+   ]
+  },
+  "kernel/src/engine/runner.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/provider_adapter.rs"
+   ]
+  },
+  "kernel/src/engine/scheduler.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/store.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/bin/clinx-engine.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/observer_http.rs"
+   ]
+  },
+  "kernel/src/bin/clinx_claude_stream_fixture.rs": {
+   "role": "tool",
+   "dependencies": []
+  },
+  "kernel/tests/engine_http.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/observer_http.rs"
+   ]
+  },
+  "kernel/tests/engine_mcp.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_scheduler.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_store.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
    ]
   }
  }

@@ -157,6 +157,14 @@ fn project_rejects_document_language_dependency_and_target_drift() {
         "RUNTIME_DEPENDENCY_DIRECTION",
     );
     fs::write(&manifest_path, &original).unwrap();
+    // The engine surface must never re-acquire a legacy module dependency.
+    let engine_model = fs::read_to_string(root.join("kernel/src/engine/model.rs")).unwrap();
+    rejected(
+        root,
+        "kernel/src/engine/model.rs",
+        format!("{engine_model}\nuse crate::{}::Result;\n", "provider").as_bytes(),
+        "ENGINE_LEGACY_DEPENDENCY_FORBIDDEN",
+    );
     let mut manifest: Value = serde_json::from_slice(&original).unwrap();
     manifest["release_binaries"]
         .as_array_mut()

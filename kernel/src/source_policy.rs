@@ -219,6 +219,7 @@ fn docs(root: &Path, files: &BTreeSet<String>) -> Result<usize> {
         "docs/REPOSITORY_ARCHITECTURE.md",
         "docs/PRODUCT_POSITIONING.md",
         "docs/TESTING.md",
+        "docs/ENGINE_UNIFIED_V1.md",
     ] {
         if !files.contains(entry) {
             return Err(format!("DOCUMENT_ENTRY_MISSING:{entry}"));
@@ -347,6 +348,28 @@ fn dependencies(root: &Path, file: &str, s: &str) -> BTreeSet<String> {
     result.remove(file);
     result
 }
+/// Legacy modules the unified engine surface must never import. M1 removes
+/// the definitions; until then this gate keeps the decoupling from regressing.
+const ENGINE_LEGACY_DEPENDENCIES: [&str; 4] = [
+    "kernel/src/provider.rs",
+    "kernel/src/mcp.rs",
+    "kernel/src/node_tls.rs",
+    "kernel/src/read_projection.rs",
+];
+
+fn engine_surface(path: &str) -> bool {
+    path.starts_with("kernel/src/engine/")
+        || path.starts_with("kernel/tests/engine_")
+        || matches!(
+            path,
+            "kernel/src/observer_http.rs"
+                | "kernel/src/bin/clinx-engine.rs"
+                | "kernel/src/bin/clinx-mcp.rs"
+                | "kernel/tests/observer_http_qualification.rs"
+                | "kernel/tests/support/observer_fixture.rs"
+        )
+}
+
 fn sources(root: &Path, files: &BTreeSet<String>, policy: &Value) -> Result<usize> {
     if policy["schema"] != 1 {
         return Err("SOURCE_POLICY_SCHEMA".into());
@@ -417,6 +440,13 @@ fn sources(root: &Path, files: &BTreeSet<String>, policy: &Value) -> Result<usiz
         }
         if p.ends_with(".rs") {
             let actual = dependencies(root, p, &text);
+            if engine_surface(p) {
+                for dep in &actual {
+                    if ENGINE_LEGACY_DEPENDENCIES.contains(&dep.as_str()) {
+                        return Err(format!("ENGINE_LEGACY_DEPENDENCY_FORBIDDEN:{p}:{dep}"));
+                    }
+                }
+            }
             let declared = strings(&row["dependencies"])?;
             if actual != declared {
                 return Err(format!(

@@ -1,3 +1,4 @@
 [
-  {"path": "clinx/mcp/registry.json", "profiles": ["rust", "monitor"], "purpose": "Canonical MCP public schemas; compiled into Rust, shared by maintenance/observation codec"}
+  {"path": "clinx/mcp/registry.json", "profiles": ["rust", "monitor"], "purpose": "Canonical MCP public schemas; compiled into Rust, shared by maintenance/observation codec"},
+  {"path": "clinx/mcp/engine-registry.json", "profiles": [], "purpose": "Engine MCP public schemas; compiled into the unified engine surface"}
 ]
