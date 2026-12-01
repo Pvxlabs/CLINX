@@ -24,6 +24,7 @@ fn run() -> Result<()> {
     let mut database: Option<PathBuf> = None;
     let mut port: Option<u16> = None;
     let mut print_token = false;
+    let mut check = false;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -37,6 +38,7 @@ fn run() -> Result<()> {
                 )
             }
             "--print-token" => print_token = true,
+            "--check-providers" => check = true,
             _ => return Err("ENGINE_ARGUMENT_INVALID".into()),
         }
     }
@@ -51,6 +53,13 @@ fn run() -> Result<()> {
         println!("{}", config.token);
         return Ok(());
     }
+    if check {
+        return check_providers(&config);
+    }
+    eprintln!(
+        "clinx-engine: providers claude={} agy={}",
+        config.claude_bin, config.agy_bin
+    );
 
     let store = Arc::new(Store::open(&config.db_path)?);
     let recovered = store.recover_interrupted()?;
@@ -97,6 +106,46 @@ fn run() -> Result<()> {
         signal_hook::low_level::unregister(signal);
     }
     Ok(())
+}
+
+fn check_providers(config: &EngineConfig) -> Result<()> {
+    let path = config.child_path();
+    let mut ok = true;
+    for (name, binary) in [
+        ("claude", &config.claude_bin),
+        ("agy", &config.agy_bin),
+    ] {
+        match std::process::Command::new(binary)
+            .arg("--version")
+            .env("PATH", &path)
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                println!(
+                    "{name}: OK {binary} ({})",
+                    text.lines().next().unwrap_or("").trim()
+                );
+            }
+            Ok(output) => {
+                println!(
+                    "{name}: FAIL {binary} (exit {})",
+                    output.status.code().unwrap_or(-1)
+                );
+                ok = false;
+            }
+            Err(error) => {
+                println!("{name}: FAIL {binary} ({error})");
+                ok = false;
+            }
+        }
+    }
+    println!("PATH={path}");
+    if ok {
+        Ok(())
+    } else {
+        Err("PROVIDER_CHECK_FAILED".into())
+    }
 }
 
 fn main() {

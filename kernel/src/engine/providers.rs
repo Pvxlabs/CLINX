@@ -26,7 +26,7 @@ pub fn build(
             bin: config.claude_bin.clone(),
             cwd: workspace.to_path_buf(),
             extra_args: Vec::new(),
-            env: config.claude_env.clone(),
+            env: with_path(&config.claude_env, &config.child_path()),
             model: model.map(str::to_owned),
             // The wrapper already runs --permission-mode bypassPermissions.
             permission_policy: PermissionPolicy::Allow,
@@ -35,11 +35,24 @@ pub fn build(
             provider_id: "agy".into(),
             bin: config.agy_bin.clone(),
             extra_args: Vec::new(),
-            env: config.agy_env.clone(),
+            env: with_path(&config.agy_env, &config.child_path()),
             cwd: workspace.to_path_buf(),
             resume_arg: Some("--conversation".into()),
             model_arg: Some("--model".into()),
         }))),
         other => Err(format!("PROVIDER_UNSUPPORTED:{other}")),
     }
+}
+
+/// Always hand the child a PATH that can find `claude`/`agy`, unless the
+/// operator supplied an explicit PATH override.
+fn with_path(env: &[(String, String)], path: &str) -> Vec<(String, String)> {
+    let mut env = env.to_vec();
+    if !env
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+    {
+        env.push(("PATH".into(), path.to_owned()));
+    }
+    env
 }

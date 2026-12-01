@@ -13,6 +13,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/clinx-engine
+Environment="PATH=%h/.local/bin:%h/.nvm/versions/node/v24.19.0/bin:/usr/local/bin:/usr/bin:/bin"
 Environment=CLINX_ENGINE_PORT=18788
 Environment=CLINX_ENGINE_MAX_CONCURRENT=4
 Environment=CLINX_ENGINE_JITTER_MS=1500

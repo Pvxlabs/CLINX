@@ -88,6 +88,9 @@ CLINX_ENGINE_PORT=18788 /work/cache/clinx-engine-target/debug/clinx-engine
 
 # 读取 token（用于 Mac Keychain）
 /work/cache/clinx-engine-target/debug/clinx-engine --print-token
+
+# 验证两个 provider 可探测且可执行（systemd user 环境同样适用）
+/home/pvxlabs/.local/bin/clinx-engine --check-providers
 ```
 
 ### systemd（用户级）

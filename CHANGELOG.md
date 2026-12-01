@@ -32,6 +32,14 @@
   `NODE_RESPONSE_UNAVAILABLE` 时显示中性的 “Not installed (Manual connection mode)”，
   不再渲染红色错误。
 
+- 修复引擎在 systemd user 环境下找不到 provider 二进制（首个真实任务报
+  `PROVIDER_BINARY_UNAVAILABLE`）：
+  - `config.rs` 把 `claude`/`agy` 解析为绝对路径：优先环境变量，其次
+    `~/.local/bin`、`PATH` 与所有 `~/.nvm/versions/node/*/bin`；
+  - `providers.rs` 为子进程补全 `PATH`（`claude-go` 需要 nvm 里的 `claude`）；
+  - `clinx-engine` 启动日志打印解析结果，并新增 `--check-providers`；
+  - `systemd/clinx-engine.service` 显式设置 `PATH`。
+
 ## 未发布 — 2026-11-29
 
 - P2 扩展：新增两个 provider adapter（均不接入 dispatch 路径）：

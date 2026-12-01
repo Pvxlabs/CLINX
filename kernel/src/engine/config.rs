@@ -53,16 +53,11 @@ impl EngineConfig {
             16,
         )? as usize;
         let jitter_ms = number("CLINX_ENGINE_JITTER_MS", SPAWN_JITTER_MS, 0, 60_000)?;
-        let home = std::env::var("HOME").map_err(|_| "ENGINE_HOME_UNAVAILABLE")?;
-        let claude_bin = std::env::var("CLINX_ENGINE_CLAUDE_BIN").unwrap_or_else(|_| {
-            let wrapper = PathBuf::from(&home).join(".local/bin/claude-go");
-            if wrapper.is_file() {
-                wrapper.to_string_lossy().into_owned()
-            } else {
-                "claude".into()
-            }
-        });
-        let agy_bin = std::env::var("CLINX_ENGINE_AGY_BIN").unwrap_or_else(|_| "agy".into());
+        let home = PathBuf::from(std::env::var("HOME").map_err(|_| "ENGINE_HOME_UNAVAILABLE")?);
+        // Resolve to absolute paths: a systemd user unit starts with a minimal
+        // PATH that does not include ~/.local/bin or nvm's global bin.
+        let claude_bin = resolve_provider("claude", std::env::var("CLINX_ENGINE_CLAUDE_BIN").ok(), &home);
+        let agy_bin = resolve_provider("agy", std::env::var("CLINX_ENGINE_AGY_BIN").ok(), &home);
         Ok(Self {
             db_path,
             port: port as u16,
@@ -94,6 +89,41 @@ impl EngineConfig {
             claude_env: Vec::new(),
             agy_env: Vec::new(),
         }
+    }
+
+    /// PATH handed to provider child processes. `claude-go` shells out to
+    /// `claude` (nvm global bin) and both wrappers need ~/.local/bin.
+    pub fn child_path(&self) -> String {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        self.child_path_for(&home)
+    }
+
+    fn child_path_for(&self, home: &std::path::Path) -> String {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for bin in [&self.claude_bin, &self.agy_bin] {
+            if let Some(parent) = std::path::Path::new(bin).parent() {
+                if !parent.as_os_str().is_empty() {
+                    dirs.push(parent.to_path_buf());
+                }
+            }
+        }
+        dirs.push(home.join(".local/bin"));
+        dirs.extend(nvm_bin_dirs(home));
+        if let Some(path) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&path));
+        }
+        for dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+            dirs.push(PathBuf::from(dir));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for dir in dirs {
+            let text = dir.to_string_lossy().into_owned();
+            if !text.is_empty() && seen.insert(text.clone()) {
+                out.push(text);
+            }
+        }
+        out.join(":")
     }
 }
 
@@ -186,6 +216,72 @@ fn env_pairs(name: &str) -> Result<Vec<(String, String)>> {
     Ok(pairs)
 }
 
+
+fn executable(path: &std::path::Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn nvm_bin_dirs(home: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) else {
+        return Vec::new();
+    };
+    let mut bins: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.path().join("bin"))
+        .filter(|path| path.is_dir())
+        .collect();
+    bins.sort();
+    bins.reverse();
+    bins
+}
+
+fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
+    let candidate = std::path::Path::new(name);
+    if candidate.is_absolute() || name.contains('/') {
+        return executable(candidate).then(|| candidate.to_path_buf());
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.push(home.join(".local/bin"));
+    dirs.extend(nvm_bin_dirs(home));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/usr/bin"));
+    dirs.push(PathBuf::from("/bin"));
+    dirs.into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| executable(path))
+}
+
+/// Absolute provider binary. `CLINX_ENGINE_CLAUDE_BIN` / `_AGY_BIN` win; a
+/// non-absolute value is searched through PATH, ~/.local/bin and nvm.
+fn resolve_provider(kind: &str, configured: Option<String>, home: &std::path::Path) -> String {
+    if let Some(value) = configured.filter(|value| !value.trim().is_empty()) {
+        let value = value.trim().to_owned();
+        return which(&value, home)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or(value);
+    }
+    let candidates: &[&str] = match kind {
+        "claude" => &["claude-go", "claude"],
+        _ => &["agy"],
+    };
+    for name in candidates {
+        let local = home.join(".local/bin").join(name);
+        if executable(&local) {
+            return local.to_string_lossy().into_owned();
+        }
+        if let Some(path) = which(name, home) {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    candidates.first().copied().unwrap_or(kind).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +292,45 @@ mod tests {
         assert_eq!(token.len(), 48);
         assert!(token_valid(&token));
         assert!(!token_valid(&"a".repeat(24)));
+    }
+
+    fn fake_binary(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn provider_resolution_prefers_local_bin_without_path() {
+        let home = tempfile::tempdir().unwrap();
+        let agy = home.path().join(".local/bin/agy");
+        fake_binary(&agy);
+        assert_eq!(
+            resolve_provider("agy", None, home.path()),
+            agy.to_string_lossy()
+        );
+        let configured = agy.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_provider("agy", Some(configured.clone()), home.path()),
+            configured
+        );
+    }
+
+    #[test]
+    fn child_path_covers_local_bin_and_nvm() {
+        let home = tempfile::tempdir().unwrap();
+        fake_binary(&home.path().join(".local/bin/agy"));
+        fake_binary(&home.path().join(".nvm/versions/node/v24.19.0/bin/claude"));
+        let nvm = home.path().join(".nvm/versions/node/v24.19.0/bin");
+        std::fs::create_dir_all(&nvm).unwrap();
+        let config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            home.path().join(".local/bin/claude-go").to_string_lossy().into_owned(),
+            home.path().join(".local/bin/agy").to_string_lossy().into_owned(),
+        );
+        let path = config.child_path_for(home.path());
+        assert!(path.contains(&*home.path().join(".local/bin").to_string_lossy()));
+        assert!(path.contains(&*nvm.to_string_lossy()));
     }
 }
