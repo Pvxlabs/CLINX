@@ -23,7 +23,8 @@ final class ActivityTests: XCTestCase {
     func testMultilineCodeBlockGrowsToDisplayEveryLine() {
         func height(_ lines: Int) -> CGFloat {
             let text = "```text\n" + (1...lines).map { "Line \($0): evidence" }.joined(separator: "\n") + "\n```"
-            let host = NSHostingView(rootView: ActivityMarkdownView(text: text).frame(width: 400))
+            let host = NSHostingView(rootView: ActivityMarkdownView(
+                text: text, prepared: MarkdownContent(text)).frame(width: 400))
             return host.fittingSize.height
         }
         XCTAssertGreaterThan(height(20) - height(2), 200,
@@ -44,10 +45,45 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(error.preview, "permission denied")
     }
 
-    func testToolCallsThinkingAndAgentTextNeverCollapse() {
-        XCTAssertNil(ToolOutputSummary.parse("**Tool · Read**\n\n> {\"file_path\":\"/tmp/x\"}"))
-        XCTAssertNil(ToolOutputSummary.parse("**Thinking**\n\nreasoning stays visible"))
+    func testThinkingAlwaysCollapsesToASingleLineSummary() throws {
+        let thinking = try XCTUnwrap(ToolOutputSummary.parse(
+            "**Thinking**\n\nreasoning stays visible\nsecond line"))
+        XCTAssertEqual(thinking.kind, .thinking)
+        XCTAssertEqual(thinking.title, "Thinking")
+        XCTAssertEqual(thinking.preview, "reasoning stays visible")
+        XCTAssertFalse(thinking.kind.prefersMonospacedBody)
         XCTAssertNil(ToolOutputSummary.parse("Assistant response\nwith several lines\nand detail"))
+    }
+
+    func testSmallToolCallsStayExpandedButLargeParametersCollapse() throws {
+        XCTAssertNil(ToolOutputSummary.parse("**Tool · Read**\n\n> {\"file_path\":\"/tmp/x\"}"))
+
+        let manyLines = "**Tool · Write**\n\n" +
+            (0..<7).map { "line \($0)" }.joined(separator: "\n")
+        let byLines = try XCTUnwrap(ToolOutputSummary.parse(manyLines))
+        XCTAssertEqual(byLines.kind, .toolCall)
+        XCTAssertEqual(byLines.title, "Tool · Write")
+        XCTAssertTrue(byLines.kind.prefersMonospacedBody)
+
+        let longParameter = "**Tool · Bash**\n\n" + String(repeating: "x", count: 301)
+        XCTAssertEqual(ToolOutputSummary.parse(longParameter)?.kind, .toolCall)
+    }
+
+    func testOversizedAssistantBodyCollapsesBeforeMarkdownPreparation() throws {
+        let text = String(repeating: "detailed evidence line\n", count: 300)
+        let decoded = try JSONDecoder().decode(ActivityMessage.self,
+            from: JSONEncoder().encode(message("long", 1, 1, text)))
+        XCTAssertEqual(decoded.toolOutput?.kind, .longText)
+        XCTAssertNil(decoded.formattedText,
+            "A >4000 byte body must not be parsed into a MarkdownUI tree at decode time")
+        XCTAssertLessThanOrEqual(decoded.toolOutput?.preview.count ?? 0,
+                                 ActivityContentPolicy.previewCharacterLimit + 1)
+
+        // A wide table is oversized even when the byte count is small.
+        let table = "| " + (0..<11).map { "c\($0)" }.joined(separator: " | ") + " |\n" +
+                    "| " + (0..<11).map { _ in "---" }.joined(separator: " | ") + " |"
+        XCTAssertEqual(ToolOutputSummary.parse(table)?.kind, .longText)
+        XCTAssertTrue(ActivityContentPolicy.requiresPreview(table))
     }
 
     func testOnlyLargeUnlabelledQuotedBlocksCollapse() {
@@ -267,6 +303,37 @@ final class ActivityTests: XCTestCase {
 
         XCTAssertEqual(store.messages.map(\.kind), ["feedback", "feedback", "result"])
         XCTAssertNil(store.notice)
+    }
+
+    func testLiveAppendsKeepABoundedVisibleWindow() throws {
+        let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test", service: nil)
+        let initial = (0..<40).map { message("m\($0)", Int64($0), 1, "x") }
+        try store.accept(page(initial), initial: true)
+        XCTAssertEqual(store.messages.count, 40)
+
+        for batch in 1...5 {
+            let start = 40 * batch
+            let live = (start..<(start + 40)).map { message("m\($0)", Int64($0), 1, "x") }
+            try store.accept(page(live))
+        }
+
+        XCTAssertEqual(store.messages.count, ActivityStore.liveWindowLimit)
+        XCTAssertEqual(store.messages.first?.id, "m90",
+            "Only the newest window stays in the render tree")
+        XCTAssertEqual(store.messages.last?.id, "m239")
+    }
+
+    func testLoadingOlderExpandsTheWindowWithoutDroppingNewestFeedback() throws {
+        let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test", service: nil)
+        try store.accept(page((0..<40).map { message("m\($0)", Int64($0), 1, "x") }),
+                         initial: true)
+
+        let older = (0..<40).map { message("o\($0)", Int64($0 - 40), 1, "older") }
+        try store.accept(page(older, older: "before"), older: true)
+
+        XCTAssertEqual(store.messages.count, 80)
+        XCTAssertEqual(store.messages.first?.id, "o0")
+        XCTAssertEqual(store.messages.last?.id, "m39")
     }
 
     func testDisplayBudgetKeepsResultTailReadable() throws {

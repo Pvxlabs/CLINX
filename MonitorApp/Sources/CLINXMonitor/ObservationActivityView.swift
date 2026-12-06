@@ -5,6 +5,10 @@ struct ObservationActivityView: View {
     let observationID: String
     @StateObject private var feed: NetworkObservationStore
     @State private var updatesExpanded = false
+    /// Only the newest updates are materialised by default. A ten-hour
+    /// session's history is paged in on demand instead of building one
+    /// MarkdownUI row per event when the section is expanded.
+    @State private var visibleUpdates = 80
 
     init(observationID: String, service: (any NetworkObservationServing)?) {
         self.observationID = observationID
@@ -33,7 +37,7 @@ struct ObservationActivityView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             Text("\(ProviderDisplay.name(for: feed.detail?.item.provider)) · Session response")
                                 .font(DS.Font.metaEmphasis)
-                            ActivityMarkdownView(text: response.text, prepared: response.markdown).equatable()
+                            ActivityTextBody(text: response.text, prepared: response.markdown)
                         }
                     } else {
                         Text(feed.selectedID == nil ? "Loading session feedback…" :
@@ -58,12 +62,16 @@ struct ObservationActivityView: View {
                         if updatesExpanded {
                             // Direct lazy children: a nested eager stack would lay out
                             // every Markdown table even when it is off screen.
-                            ForEach(feed.renderedHistory.updates) { entry in
+                            ForEach(feed.renderedHistory.updates.suffix(visibleUpdates)) { entry in
                                 RecordedObservationUpdateView(entry: entry).equatable()
                             }
-                            if feed.activityCursor != nil {
-                                Button("Load earlier updates") { Task { await feed.loadActivity() } }
-                                    .buttonStyle(.plain).foregroundStyle(DS.Palette.accent)
+                            if feed.renderedHistory.updates.count > visibleUpdates ||
+                                feed.activityCursor != nil {
+                                Button("Load earlier updates") {
+                                    visibleUpdates = min(400, visibleUpdates + 50)
+                                    Task { await feed.loadActivity() }
+                                }
+                                .buttonStyle(.plain).foregroundStyle(DS.Palette.accent)
                             }
                         }
                     }
@@ -97,11 +105,21 @@ struct ObservationActivityView: View {
 
 struct RecordedObservationUpdateView: View, Equatable {
     let entry: RenderedObservationUpdate
+    private var preferences = TypographyPreferences()
+
+    init(entry: RenderedObservationUpdate) {
+        self.entry = entry
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry && lhs.preferences.style == rhs.preferences.style
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("\(entry.state) · \(RelativeTime.clock(Date(timeIntervalSince1970: entry.recordedAt)))")
                 .font(DS.Font.micro).foregroundStyle(DS.Palette.textSecondary)
-            ActivityMarkdownView(text: entry.content.text, prepared: entry.content.markdown).equatable()
+            ActivityTextBody(text: entry.content.text, prepared: entry.content.markdown)
             Rectangle().fill(DS.Palette.border).frame(height: 1)
         }
     }

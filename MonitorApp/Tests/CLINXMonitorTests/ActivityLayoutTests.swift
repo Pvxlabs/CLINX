@@ -1,4 +1,5 @@
 import AppKit
+import MarkdownUI
 import SwiftUI
 import XCTest
 @testable import CLINXMonitor
@@ -73,7 +74,7 @@ final class ActivityLayoutTests: XCTestCase {
         return NSHostingView(rootView:
             VStack(alignment: .leading, spacing: 24) {
                 Text("Codex · Final response 09:48:25").font(.caption).foregroundStyle(.black)
-                ActivityMarkdownView(text: report)
+                ActivityMarkdownView(text: report, prepared: MarkdownContent(report))
                 Text("Recorded feedback · execution status is shown above").font(.caption).foregroundStyle(.black)
             }
             .frame(width: width, alignment: .leading)
@@ -94,14 +95,14 @@ final class ActivityLayoutTests: XCTestCase {
     func testConstrainedTranscriptDoesNotCompressMarkdownOverAdjacentLabels() {
         let text = report
         let reference = NSHostingView(rootView:
-            ActivityMarkdownView(text: text)
+            ActivityMarkdownView(text: text, prepared: MarkdownContent(text))
                 .fixedSize(horizontal: false, vertical: true).frame(width: 480))
         let required = reference.fittingSize.height
         var frames: [String: CGRect] = [:]
         let transcript = NSHostingView(rootView:
             VStack(alignment: .leading, spacing: 24) {
                 Text("Codex · Final response").font(.caption)
-                ActivityMarkdownView(text: text)
+                ActivityMarkdownView(text: text, prepared: MarkdownContent(text))
                     .background(GeometryReader { geometry in
                         Color.clear.preference(key: TranscriptFrames.self,
                             value: ["body": geometry.frame(in: .named("transcript"))])

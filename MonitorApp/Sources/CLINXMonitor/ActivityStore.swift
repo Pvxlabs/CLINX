@@ -7,6 +7,17 @@ final class ActivitySyncStatus: ObservableObject {
 
 @MainActor
 final class ActivityStore: ObservableObject {
+    /// Rendering window. A ten-hour session can hold thousands of events; only
+    /// the latest page is shown, and live appends keep this many rows. Older
+    /// feedback is fetched on demand and expands the window up to
+    /// `maximumVisibleWindow`.
+    static let liveWindowLimit = 150
+    static let maximumVisibleWindow = 400
+    static let maximumRetainedMessages = 1000
+    static let maximumRetainedBytes = 16 * 1024 * 1024
+
+    /// Visible transcript slice. This is what SwiftUI renders, so it is bounded
+    /// independently of how much text the store keeps for budget accounting.
     @Published private(set) var messages: [ActivityMessage] = []
     @Published private(set) var notice: String?
     let syncStatus = ActivitySyncStatus()
@@ -24,6 +35,10 @@ final class ActivityStore: ObservableObject {
     private var lastRefreshSucceeded = false
     private var generation = 0
     private var requestInFlight = false
+    /// Merged, revision-deduplicated messages. Never published directly: the
+    /// transcript only observes `messages`.
+    private var retained: [ActivityMessage] = []
+    private var visibleLimit = ActivityStore.liveWindowLimit
 
     init(taskRef: String, executionRef: String, service: (any ActivityServing)?, terminal: Bool = false,
          sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }) {
@@ -95,7 +110,7 @@ final class ActivityStore: ObservableObject {
             guard !Task.isCancelled, token == generation else { return }
             if case MonitorError.server(409) = error {
                 // Do not leave old messages visible after an identity/source reset.
-                messages = []; cursor = nil; olderCursor = nil
+                resetWindow(); cursor = nil; olderCursor = nil
                 notice = "Activity changed. Reloading the current execution…"
             } else if case MonitorError.server(404) = error {
                 notice = "Activity is unavailable on this Observer version."
@@ -111,18 +126,18 @@ final class ActivityStore: ObservableObject {
         guard page.schemaVersion == "1", page.taskRef == taskRef, page.executionRef == executionRef,
               page.source == "CODEX_NATIVE_HISTORY" else { throw MonitorError.incompatibleSchema }
         guard page.availability == "AVAILABLE" else {
-            messages = []; cursor = nil; olderCursor = nil
+            resetWindow(); cursor = nil; olderCursor = nil
             notice = Self.unavailableText(page.reason)
             return
         }
         if !page.items.isEmpty {
-            var merged = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
+            var merged = Dictionary(uniqueKeysWithValues: retained.map { ($0.id, $0) })
             for item in page.items where item.revision >= (merged[item.id]?.revision ?? -1) {
                 merged[item.id] = item
             }
-            let overMessageLimit = merged.count > 1000
+            let overMessageLimit = merged.count > Self.maximumRetainedMessages
             let byteCount = merged.values.reduce(into: 0) { $0 += $1.text.utf8.count }
-            let overByteLimit = byteCount > 16 * 1024 * 1024
+            let overByteLimit = byteCount > Self.maximumRetainedBytes
             guard !overMessageLimit, !overByteLimit else {
                 reachedLimit = true
                 notice = overMessageLimit
@@ -132,13 +147,20 @@ final class ActivityStore: ObservableObject {
                 // reaches the display budget. Live polling remains enabled for recovery.
                 let results = merged.values.filter { $0.kind.lowercased() == "result" }
                     .sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
-                if !results.isEmpty { messages = results }
+                if !results.isEmpty {
+                    visibleLimit = Self.liveWindowLimit
+                    replaceRetained(results)
+                }
                 return
             }
             let ordered = merged.values.sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
-            if ordered != messages {
-                messages = ordered
+            // An explicit "Load earlier" expands the window; live appends never
+            // grow it beyond the bounded maximum.
+            if older {
+                visibleLimit = min(Self.maximumVisibleWindow,
+                                   max(visibleLimit, ordered.count))
             }
+            replaceRetained(ordered)
         }
         if !older { cursor = page.nextCursor }
         if (older || initial) && olderCursor != page.olderCursor { olderCursor = page.olderCursor }
@@ -151,8 +173,22 @@ final class ActivityStore: ObservableObject {
         syncStatus.lastFetch = TimestampParser.date(from: page.observedAt) ?? Date()
     }
 
+    /// Publishes only the visible tail. Equality is checked against the last
+    /// published slice, so an unchanged delta poll never invalidates SwiftUI.
+    private func replaceRetained(_ values: [ActivityMessage]) {
+        let ordered = values.sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
+        retained = ordered
+        let visible = Array(ordered.suffix(visibleLimit))
+        if visible != messages { messages = visible }
+    }
+
+    private func resetWindow() {
+        visibleLimit = Self.liveWindowLimit
+        replaceRetained([])
+    }
+
     private var hasTerminalMessage: Bool {
-        messages.contains { $0.kind.lowercased() == "result" }
+        retained.contains { $0.kind.lowercased() == "result" }
     }
 
     private static func unavailableText(_ reason: String?) -> String {

@@ -1,7 +1,21 @@
 import SwiftUI
+import MarkdownUI
 
 struct TextSettingsView: View {
     private var preferences = TypographyPreferences()
+
+    private static let previewText = """
+    **会话反馈预览**
+
+    正文与界面字号分别设置。段落保留留白，支持 **强调文字** 和 `行内代码`。
+
+    ```swift
+    let status = "PASS"
+    print(status)
+    ```
+    """
+    /// Parsed once for the whole settings page; must not run in `body`.
+    private static let previewMarkdown = MarkdownContent(TextSettingsView.previewText)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -47,16 +61,8 @@ struct TextSettingsView: View {
                         Text("已连接 · 2m ago").font(DS.Font.meta)
                     }
                     Rectangle().fill(DS.Palette.border).frame(height: 1)
-                    ActivityMarkdownView(text: """
-                    **会话反馈预览**
-
-                    正文与界面字号分别设置。段落保留留白，支持 **强调文字** 和 `行内代码`。
-
-                    ```swift
-                    let status = "PASS"
-                    print(status)
-                    ```
-                    """).equatable()
+                    ActivityMarkdownView(text: Self.previewText,
+                                         prepared: Self.previewMarkdown).equatable()
                 }
                 .padding(16)
             }

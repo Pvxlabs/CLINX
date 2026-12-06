@@ -16,7 +16,8 @@ struct ActivityView: View, Equatable {
         lhs.task.executionState == rhs.task.executionState &&
         lhs.task.codexRunning == rhs.task.codexRunning &&
         lhs.task.timestamps.completedAt == rhs.task.timestamps.completedAt &&
-        lhs.task.timestamps.observedAt == rhs.task.timestamps.observedAt &&
+        // `observedAt` changes on every snapshot poll but nothing in this tab
+        // renders it; including it rebuilt the whole transcript tree every 2 s.
         lhs.task.providerDisplayName == rhs.task.providerDisplayName &&
         lhs.task.executionMode == rhs.task.executionMode
     }
@@ -47,6 +48,10 @@ private struct ActivityContentView: View {
     @State private var newActivity = false
     @State private var loadingEarlier = false
     @State private var scrollScheduled = false
+    /// Bumped to ask the AppKit-backed scroll probe to reveal the transcript
+    /// bottom. This never asks SwiftUI to resolve a lazy row id at the bottom,
+    /// which would measure every preceding variable-height row.
+    @State private var bottomScrollSignal = 0
 
     init(task: ObservedTask, service: (any ActivityServing)?) {
         self.task = task
@@ -145,18 +150,18 @@ private struct ActivityContentView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Execution result · \(result.status)").font(DS.Font.metaEmphasis)
                                 if let summary = result.summary, !summary.isEmpty {
-                                    ActivityMarkdownView(text: summary).equatable()
+                                    ActivityTextBody(text: summary)
                                 }
                             }
                         }
                         Text("Recorded feedback · execution status is shown above")
                             .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-                        Color.clear.frame(height: 1).id("activity-bottom")
+                        Color.clear.frame(height: 1)
                     }
                     .frame(maxWidth: ActivityMarkdownView.readingWidth, alignment: .leading)
                     .padding(.horizontal, 32).padding(.top, 16).padding(.bottom, 32)
                     .frame(maxWidth: .infinity)
-                    .background(ActivityScrollObserver { atBottom in
+                    .background(ActivityScrollObserver(bottomSignal: bottomScrollSignal) { atBottom in
                         if following != atBottom { following = atBottom }
                         if atBottom { newActivity = false }
                     })
@@ -165,8 +170,7 @@ private struct ActivityContentView: View {
                     if !following {
                         Button {
                             following = true; newActivity = false
-                            scrollScheduled = false
-                            proxy.scrollTo("activity-bottom", anchor: .bottom)
+                            requestBottomScroll()
                         } label: {
                             Label(newActivity ? "New activity" : "Jump to latest", systemImage: "arrow.down")
                                 .font(DS.Font.meta)
@@ -176,12 +180,12 @@ private struct ActivityContentView: View {
                 }
                 .onChange(of: feed.messages) { _ in
                     guard !loadingEarlier else { return }
-                    followUpdates(proxy)
+                    followUpdates()
                 }
                 .onChange(of: operations.map { "\($0.id):\($0.resultState):\($0.completedAt ?? "")" }) { _ in
-                    followUpdates(proxy)
+                    followUpdates()
                 }
-                .onChange(of: task.exactResult?.receivedAt) { _ in followUpdates(proxy) }
+                .onChange(of: task.exactResult?.receivedAt) { _ in followUpdates() }
             }
         }
         .task { await feed.run() }
@@ -191,25 +195,41 @@ private struct ActivityContentView: View {
         .onDisappear { feed.stop() }
     }
 
-    private func followUpdates(_ proxy: ScrollViewProxy) {
+    private func followUpdates() {
         if following {
-            guard !scrollScheduled else { return }
-            scrollScheduled = true
-            DispatchQueue.main.async {
-                if following { proxy.scrollTo("activity-bottom", anchor: .bottom) }
-                scrollScheduled = false
-            }
-        } else { newActivity = true }
+            requestBottomScroll()
+        } else {
+            newActivity = true
+        }
+    }
+
+    /// Coalesces burst updates into one scroll request per run-loop turn. The
+    /// actual scrolling runs in AppKit, so SwiftUI never has to measure the
+    /// lazy transcript to resolve a bottom anchor.
+    private func requestBottomScroll() {
+        guard !scrollScheduled else { return }
+        scrollScheduled = true
+        DispatchQueue.main.async {
+            if following { bottomScrollSignal &+= 1 }
+            scrollScheduled = false
+        }
     }
 }
 
 private struct ActivityMessageView: View, Equatable {
     let message: ActivityMessage
     let providerName: String
+    private var preferences = TypographyPreferences()
     @State private var toolExpanded = false
 
+    init(message: ActivityMessage, providerName: String) {
+        self.message = message
+        self.providerName = providerName
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.message == rhs.message && lhs.providerName == rhs.providerName
+        lhs.message == rhs.message && lhs.providerName == rhs.providerName &&
+        lhs.preferences.style == rhs.preferences.style
     }
 
     var body: some View {
@@ -224,10 +244,14 @@ private struct ActivityMessageView: View, Equatable {
                     .font(DS.Font.mono(10)).foregroundStyle(DS.Palette.textTertiary)
             }
             if let tool = message.toolOutput {
-                ActivityToolOutputView(summary: tool, expanded: $toolExpanded,
-                                       text: message.text)
+                ActivityCollapsibleBodyView(summary: tool, expanded: $toolExpanded,
+                                            text: message.text)
+            } else if let prepared = message.formattedText {
+                ActivityMarkdownView(text: message.text, prepared: prepared).equatable()
             } else {
-                ActivityMarkdownView(text: message.text, prepared: message.formattedText).equatable()
+                // Defensive: a body that was not prepared must never construct
+                // MarkdownContent inside this row's body.
+                ActivityTextBody(text: message.text)
             }
             if message.truncated {
                 Text("Message shortened to 16 KB").font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
@@ -238,9 +262,10 @@ private struct ActivityMessageView: View, Equatable {
     }
 }
 
-/// Large tool returns are evidence, not reading material. They stay collapsed to a
-/// one-line summary until the user asks for the full body.
-private struct ActivityToolOutputView: View {
+/// Thinking, large tool calls and tool returns are evidence, not reading
+/// material. They stay collapsed to a one-line summary until the user asks for
+/// the full body; the collapsed row never touches MarkdownUI.
+private struct ActivityCollapsibleBodyView: View {
     let summary: ToolOutputSummary
     @Binding var expanded: Bool
     let text: String
@@ -249,18 +274,26 @@ private struct ActivityToolOutputView: View {
         summary.kind.isError ? DS.Palette.error : DS.Palette.textSecondary
     }
 
+    private var symbol: String {
+        switch summary.kind {
+        case .thinking: return "brain"
+        case .toolCall: return "wrench.and.screwdriver"
+        case .longText: return "text.alignleft"
+        case .error: return "exclamationmark.triangle"
+        case .result, .output: return "terminal"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: summary.kind.isError
-                          ? "exclamationmark.triangle"
-                          : "terminal")
+                    Image(systemName: symbol)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tint)
-                    Text(summary.kind.title)
+                    Text(summary.title)
                         .font(DS.Font.metaEmphasis)
                         .foregroundStyle(tint)
                     Text(summary.preview)
@@ -284,21 +317,29 @@ private struct ActivityToolOutputView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(expanded ? "Collapse this tool output" : "Show the complete tool output")
-            .accessibilityLabel("\(summary.kind.title). \(summary.preview). \(summary.sizeText)")
+            .help(expanded ? "Collapse this block" : "Show the complete block")
+            .accessibilityLabel("\(summary.title). \(summary.preview). \(summary.sizeText)")
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
 
             if expanded {
-                // Parse the full body only after the user expands the card. In the
-                // default collapsed state this branch does not exist, so a 16 KB
-                // tool return costs one summary line, not a Markdown tree.
-                ActivityMarkdownView(text: text)
-                    .equatable()
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(DS.Palette.divider).frame(height: 1)
+                // The full body is parsed only after the user expands the card.
+                // Tool parameters and oversized bodies stay plain monospaced
+                // text: a 16 KB return must never become a MarkdownUI tree.
+                Group {
+                    if summary.kind == .toolCall || summary.kind == .longText ||
+                        text.utf8.count > ActivityContentPolicy.plainTextRenderLimit {
+                        ActivityPlainTextView(text: text,
+                                              monospaced: summary.kind.prefersMonospacedBody)
+                    } else {
+                        DeferredActivityMarkdownView(
+                            text: text, monospaced: summary.kind.prefersMonospacedBody)
                     }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(DS.Palette.divider).frame(height: 1)
+                }
             }
         }
         .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary))
@@ -318,16 +359,26 @@ private struct ActivitySyncLabel: View {
 
 /// Observe user scrolling without changing NSScrollView's delegate or handling input.
 /// Publish only a bottom/not-bottom transition, never every pixel of scrolling.
+///
+/// The same probe performs "follow the latest" scrolling. Doing it through
+/// AppKit keeps `ScrollViewProxy.scrollTo` away from the bottom of a lazy
+/// transcript, where it forces SwiftUI to measure every preceding row.
 private struct ActivityScrollObserver: NSViewRepresentable {
+    var bottomSignal: Int
     let changed: (Bool) -> Void
+
     func makeNSView(context: Context) -> Probe { Probe() }
-    func updateNSView(_ nsView: Probe, context: Context) { nsView.changed = changed }
+    func updateNSView(_ nsView: Probe, context: Context) {
+        nsView.changed = changed
+        nsView.applyBottomSignal(bottomSignal)
+    }
     static func dismantleNSView(_ nsView: Probe, coordinator: ()) { nsView.disconnect() }
 
     final class Probe: NSView {
         var changed: ((Bool) -> Void)?
         private var observer: NSObjectProtocol?
         private var transition = ActivityScrollTransition()
+        private var lastBottomSignal: Int?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             disconnect()
@@ -342,7 +393,33 @@ private struct ActivityScrollObserver: NSViewRepresentable {
                     let bottom = document.bounds.maxY - scroll.contentView.bounds.maxY < 40
                     if let value = self.transition.update(bottom) { self.changed?(value) }
                 }
+            // The first signal can arrive before the probe is in a scroll view.
+            if lastBottomSignal != nil { scrollToBottom(attempts: 3) }
         }
+
+        func applyBottomSignal(_ signal: Int) {
+            guard lastBottomSignal != signal else { return }
+            lastBottomSignal = signal
+            DispatchQueue.main.async { [weak self] in self?.scrollToBottom(attempts: 3) }
+        }
+
+        /// A lazy stack may only know the height of the rows it has realised, so
+        /// two follow-up passes let the scroll view extend to the true bottom as
+        /// more rows materialise. Each pass is O(viewport), not O(messages).
+        private func scrollToBottom(attempts: Int) {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            // SwiftUI's document view is flipped; keep a guard for AppKit hosts.
+            let target = document.isFlipped
+                ? max(0, document.bounds.maxY - clip.bounds.height) : 0
+            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: target))
+            scroll.reflectScrolledClipView(clip)
+            guard attempts > 1 else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.scrollToBottom(attempts: attempts - 1)
+            }
+        }
+
         func disconnect() {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
