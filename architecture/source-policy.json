@@ -96,6 +96,9 @@
   "MonitorApp/Sources/CLINXMonitor/LocalArchiveView.swift": {
    "role": "ui"
   },
+  "MonitorApp/Sources/CLINXMonitor/MarkdownTableMetrics.swift": {
+   "role": "ui"
+  },
   "MonitorApp/Sources/CLINXMonitor/MonitorComponents.swift": {
    "role": "ui"
   },
@@ -190,6 +193,9 @@
    "role": "qualification"
   },
   "MonitorApp/Tests/CLINXMonitorTests/LayerSpinnerTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/CLINXMonitorTests/MarkdownTableTests.swift": {
    "role": "qualification"
   },
   "MonitorApp/Tests/CLINXMonitorTests/MonitorTests.swift": {

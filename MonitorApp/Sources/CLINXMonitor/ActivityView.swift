@@ -225,7 +225,7 @@ private struct ActivityMessageView: View, Equatable {
             }
             if let tool = message.toolOutput {
                 ActivityToolOutputView(summary: tool, expanded: $toolExpanded,
-                                       text: message.text, markdown: message.formattedText)
+                                       text: message.text)
             } else {
                 ActivityMarkdownView(text: message.text, prepared: message.formattedText).equatable()
             }
@@ -244,7 +244,6 @@ private struct ActivityToolOutputView: View {
     let summary: ToolOutputSummary
     @Binding var expanded: Bool
     let text: String
-    let markdown: MarkdownContent
 
     private var tint: Color {
         summary.kind.isError ? DS.Palette.error : DS.Palette.textSecondary
@@ -290,7 +289,10 @@ private struct ActivityToolOutputView: View {
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
 
             if expanded {
-                ActivityMarkdownView(text: text, prepared: markdown)
+                // Parse the full body only after the user expands the card. In the
+                // default collapsed state this branch does not exist, so a 16 KB
+                // tool return costs one summary line, not a Markdown tree.
+                ActivityMarkdownView(text: text)
                     .equatable()
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)

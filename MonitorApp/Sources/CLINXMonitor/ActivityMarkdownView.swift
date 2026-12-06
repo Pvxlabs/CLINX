@@ -88,12 +88,26 @@ private extension Theme {
                 .markdownMargin(top: 0, bottom: 16)
         }
         .table { configuration in
-            configuration.label
-                .markdownTableBorderStyle(.init(.insideHorizontalBorders, color: DS.Palette.border))
-                .markdownTableBackgroundStyle(.clear)
-                .markdownMargin(top: 0, bottom: 20)
+            // Wide agent reports (10+ columns) must scroll instead of compressing
+            // every cell into a vertical stack of single characters.
+            ScrollView(.horizontal, showsIndicators: true) {
+                configuration.label
+                    .markdownTableBorderStyle(.init(.insideHorizontalBorders, color: DS.Palette.border))
+                    .markdownTableBackgroundStyle(.clear)
+                    // The grid keeps its content width even if the scroll view
+                    // proposes a finite one; cells still wrap at their max width.
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+            .markdownMargin(top: 0, bottom: 20)
         }
         .tableCell { configuration in
+            // The cell text is available to the style, so the estimated ideal
+            // width follows the actual header/value instead of a global column
+            // count. The Grid still resolves each column to its widest cell.
+            let width = MarkdownTableMetrics.estimatedWidth(
+                for: configuration.content.renderPlainText(),
+                fontSize: style.bodySize,
+                isHeader: configuration.row == 0)
             configuration.label
                 .markdownTextStyle {
                     if configuration.row == 0 { FontWeight(.semibold) }
@@ -102,6 +116,10 @@ private extension Theme {
                 .lineSpacing(style.paragraphSpacing)
                 .padding(.vertical, 10)
                 .padding(.horizontal, 12)
+                .frame(minWidth: MarkdownTableMetrics.minimumColumnWidth,
+                       idealWidth: width,
+                       maxWidth: MarkdownTableMetrics.maximumColumnWidth,
+                       alignment: .leading)
         }
         .thematicBreak {
             Rectangle().fill(DS.Palette.border).frame(height: 1)

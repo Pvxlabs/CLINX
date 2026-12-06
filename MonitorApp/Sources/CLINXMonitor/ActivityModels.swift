@@ -11,7 +11,9 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
     public let truncated: Bool
     // Prepared once on ObserverClient's actor during decoding, not when a lazy row
     // enters the viewport. Keep derived presentation out of the wire payload.
-    let formattedText: MarkdownContent
+    // Tool returns stay `nil`: they are collapsed to a summary by default, so
+    // parsing their full 16 KB body before the user expands them is wasted work.
+    let formattedText: MarkdownContent?
     /// Tool-return entries collapse to a one-line summary before the full body is
     /// rendered, so a 16 KB tool result cannot dominate the transcript by default.
     let toolOutput: ToolOutputSummary?
@@ -25,8 +27,9 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
         self.id = id; self.ordinal = ordinal; self.revision = revision
         self.timestampMs = timestampMs; self.kind = kind; self.text = text
         self.truncated = truncated
-        formattedText = MarkdownContent(text)
-        toolOutput = ToolOutputSummary.parse(text)
+        let summary = ToolOutputSummary.parse(text)
+        toolOutput = summary
+        formattedText = summary == nil ? MarkdownContent(text) : nil
     }
 
     public init(from decoder: Decoder) throws {

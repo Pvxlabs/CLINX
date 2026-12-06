@@ -69,6 +69,24 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(decoded.toolOutput?.preview, "body")
     }
 
+    func testCollapsedToolOutputDoesNotPrepareTheFullMarkdownBody() throws {
+        // A collapsed card renders a one-line summary, so decode-time Markdown
+        // preparation would parse up to 16 KB that the user never opens.
+        let body = String(repeating: "output line with `code` and **bold**\n", count: 400)
+        let original = message("large-tool", 1, 1, "**Tool result**\n\n" + body)
+        let decoded = try JSONDecoder().decode(ActivityMessage.self,
+            from: JSONEncoder().encode(original))
+
+        XCTAssertNotNil(decoded.toolOutput)
+        XCTAssertNil(decoded.formattedText,
+            "A collapsed tool return must not build its full Markdown tree before expansion")
+
+        // Ordinary feedback keeps the eager preparation used by the transcript.
+        let feedback = message("feedback", 2, 1, "**kept**")
+        XCTAssertNotNil(feedback.formattedText)
+        XCTAssertNil(feedback.toolOutput)
+    }
+
     func testActivityPageAcceptsOptionalTmuxMetadata() throws {
         let json: [String: Any] = [
             "schema_version": "1", "task_ref": "task_test", "execution_ref": "exec_test",
@@ -120,10 +138,11 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(wire["text"] as? String, original.text)
         let decoded = try JSONDecoder().decode(ActivityMessage.self, from: data)
         XCTAssertEqual(decoded, original)
-        let html = decoded.formattedText.renderHTML()
+        let prepared = try XCTUnwrap(decoded.formattedText)
+        let html = prepared.renderHTML()
         XCTAssertTrue(html.contains("<strong>Bold</strong>"))
         XCTAssertTrue(html.contains("<code>code</code>"))
-        XCTAssertTrue(decoded.formattedText.renderPlainText().contains("下一行"))
+        XCTAssertTrue(prepared.renderPlainText().contains("下一行"))
     }
 
     func testFeedbackPreparesParagraphsTablesListsAndCodeBlocks() throws {
@@ -154,7 +173,7 @@ final class ActivityTests: XCTestCase {
         let decoded = try JSONDecoder().decode(ActivityMessage.self,
             from: JSONEncoder().encode(message("formatted", 1, 1, text)))
         XCTAssertEqual(decoded.text, text, "Presentation must preserve the received feedback")
-        let html = decoded.formattedText.renderHTML()
+        let html = try XCTUnwrap(decoded.formattedText).renderHTML()
         for tag in ["<h2>", "<p>", "<table>", "<ul>", "<blockquote>", "<hr", "<pre>", "<code"] {
             XCTAssertTrue(html.contains(tag), "Missing structural Markdown: \(tag)")
         }
@@ -162,7 +181,8 @@ final class ActivityTests: XCTestCase {
         XCTAssertTrue(html.contains("    run()"), "Code indentation must survive preparation")
         // Compare the native table structure, which is what SwiftUI displays.
         // The library's HTML exporter does not initialize cmark cell spans.
-        let table = message("table", 1, 1, "| 处理 | 结果 |\n| --- | --- |\n| 主仓库 | 保留 |").formattedText
+        let table = try XCTUnwrap(message("table", 1, 1,
+            "| 处理 | 结果 |\n| --- | --- |\n| 主仓库 | 保留 |").formattedText)
         let expected = MarkdownContent {
             TextTable([["主仓库", "保留"]]) {
                 TextTableColumn(title: "处理") { $0[0] }
