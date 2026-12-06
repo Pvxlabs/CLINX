@@ -1619,6 +1619,30 @@
     "kernel/src/engine/mod.rs"
    ]
   },
+  "kernel/src/engine/external/mod.rs": {
+   "role": "runtime",
+   "dependencies": ["kernel/src/engine/mod.rs", "kernel/src/engine/external/claude.rs", "kernel/src/engine/external/process.rs", "kernel/src/engine/external/record.rs", "kernel/src/engine/external/registry.rs", "kernel/src/engine/external/tmux.rs"]
+  },
+  "kernel/src/engine/external/claude.rs": {
+   "role": "runtime",
+   "dependencies": ["kernel/src/engine/mod.rs"]
+  },
+  "kernel/src/engine/external/process.rs": {
+   "role": "runtime",
+   "dependencies": []
+  },
+  "kernel/src/engine/external/record.rs": {
+   "role": "runtime",
+   "dependencies": ["kernel/src/engine/mod.rs"]
+  },
+  "kernel/src/engine/external/registry.rs": {
+   "role": "runtime",
+   "dependencies": []
+  },
+  "kernel/src/engine/external/tmux.rs": {
+   "role": "runtime",
+   "dependencies": ["kernel/src/engine/mod.rs"]
+  },
   "kernel/src/engine/http.rs": {
    "role": "runtime",
    "dependencies": [
@@ -1639,7 +1663,7 @@
   },
   "kernel/src/engine/mod.rs": {
    "role": "runtime",
-   "dependencies": ["kernel/src/engine/agy_hooks.rs", "kernel/src/engine/config.rs", "kernel/src/engine/http.rs", "kernel/src/engine/mcp_surface.rs", "kernel/src/engine/model.rs", "kernel/src/engine/projection.rs", "kernel/src/engine/providers.rs", "kernel/src/engine/runner.rs", "kernel/src/engine/scheduler.rs", "kernel/src/engine/store.rs", "kernel/src/engine/tmux.rs", "kernel/src/engine/tmux_runner.rs", "kernel/src/engine/transcript.rs"]
+   "dependencies": ["kernel/src/engine/agy_hooks.rs", "kernel/src/engine/config.rs", "kernel/src/engine/external/mod.rs", "kernel/src/engine/http.rs", "kernel/src/engine/mcp_surface.rs", "kernel/src/engine/model.rs", "kernel/src/engine/projection.rs", "kernel/src/engine/providers.rs", "kernel/src/engine/runner.rs", "kernel/src/engine/scheduler.rs", "kernel/src/engine/store.rs", "kernel/src/engine/tmux.rs", "kernel/src/engine/tmux_runner.rs", "kernel/src/engine/transcript.rs"]
   },
   "kernel/src/engine/projection.rs": {
    "role": "runtime",
@@ -1708,6 +1732,24 @@
    ]
   },
   "kernel/tests/engine_store.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_external_registry.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_external_store.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_external_claude.rs": {
    "role": "qualification",
    "dependencies": [
     "kernel/src/engine/mod.rs"

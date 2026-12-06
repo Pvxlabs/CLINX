@@ -41,6 +41,11 @@ pub struct EngineConfig {
     pub agy_hook_grace_s: u64,
     /// Root of per-task hook sinks: `<root>/<task_ref>/agy-hooks.ndjson`.
     pub agy_hook_root: PathBuf,
+    /// Read-only discovery of CLI sessions started outside the engine.
+    /// Defaults on for the service and off for tests.
+    pub external_observer: bool,
+    /// External scan cadence in milliseconds.
+    pub external_scan_ms: u64,
 }
 
 impl EngineConfig {
@@ -126,6 +131,8 @@ impl EngineConfig {
                 3_600,
             )?,
             agy_hook_root,
+            external_observer: boolean("CLINX_ENGINE_EXTERNAL_OBSERVER", true),
+            external_scan_ms: number("CLINX_ENGINE_EXTERNAL_SCAN_MS", 2_000, 100, 60_000)?,
         })
     }
 
@@ -160,7 +167,20 @@ impl EngineConfig {
             tmux_reaper_enabled: false,
             agy_hook_grace_s: 60,
             agy_hook_root: home.join(".local/share/clinx/runs"),
+            // Tests must never adopt the developer's live CLI sessions.
+            external_observer: false,
+            external_scan_ms: 2_000,
         }
+    }
+
+    pub fn with_external_observer(mut self, enabled: bool) -> Self {
+        self.external_observer = enabled;
+        self
+    }
+
+    pub fn with_external_scan_ms(mut self, ms: u64) -> Self {
+        self.external_scan_ms = ms;
+        self
     }
 
     /// Point the engine at an isolated tmux executable and transcript root.

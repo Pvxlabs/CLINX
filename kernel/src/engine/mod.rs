@@ -9,6 +9,7 @@
 
 pub mod agy_hooks;
 pub mod config;
+pub mod external;
 pub mod http;
 pub mod mcp_surface;
 pub mod model;

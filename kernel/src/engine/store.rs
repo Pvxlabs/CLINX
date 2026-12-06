@@ -98,6 +98,91 @@ CREATE INDEX IF NOT EXISTS events_task_seq      ON events(task_ref, seq);
 CREATE INDEX IF NOT EXISTS events_execution_seq ON events(execution_ref, seq);
 "#;
 
+/// Read-only observation tables for externally discovered CLI sessions.
+///
+/// `external_*` rows are a separate namespace: nothing here is referenced by
+/// the scheduler, workspace exclusion, the 4-slot admission count or
+/// `recover_interrupted`. The observer is the only writer.
+const EXTERNAL_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS external_sessions (
+  task_ref           TEXT PRIMARY KEY,
+  execution_ref      TEXT NOT NULL UNIQUE,
+  provider           TEXT NOT NULL,
+  session_identity   TEXT NOT NULL,
+  project            TEXT NOT NULL,
+  workspace          TEXT NOT NULL,
+  title              TEXT NOT NULL,
+  tmux_session       TEXT,
+  tty                TEXT,
+  pid                INTEGER,
+  pid_start_ticks    INTEGER,
+  boot_id            TEXT,
+  transcript_path    TEXT,
+  transcript_offset  INTEGER NOT NULL DEFAULT 0,
+  state              TEXT NOT NULL,
+  stage              TEXT NOT NULL,
+  started_at         TEXT NOT NULL,
+  last_progress_at   TEXT,
+  completed_at       TEXT,
+  result_status      TEXT,
+  result_text        TEXT,
+  result_written     INTEGER NOT NULL DEFAULT 0,
+  error_code         TEXT,
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL,
+  UNIQUE (provider, session_identity)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS external_executions (
+  execution_ref        TEXT PRIMARY KEY,
+  task_ref             TEXT NOT NULL,
+  attempt              INTEGER NOT NULL DEFAULT 1,
+  provider             TEXT NOT NULL,
+  provider_handle      TEXT,
+  connection_generation INTEGER NOT NULL DEFAULT 1,
+  state                TEXT NOT NULL,
+  pid                  INTEGER,
+  started_at           TEXT,
+  completed_at         TEXT,
+  exit_code            INTEGER,
+  cancel_requested     INTEGER NOT NULL DEFAULT 0,
+  error_code           TEXT,
+  execution_mode       TEXT NOT NULL DEFAULT 'external',
+  tmux_session         TEXT,
+  tmux_pane            TEXT,
+  UNIQUE (task_ref, attempt)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS external_events (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_ref       TEXT NOT NULL,
+  execution_ref  TEXT,
+  kind           TEXT NOT NULL,
+  correlation    TEXT NOT NULL DEFAULT 'unknown',
+  occurred_at    TEXT,
+  recorded_at    TEXT NOT NULL,
+  payload        TEXT NOT NULL,
+  payload_bytes  INTEGER NOT NULL,
+  event_key      TEXT UNIQUE
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS external_sessions_state
+  ON external_sessions(state, last_progress_at DESC);
+CREATE INDEX IF NOT EXISTS external_events_task_seq
+  ON external_events(task_ref, seq);
+CREATE INDEX IF NOT EXISTS external_events_execution_seq
+  ON external_events(execution_ref, seq);
+CREATE INDEX IF NOT EXISTS external_events_recorded
+  ON external_events(recorded_at);
+"#;
+
+/// External event retention: keep seven days and at most this many rows per
+/// session. Both bounds are applied transactionally after every append.
+pub const EXTERNAL_EVENT_RETENTION_DAYS: i64 = 7;
+pub const EXTERNAL_EVENT_PER_SESSION: usize = 2_000;
+/// External sessions merged into the first `list_tasks` page.
+pub const EXTERNAL_LIST_LIMIT: usize = 50;
+
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
@@ -155,6 +240,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         }
     }
     db(transaction.execute_batch(TMUX_INDEX))?;
+    db(transaction.execute_batch(EXTERNAL_MIGRATION))?;
     db(transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -195,6 +281,112 @@ pub struct Finish {
     pub result_text: Option<String>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+}
+
+/// One externally observed CLI session. Identity is the provider session UUID;
+/// a resumed process therefore resolves to the same external task/execution.
+#[derive(Clone, Debug, Default)]
+pub struct ExternalSessionWrite {
+    pub provider: String,
+    pub session_identity: String,
+    pub project: String,
+    pub workspace: String,
+    pub title: String,
+    pub tmux_session: Option<String>,
+    pub tty: Option<String>,
+    pub pid: Option<i64>,
+    pub pid_start_ticks: Option<i64>,
+    pub boot_id: Option<String>,
+    pub transcript_path: Option<String>,
+    pub started_at: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExternalEventWrite {
+    pub kind: String,
+    pub correlation: String,
+    pub occurred_at: Option<String>,
+    pub payload: Value,
+    /// Stable per-transcript-position key; makes a replayed poll idempotent.
+    pub event_key: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExternalSessionRow {
+    pub task_ref: String,
+    pub execution_ref: String,
+    pub provider: String,
+    pub session_identity: String,
+    pub project: String,
+    pub workspace: String,
+    pub title: String,
+    pub tmux_session: Option<String>,
+    pub tty: Option<String>,
+    pub pid: Option<i64>,
+    pub pid_start_ticks: Option<i64>,
+    pub boot_id: Option<String>,
+    pub transcript_path: Option<String>,
+    pub transcript_offset: i64,
+    pub state: String,
+    pub stage: String,
+    pub started_at: String,
+    pub last_progress_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub result_status: Option<String>,
+    pub result_text: Option<String>,
+    pub result_written: bool,
+    pub error_code: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// External sessions projected into the 28-column `TaskRow` shape. Literals
+/// keep a fallback row identical to what `tasks` would return.
+const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620', provider, \
+     NULL, '', '', state, stage, NULL, 0, 0, created_at, updated_at, started_at, \
+     last_progress_at, completed_at, NULL, error_code, NULL, result_status, result_text, \
+     NULL, tmux_session, NULL, 'external'";
+
+const EXTERNAL_SESSION_COLUMNS: &str = "task_ref, execution_ref, provider, session_identity, \
+     project, workspace, title, tmux_session, tty, pid, pid_start_ticks, boot_id, \
+     transcript_path, transcript_offset, state, stage, started_at, last_progress_at, \
+     completed_at, result_status, result_text, result_written, error_code, created_at, updated_at";
+
+fn external_session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExternalSessionRow> {
+    Ok(ExternalSessionRow {
+        task_ref: row.get(0)?,
+        execution_ref: row.get(1)?,
+        provider: row.get(2)?,
+        session_identity: row.get(3)?,
+        project: row.get(4)?,
+        workspace: row.get(5)?,
+        title: row.get(6)?,
+        tmux_session: row.get(7)?,
+        tty: row.get(8)?,
+        pid: row.get(9)?,
+        pid_start_ticks: row.get(10)?,
+        boot_id: row.get(11)?,
+        transcript_path: row.get(12)?,
+        transcript_offset: row.get(13)?,
+        state: row.get(14)?,
+        stage: row.get(15)?,
+        started_at: row.get(16)?,
+        last_progress_at: row.get(17)?,
+        completed_at: row.get(18)?,
+        result_status: row.get(19)?,
+        result_text: row.get(20)?,
+        result_written: row.get::<_, i64>(21)? != 0,
+        error_code: row.get(22)?,
+        created_at: row.get(23)?,
+        updated_at: row.get(24)?,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ActivityQuery {
+    After(i64),
+    Before(i64),
+    Latest,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -348,9 +540,30 @@ impl Store {
 
     pub fn get_task(&self, task_ref: &str) -> Result<Option<TaskRow>> {
         let connection = self.lock()?;
-        db(connection
+        let managed = db(connection
             .query_row(
                 &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE task_ref = ?1"),
+                params![task_ref],
+                model::task_from_row,
+            )
+            .optional())?;
+        drop(connection);
+        if managed.is_some() {
+            return Ok(managed);
+        }
+        self.external_task(task_ref)
+    }
+
+    /// Project an external session row into the managed `TaskRow` shape. The
+    /// state is RUNNING while the process lives (stage IDLE when the last
+    /// transcript turn ended) and COMPLETED only after the process exits.
+    fn external_task(&self, task_ref: &str) -> Result<Option<TaskRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {EXTERNAL_TASK_SELECT} FROM external_sessions WHERE task_ref = ?1"
+                ),
                 params![task_ref],
                 model::task_from_row,
             )
@@ -359,7 +572,7 @@ impl Store {
 
     pub fn latest_execution(&self, task_ref: &str) -> Result<Option<ExecutionRow>> {
         let connection = self.lock()?;
-        db(connection
+        let managed = db(connection
             .query_row(
                 &format!(
                     "SELECT {EXEC_COLUMNS} FROM executions WHERE task_ref = ?1 \
@@ -368,7 +581,42 @@ impl Store {
                 params![task_ref],
                 model::execution_from_row,
             )
-            .optional())
+            .optional())?;
+        drop(connection);
+        if managed.is_some() {
+            return Ok(managed);
+        }
+        self.external_execution(task_ref, None)
+    }
+
+    fn external_execution(
+        &self,
+        task_ref: &str,
+        execution_ref: Option<&str>,
+    ) -> Result<Option<ExecutionRow>> {
+        let connection = self.lock()?;
+        let sql = if execution_ref.is_some() {
+            "SELECT execution_ref, task_ref, attempt, provider, provider_handle, \
+             connection_generation, state, pid, started_at, completed_at, exit_code, \
+             cancel_requested, error_code, execution_mode, tmux_session, tmux_pane \
+             FROM external_executions WHERE task_ref = ?1 AND execution_ref = ?2"
+        } else {
+            "SELECT execution_ref, task_ref, attempt, provider, provider_handle, \
+             connection_generation, state, pid, started_at, completed_at, exit_code, \
+             cancel_requested, error_code, execution_mode, tmux_session, tmux_pane \
+             FROM external_executions WHERE task_ref = ?1 \
+             ORDER BY attempt DESC LIMIT 1"
+        };
+        let row = if let Some(execution_ref) = execution_ref {
+            db(connection
+                .query_row(sql, params![task_ref, execution_ref], model::execution_from_row)
+                .optional())?
+        } else {
+            db(connection
+                .query_row(sql, params![task_ref], model::execution_from_row)
+                .optional())?
+        };
+        Ok(row)
     }
 
     /// Exact execution lookup used by the activity projection. A stale
@@ -379,7 +627,7 @@ impl Store {
         execution_ref: &str,
     ) -> Result<Option<ExecutionRow>> {
         let connection = self.lock()?;
-        db(connection
+        let managed = db(connection
             .query_row(
                 &format!(
                     "SELECT {EXEC_COLUMNS} FROM executions \
@@ -388,7 +636,12 @@ impl Store {
                 params![task_ref, execution_ref],
                 model::execution_from_row,
             )
-            .optional())
+            .optional())?;
+        drop(connection);
+        if managed.is_some() {
+            return Ok(managed);
+        }
+        self.external_execution(task_ref, Some(execution_ref))
     }
 
     /// Newer activity events for an exact execution, oldest first.
@@ -400,22 +653,33 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, 40);
-        let connection = self.lock()?;
-        let mut statement = db(connection.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events \
-             WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
-             ORDER BY seq ASC LIMIT ?4"
-        )))?;
-        let rows = db(statement.query_map(
-            params![task_ref, execution_ref, after_seq, (limit + 1) as i64],
-            model::event_from_row,
-        ))?;
-        let mut events = rows
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-        let has_more = events.len() > limit;
-        events.truncate(limit);
-        Ok((events, has_more))
+        let managed = {
+            let connection = self.lock()?;
+            let mut statement = db(connection.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM events \
+                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
+                 ORDER BY seq ASC LIMIT ?4"
+            )))?;
+            let rows = db(statement.query_map(
+                params![task_ref, execution_ref, after_seq, (limit + 1) as i64],
+                model::event_from_row,
+            ))?;
+            let mut events = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            let has_more = events.len() > limit;
+            events.truncate(limit);
+            (events, has_more)
+        };
+        if managed.0.is_empty() {
+            return self.external_activity(
+                task_ref,
+                execution_ref,
+                ActivityQuery::After(after_seq),
+                limit,
+            );
+        }
+        Ok(managed)
     }
 
     /// Older activity events for an exact execution, oldest first.
@@ -427,23 +691,34 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, 40);
-        let connection = self.lock()?;
-        let mut statement = db(connection.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events \
-             WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
-             ORDER BY seq DESC LIMIT ?4"
-        )))?;
-        let rows = db(statement.query_map(
-            params![task_ref, execution_ref, before_seq, (limit + 1) as i64],
-            model::event_from_row,
-        ))?;
-        let mut events = rows
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-        let has_more = events.len() > limit;
-        events.truncate(limit);
-        events.reverse();
-        Ok((events, has_more))
+        let managed = {
+            let connection = self.lock()?;
+            let mut statement = db(connection.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM events \
+                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
+                 ORDER BY seq DESC LIMIT ?4"
+            )))?;
+            let rows = db(statement.query_map(
+                params![task_ref, execution_ref, before_seq, (limit + 1) as i64],
+                model::event_from_row,
+            ))?;
+            let mut events = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            let has_more = events.len() > limit;
+            events.truncate(limit);
+            events.reverse();
+            (events, has_more)
+        };
+        if managed.0.is_empty() {
+            return self.external_activity(
+                task_ref,
+                execution_ref,
+                ActivityQuery::Before(before_seq),
+                limit,
+            );
+        }
+        Ok(managed)
     }
 
     /// Newest activity events for an exact execution, oldest first.
@@ -454,22 +729,78 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, 40);
+        let managed = {
+            let connection = self.lock()?;
+            let mut statement = db(connection.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM events \
+                 WHERE task_ref = ?1 AND execution_ref = ?2 \
+                 ORDER BY seq DESC LIMIT ?3"
+            )))?;
+            let rows = db(statement.query_map(
+                params![task_ref, execution_ref, (limit + 1) as i64],
+                model::event_from_row,
+            ))?;
+            let mut events = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            let has_more = events.len() > limit;
+            events.truncate(limit);
+            events.reverse();
+            (events, has_more)
+        };
+        if managed.0.is_empty() {
+            return self.external_activity(task_ref, execution_ref, ActivityQuery::Latest, limit);
+        }
+        Ok(managed)
+    }
+
+    fn external_activity(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        query: ActivityQuery,
+        limit: usize,
+    ) -> Result<(Vec<EventRow>, bool)> {
+        let (sql, reverse) = match query {
+            ActivityQuery::After(_) => (
+                "SELECT {EVENT_COLUMNS} FROM external_events \
+                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
+                 ORDER BY seq ASC LIMIT ?4",
+                false,
+            ),
+            ActivityQuery::Before(_) => (
+                "SELECT {EVENT_COLUMNS} FROM external_events \
+                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
+                 ORDER BY seq DESC LIMIT ?4",
+                true,
+            ),
+            ActivityQuery::Latest => (
+                "SELECT {EVENT_COLUMNS} FROM external_events \
+                 WHERE task_ref = ?1 AND execution_ref = ?2 \
+                 ORDER BY seq DESC LIMIT ?4",
+                true,
+            ),
+        };
         let connection = self.lock()?;
-        let mut statement = db(connection.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events \
-             WHERE task_ref = ?1 AND execution_ref = ?2 \
-             ORDER BY seq DESC LIMIT ?3"
-        )))?;
-        let rows = db(statement.query_map(
-            params![task_ref, execution_ref, (limit + 1) as i64],
-            model::event_from_row,
-        ))?;
+        let mut statement = db(connection.prepare(&sql.replace("{EVENT_COLUMNS}", EVENT_COLUMNS)))?;
+        let rows = match query {
+            ActivityQuery::Latest => db(statement.query_map(
+                params![task_ref, execution_ref, 0i64, (limit + 1) as i64],
+                model::event_from_row,
+            ))?,
+            ActivityQuery::After(seq) | ActivityQuery::Before(seq) => db(statement.query_map(
+                params![task_ref, execution_ref, seq, (limit + 1) as i64],
+                model::event_from_row,
+            ))?,
+        };
         let mut events = rows
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
         let has_more = events.len() > limit;
         events.truncate(limit);
-        events.reverse();
+        if reverse {
+            events.reverse();
+        }
         Ok((events, has_more))
     }
 
@@ -490,16 +821,296 @@ impl Store {
             "recent" => "state IN ('COMPLETED','FAILED','CANCELLED')",
             _ => "1 = 1",
         };
-        let limit = limit.clamp(1, 200) as i64;
-        let offset = offset as i64;
+        let limit = limit.clamp(1, 200);
+        let mut tasks = Vec::new();
+        // External sessions lead the first page ordered by their own progress
+        // clock. Pagination past offset zero keeps the existing managed-only
+        // query so the client's offset contract is unchanged.
+        if offset == 0 {
+            tasks.extend(self.list_external_tasks(kind, limit.min(EXTERNAL_LIST_LIMIT))?);
+        }
+        let remaining = limit.saturating_sub(tasks.len());
+        if remaining == 0 {
+            return Ok(tasks);
+        }
         let connection = self.lock()?;
         let mut statement = db(connection.prepare(&format!(
             "SELECT {TASK_COLUMNS} FROM tasks WHERE {filter} \
              ORDER BY created_at DESC, task_ref DESC LIMIT ?1 OFFSET ?2"
         )))?;
-        let rows = db(statement.query_map(params![limit, offset], model::task_from_row))?;
+        let rows = db(statement.query_map(
+            params![remaining as i64, offset as i64],
+            model::task_from_row,
+        ))?;
+        tasks.extend(
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?,
+        );
+        Ok(tasks)
+    }
+
+    fn list_external_tasks(&self, kind: &str, limit: usize) -> Result<Vec<TaskRow>> {
+        let filter = match kind {
+            "active" => "state IN ('RUNNING')",
+            "recent" => "state IN ('COMPLETED','FAILED','CANCELLED')",
+            _ => "1 = 1",
+        };
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {EXTERNAL_TASK_SELECT} FROM external_sessions WHERE {filter} \
+             ORDER BY COALESCE(last_progress_at, started_at) DESC, task_ref DESC LIMIT ?1"
+        )))?;
+        let rows = db(statement.query_map(params![limit as i64], model::task_from_row))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Insert or refresh an externally observed session. Only `external_*`
+    /// tables are touched. A live session keeps its current stage (IDLE stays
+    /// IDLE); a resumed session restarts as RUNNING.
+    pub fn upsert_external_session(
+        &self,
+        write: &ExternalSessionWrite,
+    ) -> Result<ExternalSessionRow> {
+        let (task_ref, execution_ref) =
+            model::external_refs(&write.provider, &write.session_identity);
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction =
+            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "INSERT INTO external_sessions (task_ref, execution_ref, provider, \
+             session_identity, project, workspace, title, tmux_session, tty, pid, \
+             pid_start_ticks, boot_id, transcript_path, transcript_offset, state, stage, \
+             started_at, last_progress_at, completed_at, result_status, result_text, \
+             result_written, error_code, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,'RUNNING','RUNNING',\
+             ?14,?14,NULL,NULL,NULL,0,NULL,?15,?15) \
+             ON CONFLICT(provider, session_identity) DO UPDATE SET \
+             execution_ref = excluded.execution_ref, project = excluded.project, \
+             workspace = excluded.workspace, title = excluded.title, \
+             tmux_session = excluded.tmux_session, tty = excluded.tty, pid = excluded.pid, \
+             pid_start_ticks = excluded.pid_start_ticks, boot_id = excluded.boot_id, \
+             transcript_path = excluded.transcript_path, \
+             stage = CASE WHEN external_sessions.state = 'RUNNING' \
+               THEN external_sessions.stage ELSE 'RUNNING' END, \
+             state = 'RUNNING', completed_at = NULL, \
+             result_status = CASE WHEN external_sessions.state = 'RUNNING' \
+               THEN external_sessions.result_status ELSE NULL END, \
+             result_written = CASE WHEN external_sessions.state = 'RUNNING' \
+               THEN external_sessions.result_written ELSE 0 END, \
+             updated_at = excluded.updated_at",
+            params![
+                task_ref,
+                execution_ref,
+                write.provider,
+                write.session_identity,
+                write.project,
+                write.workspace,
+                write.title,
+                write.tmux_session,
+                write.tty,
+                write.pid,
+                write.pid_start_ticks,
+                write.boot_id,
+                write.transcript_path,
+                write.started_at,
+                now,
+            ],
+        ))?;
+        db(transaction.execute(
+            "INSERT INTO external_executions (execution_ref, task_ref, attempt, provider, \
+             provider_handle, connection_generation, state, pid, started_at, \
+             execution_mode, tmux_session) \
+             VALUES (?1,?2,1,?3,?4,1,'RUNNING',?5,?6,'external',?7) \
+             ON CONFLICT(task_ref, attempt) DO UPDATE SET provider = excluded.provider, \
+             provider_handle = excluded.provider_handle, state = 'RUNNING', \
+             pid = excluded.pid, \
+             started_at = COALESCE(external_executions.started_at, excluded.started_at), \
+             completed_at = NULL, exit_code = NULL, error_code = NULL, \
+             tmux_session = excluded.tmux_session",
+            params![
+                execution_ref,
+                task_ref,
+                write.provider,
+                write.session_identity,
+                write.pid,
+                write.started_at,
+                write.tmux_session,
+            ],
+        ))?;
+        let row = db(transaction.query_row(
+            &format!("SELECT {EXTERNAL_SESSION_COLUMNS} FROM external_sessions WHERE task_ref = ?1"),
+            params![task_ref],
+            external_session_from_row,
+        ))?;
+        db(transaction.commit())?;
+        Ok(row)
+    }
+
+    pub fn external_session(&self, task_ref: &str) -> Result<Option<ExternalSessionRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {EXTERNAL_SESSION_COLUMNS} FROM external_sessions WHERE task_ref = ?1"
+                ),
+                params![task_ref],
+                external_session_from_row,
+            )
+            .optional())
+    }
+
+    pub fn list_external_sessions(&self) -> Result<Vec<ExternalSessionRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {EXTERNAL_SESSION_COLUMNS} FROM external_sessions ORDER BY task_ref"
+        )))?;
+        let rows = db(statement.query_map([], external_session_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// PIDs of managed executions that currently own a provider process. The
+    /// observer excludes these so an engine-launched session can never be
+    /// mistaken for an external one.
+    pub fn active_execution_pids(&self) -> Result<HashSet<i64>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT pid FROM executions WHERE state IN ('STARTING','RUNNING') \
+             AND pid IS NOT NULL",
+        ))?;
+        let rows = db(statement.query_map([], |row| row.get::<_, i64>(0)))?;
+        rows.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Append transcript-derived events, advance the byte offset and apply
+    /// retention. Never inserts into `events`.
+    pub fn record_external_poll(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        events: &[ExternalEventWrite],
+        offset: u64,
+        stage: &str,
+        last_text: Option<&str>,
+        grew: bool,
+    ) -> Result<usize> {
+        let now = model::now();
+        let cutoff = chrono::DateTime::<chrono::Utc>::from(
+            std::time::SystemTime::now()
+                - std::time::Duration::from_secs(
+                    (EXTERNAL_EVENT_RETENTION_DAYS as u64) * 86_400,
+                ),
+        )
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut connection = self.lock()?;
+        let transaction =
+            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let mut inserted = 0usize;
+        for event in events {
+            let (encoded, bytes) = model::bounded_payload(&event.payload, EVENT_PAYLOAD_LIMIT);
+            inserted += db(transaction.execute(
+                "INSERT OR IGNORE INTO external_events (task_ref, execution_ref, kind, \
+                 correlation, occurred_at, recorded_at, payload, payload_bytes, event_key) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    task_ref,
+                    execution_ref,
+                    event.kind,
+                    event.correlation,
+                    event.occurred_at,
+                    now,
+                    encoded,
+                    bytes,
+                    event.event_key,
+                ],
+            ))?;
+        }
+        db(transaction.execute(
+            "UPDATE external_sessions SET transcript_offset = ?1, stage = ?2, state = 'RUNNING', \
+             updated_at = ?3, completed_at = NULL, \
+             last_progress_at = CASE WHEN ?4 THEN ?3 ELSE last_progress_at END, \
+             result_text = COALESCE(?5, result_text) WHERE task_ref = ?6",
+            params![offset as i64, stage, now, grew, last_text, task_ref],
+        ))?;
+        db(transaction.execute(
+            "UPDATE external_executions SET state = 'RUNNING', \
+             started_at = COALESCE(started_at, ?1), completed_at = NULL \
+             WHERE execution_ref = ?2",
+            params![now, execution_ref],
+        ))?;
+        db(transaction.execute(
+            "DELETE FROM external_events WHERE recorded_at < ?1",
+            params![cutoff],
+        ))?;
+        db(transaction.execute(
+            "DELETE FROM external_events WHERE task_ref = ?1 AND seq NOT IN \
+             (SELECT seq FROM external_events WHERE task_ref = ?1 \
+              ORDER BY seq DESC LIMIT ?2)",
+            params![task_ref, EXTERNAL_EVENT_PER_SESSION as i64],
+        ))?;
+        db(transaction.commit())?;
+        Ok(inserted)
+    }
+
+    /// Complete an external session after its process exits. Writes exactly one
+    /// `provider.result` with `result_status = COMPLETED`; it never fabricates
+    /// `PASS` and never runs while the process is alive.
+    pub fn complete_external_session(
+        &self,
+        task_ref: &str,
+        result_text: Option<&str>,
+    ) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction =
+            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let row: Option<(String, String, i64, Option<String>)> = db(transaction
+            .query_row(
+                "SELECT state, execution_ref, result_written, result_text \
+                 FROM external_sessions WHERE task_ref = ?1",
+                params![task_ref],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional())?;
+        let Some((state, execution_ref, result_written, existing_text)) = row else {
+            db(transaction.commit())?;
+            return Ok(false);
+        };
+        if state != "RUNNING" || result_written != 0 {
+            db(transaction.commit())?;
+            return Ok(false);
+        }
+        let text = result_text.map(str::to_owned).or(existing_text);
+        db(transaction.execute(
+            "UPDATE external_sessions SET state = 'COMPLETED', stage = 'COMPLETED', \
+             completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
+             result_status = 'COMPLETED', result_text = ?2, result_written = 1 \
+             WHERE task_ref = ?3 AND result_written = 0",
+            params![now, text, task_ref],
+        ))?;
+        db(transaction.execute(
+            "UPDATE external_executions SET state = 'COMPLETED', completed_at = ?1 \
+             WHERE execution_ref = ?2",
+            params![now, execution_ref],
+        ))?;
+        let payload = json!({
+            "source": "external",
+            "result_status": "COMPLETED",
+            "text": text.clone().unwrap_or_default(),
+        });
+        let (encoded, bytes) = model::bounded_payload(&payload, EVENT_PAYLOAD_LIMIT);
+        let event_key = format!("{execution_ref}:complete");
+        db(transaction.execute(
+            "INSERT OR IGNORE INTO external_events (task_ref, execution_ref, kind, \
+             correlation, occurred_at, recorded_at, payload, payload_bytes, event_key) \
+             VALUES (?1,?2,'provider.result','exact',?3,?3,?4,?5,?6)",
+            params![task_ref, execution_ref, now, encoded, bytes, event_key],
+        ))?;
+        db(transaction.commit())?;
+        Ok(true)
     }
 
     pub fn count_running(&self) -> Result<usize> {
@@ -798,9 +1409,38 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, 500);
+        let managed = {
+            let connection = self.lock()?;
+            let mut statement = db(connection.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 AND seq > ?2 \
+                 ORDER BY seq ASC LIMIT ?3"
+            )))?;
+            let rows = db(statement.query_map(
+                params![task_ref, after_seq, (limit + 1) as i64],
+                model::event_from_row,
+            ))?;
+            let mut events = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            let has_more = events.len() > limit;
+            events.truncate(limit);
+            (events, has_more)
+        };
+        if managed.0.is_empty() {
+            return self.external_events_after(task_ref, after_seq, limit);
+        }
+        Ok(managed)
+    }
+
+    fn external_events_after(
+        &self,
+        task_ref: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<(Vec<EventRow>, bool)> {
         let connection = self.lock()?;
         let mut statement = db(connection.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 AND seq > ?2 \
+            "SELECT {EVENT_COLUMNS} FROM external_events WHERE task_ref = ?1 AND seq > ?2 \
              ORDER BY seq ASC LIMIT ?3"
         )))?;
         let rows = db(statement.query_map(
@@ -817,9 +1457,25 @@ impl Store {
 
     pub fn recent_events(&self, task_ref: &str, limit: usize) -> Result<Vec<EventRow>> {
         let limit = limit.clamp(1, 200) as i64;
+        let managed = {
+            let connection = self.lock()?;
+            let mut statement = db(connection.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 \
+                 ORDER BY seq DESC LIMIT ?2"
+            )))?;
+            let rows = db(statement.query_map(params![task_ref, limit], model::event_from_row))?;
+            let mut events = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            events.reverse();
+            events
+        };
+        if !managed.is_empty() {
+            return Ok(managed);
+        }
         let connection = self.lock()?;
         let mut statement = db(connection.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 \
+            "SELECT {EVENT_COLUMNS} FROM external_events WHERE task_ref = ?1 \
              ORDER BY seq DESC LIMIT ?2"
         )))?;
         let rows = db(statement.query_map(params![task_ref, limit], model::event_from_row))?;

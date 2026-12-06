@@ -17,12 +17,19 @@ use std::{
 };
 
 pub const SOURCE: &str = "transcript";
+/// A single poll reads at most this much so an adopted long transcript cannot
+/// stall the observer's 2s scan loop.
+pub const MAX_READ_BYTES: u64 = 1_048_576;
 
 #[derive(Default)]
 pub struct Batch {
     pub events: Vec<NormalizedEvent>,
+    /// Any end-of-turn record was observed in this poll (execution completion).
     pub end_turn: bool,
     pub end_turn_text: String,
+    /// The newest meaningful record is an end-of-turn assistant message. This
+    /// distinguishes "currently idle" from "an old turn ended earlier".
+    pub last_end_turn: bool,
     pub grew: bool,
 }
 
@@ -45,12 +52,30 @@ impl Tailer {
         }
     }
 
+    /// Read a session that was already running before the observer adopted it.
+    /// The first poll starts at byte zero; each poll stays bounded by
+    /// [`MAX_READ_BYTES`], so a long history catches up over several scans.
+    pub fn from_start(session_id: &str) -> Self {
+        Self::new(session_id)
+    }
+
+    /// Resume a persisted external transcript offset.
+    pub fn with_offset(session_id: &str, offset: u64) -> Self {
+        let mut tailer = Self::new(session_id);
+        tailer.offset = offset;
+        tailer
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
     pub fn last_text(&self) -> Option<&str> {
         self.last_text.as_deref()
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
     }
 
     /// Record the current end of the transcript as the turn start offset.
@@ -84,12 +109,20 @@ impl Tailer {
             return Ok(Batch::default());
         }
         let mut bytes = Vec::new();
+        let available = len.saturating_sub(self.offset);
+        let budget = available.min(MAX_READ_BYTES);
         file.seek(SeekFrom::Start(self.offset))
             .map_err(|_| "TRANSCRIPT_READ_FAILED")?;
-        file.read_to_end(&mut bytes)
+        file.take(budget)
+            .read_to_end(&mut bytes)
             .map_err(|_| "TRANSCRIPT_READ_FAILED")?;
         let Some(last_newline) = bytes.iter().rposition(|byte| *byte == b'\n') else {
-            // Keep the partial line for the next poll.
+            // A line longer than the read budget can never be parsed; drop the
+            // oversize chunk instead of wedging the tailer. A partial line at
+            // EOF is kept for the next poll.
+            if budget == MAX_READ_BYTES && available > budget {
+                self.offset += bytes.len() as u64;
+            }
             return Ok(Batch::default());
         };
         let complete = &bytes[..=last_newline];
@@ -129,10 +162,16 @@ impl Tailer {
         if record["sessionId"].as_str() != Some(self.session_id.as_str()) {
             return;
         }
-        if record["isSidechain"] == true {
+        if record["isSidechain"] == true || record["isMeta"] == true {
             return;
         }
-        match record["type"].as_str().unwrap_or("") {
+        let record_type = record["type"].as_str().unwrap_or("");
+        if matches!(record_type, "cost-state" | "summary" | "file-history-snapshot")
+            || (record_type == "system" && record["subtype"].as_str() == Some("away_summary"))
+        {
+            return;
+        }
+        match record_type {
             "assistant" => {
                 let message = &record["message"];
                 let stop_reason = message["stop_reason"].as_str().unwrap_or("");
@@ -196,13 +235,17 @@ impl Tailer {
                 }
                 if stop_reason == "end_turn" {
                     batch.end_turn = true;
+                    batch.last_end_turn = true;
                     batch.end_turn_text = turn_text.join("\n");
                     if let Some(event) = batch.events.iter_mut().last() {
                         event.terminal_observed = true;
                     }
+                } else {
+                    batch.last_end_turn = false;
                 }
             }
             "user" => {
+                batch.last_end_turn = false;
                 match &record["message"]["content"] {
                     Value::String(text) => {
                         let event = self.event(

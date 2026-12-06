@@ -261,6 +261,26 @@ pub fn provider_supported(provider: &str) -> bool {
 
 pub const MODE_STDIO: &str = "stdio";
 pub const MODE_TMUX: &str = "tmux";
+/// Externally discovered CLI sessions. These rows never participate in the
+/// managed scheduler, workspace exclusion or execution slot accounting.
+pub const MODE_EXTERNAL: &str = "external";
+pub const EXT_TASK_PREFIX: &str = "tsk_ext_";
+pub const EXT_EXEC_PREFIX: &str = "exe_ext_";
+
+/// Stable external identifiers. The session identity is the provider session
+/// UUID, so a resumed process keeps the same task/execution pair.
+pub fn external_refs(provider: &str, session_identity: &str) -> (String, String) {
+    let digest = sha(format!("{provider}:{session_identity}").as_bytes());
+    let short = &digest[..24];
+    (
+        format!("{EXT_TASK_PREFIX}{short}"),
+        format!("{EXT_EXEC_PREFIX}{short}"),
+    )
+}
+
+pub fn external_task_ref(value: &str) -> bool {
+    value.starts_with(EXT_TASK_PREFIX)
+}
 
 /// Resolve the execution mode from the optional request value.
 ///

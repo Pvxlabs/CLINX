@@ -5,7 +5,7 @@
 //! participates.
 #![forbid(unsafe_code)]
 use clinx_decision_kernel::{
-    engine::{EngineConfig, Result, Store, http, scheduler::Scheduler},
+    engine::{EngineConfig, Result, Store, external, http, scheduler::Scheduler},
     observer_http,
 };
 use serde_json::json;
@@ -72,6 +72,7 @@ fn run() -> Result<()> {
     let config = Arc::new(config);
     let scheduler = Scheduler::new(store.clone(), config.clone());
     let scheduler_thread = scheduler.start();
+    let external = external::start(store.clone(), config.clone());
 
     let runtime = observer_http::Runtime::default();
     let heartbeat = scheduler.heartbeat();
@@ -97,6 +98,9 @@ fn run() -> Result<()> {
     }
     while !stop.load(Ordering::Acquire) {
         thread::sleep(Duration::from_millis(200));
+    }
+    if let Some(handle) = external {
+        external::stop(handle);
     }
     scheduler.stop();
     let _ = scheduler_thread.join();

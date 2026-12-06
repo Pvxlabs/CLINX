@@ -220,6 +220,12 @@ pub fn task_json(
 }
 
 fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
+    // External CLI sessions are alive but waiting for the next prompt when the
+    // last transcript turn ended. The JSON contract is unchanged; only the
+    // human label translates the IDLE stage.
+    if task.stage == "IDLE" {
+        return "Idle".into();
+    }
     if task.state == "QUEUED" {
         return match task.queue_reason.as_deref() {
             Some("WORKSPACE_BUSY") => "Waiting for workspace".into(),
