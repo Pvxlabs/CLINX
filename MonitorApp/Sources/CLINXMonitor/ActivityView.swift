@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+@preconcurrency import MarkdownUI
 
 struct ActivityView: View, Equatable {
     let task: ObservedTask
@@ -15,7 +16,9 @@ struct ActivityView: View, Equatable {
         lhs.task.executionState == rhs.task.executionState &&
         lhs.task.codexRunning == rhs.task.codexRunning &&
         lhs.task.timestamps.completedAt == rhs.task.timestamps.completedAt &&
-        lhs.task.timestamps.observedAt == rhs.task.timestamps.observedAt
+        lhs.task.timestamps.observedAt == rhs.task.timestamps.observedAt &&
+        lhs.task.providerDisplayName == rhs.task.providerDisplayName &&
+        lhs.task.executionMode == rhs.task.executionMode
     }
 
     var body: some View {
@@ -106,7 +109,9 @@ private struct ActivityContentView: View {
                                 .font(DS.Font.meta).foregroundStyle(DS.Palette.textTertiary)
                         }
                         ForEach(feed.messages) { message in
-                            ActivityMessageView(message: message).equatable().id(message.id)
+                            ActivityMessageView(message: message,
+                                                providerName: task.providerDisplayName)
+                                .equatable().id(message.id)
                         }
                         if !operations.isEmpty {
                             DisclosureGroup {
@@ -200,22 +205,104 @@ private struct ActivityContentView: View {
 
 private struct ActivityMessageView: View, Equatable {
     let message: ActivityMessage
+    let providerName: String
+    @State private var toolExpanded = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.providerName == rhs.providerName
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Rectangle().fill(DS.Palette.border).frame(height: 1)
             HStack(spacing: 8) {
-                Text(message.kind == "result" ? "Codex · Final response" : "Codex")
+                Text(message.kind == "result"
+                     ? "\(providerName) · Final response"
+                     : providerName)
                     .font(DS.Font.metaEmphasis)
                 Text(RelativeTime.clock(message.date))
                     .font(DS.Font.mono(10)).foregroundStyle(DS.Palette.textTertiary)
             }
-            ActivityMarkdownView(text: message.text, prepared: message.formattedText).equatable()
+            if let tool = message.toolOutput {
+                ActivityToolOutputView(summary: tool, expanded: $toolExpanded,
+                                       text: message.text, markdown: message.formattedText)
+            } else {
+                ActivityMarkdownView(text: message.text, prepared: message.formattedText).equatable()
+            }
             if message.truncated {
                 Text("Message shortened to 16 KB").font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Large tool returns are evidence, not reading material. They stay collapsed to a
+/// one-line summary until the user asks for the full body.
+private struct ActivityToolOutputView: View {
+    let summary: ToolOutputSummary
+    @Binding var expanded: Bool
+    let text: String
+    let markdown: MarkdownContent
+
+    private var tint: Color {
+        summary.kind.isError ? DS.Palette.error : DS.Palette.textSecondary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: summary.kind.isError
+                          ? "exclamationmark.triangle"
+                          : "terminal")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(summary.kind.title)
+                        .font(DS.Font.metaEmphasis)
+                        .foregroundStyle(tint)
+                    Text(summary.preview)
+                        .font(DS.Font.mono(11))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    Text(summary.sizeText)
+                        .font(DS.Font.micro)
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .fixedSize()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Collapse this tool output" : "Show the complete tool output")
+            .accessibilityLabel("\(summary.kind.title). \(summary.preview). \(summary.sizeText)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+
+            if expanded {
+                ActivityMarkdownView(text: text, prepared: markdown)
+                    .equatable()
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(DS.Palette.divider).frame(height: 1)
+                    }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(summary.kind.isError ? DS.Palette.error.opacity(0.35) : DS.Palette.border,
+                          lineWidth: 1))
     }
 }
 

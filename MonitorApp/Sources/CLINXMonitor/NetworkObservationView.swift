@@ -21,7 +21,7 @@ struct NetworkObservationView: View {
                 HStack {
                     Picker("来源", selection: $network.filters.kind) {
                         Text("全部来源").tag("")
-                        Text("Codex 原生").tag("external")
+                        Text("外部 CLI").tag("external")
                         Text("受管任务").tag("managed")
                     }
                     Picker("状态", selection: $network.filters.state) {

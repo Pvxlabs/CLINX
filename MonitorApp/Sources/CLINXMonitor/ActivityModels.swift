@@ -12,6 +12,9 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
     // Prepared once on ObserverClient's actor during decoding, not when a lazy row
     // enters the viewport. Keep derived presentation out of the wire payload.
     let formattedText: MarkdownContent
+    /// Tool-return entries collapse to a one-line summary before the full body is
+    /// rendered, so a 16 KB tool result cannot dominate the transcript by default.
+    let toolOutput: ToolOutputSummary?
 
     enum CodingKeys: String, CodingKey {
         case id, ordinal, revision, timestampMs, kind, text, truncated
@@ -23,6 +26,7 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
         self.timestampMs = timestampMs; self.kind = kind; self.text = text
         self.truncated = truncated
         formattedText = MarkdownContent(text)
+        toolOutput = ToolOutputSummary.parse(text)
     }
 
     public init(from decoder: Decoder) throws {
@@ -45,6 +49,92 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
     var date: Date? { timestampMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 }
 
+/// Presentation summary for tool-return feedback. The wire text is unchanged; only
+/// the default rendering switches from the full body to this one-line card.
+struct ToolOutputSummary: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case result, error, output
+
+        var title: String {
+            switch self {
+            case .result: return "Tool result"
+            case .error: return "Tool error"
+            case .output: return "Tool output"
+            }
+        }
+
+        var isError: Bool { self == .error }
+    }
+
+    /// A quoted block without an explicit tool header only collapses when it is
+    /// large enough to crowd the transcript.
+    static let collapsedLineThreshold = 8
+    static let collapsedByteThreshold = 400
+
+    let kind: Kind
+    let preview: String
+    let lineCount: Int
+    let byteCount: Int
+
+    var sizeText: String {
+        let bytes = ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
+        return "\(lineCount) line\(lineCount == 1 ? "" : "s") · \(bytes)"
+    }
+
+    static func parse(_ text: String) -> ToolOutputSummary? {
+        let rows = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        guard let headerIndex = rows.firstIndex(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }) else { return nil }
+        let header = rows[headerIndex].trimmingCharacters(in: .whitespaces)
+
+        let kind: Kind
+        if header.hasPrefix("**Tool error**") {
+            kind = .error
+        } else if header.hasPrefix("**Tool result**") {
+            kind = .result
+        } else if header.hasPrefix("**Tool ·") || header.hasPrefix("**Thinking**") {
+            // Tool calls and reasoning stay readable by default.
+            return nil
+        } else if header.hasPrefix(">") {
+            kind = .output
+        } else {
+            return nil
+        }
+
+        var body = kind == .output
+            ? Array(rows[headerIndex...])
+            : Array(rows[(headerIndex + 1)...])
+        while body.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeFirst() }
+        while body.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeLast() }
+        let bodyText = body.joined(separator: "\n")
+
+        if kind == .output,
+           body.count <= collapsedLineThreshold,
+           bodyText.utf8.count <= collapsedByteThreshold {
+            return nil
+        }
+
+        let preview = body.first(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }).map { Self.previewLine($0) } ?? "No output"
+        return ToolOutputSummary(kind: kind, preview: preview,
+                                 lineCount: body.count, byteCount: bodyText.utf8.count)
+    }
+
+    private static func previewLine(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        while value.hasPrefix(">") {
+            value.removeFirst()
+            value = value.trimmingCharacters(in: .whitespaces)
+        }
+        value = value.replacingOccurrences(of: "**", with: "")
+        value = value.replacingOccurrences(of: "`", with: "")
+        if value.count > 140 { value = String(value.prefix(140)) + "…" }
+        return value
+    }
+}
+
 public struct ActivityPage: Codable, Sendable {
     public let schemaVersion: String
     public let taskRef: String
@@ -57,6 +147,9 @@ public struct ActivityPage: Codable, Sendable {
     public let nextCursor: String?
     public let olderCursor: String?
     public let hasMore: Bool
+    /// Optional attach metadata the unified engine adds to the activity envelope.
+    public var executionMode: String? = nil
+    public var tmuxSession: String? = nil
 }
 
 /// Optional read capability: synthetic/status-only sources explicitly lack a native feed.

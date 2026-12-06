@@ -62,6 +62,13 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     public var observationFreshness: String? = nil
     public var observationLivenessReason: String? = nil
     public var observationLivenessValidUntil: Double? = nil
+    /// Unified-engine execution surface (`tmux`, `stdio`, or `external`). Optional so
+    /// older v1 projections and synthetic snapshots keep decoding unchanged.
+    public var executionMode: String? = nil
+    /// Attach metadata is presentation-only; the client never controls the session.
+    public var tmuxSession: String? = nil
+    public var attachCommand: String? = nil
+    public var attachNewCommand: String? = nil
 }
 
 public struct NativeConversation: Codable, Sendable {

@@ -96,6 +96,7 @@ enum NetworkObservationAdapter {
             codexUri: item.codexUri,
             observationFreshness: item.freshness,
             observationLivenessReason: item.livenessReason,
-            observationLivenessValidUntil: item.livenessValidUntil)
+            observationLivenessValidUntil: item.livenessValidUntil,
+            executionMode: "external")
     }
 }

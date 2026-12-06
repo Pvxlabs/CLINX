@@ -232,12 +232,21 @@ struct ExecutionRowView: View {
                         Text(task.hostText)
                             .font(DS.Font.monoRowMeta)
                             .foregroundStyle(DS.Palette.textSecondary)
+                        Text("·")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        Text(task.providerDisplayName)
+                            .font(DS.Font.monoRowMeta)
+                            .foregroundStyle(DS.Palette.textSecondary)
                     }
                     .lineLimit(1)
                     .truncationMode(.middle)
 
                     StageBadge(stage: task.displayStage, tone: StageBadge.Tone.forStatus(status))
                         .layoutPriority(1)
+                    if task.isExternalSession {
+                        ExternalSessionBadge()
+                    }
 
                     Spacer(minLength: 4)
                     Text(task.nativeUpdateNotice == nil ? task.rowTail(status: status) : "显示上次状态")
@@ -281,6 +290,11 @@ struct ExecutionRowView: View {
             Button("Copy execution ID") { copy(task.executionText) }
             Button("Copy workspace path") { copy(task.projectText) }
             Button("Copy summary") { copy(summaryText(task: task, status: status)) }
+            if let attach = task.tmuxAttachCommand {
+                Divider()
+                Button("Copy tmux attach") { copy(attach) }
+                Button("Open tmux in Terminal") { TmuxSessionAccess.open(task) }
+            }
             if status.canArchiveLocally {
                 Divider()
                 Button("Archive on this Mac", action: onArchive)

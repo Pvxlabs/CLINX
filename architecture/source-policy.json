@@ -162,6 +162,9 @@
   "MonitorApp/Sources/CLINXMonitor/TextSettingsView.swift": {
    "role": "ui"
   },
+  "MonitorApp/Sources/CLINXMonitor/TmuxSessionAccess.swift": {
+   "role": "ui"
+  },
   "MonitorApp/Sources/CLINXMonitor/TypographyPreferences.swift": {
    "role": "ui"
   },

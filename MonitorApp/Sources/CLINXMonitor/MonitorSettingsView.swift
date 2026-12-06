@@ -51,7 +51,8 @@ struct MonitorSettingsView: View {
                 case .shortcuts: ShortcutSettingsView()
                 }
             }
-            .frame(height: selectedTab == SettingsTab.appearance.rawValue ? 600 : 440)
+            .frame(height: selectedTab == SettingsTab.connection.rawValue
+                   || selectedTab == SettingsTab.appearance.rawValue ? 600 : 440)
         }
         .frame(width: 620)
         .background(SettingsWindowChrome())
@@ -73,6 +74,7 @@ private struct SettingsWindowChrome: NSViewRepresentable {
 private struct ConnectionSettingsView: View {
     @ObservedObject var store: MonitorStore
 
+    @AppStorage(TmuxSessionAccess.templateKey) private var tmuxTemplate = TmuxSessionAccess.defaultTemplate
     @State private var endpoint = ""
     @State private var replacement = ""
     @State private var status: String?
@@ -141,6 +143,17 @@ private struct ConnectionSettingsView: View {
                         .disabled(replacement.isEmpty)
                 }
                 Text("Stored securely on this Mac. Leave blank to keep the saved credential.")
+                    .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Tmux attach command").font(DS.Font.bodyEmphasis)
+                    .foregroundStyle(DS.Palette.textSecondary)
+                TextField(TmuxSessionAccess.defaultTemplate, text: $tmuxTemplate)
+                    .textFieldStyle(.roundedBorder)
+                    .font(DS.Font.mono(11.5))
+                    .accessibilityLabel("Tmux attach command")
+                Text("Used by Open tmux. {host} and {command} are replaced with shell-quoted values; leave blank to use the default.")
                     .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
             }
 

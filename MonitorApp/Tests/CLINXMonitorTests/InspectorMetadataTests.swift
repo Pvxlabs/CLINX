@@ -4,6 +4,13 @@ import XCTest
 @testable import CLINXMonitor
 
 final class InspectorMetadataTests: XCTestCase {
+    private func route(_ provider: String) -> [String: Any] {
+        ["host": ["identifier": "p620", "status": "READY"],
+         "surface": ["identifier": provider, "status": "READY"],
+         "provider": ["identifier": provider, "status": "READY"],
+         "transport": ["identifier": "local", "status": "READY"]]
+    }
+
     private func fixture(_ changes: [String: Any] = [:]) throws -> ObservedTask {
         let original = try XCTUnwrap(SyntheticTasks.all().first { $0.monitorStatus == .running })
         let encoder = JSONEncoder()
@@ -27,6 +34,62 @@ final class InspectorMetadataTests: XCTestCase {
         let terminal = try fixture(["state": "COMPLETED", "final_result": NSNull()])
         XCTAssertEqual(terminal.overviewRows.last?.label, "RESULT")
         XCTAssertEqual(terminal.overviewRows.last?.value, "NOT REPORTED")
+    }
+
+    func testProviderDisplayFollowsRoutingIdentifier() throws {
+        XCTAssertEqual(try fixture(["routing": route("claude")]).providerDisplayName, "Claude")
+        XCTAssertEqual(try fixture(["routing": route("agy")]).providerDisplayName, "Agy")
+        XCTAssertEqual(try fixture(["routing": route("codex")]).providerDisplayName, "Codex")
+        XCTAssertEqual(try fixture(["routing": route("gemini")]).providerDisplayName, "Gemini")
+        XCTAssertEqual(try fixture(["routing": route("")]).providerDisplayName, "Unknown")
+        XCTAssertEqual(ProviderDisplay.name(for: nil), "Unknown")
+    }
+
+    func testTaskDecodesTmuxAttachMetadataAndExternalMode() throws {
+        let task = try fixture([
+            "execution_mode": "tmux",
+            "tmux_session": "clx-demo",
+            "attach_command": "tmux attach -t clx-demo",
+            "attach_new_command": "tmux new -As clx-demo"
+        ])
+        XCTAssertEqual(task.executionMode, "tmux")
+        XCTAssertEqual(task.tmuxSession, "clx-demo")
+        XCTAssertEqual(task.tmuxAttachCommand, "tmux new -As clx-demo")
+        XCTAssertFalse(task.isExternalSession)
+
+        let external = try fixture(["execution_mode": "external"])
+        XCTAssertTrue(external.isExternalSession)
+        XCTAssertNil(external.tmuxAttachCommand)
+    }
+
+    func testLegacyTaskWithoutTmuxFieldsStillDecodes() throws {
+        let original = try XCTUnwrap(SyntheticTasks.all().first { $0.monitorStatus == .running })
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(original)) as? [String: Any])
+        for key in ["execution_mode", "tmux_session", "attach_command", "attach_new_command"] {
+            object.removeValue(forKey: key)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let task = try decoder.decode(ObservedTask.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(task.executionMode)
+        XCTAssertNil(task.tmuxSession)
+        XCTAssertNil(task.tmuxAttachCommand)
+    }
+
+    func testTmuxOpenCommandUsesTheConfiguredTemplateAndShellQuotes() throws {
+        let task = try fixture([
+            "execution_mode": "tmux",
+            "tmux_session": "clx-demo",
+            "attach_new_command": "tmux new -As clx-demo"
+        ])
+        XCTAssertEqual(TmuxSessionAccess.command(for: task, template: TmuxSessionAccess.defaultTemplate),
+                       "ssh 'p620' -t 'tmux new -As clx-demo'")
+        XCTAssertEqual(TmuxSessionAccess.command(for: task, template: "ssh jump -t {command}"),
+                       "ssh jump -t 'tmux new -As clx-demo'")
+        XCTAssertEqual(TmuxSessionAccess.shellQuoted("a'b"), "'a'\\''b'")
+        XCTAssertEqual(TmuxSessionAccess.appleScriptLiteral(#"say "hi""#), #""say \"hi\"""#)
     }
 
     func testModelDistinguishesActualConfiguredAndUnknown() throws {

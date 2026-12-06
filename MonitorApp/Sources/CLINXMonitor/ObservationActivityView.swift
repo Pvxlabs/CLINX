@@ -31,7 +31,8 @@ struct ObservationActivityView: View {
                     }
                     if let response = feed.renderedHistory.response {
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("Codex · Session response").font(DS.Font.metaEmphasis)
+                            Text("\(ProviderDisplay.name(for: feed.detail?.item.provider)) · Session response")
+                                .font(DS.Font.metaEmphasis)
                             ActivityMarkdownView(text: response.text, prepared: response.markdown).equatable()
                         }
                     } else {

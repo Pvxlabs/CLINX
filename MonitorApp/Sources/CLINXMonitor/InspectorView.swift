@@ -168,11 +168,16 @@ struct ExecutionHeaderView: View {
                     .lineLimit(2)
                     .help(task.titleText)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let attach = task.tmuxAttachCommand {
+                    CopyButton(text: attach, label: "Copy tmux")
+                    OpenTmuxButton(task: task)
+                }
                 CopyButton(text: task.titleText, label: "Copy title")
             }
 
             HStack(spacing: 8) {
                 StatusPill(status: task.monitorStatus, label: task.statusLabel)
+                if task.isExternalSession { ExternalSessionBadge() }
                 if let notice = task.nativeUpdateNotice {
                     Text(notice).font(DS.Font.meta).foregroundStyle(DS.Palette.textSecondary)
                 }

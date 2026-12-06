@@ -121,6 +121,23 @@ struct StageBadge: View {
     }
 }
 
+/// A discovered CLI session was started manually, outside managed execution.
+/// The tag is intentionally quieter than a status pill: it explains provenance,
+/// not outcome, and stays visible in both rows and the detail header.
+struct ExternalSessionBadge: View {
+    var body: some View {
+        Text("External")
+            .font(DS.Font.mono(8))
+            .foregroundStyle(DS.Palette.textSecondary)
+            .padding(.horizontal, 5)
+            .frame(height: 16)
+            .overlay(RoundedRectangle(cornerRadius: DS.Metric.controlRadius)
+                .strokeBorder(DS.Palette.border, lineWidth: 1))
+            .help("External CLI session discovered outside managed execution")
+            .accessibilityLabel("External CLI session")
+    }
+}
+
 extension StageBadge.Tone {
     /// Row status → chip tone. One shared mapping for every list, so no screen invents its
     /// own colour rule for a stage chip.
@@ -284,6 +301,32 @@ struct CopyButton: View {
         }
         .buttonStyle(.plain)
         .help("Copy \(label.lowercased())")
+    }
+}
+
+/// Opens the observed task's tmux session in Terminal.app on this Mac.
+/// It is a client-side shortcut only; the Observer surface remains read-only.
+struct OpenTmuxButton: View {
+    let task: ObservedTask
+
+    var body: some View {
+        Button {
+            TmuxSessionAccess.open(task)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 10))
+                Text("Open tmux")
+                    .font(DS.Font.meta)
+            }
+            .foregroundStyle(DS.Palette.textSecondary)
+            .padding(.horizontal, 6)
+            .frame(height: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open this tmux session in Terminal on this Mac")
+        .accessibilityLabel("Open tmux session")
     }
 }
 

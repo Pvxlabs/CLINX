@@ -60,6 +60,22 @@ enum TimestampParser {
     }
 }
 
+/// Provider routing identifiers are stable wire values (`claude`, `agy`, `codex`).
+/// The UI shows a human label while filters and copied metadata keep the raw value.
+enum ProviderDisplay {
+    static func name(for identifier: String?) -> String {
+        guard let raw = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return "Unknown" }
+        switch raw.lowercased() {
+        case "claude": return "Claude"
+        case "agy": return "Agy"
+        case "codex": return "Codex"
+        default:
+            return String(raw.prefix(1)).uppercased() + String(raw.dropFirst())
+        }
+    }
+}
+
 enum RelativeTime {
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -125,6 +141,32 @@ extension ObservedTask {
         if let identifier = routing.provider.identifier, !identifier.isEmpty { return identifier }
         if let surface = routing.surface.identifier, !surface.isEmpty { return surface }
         return routing.provider.status
+    }
+
+    /// Human provider label for cards and rows; never the hard-coded "Codex".
+    var providerDisplayName: String {
+        if let identifier = routing.provider.identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !identifier.isEmpty {
+            return ProviderDisplay.name(for: identifier)
+        }
+        return ProviderDisplay.name(for: routing.surface.identifier)
+    }
+
+    /// External CLI sessions were started manually outside managed execution.
+    var isExternalSession: Bool {
+        executionMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "external"
+    }
+
+    /// Prefer the backend's `tmux new -As <session>` form so copy/open never attach
+    /// exclusively to an existing pane. Older projections may only carry the session.
+    var tmuxAttachCommand: String? {
+        for candidate in [attachNewCommand, attachCommand] {
+            if let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty { return value }
+        }
+        if let session = tmuxSession?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !session.isEmpty { return "tmux new -As \(session)" }
+        return nil
     }
 
     var executionText: String { executionRef ?? "—" }

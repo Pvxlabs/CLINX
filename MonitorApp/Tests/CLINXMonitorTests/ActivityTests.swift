@@ -30,6 +30,69 @@ final class ActivityTests: XCTestCase {
             "Code must grow vertically instead of truncating inside the horizontal scroll view")
     }
 
+    func testToolResultAndErrorCollapseToAOneLineSummary() throws {
+        let result = try XCTUnwrap(ToolOutputSummary.parse(
+            "**Tool result**\n\n> first line\n> second line"))
+        XCTAssertEqual(result.kind, .result)
+        XCTAssertEqual(result.preview, "first line")
+        XCTAssertEqual(result.lineCount, 2)
+        XCTAssertFalse(result.kind.isError)
+
+        let error = try XCTUnwrap(ToolOutputSummary.parse("**Tool error**\n\n> permission denied"))
+        XCTAssertEqual(error.kind, .error)
+        XCTAssertTrue(error.kind.isError)
+        XCTAssertEqual(error.preview, "permission denied")
+    }
+
+    func testToolCallsThinkingAndAgentTextNeverCollapse() {
+        XCTAssertNil(ToolOutputSummary.parse("**Tool · Read**\n\n> {\"file_path\":\"/tmp/x\"}"))
+        XCTAssertNil(ToolOutputSummary.parse("**Thinking**\n\nreasoning stays visible"))
+        XCTAssertNil(ToolOutputSummary.parse("Assistant response\nwith several lines\nand detail"))
+    }
+
+    func testOnlyLargeUnlabelledQuotedBlocksCollapse() {
+        XCTAssertNil(ToolOutputSummary.parse("> one\n> two"))
+        let large = (0..<9).map { "> line \($0)" }.joined(separator: "\n")
+        XCTAssertEqual(ToolOutputSummary.parse(large)?.kind, ToolOutputSummary.Kind.output)
+        let longLine = "> " + String(repeating: "x", count: 500)
+        XCTAssertEqual(ToolOutputSummary.parse(longLine)?.kind, ToolOutputSummary.Kind.output)
+    }
+
+    func testDecodedMessagePreparesTheToolSummaryWithoutChangingWireText() throws {
+        let original = message("tool", 1, 1, "**Tool result**\n\n> body")
+        let data = try JSONEncoder().encode(original)
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(wire["toolOutput"])
+        XCTAssertEqual(wire["text"] as? String, original.text)
+        let decoded = try JSONDecoder().decode(ActivityMessage.self, from: data)
+        XCTAssertEqual(decoded.text, original.text)
+        XCTAssertEqual(decoded.toolOutput?.preview, "body")
+    }
+
+    func testActivityPageAcceptsOptionalTmuxMetadata() throws {
+        let json: [String: Any] = [
+            "schema_version": "1", "task_ref": "task_test", "execution_ref": "exec_test",
+            "observed_at": "2026-10-02T04:00:00Z", "source": "CODEX_NATIVE_HISTORY",
+            "availability": "AVAILABLE", "reason": NSNull(), "items": [],
+            "next_cursor": NSNull(), "older_cursor": NSNull(), "has_more": false,
+            "execution_mode": "tmux", "tmux_session": "clx-demo"
+        ]
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let page = try decoder.decode(ActivityPage.self,
+            from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(page.executionMode, "tmux")
+        XCTAssertEqual(page.tmuxSession, "clx-demo")
+
+        var legacy = json
+        legacy.removeValue(forKey: "execution_mode")
+        legacy.removeValue(forKey: "tmux_session")
+        let old = try decoder.decode(ActivityPage.self,
+            from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(old.executionMode)
+        XCTAssertNil(old.tmuxSession)
+    }
+
     func testUnchangedBackgroundPollOnlyPublishesSyncTime() async throws {
         let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test",
                                   service: EmptyDeltaActivityService())
