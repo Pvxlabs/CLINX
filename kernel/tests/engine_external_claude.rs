@@ -17,6 +17,7 @@ use std::{
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
 };
 
 const ID: &str = "389a204d-9d59-476c-bce5-5c52c4a7ff8f";
@@ -270,6 +271,129 @@ fn observer_streams_activity_idle_and_writes_result_only_after_exit() {
     assert_eq!(detail["final_result"]["status"], "COMPLETED");
     assert!(detail["final_result"]["validation"].is_null());
     assert_eq!(execution_ref.len(), model::EXT_EXEC_PREFIX.len() + 24);
+}
+
+fn set_mtime_secs_ago(path: &Path, seconds: u64) {
+    let when = UNIX_EPOCH + Duration::from_secs(model::unix_now().saturating_sub(seconds));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+#[test]
+fn observer_idles_a_silent_claude_session_and_reactivates_on_new_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projects");
+    std::fs::create_dir_all(&root).unwrap();
+    let config = EngineConfig::for_tests(
+        dir.path().join("engine.sqlite3"),
+        TOKEN,
+        "claude".into(),
+        "agy".into(),
+    )
+    .with_transcript_root(&root);
+    let store = Store::open(&config.db_path).unwrap();
+    let path = root.join(SLUG).join(format!("{ID}.jsonl"));
+    let (task_ref, _) = model::external_refs("claude", ID);
+    let mut tailers = external::Tailers::new();
+
+    // A turn with no `end_turn` yet is genuinely running.
+    write_lines(&path, &[assistant("working", "")]);
+    external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers).unwrap();
+    assert_eq!(
+        store.get_task(&task_ref).unwrap().unwrap().stage,
+        model::TASK_RUNNING
+    );
+
+    // No new bytes, but the file has been quiet past the window: IDLE must be
+    // derived from the clock on every scan, not only when the poll grew.
+    set_mtime_secs_ago(&path, claude::SILENCE_SECS + 30);
+    external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers).unwrap();
+    let task = store.get_task(&task_ref).unwrap().unwrap();
+    assert_eq!(task.state, model::TASK_RUNNING);
+    assert_eq!(task.stage, "IDLE");
+    let active = store.list_tasks("active", 10, 0).unwrap();
+    assert!(active.iter().all(|row| row.task_ref != task_ref));
+    let recent = store.list_tasks("recent", 10, 0).unwrap();
+    let idle = recent
+        .iter()
+        .find(|row| row.task_ref == task_ref)
+        .expect("idle external session belongs in Recent");
+    assert_eq!(idle.state, model::TASK_COMPLETED);
+    assert_eq!(idle.stage, "IDLE");
+    assert!(
+        store
+            .recent_events(&task_ref, 50)
+            .unwrap()
+            .iter()
+            .all(|event| event.kind != "provider.result")
+    );
+
+    // New input in the same terminal reactivates it on the next scan.
+    write_lines(
+        &path,
+        &[json!({"type": "user", "sessionId": ID,
+                 "message": {"content": "next question"}})],
+    );
+    external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers).unwrap();
+    let task = store.get_task(&task_ref).unwrap().unwrap();
+    assert_eq!(task.state, model::TASK_RUNNING);
+    assert_eq!(task.stage, model::TASK_RUNNING);
+    assert!(task.completed_at.is_none());
+    assert!(
+        store
+            .list_tasks("active", 10, 0)
+            .unwrap()
+            .iter()
+            .any(|row| row.task_ref == task_ref && row.state == model::TASK_RUNNING)
+    );
+    assert!(
+        store
+            .list_tasks("recent", 10, 0)
+            .unwrap()
+            .iter()
+            .all(|row| row.task_ref != task_ref)
+    );
+}
+
+#[test]
+fn metadata_records_do_not_flip_a_finished_claude_turn_back_to_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projects");
+    std::fs::create_dir_all(&root).unwrap();
+    let config = EngineConfig::for_tests(
+        dir.path().join("engine.sqlite3"),
+        TOKEN,
+        "claude".into(),
+        "agy".into(),
+    )
+    .with_transcript_root(&root);
+    let store = Store::open(&config.db_path).unwrap();
+    let path = root.join(SLUG).join(format!("{ID}.jsonl"));
+    let (task_ref, _) = model::external_refs("claude", ID);
+    let mut tailers = external::Tailers::new();
+
+    write_lines(&path, &[assistant("done", "end_turn")]);
+    external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers).unwrap();
+    assert_eq!(
+        store.get_task(&task_ref).unwrap().unwrap().stage,
+        "IDLE"
+    );
+
+    // Claude appends hook/system notifications after the turn. Those are not
+    // user activity, so the persisted end-turn fact must survive the poll that
+    // only read metadata.
+    write_lines(
+        &path,
+        &[json!({"type": "system", "subtype": "hook_result", "sessionId": ID})],
+    );
+    external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers).unwrap();
+    let task = store.get_task(&task_ref).unwrap().unwrap();
+    assert_eq!(task.state, model::TASK_RUNNING);
+    assert_eq!(task.stage, "IDLE");
 }
 
 #[test]

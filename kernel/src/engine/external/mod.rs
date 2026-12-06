@@ -55,6 +55,16 @@ impl Reader {
         match self {
             Reader::Claude(tailer) => {
                 let batch = tailer.poll(&config.transcript_root)?;
+                // Evaluate the persisted last record and the file clock on every
+                // scan. Testing only the bytes read by this poll left a session
+                // stuck at RUNNING when its turn ended behind a metadata record
+                // or when no later poll had anything new to read.
+                let stage = claude::stage(
+                    tailer.last_end_turn(),
+                    tailer.pending_tool_use(),
+                    tailer.last_modified_unix(),
+                    model::unix_now(),
+                );
                 Ok(Poll {
                     events: batch.events,
                     offset: tailer.offset(),
@@ -64,11 +74,7 @@ impl Reader {
                     } else {
                         Some(batch.end_turn_text)
                     },
-                    stage: if batch.last_end_turn {
-                        STAGE_IDLE
-                    } else {
-                        model::TASK_RUNNING
-                    },
+                    stage,
                     activity: agy::Activity::None,
                     last_event_unix: None,
                 })
@@ -363,10 +369,9 @@ pub fn observe_candidates(
             None => None,
         };
         let stage = match row.provider.as_str() {
-            // Claude only knows the turn ended from newly appended records.
-            "claude" if !poll.as_ref().is_some_and(|poll| poll.grew) => previous_stage
-                .clone()
-                .unwrap_or_else(|| model::TASK_RUNNING.to_owned()),
+            // Claude persists the newest meaningful record and transcript
+            // mtime in its tailer, so the `Poll` stage is valid even when this
+            // scan read no new bytes.
             "agy" => {
                 let poll = poll.as_ref();
                 let summary = tailers

@@ -372,6 +372,15 @@ const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620',
      last_progress_at, completed_at, NULL, error_code, NULL, result_status, result_text, \
      NULL, tmux_session, NULL, 'external', 0, session_identity";
 
+/// The recent page files an alive-but-idle session under `COMPLETED` so the
+/// client shows it in Recent. `stage` stays `IDLE` and `result_status` /
+/// `result_text` stay untouched: no provider result is written until the
+/// process verifiably exits.
+const EXTERNAL_RECENT_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620', provider, \
+     NULL, '', '', CASE WHEN stage = 'IDLE' THEN 'COMPLETED' ELSE state END, stage, NULL, 0, 0, \
+     created_at, updated_at, started_at, last_progress_at, completed_at, NULL, error_code, NULL, \
+     result_status, result_text, NULL, tmux_session, NULL, 'external', 0, session_identity";
+
 const EXTERNAL_SESSION_COLUMNS: &str = "task_ref, execution_ref, provider, session_identity, \
      project, workspace, title, tmux_session, tty, pid, pid_start_ticks, boot_id, \
      transcript_path, transcript_offset, state, stage, started_at, last_progress_at, \
@@ -966,14 +975,23 @@ impl Store {
     }
 
     fn list_external_tasks(&self, kind: &str, limit: usize) -> Result<Vec<TaskRow>> {
-        let filter = match kind {
-            "active" => "state IN ('RUNNING')",
-            "recent" => "state IN ('COMPLETED','FAILED','CANCELLED')",
-            _ => "1 = 1",
+        // `IDLE` means the process is alive but waiting for the next prompt. It
+        // no longer belongs in Active (only agents actually working do), and it
+        // is projected into Recent as COMPLETED without writing a result.
+        let (filter, select) = match kind {
+            "active" => (
+                "state IN ('RUNNING') AND stage <> 'IDLE'",
+                EXTERNAL_TASK_SELECT,
+            ),
+            "recent" => (
+                "state IN ('COMPLETED','FAILED','CANCELLED') OR stage = 'IDLE'",
+                EXTERNAL_RECENT_TASK_SELECT,
+            ),
+            _ => ("1 = 1", EXTERNAL_TASK_SELECT),
         };
         let connection = self.lock()?;
         let mut statement = db(connection.prepare(&format!(
-            "SELECT {EXTERNAL_TASK_SELECT} FROM external_sessions WHERE {filter} \
+            "SELECT {select} FROM external_sessions WHERE {filter} \
              ORDER BY COALESCE(last_progress_at, started_at) DESC, task_ref DESC LIMIT ?1"
         )))?;
         let rows = db(statement.query_map(params![limit as i64], model::task_from_row))?;

@@ -11,15 +11,25 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 pub const SOURCE: &str = "transcript";
 /// A single poll reads at most this much so an adopted long transcript cannot
 /// stall the observer's 2s scan loop.
 pub const MAX_READ_BYTES: u64 = 1_048_576;
+
+fn modified_unix(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+}
 
 #[derive(Default)]
 pub struct Batch {
@@ -39,6 +49,15 @@ pub struct Tailer {
     offset: u64,
     receipt: u64,
     last_text: Option<String>,
+    /// Newest meaningful record overall, not just within the current poll.
+    /// Metadata (system/meta/sidechain) records never flip this.
+    last_end_turn: bool,
+    /// Tool calls still waiting for their `tool_result`. A turn cannot be idle
+    /// while a tool call is outstanding.
+    pending_tools: HashSet<String>,
+    /// Transcript `mtime`. The observer evaluates it on every scan so a turn
+    /// whose final record was not `end_turn` still goes idle after silence.
+    last_modified_unix: Option<u64>,
 }
 
 impl Tailer {
@@ -49,6 +68,9 @@ impl Tailer {
             offset: 0,
             receipt: 0,
             last_text: None,
+            last_end_turn: false,
+            pending_tools: HashSet::new(),
+            last_modified_unix: None,
         }
     }
 
@@ -78,13 +100,40 @@ impl Tailer {
         self.offset
     }
 
+    /// The newest meaningful record is an `end_turn` assistant message.
+    pub fn last_end_turn(&self) -> bool {
+        self.last_end_turn
+    }
+
+    /// An assistant `tool_use` is still awaiting its `tool_result`.
+    pub fn pending_tool_use(&self) -> bool {
+        !self.pending_tools.is_empty()
+    }
+
+    /// Transcript `mtime` in whole seconds since the Unix epoch.
+    pub fn last_modified_unix(&self) -> Option<u64> {
+        self.last_modified_unix
+    }
+
     /// Record the current end of the transcript as the turn start offset.
     /// Missing files start at zero; the session id is fresh per execution.
     pub fn start_offset(&mut self, root: &Path) {
         if let Some(path) = locate(root, &self.session_id) {
-            let len = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            let metadata = std::fs::metadata(&path).ok();
+            let len = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
+            self.last_modified_unix = metadata.as_ref().and_then(modified_unix);
             self.path = Some(path);
             self.offset = len;
+        }
+    }
+
+    /// State carried across polls. A no-growth poll must still expose the newest
+    /// meaningful record and the file clock; otherwise a session whose final
+    /// record was not read as `end_turn` would stay `RUNNING` forever.
+    fn unchanged(&self) -> Batch {
+        Batch {
+            last_end_turn: self.last_end_turn,
+            ..Batch::default()
         }
     }
 
@@ -98,15 +147,22 @@ impl Tailer {
         let mut file = match File::open(&path) {
             Ok(file) => file,
             // The transcript may be replaced between locate and open.
-            Err(_) => return Ok(Batch::default()),
+            Err(_) => {
+                self.last_modified_unix = None;
+                return Ok(self.unchanged());
+            }
         };
-        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let metadata = file.metadata().ok();
+        let len = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
+        self.last_modified_unix = metadata.as_ref().and_then(modified_unix);
         if len < self.offset {
             // A new file at the same path: re-read from the beginning.
             self.offset = 0;
+            self.last_end_turn = false;
+            self.pending_tools.clear();
         }
         if len == self.offset {
-            return Ok(Batch::default());
+            return Ok(self.unchanged());
         }
         let mut bytes = Vec::new();
         let available = len.saturating_sub(self.offset);
@@ -123,7 +179,7 @@ impl Tailer {
             if budget == MAX_READ_BYTES && available > budget {
                 self.offset += bytes.len() as u64;
             }
-            return Ok(Batch::default());
+            return Ok(self.unchanged());
         };
         let complete = &bytes[..=last_newline];
         self.offset += complete.len() as u64;
@@ -138,6 +194,7 @@ impl Tailer {
             };
             self.map_record(&record, &mut batch);
         }
+        batch.last_end_turn = self.last_end_turn;
         Ok(batch)
     }
 
@@ -207,6 +264,9 @@ impl Tailer {
                                 batch.events.push(event);
                             }
                             "tool_use" => {
+                                if let Some(id) = block["id"].as_str() {
+                                    self.pending_tools.insert(id.to_owned());
+                                }
                                 let event = self.event(
                                     "assistant.tool_use",
                                     json!({
@@ -235,19 +295,25 @@ impl Tailer {
                 }
                 if stop_reason == "end_turn" {
                     batch.end_turn = true;
+                    self.last_end_turn = true;
                     batch.last_end_turn = true;
                     batch.end_turn_text = turn_text.join("\n");
                     if let Some(event) = batch.events.iter_mut().last() {
                         event.terminal_observed = true;
                     }
                 } else {
+                    self.last_end_turn = false;
                     batch.last_end_turn = false;
                 }
             }
             "user" => {
+                self.last_end_turn = false;
                 batch.last_end_turn = false;
                 match &record["message"]["content"] {
                     Value::String(text) => {
+                        // A typed prompt starts a new turn; tool calls from the
+                        // previous one can no longer be outstanding.
+                        self.pending_tools.clear();
                         let event = self.event(
                             "user.message",
                             json!({"source": SOURCE, "type": "text", "text": text}),
@@ -258,6 +324,9 @@ impl Tailer {
                         for block in blocks {
                             match block["type"].as_str().unwrap_or("") {
                                 "tool_result" => {
+                                    if let Some(id) = block["tool_use_id"].as_str() {
+                                        self.pending_tools.remove(id);
+                                    }
                                     let event = self.event(
                                         "user.tool_result",
                                         json!({

@@ -21,6 +21,33 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+/// A transcript that has not grown for this long means the turn is over even
+/// when its final record was not a plain `end_turn`.
+pub const SILENCE_SECS: u64 = 120;
+
+/// `RUNNING` / `IDLE` for a live `claude` process.
+///
+/// The session is idle when the newest *meaningful* record is an `end_turn`
+/// with no outstanding tool call. Independently, transcript silence beyond
+/// [`SILENCE_SECS`] is treated as idle: some turns finish behind a metadata or
+/// notification record, and a stalled tool must not pin the session to
+/// `RUNNING` forever. This predicate is evaluated on every scan, even when no
+/// new bytes were appended.
+pub fn stage(
+    last_end_turn: bool,
+    pending_tool_use: bool,
+    last_modified_unix: Option<u64>,
+    now_unix: u64,
+) -> &'static str {
+    if last_end_turn && !pending_tool_use {
+        return super::STAGE_IDLE;
+    }
+    match last_modified_unix {
+        Some(modified) if now_unix.saturating_sub(modified) > SILENCE_SECS => super::STAGE_IDLE,
+        _ => model::TASK_RUNNING,
+    }
+}
+
 /// Paths that identify CLI infrastructure rather than a user conversation.
 pub fn looks_like_claude(cmdline: &[String]) -> bool {
     let Some(argv0) = cmdline.first() else {
@@ -229,5 +256,19 @@ mod tests {
         );
         assert!(looks_like_claude(&args));
         assert!(!looks_like_claude(&["claude-router".to_owned()]));
+    }
+
+    #[test]
+    fn stage_prefers_end_turn_then_silence() {
+        let now = 1_000_000;
+        // A finished turn with no outstanding tool is idle immediately.
+        assert_eq!(stage(true, false, Some(now), now), "IDLE");
+        // Never trust `end_turn` while a tool result is still missing.
+        assert_eq!(stage(true, true, Some(now), now), "RUNNING");
+        // No end_turn, but the transcript has been quiet past the window.
+        assert_eq!(stage(false, false, Some(now - SILENCE_SECS - 1), now), "IDLE");
+        // Fresh activity keeps it running.
+        assert_eq!(stage(false, false, Some(now - SILENCE_SECS), now), "RUNNING");
+        assert_eq!(stage(false, false, None, now), "RUNNING");
     }
 }

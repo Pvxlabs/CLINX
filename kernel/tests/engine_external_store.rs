@@ -184,6 +184,105 @@ fn read_fallbacks_project_external_state_and_only_result_on_exit() {
 }
 
 #[test]
+fn idle_external_sessions_move_to_recent_and_reactivate_without_a_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+    let session = external(&store, ID, "2026-12-06T10:00:00.000Z");
+    store
+        .record_external_poll(
+            &session.task_ref,
+            &session.execution_ref,
+            &[event("provider.assistant.message", "done", "k1")],
+            64,
+            "IDLE",
+            Some("done"),
+            true,
+        )
+        .unwrap();
+
+    // Alive but idle: excluded from Active, projected into Recent as
+    // COMPLETED with the IDLE stage preserved.
+    let active = store.list_tasks("active", 10, 0).unwrap();
+    assert!(active.iter().all(|task| task.task_ref != session.task_ref));
+    let recent = store.list_tasks("recent", 10, 0).unwrap();
+    let idle = recent
+        .iter()
+        .find(|task| task.task_ref == session.task_ref)
+        .expect("idle external session is listed in Recent");
+    assert_eq!(idle.state, model::TASK_COMPLETED);
+    assert_eq!(idle.stage, "IDLE");
+    assert!(idle.completed_at.is_none());
+    assert!(idle.result_status.is_none());
+    // No provider result is written while the process is alive.
+    assert!(
+        store
+            .recent_events(&session.task_ref, 50)
+            .unwrap()
+            .iter()
+            .all(|event| event.kind != "provider.result")
+    );
+
+    // New activity reactivates the same row on the next poll.
+    store
+        .record_external_poll(
+            &session.task_ref,
+            &session.execution_ref,
+            &[event("provider.user.message", "again", "k2")],
+            128,
+            "RUNNING",
+            None,
+            true,
+        )
+        .unwrap();
+    let active = store.list_tasks("active", 10, 0).unwrap();
+    let running = active
+        .iter()
+        .find(|task| task.task_ref == session.task_ref)
+        .expect("reactivated session is back in Active");
+    assert_eq!(running.state, model::TASK_RUNNING);
+    assert_eq!(running.stage, model::TASK_RUNNING);
+    assert!(running.completed_at.is_none());
+    assert!(
+        store
+            .list_tasks("recent", 10, 0)
+            .unwrap()
+            .iter()
+            .all(|task| task.task_ref != session.task_ref)
+    );
+
+    // Real exit writes exactly one terminal result and leaves Active.
+    assert!(
+        store
+            .complete_external_session(&session.task_ref, Some("done"))
+            .unwrap()
+    );
+    let completed = store
+        .list_tasks("recent", 10, 0)
+        .unwrap()
+        .into_iter()
+        .find(|task| task.task_ref == session.task_ref)
+        .unwrap();
+    assert_eq!(completed.state, model::TASK_COMPLETED);
+    assert_eq!(completed.result_status.as_deref(), Some("COMPLETED"));
+    assert!(
+        store
+            .list_tasks("active", 10, 0)
+            .unwrap()
+            .iter()
+            .all(|task| task.task_ref != session.task_ref)
+    );
+    assert_eq!(
+        store
+            .recent_events(&session.task_ref, 50)
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "provider.result")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn event_retention_keeps_the_newest_per_session_bound() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
