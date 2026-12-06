@@ -5,7 +5,7 @@
 //! recover interrupted work without trusting in-memory state.
 
 use crate::engine::{
-    EngineConfig, Result, Store, runner,
+    EngineConfig, Result, Store, runner, tmux,
     model::{self, TaskRow},
     store::Finish,
 };
@@ -48,6 +48,9 @@ impl Scheduler {
     }
 
     pub fn start(self: &Arc<Self>) -> JoinHandle<()> {
+        if self.config.tmux_reaper_enabled {
+            tmux::spawn_reaper(self.store.clone(), self.config.clone(), self.stop.clone());
+        }
         let this = self.clone();
         thread::spawn(move || {
             while !this.stop.load(Ordering::Acquire) {

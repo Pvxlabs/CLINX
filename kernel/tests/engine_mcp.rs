@@ -94,6 +94,8 @@ fn parent_task_context_and_full_result_are_returned() {
             project: None,
             model: None,
             parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
         })
         .unwrap();
     store

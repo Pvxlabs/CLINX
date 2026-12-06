@@ -69,6 +69,8 @@ fn observer_http_matches_monitor_contract() {
             project: None,
             model: None,
             parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
         })
         .unwrap();
 

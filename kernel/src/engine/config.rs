@@ -23,6 +23,19 @@ pub struct EngineConfig {
     pub agy_bin: String,
     pub claude_env: Vec<(String, String)>,
     pub agy_env: Vec<(String, String)>,
+    /// tmux executable used for the native interactive `claude` PTY.
+    pub tmux_bin: String,
+    /// Prompt files injected into the pane; directory is created 0700.
+    pub prompt_dir: PathBuf,
+    /// Root holding `~/.claude/projects/*/<session-id>.jsonl` transcripts.
+    pub transcript_root: PathBuf,
+    /// Optional `--settings` file for a bare `claude` binary.
+    pub claude_settings: Option<String>,
+    pub tmux_idle_timeout_s: u64,
+    pub tmux_keep_s: u64,
+    pub tmux_orphan_keep_s: u64,
+    pub tmux_cancel_grace_s: u64,
+    pub tmux_reaper_enabled: bool,
 }
 
 impl EngineConfig {
@@ -57,6 +70,10 @@ impl EngineConfig {
         // PATH that does not include ~/.local/bin or nvm's global bin.
         let claude_bin = resolve_provider("claude", std::env::var("CLINX_ENGINE_CLAUDE_BIN").ok(), &home);
         let agy_bin = resolve_provider("agy", std::env::var("CLINX_ENGINE_AGY_BIN").ok(), &home);
+        let tmux_bin = resolve_tmux(std::env::var("CLINX_ENGINE_TMUX_BIN").ok(), &home);
+        let transcript_root = std::env::var_os("CLINX_ENGINE_CLAUDE_PROJECTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".claude/projects"));
         Ok(Self {
             db_path,
             port: port as u16,
@@ -67,6 +84,33 @@ impl EngineConfig {
             agy_bin,
             claude_env: env_pairs("CLINX_ENGINE_CLAUDE_ENV")?,
             agy_env: env_pairs("CLINX_ENGINE_AGY_ENV")?,
+            tmux_bin,
+            prompt_dir: data.join("prompts"),
+            transcript_root,
+            claude_settings: std::env::var("CLINX_ENGINE_CLAUDE_SETTINGS")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()),
+            tmux_idle_timeout_s: number(
+                "CLINX_ENGINE_TMUX_IDLE_TIMEOUT_S",
+                1_800,
+                0,
+                86_400,
+            )?,
+            tmux_keep_s: number("CLINX_ENGINE_TMUX_KEEP_S", 86_400, 0, 30 * 86_400)?,
+            tmux_orphan_keep_s: number(
+                "CLINX_ENGINE_TMUX_ORPHAN_KEEP_S",
+                3_600,
+                0,
+                30 * 86_400,
+            )?,
+            tmux_cancel_grace_s: number(
+                "CLINX_ENGINE_TMUX_CANCEL_GRACE_S",
+                10,
+                0,
+                600,
+            )?,
+            tmux_reaper_enabled: boolean("CLINX_ENGINE_TMUX_REAPER", true),
         })
     }
 
@@ -77,6 +121,9 @@ impl EngineConfig {
         claude_bin: String,
         agy_bin: String,
     ) -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
         Self {
             db_path,
             port: 0,
@@ -87,7 +134,55 @@ impl EngineConfig {
             agy_bin,
             claude_env: Vec::new(),
             agy_env: Vec::new(),
+            tmux_bin: "tmux".into(),
+            prompt_dir: home.join(".local/share/clinx/prompts"),
+            transcript_root: home.join(".claude/projects"),
+            claude_settings: None,
+            tmux_idle_timeout_s: 1_800,
+            tmux_keep_s: 86_400,
+            tmux_orphan_keep_s: 3_600,
+            tmux_cancel_grace_s: 10,
+            tmux_reaper_enabled: false,
         }
+    }
+
+    /// Point the engine at an isolated tmux executable and transcript root.
+    pub fn with_tmux(mut self, tmux_bin: impl Into<String>) -> Self {
+        self.tmux_bin = tmux_bin.into();
+        self
+    }
+
+    pub fn with_transcript_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.transcript_root = root.into();
+        self
+    }
+
+    pub fn with_prompt_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.prompt_dir = dir.into();
+        self
+    }
+
+    pub fn with_tmux_timing(mut self, idle_s: u64, cancel_grace_s: u64) -> Self {
+        self.tmux_idle_timeout_s = idle_s;
+        self.tmux_cancel_grace_s = cancel_grace_s;
+        self
+    }
+
+    pub fn with_reaper(mut self, enabled: bool) -> Self {
+        self.tmux_reaper_enabled = enabled;
+        self
+    }
+
+    /// Environment every tmux client call and pane receives.
+    pub fn tmux_env(&self) -> Vec<(String, String)> {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mut env = vec![
+            ("PATH".into(), self.child_path()),
+            ("HOME".into(), home),
+            ("LANG".into(), "en_US.UTF-8".into()),
+        ];
+        env.extend(self.claude_env.iter().cloned());
+        env
     }
 
     /// PATH handed to provider child processes. `claude-go` shells out to
@@ -139,6 +234,28 @@ fn number(name: &str, default: u64, min: u64, max: u64) -> Result<u64> {
         Err(_) => env_number(name).unwrap_or(default),
     };
     Ok(value.clamp(min, max))
+}
+
+fn boolean(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no" | "off"
+        ),
+        Err(_) => default,
+    }
+}
+
+fn resolve_tmux(configured: Option<String>, home: &std::path::Path) -> String {
+    if let Some(value) = configured.filter(|value| !value.trim().is_empty()) {
+        let value = value.trim().to_owned();
+        return which(&value, home)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or(value);
+    }
+    which("tmux", home)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tmux".into())
 }
 
 pub fn token_valid(token: &str) -> bool {

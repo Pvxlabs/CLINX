@@ -1,0 +1,696 @@
+//! tmux native-execution qualification.
+//!
+//! Every test drives a fake tmux executable backed by a state directory; no
+//! real session is created and the production `claude` binary is never run.
+
+use clinx_decision_kernel::engine::{
+    EngineConfig, Store,
+    mcp_surface::Surface,
+    model,
+    runner,
+    store::SubmitRequest,
+    tmux,
+};
+use serde_json::json;
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+const FAKE_TMUX: &str = r#"#!/bin/sh
+set -u
+STATE="__STATE__"
+TROOT="__TROOT__"
+FIXTURE="__FIXTURE__"
+MODE="__MODE__"
+mkdir -p "$STATE/sessions" "$STATE/buffers" "$TROOT/proj" 2>/dev/null
+printf '%s\n' "$*" >> "$STATE/tmux.log"
+cmd="${1:-}"
+if [ $# -gt 0 ]; then shift; fi
+
+target_name() {
+  t=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-t" ]; then t="$a"; fi
+    prev="$a"
+  done
+  t="${t#=}"
+  t="${t%:}"
+  printf '%s' "$t"
+}
+opt() { grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-; }
+
+case "$cmd" in
+  -V) echo "tmux 3.4"; exit 0;;
+  has-session)
+    name=$(target_name "$@")
+    [ -d "$STATE/sessions/$name" ] && exit 0 || exit 1;;
+  new-session)
+    name=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-s" ]; then name="$a"; fi
+      prev="$a"
+    done
+    mkdir -p "$STATE/sessions/$name"
+    printf 'pid=%s\ndead=0\nstatus=\nsignal=\ncommand=zsh\nattached=0\n' "$$" > "$STATE/sessions/$name/pane"
+    : > "$STATE/sessions/$name/meta"
+    exit 0;;
+  set-option)
+    name=$(target_name "$@")
+    key=""
+    for a in "$@"; do
+      case "$a" in
+        @*) key="$a";;
+      esac
+    done
+    val=""
+    if [ -z "$key" ]; then
+      key="remain-on-exit"
+      val="on"
+    else
+      prev=""
+      for a in "$@"; do
+        if [ "$prev" = "$key" ]; then val="$a"; fi
+        prev="$a"
+      done
+    fi
+    printf '%s=%s\n' "$key" "$val" >> "$STATE/sessions/$name/meta"
+    exit 0;;
+  show-options)
+    name=$(target_name "$@")
+    key=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-v" ]; then key="$a"; fi
+      prev="$a"
+    done
+    opt "$STATE/sessions/$name/meta" "$key"
+    exit 0;;
+  respawn-pane)
+    name=$(target_name "$@")
+    dir="$STATE/sessions/$name"
+    mkdir -p "$dir"
+    printf 'pid=4242\ndead=0\nstatus=\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
+    found=0
+    uuid=""
+    prev=""
+    for a in "$@"; do
+      if [ "$found" = 1 ] && [ "$prev" = "--session-id" ]; then uuid="$a"; fi
+      if [ "$a" = "--" ]; then found=1; fi
+      prev="$a"
+    done
+    if [ "$MODE" = "dead" ]; then
+      printf 'pid=4242\ndead=1\nstatus=3\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
+    elif [ -n "$uuid" ] && [ -f "$FIXTURE" ]; then
+      sed "s/__SESSION_ID__/$uuid/g" "$FIXTURE" > "$TROOT/proj/$uuid.jsonl"
+    fi
+    exit 0;;
+  list-panes)
+    name=$(target_name "$@")
+    f="$STATE/sessions/$name/pane"
+    printf '%%0\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(opt "$f" pid)" "$(opt "$f" dead)" "$(opt "$f" status)" \
+      "$(opt "$f" signal)" "$(opt "$f" command)" "$(opt "$f" attached)"
+    exit 0;;
+  list-sessions)
+    for d in "$STATE"/sessions/*; do
+      [ -d "$d" ] || continue
+      name=$(basename "$d")
+      m="$d/meta"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$name" \
+        "$(opt "$m" @clx_task_ref)" "$(opt "$m" @clx_owner)" \
+        "$(opt "$m" @clx_created_at)" "$(opt "$m" @clx_keep)"
+    done
+    exit 0;;
+  capture-pane)
+    echo "Claude Code ready"
+    exit 0;;
+  load-buffer)
+    buf=""
+    prev=""
+    file=""
+    for a in "$@"; do
+      if [ "$prev" = "-b" ]; then buf="$a"; fi
+      file="$a"
+      prev="$a"
+    done
+    cp "$file" "$STATE/buffers/$buf"
+    exit 0;;
+  paste-buffer)
+    name=$(target_name "$@")
+    buf=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-b" ]; then buf="$a"; fi
+      prev="$a"
+    done
+    cat "$STATE/buffers/$buf" >> "$STATE/sessions/$name/injected"
+    exit 0;;
+  send-keys)
+    name=$(target_name "$@")
+    key=""
+    for a in "$@"; do key="$a"; done
+    printf '%s\n' "$key" >> "$STATE/sessions/$name/keys"
+    exit 0;;
+  kill-pane)
+    name=$(target_name "$@")
+    printf 'pid=4242\ndead=1\nstatus=143\nsignal=TERM\ncommand=claude\nattached=0\n' \
+      > "$STATE/sessions/$name/pane"
+    exit 0;;
+  kill-session)
+    name=$(target_name "$@")
+    printf '%s\n' "$name" >> "$STATE/killed.log"
+    rm -rf "$STATE/sessions/$name"
+    exit 0;;
+  *)
+    exit 0;;
+esac
+"#;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: Arc<Store>,
+    config: EngineConfig,
+    state: PathBuf,
+}
+
+impl Fixture {
+    fn new(mode: &str, fixture: Option<&str>, idle_s: u64, grace_s: u64) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("tmux-state");
+        let transcript_root = dir.path().join("projects");
+        let fixture_path = dir.path().join("fixture.jsonl");
+        if let Some(content) = fixture {
+            std::fs::write(&fixture_path, content).unwrap();
+        }
+        let script = FAKE_TMUX
+            .replace("__STATE__", &state.to_string_lossy())
+            .replace("__TROOT__", &transcript_root.to_string_lossy())
+            .replace("__FIXTURE__", &fixture_path.to_string_lossy())
+            .replace("__MODE__", mode);
+        let tmux_bin = dir.path().join("fake-tmux");
+        std::fs::write(&tmux_bin, script).unwrap();
+        std::fs::set_permissions(&tmux_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = dir.path().join("claude-go");
+        std::fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let db = dir.path().join("engine.sqlite3");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let config = EngineConfig::for_tests(
+            db,
+            TOKEN,
+            claude.to_string_lossy().into_owned(),
+            "agy".into(),
+        )
+        .with_tmux(tmux_bin.to_string_lossy().into_owned())
+        .with_transcript_root(&transcript_root)
+        .with_prompt_dir(dir.path().join("prompts"))
+        .with_tmux_timing(idle_s, grace_s);
+        Self {
+            dir,
+            store,
+            config,
+            state,
+        }
+    }
+
+    fn workspace(&self) -> PathBuf {
+        let path = self.dir.path().join("workspace");
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn submit(&self, provider: &str, mode: Option<&str>, tag: Option<&str>) -> model::TaskRow {
+        self.store
+            .submit(SubmitRequest {
+                provider: provider.into(),
+                workspace: self.workspace().to_string_lossy().into_owned(),
+                prompt: "do the thing".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: mode.map(str::to_owned),
+                tmux_tag: tag.map(str::to_owned),
+            })
+            .unwrap()
+    }
+
+    fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.state.join(name)).unwrap_or_default()
+    }
+
+    fn session_file(&self, session: &str, name: &str) -> String {
+        std::fs::read_to_string(self.state.join("sessions").join(session).join(name))
+            .unwrap_or_default()
+    }
+
+    fn session_dir(&self, session: &str) -> PathBuf {
+        self.state.join("sessions").join(session)
+    }
+}
+
+fn end_turn_fixture(session: &str) -> String {
+    let record = json!({
+        "type": "assistant",
+        "sessionId": session,
+        "message": {
+            "model": "fixture",
+            "content": [{"type": "text", "text": "TRANSCRIPT_OK"}],
+            "stop_reason": "end_turn"
+        }
+    });
+    format!("{record}\n")
+}
+
+fn stall_fixture(session: &str) -> String {
+    let record = json!({
+        "type": "user",
+        "sessionId": session,
+        "message": {"content": "still working"}
+    });
+    format!("{record}\n")
+}
+
+fn wait_until<F: FnMut() -> bool>(mut predicate: F, timeout: Duration, label: &str) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if predicate() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timeout waiting for {label}");
+}
+
+#[test]
+fn session_names_use_exact_targets_and_validate_tags() {
+    let task_ref = "tsk_0123456789abcdef01234567";
+    assert_eq!(tmux::session_name(task_ref, None).unwrap(), "clx-0123456789ab");
+    assert_eq!(tmux::session_name(task_ref, Some("demo-1")).unwrap(), "clx-demo-1");
+    assert_eq!(tmux::target("clx-demo-1"), "=clx-demo-1:");
+    for tag in ["default", "1abc", "UPPER", "a", "a_b", "a.b", "a/b", "a b@", "-x"] {
+        assert_eq!(
+            tmux::session_name(task_ref, Some(tag)).unwrap_err(),
+            "TMUX_TAG_INVALID",
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn placeholder_creation_is_idempotent_and_detects_conflicts() {
+    let fixture = Fixture::new("normal", None, 0, 0);
+    let bin = &fixture.config.tmux_bin;
+    let env = fixture.config.tmux_env();
+    assert_eq!(
+        tmux::ensure_placeholder(bin, "clx-idem", "tsk_a", &env).unwrap(),
+        tmux::Placeholder::Created
+    );
+    assert_eq!(
+        tmux::ensure_placeholder(bin, "clx-idem", "tsk_a", &env).unwrap(),
+        tmux::Placeholder::Existing
+    );
+    assert_eq!(
+        tmux::ensure_placeholder(bin, "clx-idem", "tsk_b", &env).unwrap_err(),
+        "TMUX_SESSION_CONFLICT"
+    );
+    let meta = fixture.session_file("clx-idem", "meta");
+    assert!(meta.contains("@clx_task_ref=tsk_a"));
+    assert!(meta.contains("@clx_owner=clinx-engine"));
+    assert!(meta.contains("@clx_keep=0"));
+    assert!(meta.contains("remain-on-exit=on"));
+}
+
+#[test]
+fn execution_mode_defaults_and_fail_closed_routing() {
+    let fixture = Fixture::new("normal", None, 0, 0);
+    let claude = fixture.submit("claude", None, None);
+    assert_eq!(claude.execution_mode, "tmux");
+    assert_eq!(
+        claude.tmux_session.as_deref(),
+        Some(tmux::session_name(&claude.task_ref, None).unwrap().as_str())
+    );
+    let agy = fixture.submit("agy", None, None);
+    assert_eq!(agy.execution_mode, "stdio");
+    assert!(agy.tmux_session.is_none());
+
+    let error = fixture
+        .store
+        .submit(SubmitRequest {
+            provider: "agy".into(),
+            workspace: fixture.workspace().to_string_lossy().into_owned(),
+            prompt: "x".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("tmux".into()),
+            tmux_tag: None,
+        })
+        .unwrap_err();
+    assert_eq!(error, "TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER");
+
+    let stdio = fixture.submit("claude", Some("stdio"), None);
+    assert_eq!(stdio.execution_mode, "stdio");
+    assert!(stdio.tmux_session.is_none());
+
+    let tagged = fixture.submit("claude", Some("tmux"), Some("demo-1"));
+    assert_eq!(tagged.tmux_session.as_deref(), Some("clx-demo-1"));
+
+    let duplicate = fixture
+        .store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: fixture.workspace().to_string_lossy().into_owned(),
+            prompt: "x".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("tmux".into()),
+            tmux_tag: Some("demo-1".into()),
+        })
+        .unwrap_err();
+    assert_eq!(duplicate, "TMUX_SESSION_CONFLICT");
+}
+
+#[test]
+fn migration_upgrades_engine_1_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.sqlite3");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            r#"
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+CREATE TABLE tasks (
+  task_ref TEXT PRIMARY KEY, workspace TEXT NOT NULL, project TEXT NOT NULL,
+  title TEXT NOT NULL, host TEXT NOT NULL DEFAULT 'p620',
+  provider TEXT NOT NULL, model TEXT, prompt TEXT NOT NULL,
+  effective_prompt TEXT NOT NULL, state TEXT NOT NULL, stage TEXT NOT NULL,
+  queue_reason TEXT, priority INTEGER NOT NULL DEFAULT 0,
+  retry_required INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL, started_at TEXT, last_progress_at TEXT,
+  completed_at TEXT, cancel_requested_at TEXT, error_code TEXT,
+  error_message TEXT, result_status TEXT, result_text TEXT, parent_task_id TEXT
+) STRICT;
+CREATE TABLE executions (
+  execution_ref TEXT PRIMARY KEY, task_ref TEXT NOT NULL, attempt INTEGER NOT NULL,
+  provider TEXT NOT NULL, provider_handle TEXT,
+  connection_generation INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL,
+  pid INTEGER, started_at TEXT, completed_at TEXT, exit_code INTEGER,
+  cancel_requested INTEGER NOT NULL DEFAULT 0, error_code TEXT,
+  UNIQUE (task_ref, attempt)
+) STRICT;
+CREATE TABLE events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, task_ref TEXT NOT NULL, execution_ref TEXT,
+  kind TEXT NOT NULL, correlation TEXT NOT NULL DEFAULT 'unknown',
+  occurred_at TEXT, recorded_at TEXT NOT NULL, payload TEXT NOT NULL,
+  payload_bytes INTEGER NOT NULL
+) STRICT;
+INSERT INTO meta (key, value) VALUES ('schema_version', 'engine-1');
+INSERT INTO tasks (task_ref, workspace, project, title, provider, prompt, effective_prompt,
+  state, stage, created_at, updated_at)
+VALUES ('tsk_legacy', '/tmp', 'tmp', 'legacy', 'claude', 'p', 'p', 'QUEUED', 'SUBMITTED',
+  '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+"#,
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), "engine-2");
+    let task = store.get_task("tsk_legacy").unwrap().unwrap();
+    assert_eq!(task.execution_mode, "stdio");
+    assert!(task.tmux_session.is_none());
+    assert!(task.tmux_tag.is_none());
+    drop(store);
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let columns = |table: &str| {
+        connection
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    for column in ["tmux_session", "tmux_tag", "execution_mode"] {
+        assert!(columns("tasks").contains(&column.to_owned()), "{column}");
+    }
+    for column in ["execution_mode", "tmux_session", "tmux_pane"] {
+        assert!(columns("executions").contains(&column.to_owned()), "{column}");
+    }
+    let index: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='tasks_tmux_session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
+}
+
+#[test]
+fn tmux_runner_completes_on_end_turn_and_injects_prompt() {
+    let fixture = Fixture::new("normal", Some(&end_turn_fixture("__SESSION_ID__")), 30, 10);
+    let task = fixture.submit("claude", None, Some("normal"));
+    let session = task.tmux_session.clone().unwrap();
+    let mut snapshot = task.clone();
+    let claimed = fixture
+        .store
+        .claim(&task.task_ref, "exe_normal")
+        .unwrap();
+    assert!(claimed);
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_normal").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    assert_eq!(finished.result_status.as_deref(), Some("PASS"));
+    assert_eq!(finished.result_text.as_deref(), Some("TRANSCRIPT_OK"));
+
+    let injected = fixture.session_file(&session, "injected");
+    assert!(injected.contains("do the thing"), "{injected}");
+    let prompt_path = fixture.config.prompt_dir.join(format!("{}.prompt", task.task_ref));
+    let mode = std::fs::metadata(&prompt_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let log = fixture.log("tmux.log");
+    let respawn = log
+        .lines()
+        .find(|line| line.starts_with("respawn-pane"))
+        .unwrap();
+    assert!(respawn.contains("--session-id"), "{respawn}");
+    assert!(!respawn.contains("--permission-mode"), "{respawn}");
+    assert!(respawn.contains("CLINX_TASK_REF="), "{respawn}");
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let kinds = events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>();
+    assert!(kinds.contains(&"provider.tmux.prompt_injected"), "{kinds:?}");
+    assert!(kinds.contains(&"provider.result"), "{kinds:?}");
+    let result = events
+        .iter()
+        .find(|event| event.kind == "provider.result")
+        .unwrap();
+    assert!(result.payload.contains("\"source\":\"transcript\""));
+}
+
+#[test]
+fn tmux_runner_fails_when_pane_exits_early() {
+    let fixture = Fixture::new("dead", None, 30, 10);
+    let task = fixture.submit("claude", None, Some("dead"));
+    fixture.store.claim(&task.task_ref, "exe_dead").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_dead").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_FAILED);
+    assert_eq!(finished.error_code.as_deref(), Some("PROVIDER_EXITED_EARLY"));
+    let execution = fixture.store.latest_execution(&task.task_ref).unwrap().unwrap();
+    assert_eq!(execution.exit_code, Some(3));
+}
+
+#[test]
+fn tmux_runner_watchdog_marks_stalled() {
+    let fixture = Fixture::new("normal", Some(&stall_fixture("__SESSION_ID__")), 1, 10);
+    let task = fixture.submit("claude", None, Some("stall"));
+    fixture.store.claim(&task.task_ref, "exe_stall").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_stall").unwrap();
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_FAILED);
+    assert_eq!(finished.error_code.as_deref(), Some("PROVIDER_STALLED"));
+}
+
+#[test]
+fn cancel_of_running_tmux_task_sends_escape_and_kills_pane() {
+    let fixture = Fixture::new("normal", Some(&stall_fixture("__SESSION_ID__")), 60, 0);
+    let task = fixture.submit("claude", None, Some("cancel"));
+    let session = task.tmux_session.clone().unwrap();
+    fixture.store.claim(&task.task_ref, "exe_cancel").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    let store = fixture.store.clone();
+    let config = fixture.config.clone();
+    let reference = task.task_ref.clone();
+    let handle = std::thread::spawn(move || {
+        runner::run(&store, &config, &snapshot, "exe_cancel").unwrap();
+    });
+    wait_until(
+        || fixture.session_file(&session, "injected").contains("do the thing"),
+        Duration::from_secs(20),
+        "prompt injection",
+    );
+    let outcome = fixture.store.request_cancel(&reference).unwrap();
+    assert_eq!(outcome, clinx_decision_kernel::engine::store::CancelOutcome::Requested);
+    handle.join().unwrap();
+    let finished = fixture.store.get_task(&reference).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_CANCELLED);
+    assert!(fixture.session_file(&session, "keys").contains("Escape"));
+}
+
+#[test]
+fn surface_projects_tmux_fields_and_cancels_queued_session() {
+    let fixture = Fixture::new("normal", None, 0, 0);
+    let runtime = tmux::Runtime::from_config(&fixture.config);
+    let surface = Surface::with_tmux(fixture.store.clone(), runtime);
+    let workspace = fixture.workspace().to_string_lossy().into_owned();
+    let submitted = surface
+        .invoke(
+            "clinx_submit_task",
+            &json!({"provider": "claude", "workspace": workspace, "prompt": "hello", "tmux_tag": "surface"}),
+        )
+        .unwrap();
+    assert_eq!(submitted["execution_mode"], "tmux");
+    assert_eq!(submitted["tmux_session"], "clx-surface");
+    assert_eq!(submitted["attach_command"], "tmux attach -t clx-surface");
+    assert_eq!(submitted["attach_new_command"], "tmux new -As clx-surface");
+    assert_eq!(submitted["attach_ready"], true);
+    let task_ref = submitted["task_ref"].as_str().unwrap().to_owned();
+
+    let detail = surface
+        .invoke("clinx_get_task", &json!({"task_ref": task_ref}))
+        .unwrap();
+    assert_eq!(detail["execution_mode"], "tmux");
+    assert_eq!(detail["tmux_session"], "clx-surface");
+    assert_eq!(detail["tmux"]["alive"], true);
+
+    let listed = surface
+        .invoke("clinx_list_tasks", &json!({"state": "active"}))
+        .unwrap();
+    assert_eq!(listed["items"][0]["execution_mode"], "tmux");
+    assert_eq!(listed["items"][0]["tmux_session"], "clx-surface");
+
+    let cancelled = surface
+        .invoke("clinx_cancel_task", &json!({"task_ref": task_ref, "approved": true}))
+        .unwrap();
+    assert_eq!(cancelled["state"], "CANCELLED");
+    assert_eq!(cancelled["tmux_session"], "clx-surface");
+    assert!(fixture.log("killed.log").contains("clx-surface"));
+
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({"provider": "agy", "workspace": fixture.workspace(), "prompt": "x", "execution_mode": "tmux"}),
+            )
+            .unwrap_err(),
+        "TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER"
+    );
+}
+
+#[test]
+fn reaper_plan_never_touches_non_clx_and_honours_keep() {
+    let tasks = vec![
+        clinx_decision_kernel::engine::store::TmuxTaskRow {
+            task_ref: "tsk_done".into(),
+            tmux_session: "clx-done".into(),
+            state: model::TASK_COMPLETED.into(),
+            created_at: "2000-01-01T00:00:00.000Z".into(),
+            completed_at: Some("2000-01-01T00:00:00.000Z".into()),
+        },
+        clinx_decision_kernel::engine::store::TmuxTaskRow {
+            task_ref: "tsk_live".into(),
+            tmux_session: "clx-live".into(),
+            state: model::TASK_RUNNING.into(),
+            created_at: "2000-01-01T00:00:00.000Z".into(),
+            completed_at: None,
+        },
+    ];
+    let sessions = vec![
+        tmux::SessionInfo {
+            name: "clx-done".into(),
+            task_ref: Some("tsk_done".into()),
+            owner: Some("clinx-engine".into()),
+            created_at: Some("2000-01-01T00:00:00.000Z".into()),
+            keep: false,
+        },
+        tmux::SessionInfo {
+            name: "clx-live".into(),
+            task_ref: Some("tsk_live".into()),
+            owner: Some("clinx-engine".into()),
+            created_at: Some("2000-01-01T00:00:00.000Z".into()),
+            keep: false,
+        },
+        tmux::SessionInfo {
+            name: "clx-keep".into(),
+            task_ref: None,
+            owner: Some("clinx-engine".into()),
+            created_at: Some("2000-01-01T00:00:00.000Z".into()),
+            keep: true,
+        },
+        tmux::SessionInfo {
+            name: "clx-orphan".into(),
+            task_ref: None,
+            owner: Some("clinx-engine".into()),
+            created_at: Some("2000-01-01T00:00:00.000Z".into()),
+            keep: false,
+        },
+        tmux::SessionInfo {
+            name: "someone-else".into(),
+            task_ref: None,
+            owner: None,
+            created_at: Some("2000-01-01T00:00:00.000Z".into()),
+            keep: false,
+        },
+    ];
+    let kills = tmux::plan(&sessions, &tasks, model::unix_now(), 3_600, 3_600);
+    assert_eq!(kills, vec!["clx-done".to_string(), "clx-orphan".to_string()]);
+}
+
+#[test]
+fn reaper_kills_only_old_clx_sessions_on_disk() {
+    let fixture = Fixture::new("normal", None, 0, 0);
+    for (name, keep) in [
+        ("clx-old", "0"),
+        ("clx-keep", "1"),
+        ("other-session", "0"),
+    ] {
+        let dir = fixture.session_dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta"),
+            format!(
+                "@clx_task_ref=\n@clx_owner=clinx-engine\n@clx_created_at=2000-01-01T00:00:00.000Z\n@clx_keep={keep}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let killed = tmux::reap(&fixture.config.tmux_bin, &fixture.store, 3_600, 3_600).unwrap();
+    assert_eq!(killed, vec!["clx-old".to_string()]);
+    let log = fixture.log("killed.log");
+    assert!(log.contains("clx-old"), "{log}");
+    assert!(!log.contains("clx-keep"), "{log}");
+    assert!(!log.contains("other-session"), "{log}");
+}

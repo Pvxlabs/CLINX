@@ -5,7 +5,7 @@
 //! transaction; WAL plus a five-second busy timeout serialize those.
 
 use crate::engine::{
-    EVENT_PAYLOAD_LIMIT, MAX_PROMPT_BYTES, Result, SCHEMA_VERSION,
+    EVENT_PAYLOAD_LIMIT, MAX_PROMPT_BYTES, Result, SCHEMA_VERSION, tmux,
     model::{self, EventRow, ExecutionRow, TaskRow, TASK_COLUMNS, EXEC_COLUMNS, EVENT_COLUMNS},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -51,7 +51,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   error_message   TEXT,
   result_status   TEXT,
   result_text     TEXT,
-  parent_task_id  TEXT REFERENCES tasks(task_ref)
+  parent_task_id  TEXT REFERENCES tasks(task_ref),
+  tmux_session    TEXT,
+  tmux_tag        TEXT,
+  execution_mode  TEXT NOT NULL DEFAULT 'stdio'
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS executions (
@@ -69,6 +72,9 @@ CREATE TABLE IF NOT EXISTS executions (
   exit_code      INTEGER,
   cancel_requested INTEGER NOT NULL DEFAULT 0,
   error_code     TEXT,
+  execution_mode TEXT NOT NULL DEFAULT 'stdio',
+  tmux_session   TEXT,
+  tmux_pane      TEXT,
   UNIQUE (task_ref, attempt)
 ) STRICT;
 
@@ -92,11 +98,69 @@ CREATE INDEX IF NOT EXISTS events_task_seq      ON events(task_ref, seq);
 CREATE INDEX IF NOT EXISTS events_execution_seq ON events(execution_ref, seq);
 "#;
 
+/// Columns added after `engine-1`. `Store::open` replays these with
+/// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
+/// database upgrades in place without a destructive migration.
+const ADDED_COLUMNS: [(&str, &str, &str); 6] = [
+    ("tasks", "tmux_session", "TEXT"),
+    ("tasks", "tmux_tag", "TEXT"),
+    ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
+    ("executions", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
+    ("executions", "tmux_session", "TEXT"),
+    ("executions", "tmux_pane", "TEXT"),
+];
+
+const TMUX_INDEX: &str =
+    "CREATE UNIQUE INDEX IF NOT EXISTS tasks_tmux_session ON tasks(tmux_session) \
+     WHERE tmux_session IS NOT NULL";
+
 fn db<T>(value: rusqlite::Result<T>) -> Result<T> {
     value.map_err(|error| {
         eprintln!("clinx-engine store error: {error}");
         "ENGINE_STORE_UNAVAILABLE".to_string()
     })
+}
+
+/// Preserve a stable, actionable code for a uniqueness violation instead of
+/// collapsing every write error into `ENGINE_STORE_UNAVAILABLE`.
+fn store_write_error(error: rusqlite::Error, conflict: &str) -> String {
+    if let rusqlite::Error::SqliteFailure(inner, message) = &error
+        && inner.code == rusqlite::ErrorCode::ConstraintViolation
+        && message
+            .as_deref()
+            .is_some_and(|text| text.contains("tmux_session"))
+    {
+        return conflict.to_owned();
+    }
+    eprintln!("clinx-engine store error: {error}");
+    "ENGINE_STORE_UNAVAILABLE".to_string()
+}
+
+/// Additive schema migration. `engine-1` databases gain the tmux columns in
+/// place; the schema marker is upserted in the same IMMEDIATE transaction.
+fn migrate(connection: &mut Connection) -> Result<()> {
+    let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+    for (table, column, definition) in ADDED_COLUMNS {
+        let mut statement = db(transaction.prepare(&format!("PRAGMA table_info({table})")))?;
+        let rows = db(statement.query_map([], |row| row.get::<_, String>(1)))?;
+        let present = db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+            .iter()
+            .any(|name| name == column);
+        drop(statement);
+        if !present {
+            db(transaction.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            ))?;
+        }
+    }
+    db(transaction.execute_batch(TMUX_INDEX))?;
+    db(transaction.execute(
+        "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![SCHEMA_VERSION],
+    ))?;
+    db(transaction.commit())
 }
 
 pub struct Store {
@@ -112,6 +176,17 @@ pub struct SubmitRequest {
     pub project: Option<String>,
     pub model: Option<String>,
     pub parent_task_id: Option<String>,
+    pub execution_mode: Option<String>,
+    pub tmux_tag: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TmuxTaskRow {
+    pub task_ref: String,
+    pub tmux_session: String,
+    pub state: String,
+    pub created_at: String,
+    pub completed_at: Option<String>,
 }
 
 pub struct Finish {
@@ -135,7 +210,7 @@ impl Store {
             fs::create_dir_all(parent).map_err(|_| "ENGINE_DATA_DIR_UNAVAILABLE")?;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
         }
-        let connection = db(Connection::open(path))?;
+        let mut connection = db(Connection::open(path))?;
         db(connection.busy_timeout(Duration::from_secs(5)))?;
         let mode: String = db(connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)))?;
         if !mode.eq_ignore_ascii_case("wal") {
@@ -145,10 +220,7 @@ impl Store {
         db(connection.pragma_update(None, "foreign_keys", "ON"))?;
         db(connection.pragma_update(None, "wal_autocheckpoint", 1000))?;
         db(connection.execute_batch(MIGRATION))?;
-        db(connection.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)",
-            params![SCHEMA_VERSION],
-        ))?;
+        migrate(&mut connection)?;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         Ok(Self {
             path: path.to_path_buf(),
@@ -186,6 +258,18 @@ impl Store {
         if prompt.len() > MAX_PROMPT_BYTES {
             return Err("PROMPT_TOO_LARGE".into());
         }
+        let execution_mode =
+            model::resolve_execution_mode(&request.provider, request.execution_mode.as_deref())?;
+        let tmux_tag = request
+            .tmux_tag
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if tmux_tag.is_some() && execution_mode != model::MODE_TMUX {
+            return Err("TMUX_TAG_REQUIRES_TMUX_MODE".into());
+        }
+        if let Some(tag) = tmux_tag.as_deref() {
+            tmux::validate_tag(tag)?;
+        }
         let workspace = model::normalize_workspace(&request.workspace)?;
         let workspace = workspace.to_string_lossy().into_owned();
         let project = request
@@ -211,14 +295,17 @@ impl Store {
         };
         let effective_prompt = model::compose_prompt(&prompt, parent.as_ref());
         let task_ref = model::new_task_ref()?;
+        let tmux_session = (execution_mode == model::MODE_TMUX)
+            .then(|| tmux::session_name(&task_ref, tmux_tag.as_deref()))
+            .transpose()?;
         let now = model::now();
 
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        db(transaction.execute(
+        let inserted = transaction.execute(
             &format!(
                 "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1,?2,?3,?4,'p620',?5,?6,?7,?8,'QUEUED',\
-                 'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10)"
+                 'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10,?11,?12,?13)"
             ),
             params![
                 task_ref,
@@ -231,8 +318,14 @@ impl Store {
                 effective_prompt,
                 now,
                 request.parent_task_id,
+                tmux_session,
+                tmux_tag,
+                execution_mode,
             ],
-        ))?;
+        );
+        if let Err(error) = inserted {
+            return Err(store_write_error(error, "TMUX_SESSION_CONFLICT"));
+        }
         insert_event(
             &transaction,
             &task_ref,
@@ -244,6 +337,8 @@ impl Store {
                 "provider": request.provider,
                 "workspace": workspace,
                 "parent_task_id": request.parent_task_id,
+                "execution_mode": execution_mode,
+                "tmux_session": tmux_session,
             }),
         )?;
         db(transaction.commit())?;
@@ -342,8 +437,9 @@ impl Store {
         }
         db(transaction.execute(
             "INSERT INTO executions (execution_ref, task_ref, attempt, provider, \
-             connection_generation, state, started_at) \
-             SELECT ?1, task_ref, 1, provider, 1, 'STARTING', ?2 FROM tasks WHERE task_ref = ?3",
+             connection_generation, state, started_at, execution_mode, tmux_session) \
+             SELECT ?1, task_ref, 1, provider, 1, 'STARTING', ?2, execution_mode, tmux_session \
+             FROM tasks WHERE task_ref = ?3",
             params![execution_ref, now, task_ref],
         ))?;
         insert_event(
@@ -390,6 +486,112 @@ impl Store {
             &json!({"provider_handle": handle, "connection_generation": generation}),
         )?;
         db(transaction.commit())
+    }
+
+    /// Record the tmux pane that now owns a claimed execution. tmux mode
+    /// reuses `executions.pid` / `executions.exit_code` for the pane pid and
+    /// pane dead status; stdio executions leave them NULL.
+    pub fn mark_tmux_running(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        session: &str,
+        pane: Option<&str>,
+        pane_pid: Option<i64>,
+    ) -> Result<()> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "UPDATE executions SET state = 'RUNNING', provider_handle = ?1, \
+             tmux_session = ?1, tmux_pane = ?2, pid = ?3, \
+             started_at = COALESCE(started_at, ?4) WHERE execution_ref = ?5",
+            params![session, pane, pane_pid, now, execution_ref],
+        ))?;
+        db(transaction.execute(
+            "UPDATE tasks SET stage = 'RUNNING', started_at = COALESCE(started_at, ?1), \
+             last_progress_at = ?1, updated_at = ?1, queue_reason = NULL WHERE task_ref = ?2",
+            params![now, task_ref],
+        ))?;
+        insert_event(
+            &transaction,
+            task_ref,
+            Some(execution_ref),
+            "provider.tmux.started",
+            "exact",
+            Some(&now),
+            &json!({
+                "source": "tmux",
+                "tmux_session": session,
+                "tmux_pane": pane,
+                "pane_pid": pane_pid,
+            }),
+        )?;
+        db(transaction.commit())
+    }
+
+    /// Persist a pane exit that happened before the provider end-of-turn.
+    pub fn record_pane_dead(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        exit_code: Option<i64>,
+        signal: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE executions SET exit_code = ?1, error_code = 'PROVIDER_EXITED_EARLY' \
+             WHERE execution_ref = ?2",
+            params![exit_code, execution_ref],
+        ))?;
+        drop(connection);
+        self.append_event(
+            task_ref,
+            Some(execution_ref),
+            "provider.tmux.pane_dead",
+            "exact",
+            None,
+            &json!({
+                "source": "tmux",
+                "pane_dead_status": exit_code,
+                "pane_dead_signal": signal,
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Fail a still-QUEUED task that could not be prepared for execution.
+    pub fn fail_queued(&self, task_ref: &str, code: &str) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE tasks SET state = 'FAILED', stage = 'FAILED', completed_at = ?1, \
+             updated_at = ?1, last_progress_at = ?1, error_code = ?2, \
+             result_status = 'FAILED', queue_reason = NULL \
+             WHERE task_ref = ?3 AND state = 'QUEUED'",
+            params![now, code, task_ref],
+        ))?;
+        Ok(())
+    }
+
+    /// tmux sessions owned by tasks, for the reaper's retention policy.
+    pub fn tmux_tasks(&self) -> Result<Vec<TmuxTaskRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT task_ref, tmux_session, state, created_at, completed_at \
+             FROM tasks WHERE tmux_session IS NOT NULL",
+        ))?;
+        let rows = db(statement.query_map([], |row| {
+            Ok(TmuxTaskRow {
+                task_ref: row.get(0)?,
+                tmux_session: row.get(1)?,
+                state: row.get(2)?,
+                created_at: row.get(3)?,
+                completed_at: row.get(4)?,
+            })
+        }))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
     }
 
     pub fn touch(&self, task_ref: &str) -> Result<()> {

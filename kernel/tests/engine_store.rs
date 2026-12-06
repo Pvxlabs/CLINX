@@ -23,6 +23,8 @@ fn submit(store: &Store, workspace: &std::path::Path, prompt: &str, parent: Opti
             project: None,
             model: None,
             parent_task_id: parent.map(str::to_owned),
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
         })
         .unwrap()
 }
@@ -32,10 +34,10 @@ fn migration_is_idempotent_and_wal_is_enabled() {
     let dir = workspace();
     let path = dir.path().join("engine.sqlite3");
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), "engine-1");
+    assert_eq!(store.schema_version().unwrap(), "engine-2");
     drop(store);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), "engine-1");
+    assert_eq!(store.schema_version().unwrap(), "engine-2");
 }
 
 #[test]
@@ -90,6 +92,8 @@ fn unknown_parent_is_rejected() {
             project: None,
             model: None,
             parent_task_id: Some("tsk_000000000000000000000000".into()),
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
         })
         .unwrap_err();
     assert_eq!(error, "PARENT_TASK_NOT_FOUND");

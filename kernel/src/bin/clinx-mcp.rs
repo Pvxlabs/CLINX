@@ -6,8 +6,9 @@
 use clinx_decision_kernel::engine::{
     Result,
     config::EngineConfig,
-    mcp_surface::serve_stdio,
+    mcp_surface::serve_stdio_with,
     store::Store,
+    tmux,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -30,12 +31,17 @@ fn run() -> Result<()> {
         return Err("MCP_STDIO_REQUIRED".into());
     }
     let config = EngineConfig::from_env()?;
+    let runtime = tmux::Runtime::from_config(&config);
     let path = database.unwrap_or(config.db_path);
     let store = Arc::new(Store::open(&path)?);
-    serve_stdio(store)
+    serve_stdio_with(store, runtime)
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--observation-runtime-contract") {
+        println!("RUST_OBSERVATION_DIRECTORY_V1");
+        return;
+    }
     if let Err(error) = run() {
         eprintln!("MCP_SERVER=BLOCKED: {error}");
         std::process::exit(1);

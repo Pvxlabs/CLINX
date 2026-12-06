@@ -6,7 +6,7 @@ use crate::{
         EngineConfig, Result, Store,
         model::{self, TaskRow},
         store::Finish,
-        providers,
+        providers, tmux_runner,
     },
     provider_adapter::{Correlation, NormalizedEvent, OperationContext},
 };
@@ -34,6 +34,9 @@ enum Terminal {
 
 pub fn run(store: &Store, config: &EngineConfig, task: &TaskRow, execution_ref: &str) -> Result<()> {
     let effective = store.refresh_effective_prompt(&task.task_ref)?;
+    if task.execution_mode == model::MODE_TMUX {
+        return tmux_runner::run(store, config, task, execution_ref, &effective);
+    }
     let workspace = PathBuf::from(&task.workspace);
     let mut adapter = providers::build(&task.provider, config, &workspace, task.model.as_deref())?;
     adapter.handshake()?;
@@ -133,7 +136,12 @@ pub fn run(store: &Store, config: &EngineConfig, task: &TaskRow, execution_ref: 
     store.finish(&task.task_ref, execution_ref, finish)
 }
 
-fn persist_event(store: &Store, task: &TaskRow, execution_ref: &str, event: &NormalizedEvent) {
+pub(super) fn persist_event(
+    store: &Store,
+    task: &TaskRow,
+    execution_ref: &str,
+    event: &NormalizedEvent,
+) {
     let kind = normalize_kind(&event.kind);
     let correlation = match event.correlation {
         Correlation::Exact => "exact",
@@ -208,7 +216,7 @@ fn classify(provider: &str, payload: &Value) -> Terminal {
     }
 }
 
-fn bounded_text(text: &str) -> String {
+pub(super) fn bounded_text(text: &str) -> String {
     if text.len() <= RESULT_TEXT_LIMIT {
         return text.to_owned();
     }

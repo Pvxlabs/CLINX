@@ -9,6 +9,7 @@ use crate::engine::{
     model,
     projection,
     store::{CancelOutcome, SubmitRequest},
+    tmux,
 };
 use serde_json::{Value, json};
 use std::{
@@ -28,11 +29,21 @@ pub fn tool_result(v: Value, error: bool) -> Value {
 
 pub struct Surface {
     store: Arc<Store>,
+    tmux: tmux::Runtime,
 }
 
 impl Surface {
+    /// tmux-disabled surface for embedded/unit use. Production callers use
+    /// `with_tmux` so placeholder sessions are created at submit time.
     pub fn new(store: Arc<Store>) -> Self {
-        Self { store }
+        Self {
+            store,
+            tmux: tmux::Runtime::disabled(),
+        }
+    }
+
+    pub fn with_tmux(store: Arc<Store>, tmux: tmux::Runtime) -> Self {
+        Self { store, tmux }
     }
 
     pub fn invoke(&self, name: &str, arguments: &Value) -> Result<Value> {
@@ -57,6 +68,8 @@ impl Surface {
         let workspace = required_str(arguments, "workspace")?;
         let prompt = required_str(arguments, "prompt")?;
         let parent_task_id = optional_str(arguments, "parent_task_id")?;
+        let execution_mode = optional_str(arguments, "execution_mode")?;
+        let tmux_tag = optional_str(arguments, "tmux_tag")?;
         let task = self.store.submit(SubmitRequest {
             provider: provider.to_owned(),
             workspace: workspace.to_owned(),
@@ -65,7 +78,31 @@ impl Surface {
             project: optional_str(arguments, "project")?,
             model: optional_str(arguments, "model")?,
             parent_task_id,
+            execution_mode,
+            tmux_tag,
         })?;
+        let mut attach_ready = false;
+        if let Some(session) = task.tmux_session.as_deref() {
+            match self.tmux.ensure(&task.task_ref, session) {
+                Ok(ready) => attach_ready = ready,
+                Err(error) if error == "TMUX_SESSION_CONFLICT" => {
+                    let _ = self.store.fail_queued(&task.task_ref, &error);
+                    return Err(error);
+                }
+                Err(error) => {
+                    // tmux unavailable is not fatal for enqueue: the task is
+                    // still visible and can be cancelled or retried.
+                    let _ = self.store.append_event(
+                        &task.task_ref,
+                        None,
+                        "provider.tmux.unavailable",
+                        "unknown",
+                        None,
+                        &json!({"error_code": error}),
+                    );
+                }
+            }
+        }
         Ok(json!({
             "task_ref": task.task_ref,
             "parent_task_id": task.parent_task_id,
@@ -77,6 +114,11 @@ impl Surface {
             "queue_reason": task.queue_reason,
             "created_at": task.created_at,
             "upstream_context_injected": task.effective_prompt != task.prompt,
+            "execution_mode": task.execution_mode,
+            "tmux_session": task.tmux_session,
+            "attach_command": task.tmux_session.as_deref().map(attach_command),
+            "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
+            "attach_ready": attach_ready,
         }))
     }
 
@@ -104,6 +146,8 @@ impl Surface {
                     "state": task.state,
                     "stage": task.stage,
                     "queue_reason": task.queue_reason,
+                    "execution_mode": task.execution_mode,
+                    "tmux_session": task.tmux_session,
                     "created_at": task.created_at,
                     "started_at": task.started_at,
                     "completed_at": task.completed_at,
@@ -138,6 +182,9 @@ impl Surface {
                 "started_at": execution.started_at,
                 "completed_at": execution.completed_at,
                 "error_code": execution.error_code,
+                "execution_mode": execution.execution_mode,
+                "tmux_session": execution.tmux_session,
+                "tmux_pane": execution.tmux_pane,
             })
         });
         let result = task.result_status.as_ref().map(|status| {
@@ -146,6 +193,10 @@ impl Surface {
                 "text": task.result_text,
             })
         });
+        let tmux = task
+            .tmux_session
+            .as_deref()
+            .map(|session| self.tmux.inspect(session));
         Ok(json!({
             "task_ref": task.task_ref,
             "parent_task_id": task.parent_task_id,
@@ -167,6 +218,11 @@ impl Surface {
             "error_message": task.error_message,
             "result_status": task.result_status,
             "result_text": task.result_text,
+            "execution_mode": task.execution_mode,
+            "tmux_session": task.tmux_session,
+            "attach_command": task.tmux_session.as_deref().map(attach_command),
+            "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
+            "tmux": tmux,
             "execution": execution,
             "result": result,
         }))
@@ -225,7 +281,12 @@ impl Surface {
         let outcome = self.store.request_cancel(&task.task_ref)?;
         let execution = self.store.latest_execution(&task.task_ref)?;
         let (cancel_requested, state) = match outcome {
-            CancelOutcome::Cancelled => (true, model::TASK_CANCELLED),
+            CancelOutcome::Cancelled => {
+                if let Some(session) = task.tmux_session.as_deref() {
+                    self.tmux.kill(session);
+                }
+                (true, model::TASK_CANCELLED)
+            }
             CancelOutcome::Requested => (true, model::TASK_RUNNING),
             CancelOutcome::Terminal => (false, task.state.as_str()),
         };
@@ -234,8 +295,19 @@ impl Surface {
             "state": state,
             "cancel_requested": cancel_requested,
             "execution_ref": execution.map(|value| value.execution_ref),
+            "tmux_session": task.tmux_session,
+            "attach_command": task.tmux_session.as_deref().map(attach_command),
+            "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
         }))
     }
+}
+
+fn attach_command(session: &str) -> String {
+    format!("tmux attach -t {session}")
+}
+
+fn attach_new_command(session: &str) -> String {
+    format!("tmux new -As {session}")
 }
 
 fn required_str<'a>(arguments: &'a Value, key: &str) -> Result<&'a str> {
@@ -270,7 +342,11 @@ fn optional_usize(arguments: &Value, key: &str) -> Result<Option<usize>> {
 }
 
 pub fn serve_stdio(store: Arc<Store>) -> Result<()> {
-    let surface = Surface::new(store);
+    serve_stdio_with(store, tmux::Runtime::disabled())
+}
+
+pub fn serve_stdio_with(store: Arc<Store>, tmux: tmux::Runtime) -> Result<()> {
+    let surface = Surface::with_tmux(store, tmux);
     let registry = registry();
     let stdin = std::io::stdin();
     let mut input = BufReader::new(stdin.lock());

@@ -23,7 +23,7 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
 
 | 表 | 作用 |
 | --- | --- |
-| `meta` | `schema_version = engine-1` |
+| `meta` | `schema_version = engine-2` |
 | `tasks` | 任务、父任务、原始/生效 prompt、状态、队列原因、结果 |
 | `executions` | 每次尝试的 provider、opaque handle、代际、起止 |
 | `events` | 自增 `seq` 游标、kind、correlation、有界 payload（>64 KiB 存摘要） |
@@ -40,6 +40,24 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
   agy 以子进程 EOF 为取消证据；10 秒未确认则强制关闭。
 - 崩溃恢复：启动时把遗留 RUNNING/STARTING 标为 `FAILED`（`ENGINE_RESTARTED`）并写
   `engine.recovered` 事件。
+
+## 3.5 tmux 原生执行（方案 B 第一期）
+
+- `claude` 默认 `execution_mode=tmux`：提交时预创建 `clx-<12 hex>`（或
+  `clx-<tmux_tag>`）占位会话，`clx_submit_task` 返回 `attach_command` /
+  `attach_new_command` / `attach_ready`。
+- 调度器 claim 后用 `respawn-pane -k` 启动 `claude-go`（裸 `claude` 才补
+  `--permission-mode`），并通过 `--session-id` 跟踪
+  `~/.claude/projects/*/<uuid>.jsonl`；`stop_reason=end_turn` 即完成。
+- `agy` 默认 `stdio`；一期显式 `agy + tmux` 在提交阶段返回
+  `TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER`。`claude + stdio` 保留旧
+  `ClaudeStreamAdapter` 回滚通道。
+- 相关环境变量：`CLINX_ENGINE_TMUX_BIN`、`CLINX_ENGINE_TMUX_IDLE_TIMEOUT_S`
+  （默认 1800，0 关闭）、`CLINX_ENGINE_TMUX_KEEP_S`（默认 86400）、
+  `CLINX_ENGINE_TMUX_ORPHAN_KEEP_S`（默认 3600）、
+  `CLINX_ENGINE_TMUX_CANCEL_GRACE_S`（默认 10）。
+- 所有 tmux 目标使用 `=<name>:` 精确匹配；reaper 只扫描 `clx-*`，尊重
+  `@clx_keep=1`，绝不触碰其他会话。
 
 ## 4. 上游上下文（任务接力）
 
@@ -137,7 +155,8 @@ App → Settings → Connection → `https://<host>.<tailnet>.ts.net:18789`。
 
 ```sh
 cargo test --locked --manifest-path kernel/Cargo.toml \
-  --test engine_store --test engine_mcp --test engine_http --test engine_scheduler
+  --test engine_store --test engine_mcp --test engine_http --test engine_scheduler \
+  --test engine_tmux
 ```
 
 - `engine_store`：迁移、入队、父任务注入、原子认领、游标。

@@ -16,6 +16,9 @@ pub mod providers;
 pub mod runner;
 pub mod scheduler;
 pub mod store;
+pub mod tmux;
+pub mod tmux_runner;
+pub mod transcript;
 
 /// Engine-local error type. Engine modules must not depend on the legacy
 /// authority/provider error alias; errors are stable uppercase codes.
@@ -33,7 +36,7 @@ pub const MAX_PROMPT_BYTES: usize = 200_000;
 /// Maximum upstream result text injected into a downstream prompt.
 pub const MAX_UPSTREAM_CONTEXT: usize = 16 * 1024;
 /// Store schema marker written into `meta`.
-pub const SCHEMA_VERSION: &str = "engine-1";
+pub const SCHEMA_VERSION: &str = "engine-2";
 
 pub use config::EngineConfig;
 pub use store::Store;

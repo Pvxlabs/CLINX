@@ -24,11 +24,12 @@ pub const EXEC_RUNNING: &str = "RUNNING";
 pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provider, model, prompt, \
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
      updated_at, started_at, last_progress_at, completed_at, cancel_requested_at, error_code, \
-     error_message, result_status, result_text, parent_task_id";
+     error_message, result_status, result_text, parent_task_id, tmux_session, tmux_tag, \
+     execution_mode";
 
 pub const EXEC_COLUMNS: &str = "execution_ref, task_ref, attempt, provider, provider_handle, \
      connection_generation, state, pid, started_at, completed_at, exit_code, cancel_requested, \
-     error_code";
+     error_code, execution_mode, tmux_session, tmux_pane";
 
 pub const EVENT_COLUMNS: &str =
     "seq, task_ref, execution_ref, kind, correlation, occurred_at, recorded_at, payload, payload_bytes";
@@ -60,6 +61,9 @@ pub struct TaskRow {
     pub result_status: Option<String>,
     pub result_text: Option<String>,
     pub parent_task_id: Option<String>,
+    pub tmux_session: Option<String>,
+    pub tmux_tag: Option<String>,
+    pub execution_mode: String,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +81,9 @@ pub struct ExecutionRow {
     pub exit_code: Option<i64>,
     pub cancel_requested: bool,
     pub error_code: Option<String>,
+    pub execution_mode: String,
+    pub tmux_session: Option<String>,
+    pub tmux_pane: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +126,9 @@ pub fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         result_status: row.get(22)?,
         result_text: row.get(23)?,
         parent_task_id: row.get(24)?,
+        tmux_session: row.get(25)?,
+        tmux_tag: row.get(26)?,
+        execution_mode: row.get(27)?,
     })
 }
 
@@ -137,6 +147,9 @@ pub fn execution_from_row(row: &Row<'_>) -> rusqlite::Result<ExecutionRow> {
         exit_code: row.get(10)?,
         cancel_requested: row.get::<_, i64>(11)? != 0,
         error_code: row.get(12)?,
+        execution_mode: row.get(13)?,
+        tmux_session: row.get(14)?,
+        tmux_pane: row.get(15)?,
     })
 }
 
@@ -240,6 +253,29 @@ pub fn default_title(prompt: &str) -> String {
 
 pub fn provider_supported(provider: &str) -> bool {
     matches!(provider, "claude" | "agy")
+}
+
+pub const MODE_STDIO: &str = "stdio";
+pub const MODE_TMUX: &str = "tmux";
+
+/// Resolve the execution mode from the optional request value.
+///
+/// Defaults preserve existing behaviour: `claude` uses the native interactive
+/// tmux PTY, `agy` keeps the headless stdio adapter. An explicit unsupported
+/// combination fails closed (phase 1 supports tmux for `claude` only).
+pub fn resolve_execution_mode(provider: &str, requested: Option<&str>) -> Result<&'static str> {
+    match requested {
+        None => Ok(if provider == "claude" { MODE_TMUX } else { MODE_STDIO }),
+        Some(MODE_TMUX) => {
+            if provider == "claude" {
+                Ok(MODE_TMUX)
+            } else {
+                Err("TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER".into())
+            }
+        }
+        Some(MODE_STDIO) => Ok(MODE_STDIO),
+        Some(_) => Err("EXECUTION_MODE_INVALID".into()),
+    }
 }
 
 pub fn terminal(state: &str) -> bool {
@@ -387,6 +423,9 @@ mod tests {
             result_status: Some("PASS".into()),
             result_text: Some("findings".into()),
             parent_task_id: None,
+            tmux_session: None,
+            tmux_tag: None,
+            execution_mode: "stdio".into(),
         };
         let composed = compose_prompt("do work", Some(&parent));
         assert!(composed.starts_with("[Upstream Task Context: tsk_parent]"));

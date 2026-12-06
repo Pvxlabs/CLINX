@@ -3,6 +3,20 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-12-06
+
+- tmux 原生执行第一期（方案 B）：
+  - `clinx_submit_task` 新增 `execution_mode`（`tmux`/`stdio`）与 `tmux_tag`；
+    `claude` 默认 tmux，`agy` 默认 stdio，`agy + tmux` 提交阶段 fail-closed。
+  - SQLite `engine-2` 增量迁移：`tasks.tmux_session/tmux_tag/execution_mode`、
+    `executions.execution_mode/tmux_session/tmux_pane` 与部分唯一索引，
+    `Store::open` 在 IMMEDIATE 事务中按 `PRAGMA table_info` 补列。
+  - 提交即预创建 `clx-*` 占位会话，`respawn-pane -k` 启动 `claude-go`，
+    以 transcript `end_turn` 判定完成；新增 idle watchdog、pane 提前退出、
+    取消（Escape + 宽限 + kill-pane）与 `clx-*` reaper。
+  - MCP / Observer 投影新增 `execution_mode`、`tmux_session`、attach 命令与
+    best-effort `tmux` 状态；新增 `engine_tmux` 测试套件。
+
 ## 未发布 — 2026-12-01
 
 - 新增统一用户态单进程任务引擎 M0（`kernel/src/engine/`、`clinx-engine`）：

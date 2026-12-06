@@ -122,6 +122,10 @@ pub fn task_json(
         "stage": task.stage,
         "execution_state": execution_state,
         "execution_stage": task.stage,
+        "execution_mode": task.execution_mode,
+        "tmux_session": task.tmux_session,
+        "attach_command": task.tmux_session.as_deref().map(attach_command),
+        "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
         "model": {
             "logical": task.provider,
             "resolved": task.model.clone().unwrap_or_else(|| task.provider.clone()),
@@ -210,15 +214,35 @@ fn event_label(kind: &str) -> String {
         "execution.started" => "Execution started",
         "provider.session.init" => "Session ready",
         "provider.assistant.message" => "Assistant message",
+        "provider.assistant.thinking" => "Thinking",
+        "provider.assistant.tool_use" => "Tool use",
+        "provider.assistant.content" => "Assistant content",
         "provider.user.message" => "User message",
+        "provider.user.tool_result" => "Tool result",
+        "provider.system.event" => "Session event",
         "provider.step" => "Working",
         "provider.result" => "Result received",
         "provider.error" => "Provider error",
         "provider.interrupted" => "Interrupted",
+        "provider.stalled" => "Provider stalled",
+        "provider.tmux.started" => "tmux session started",
+        "provider.tmux.launch" => "Provider launched in tmux",
+        "provider.tmux.prompt_injected" => "Prompt injected",
+        "provider.tmux.cancel_requested" => "Cancel sent to tmux",
+        "provider.tmux.pane_dead" => "Pane exited",
+        "provider.tmux.unavailable" => "tmux unavailable",
         "engine.cancel.requested" => "Cancel requested",
         _ => "Running",
     }
     .into()
+}
+
+fn attach_command(session: &str) -> String {
+    format!("tmux attach -t {session}")
+}
+
+fn attach_new_command(session: &str) -> String {
+    format!("tmux new -As {session}")
 }
 
 fn final_result_json(task: &TaskRow, execution_ref: Option<&str>) -> Value {
@@ -293,6 +317,8 @@ pub fn activity_page(task: &TaskRow, execution: Option<&ExecutionRow>, observed_
             .map(|value| value.execution_ref.clone())
             .unwrap_or_default(),
         "observed_at": observed_at,
+        "execution_mode": task.execution_mode,
+        "tmux_session": task.tmux_session,
         "source": "CODEX_NATIVE_HISTORY",
         "availability": "UNAVAILABLE",
         "reason": "ENGINE_ACTIVITY_NOT_CAPTURED",
