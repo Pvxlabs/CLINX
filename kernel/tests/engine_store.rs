@@ -5,7 +5,7 @@ use clinx_decision_kernel::engine::{
     Store,
     model,
     projection,
-    store::{Finish, SubmitRequest},
+    store::{ExternalSessionWrite, Finish, SubmitRequest},
 };
 use std::sync::Arc;
 
@@ -28,6 +28,56 @@ fn submit(store: &Store, workspace: &std::path::Path, prompt: &str, parent: Opti
             continue_session: false,
         })
         .unwrap()
+}
+
+#[test]
+fn configured_host_is_written_to_managed_and_external_rows() {
+    let dir = workspace();
+    let store = Store::open(&dir.path().join("engine.sqlite3"))
+        .unwrap()
+        .with_host("imac");
+    assert_eq!(store.host(), "imac");
+
+    let task = submit(&store, dir.path(), "host identity", None);
+    assert_eq!(task.host, "imac");
+    assert_eq!(
+        store.get_task(&task.task_ref).unwrap().unwrap().host,
+        "imac"
+    );
+
+    let external = store
+        .upsert_external_session(&ExternalSessionWrite {
+            provider: "claude".into(),
+            session_identity: "389a204d-9d59-476c-bce5-5c52c4a7ff8f".into(),
+            project: "clinx".into(),
+            workspace: "/work/dev/clinx".into(),
+            title: "external".into(),
+            tmux_session: None,
+            tty: None,
+            pid: None,
+            pid_start_ticks: None,
+            boot_id: None,
+            transcript_path: None,
+            started_at: "2026-12-06T11:00:00.000Z".into(),
+        })
+        .unwrap();
+    let projected = store
+        .get_task(&external.task_ref)
+        .unwrap()
+        .expect("external session projects into TaskRow");
+    assert_eq!(projected.host, "imac");
+    let page = store.list_tasks("all", 10, 0).unwrap();
+    assert!(page.iter().all(|row| row.host == "imac"));
+}
+
+#[test]
+fn store_host_defaults_to_p620_for_existing_installs() {
+    let dir = workspace();
+    let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+    assert_eq!(store.host(), "p620");
+    assert_eq!(submit(&store, dir.path(), "default host", None).host, "p620");
+    // Blank overrides keep the historical value rather than writing an empty host.
+    assert_eq!(store.with_host("  ").host(), "p620");
 }
 
 #[test]

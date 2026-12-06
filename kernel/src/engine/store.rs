@@ -274,6 +274,9 @@ fn migrate(connection: &mut Connection) -> Result<()> {
 
 pub struct Store {
     path: PathBuf,
+    /// Node identity for rows this process writes. Defaults to `p620` so
+    /// existing single-node tests and databases keep their old value.
+    host: String,
     connection: Mutex<Connection>,
 }
 
@@ -365,9 +368,11 @@ pub struct ExternalSessionRow {
     pub updated_at: String,
 }
 
-/// External sessions projected into the 28-column `TaskRow` shape. Literals
-/// keep a fallback row identical to what `tasks` would return.
-const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620', provider, \
+/// External sessions projected into the 28-column `TaskRow` shape. `?2` is the
+/// Store's configured node identity, so an iMac engine reports `host=imac`
+/// rather than the P620 default. Literals keep a fallback row identical to what
+/// `tasks` would return.
+const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, provider, \
      NULL, '', '', state, stage, NULL, 0, 0, created_at, updated_at, started_at, \
      last_progress_at, completed_at, NULL, error_code, NULL, result_status, result_text, \
      NULL, tmux_session, NULL, 'external', 0, session_identity";
@@ -376,7 +381,7 @@ const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620',
 /// client shows it in Recent. `stage` stays `IDLE` and `result_status` /
 /// `result_text` stay untouched: no provider result is written until the
 /// process verifiably exits.
-const EXTERNAL_RECENT_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620', provider, \
+const EXTERNAL_RECENT_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, provider, \
      NULL, '', '', CASE WHEN stage = 'IDLE' THEN 'COMPLETED' ELSE state END, stage, NULL, 0, 0, \
      created_at, updated_at, started_at, last_progress_at, completed_at, NULL, error_code, NULL, \
      result_status, result_text, NULL, tmux_session, NULL, 'external', 0, session_identity";
@@ -450,12 +455,27 @@ impl Store {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         Ok(Self {
             path: path.to_path_buf(),
+            host: "p620".into(),
             connection: Mutex::new(connection),
         })
     }
 
+    /// Set the node identity written into `tasks.host` and external projections.
+    /// A blank value is ignored so the historical `p620` default survives.
+    pub fn with_host(mut self, host: impl Into<String>) -> Self {
+        let host = host.into().trim().to_owned();
+        if !host.is_empty() {
+            self.host = host;
+        }
+        self
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -566,7 +586,7 @@ impl Store {
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let inserted = transaction.execute(
             &format!(
-                "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1,?2,?3,?4,'p620',?5,?6,?7,?8,'QUEUED',\
+                "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1,?2,?3,?4,?16,?5,?6,?7,?8,'QUEUED',\
                  'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10,?11,?12,?13,\
                  ?14,?15)"
             ),
@@ -586,6 +606,7 @@ impl Store {
                 execution_mode,
                 i64::from(request.continue_session),
                 parent_session_id,
+                &self.host,
             ],
         );
         if let Err(error) = inserted {
@@ -639,7 +660,7 @@ impl Store {
                 &format!(
                     "SELECT {EXTERNAL_TASK_SELECT} FROM external_sessions WHERE task_ref = ?1"
                 ),
-                params![task_ref],
+                params![task_ref, &self.host],
                 model::task_from_row,
             )
             .optional())
@@ -994,7 +1015,10 @@ impl Store {
             "SELECT {select} FROM external_sessions WHERE {filter} \
              ORDER BY COALESCE(last_progress_at, started_at) DESC, task_ref DESC LIMIT ?1"
         )))?;
-        let rows = db(statement.query_map(params![limit as i64], model::task_from_row))?;
+        let rows = db(statement.query_map(
+            params![limit as i64, &self.host],
+            model::task_from_row,
+        ))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
     }

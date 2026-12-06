@@ -10,6 +10,7 @@ use std::{
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::PathBuf,
+    process::Command,
 };
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,10 @@ pub struct EngineConfig {
     pub db_path: PathBuf,
     pub port: u16,
     pub token: String,
+    /// Node identity written into `tasks.host`. Resolved from
+    /// `CLINX_ENGINE_HOST`, else the short local hostname (`iMac.local` ->
+    /// `imac`), else `p620` for compatibility with single-node installs.
+    pub host: String,
     pub max_concurrent: usize,
     pub jitter_ms: u64,
     pub claude_bin: String,
@@ -101,6 +106,7 @@ impl EngineConfig {
             db_path,
             port: port as u16,
             token,
+            host: resolve_host(std::env::var("CLINX_ENGINE_HOST").ok().as_deref()),
             max_concurrent,
             jitter_ms,
             claude_bin,
@@ -162,6 +168,7 @@ impl EngineConfig {
             db_path,
             port: 0,
             token: token.into(),
+            host: "p620".into(),
             max_concurrent: MAX_CONCURRENT,
             jitter_ms: 0,
             claude_bin,
@@ -189,6 +196,13 @@ impl EngineConfig {
 
     pub fn with_external_observer(mut self, enabled: bool) -> Self {
         self.external_observer = enabled;
+        self
+    }
+
+    /// Override the node identity written into task rows.
+    pub fn with_host(mut self, host: impl Into<String>) -> Self {
+        let host = normalize_host(&host.into());
+        self.host = if host.is_empty() { "p620".into() } else { host };
         self
     }
 
@@ -307,7 +321,16 @@ impl EngineConfig {
         if let Some(path) = std::env::var_os("PATH") {
             dirs.extend(std::env::split_paths(&path));
         }
-        for dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+        // Homebrew's Apple-silicon prefix. launchd starts user agents with a
+        // minimal PATH, so `tmux`, `claude` and `agy` installed by brew are not
+        // discoverable unless the prefix is listed explicitly.
+        for dir in [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+        ] {
             dirs.push(PathBuf::from(dir));
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -345,6 +368,70 @@ fn boolean(name: &str, default: bool) -> bool {
         ),
         Err(_) => default,
     }
+}
+
+/// Resolve the node identity written into `tasks.host`.
+///
+/// `configured` is the raw `CLINX_ENGINE_HOST` value. A trimmed, non-empty
+/// value wins; otherwise the short local hostname is used (`iMac.local` ->
+/// `imac`). When neither is available the historical `p620` value keeps
+/// single-node installs compatible.
+pub fn resolve_host(configured: Option<&str>) -> String {
+    if let Some(value) = configured {
+        let normalized = normalize_host(value);
+        if !normalized.is_empty() {
+            return normalized;
+        }
+    }
+    local_hostname()
+        .map(|name| normalize_host(&name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "p620".into())
+}
+
+/// Lowercase and strip the DNS suffix: `iMac.local` -> `imac`,
+/// `build-01.example.com` -> `build-01`. Only hostname-safe characters survive.
+fn normalize_host(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect()
+}
+
+fn local_hostname() -> Option<String> {
+    if let Ok(text) = fs::read_to_string("/proc/sys/kernel/hostname") {
+        let name = text.trim();
+        if !name.is_empty() {
+            return Some(name.to_owned());
+        }
+    }
+    // macOS has no procfs. `hostname` is /bin/hostname there, but launchd
+    // starts agents with a minimal PATH, so probe absolute locations rather
+    // than relying on PATH lookup.
+    for path in [
+        "/bin/hostname",
+        "/usr/bin/hostname",
+        "/opt/homebrew/bin/hostname",
+    ] {
+        let path = std::path::Path::new(path);
+        if !executable(path) {
+            continue;
+        }
+        if let Ok(output) = Command::new(path).output() {
+            if output.status.success() {
+                let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn resolve_tmux(configured: Option<String>, home: &std::path::Path) -> String {
@@ -484,6 +571,8 @@ fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
     }
     dirs.push(home.join(".local/bin"));
     dirs.extend(nvm_bin_dirs(home));
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/sbin"));
     dirs.push(PathBuf::from("/usr/local/bin"));
     dirs.push(PathBuf::from("/usr/bin"));
     dirs.push(PathBuf::from("/bin"));
@@ -533,6 +622,61 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn engine_host_prefers_the_environment_value() {
+        assert_eq!(resolve_host(Some("imac")), "imac");
+        assert_eq!(resolve_host(Some("  IMAC  ")), "imac");
+        assert_eq!(resolve_host(Some("Clinx-Node-02")), "clinx-node-02");
+    }
+
+    #[test]
+    fn engine_host_normalizes_local_suffixes() {
+        assert_eq!(normalize_host("iMac.local"), "imac");
+        assert_eq!(normalize_host("iMac.local."), "imac");
+        assert_eq!(normalize_host("build-01.example.com"), "build-01");
+        assert_eq!(normalize_host("  MacBook.Pro.LAN  "), "macbook");
+    }
+
+    #[test]
+    fn engine_host_falls_back_when_the_override_is_blank() {
+        // A blank override must never produce an empty `tasks.host`.
+        assert!(!resolve_host(Some("   ")).is_empty());
+        assert!(!resolve_host(None).is_empty());
+        assert_eq!(normalize_host("!!!"), "");
+    }
+
+    #[test]
+    fn engine_config_host_is_configurable() {
+        let home = tempfile::tempdir().unwrap();
+        let config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "claude".into(),
+            "agy".into(),
+        );
+        assert_eq!(config.host, "p620");
+        assert_eq!(config.clone().with_host("iMac.local").host, "imac");
+        assert_eq!(config.with_host("  ").host, "p620");
+    }
+
+    #[test]
+    fn child_path_includes_homebrew_prefixes_for_launchd() {
+        let home = tempfile::tempdir().unwrap();
+        let config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "claude".into(),
+            "agy".into(),
+        );
+        let dirs: Vec<_> = config
+            .child_path_for(home.path())
+            .split(':')
+            .map(str::to_owned)
+            .collect();
+        assert!(dirs.iter().any(|dir| dir == "/opt/homebrew/bin"));
+        assert!(dirs.iter().any(|dir| dir == "/opt/homebrew/sbin"));
     }
 
     #[test]

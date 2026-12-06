@@ -3,15 +3,21 @@
 //! Every function only opens and reads procfs files. Nothing here signals,
 //! attaches to or mutates another process. A `(pid, start_ticks, boot_id)`
 //! triple guards against PID reuse across reboots and process churn.
+//!
+//! The scan itself is Linux-only: macOS has no procfs. The platform stubs at
+//! the bottom keep every other target compiling and make `scan_uid` return an
+//! empty list instead of logging errors on every observation tick.
 
 use std::{
     collections::HashMap,
-    fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "linux")]
+use std::{fs, os::unix::fs::MetadataExt};
+
 /// Linux `USER_HZ`; `/proc/<pid>/stat` starttime is expressed in these ticks.
+#[cfg(target_os = "linux")]
 const CLOCK_TICKS: u64 = 100;
 
 #[derive(Clone, Debug)]
@@ -47,6 +53,7 @@ impl ProcInfo {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn boot_id() -> Option<String> {
     fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .ok()
@@ -54,6 +61,7 @@ pub fn boot_id() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+#[cfg(target_os = "linux")]
 fn boot_time_secs() -> Option<u64> {
     let stat = fs::read_to_string("/proc/stat").ok()?;
     stat.lines()
@@ -64,6 +72,7 @@ fn boot_time_secs() -> Option<u64> {
 /// `(ppid, start_ticks)` from `/proc/<pid>/stat`. The comm field is wrapped in
 /// parentheses and may itself contain spaces, so parsing starts after the last
 /// closing parenthesis.
+#[cfg(target_os = "linux")]
 pub fn read_stat(pid: i32) -> Option<(i32, u64)> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = text.rfind(')')?;
@@ -74,6 +83,7 @@ pub fn read_stat(pid: i32) -> Option<(i32, u64)> {
     Some((ppid, ticks))
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_process(pid: i32) -> Option<ProcInfo> {
     let dir = PathBuf::from(format!("/proc/{pid}"));
     let uid = fs::symlink_metadata(&dir).ok()?.uid();
@@ -137,6 +147,7 @@ pub fn read_process(pid: i32) -> Option<ProcInfo> {
 }
 
 /// All processes owned by `uid`. Unreadable or exited entries are skipped.
+#[cfg(target_os = "linux")]
 pub fn scan_uid(uid: u32) -> Vec<ProcInfo> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
@@ -161,6 +172,7 @@ pub fn parent_map(processes: &[ProcInfo]) -> HashMap<i32, i32> {
 
 /// True only when the current PID still has the recorded start time under the
 /// same boot. This is the PID-reuse guard used before archiving a session.
+#[cfg(target_os = "linux")]
 pub fn alive(pid: i64, start_ticks: Option<i64>, expected_boot: Option<&str>) -> bool {
     let Ok(pid) = i32::try_from(pid) else {
         return false;
@@ -188,6 +200,7 @@ pub fn alive(pid: i64, start_ticks: Option<i64>, expected_boot: Option<&str>) ->
 /// uid 0 and the observer would scan the wrong user. Follow the link to the
 /// real `/proc/<pid>` directory, which is owned by the process's user, and fall
 /// back to the `Uid:` line of `/proc/self/status` if it cannot be followed.
+#[cfg(target_os = "linux")]
 pub fn current_uid() -> u32 {
     if let Ok(meta) = fs::metadata("/proc/self") {
         return meta.uid();
@@ -203,7 +216,42 @@ pub fn current_uid() -> u32 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+/// macOS/BSD stubs. The external observer is a Linux procfs projection; on
+/// other targets the scan is a clean no-op so `clinx-engine` runs without
+/// per-tick `/proc` read failures.
+#[cfg(not(target_os = "linux"))]
+mod platform {
+    use super::*;
+
+    pub fn boot_id() -> Option<String> {
+        None
+    }
+
+    pub fn read_stat(_pid: i32) -> Option<(i32, u64)> {
+        None
+    }
+
+    pub fn read_process(_pid: i32) -> Option<ProcInfo> {
+        None
+    }
+
+    pub fn scan_uid(_uid: u32) -> Vec<ProcInfo> {
+        Vec::new()
+    }
+
+    pub fn alive(_pid: i64, _start_ticks: Option<i64>, _expected_boot: Option<&str>) -> bool {
+        false
+    }
+
+    pub fn current_uid() -> u32 {
+        0
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub use platform::*;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

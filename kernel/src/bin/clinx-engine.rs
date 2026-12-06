@@ -56,11 +56,11 @@ fn run() -> Result<()> {
         return check_providers(&config);
     }
     eprintln!(
-        "clinx-engine: providers claude={} agy={}",
-        config.claude_bin, config.agy_bin
+        "clinx-engine: host={} providers claude={} agy={}",
+        config.host, config.claude_bin, config.agy_bin
     );
 
-    let store = Arc::new(Store::open(&config.db_path)?);
+    let store = Arc::new(Store::open(&config.db_path)?.with_host(config.host.clone()));
     let recovered = store.recover_interrupted()?;
     eprintln!(
         "clinx-engine: db={} schema={} recovered={}",

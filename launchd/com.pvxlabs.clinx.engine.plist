@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  CLINX unified task engine — macOS user agent template.
+
+  Install after copying the built binary to ~/.local/bin/clinx-engine:
+
+    sed "s|@HOME@|$HOME|g" launchd/com.pvxlabs.clinx.engine.plist \
+      > ~/Library/LaunchAgents/com.pvxlabs.clinx.engine.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pvxlabs.clinx.engine.plist
+
+  The engine binds 127.0.0.1:18788 and owns ~/.local/share/clinx/engine.sqlite3.
+  Expose it to MonitorApp through Tailnet TLS, not a public listener; the exact
+  `tailscale serve` command is in docs/ENGINE_UNIFIED_V1.md.
+
+  CLINX_ENGINE_HOST identifies this node in tasks.host. Keep it in sync with the
+  Tailscale/MagicDNS name clients use (iMac -> imac).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pvxlabs.clinx.engine</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>@HOME@/.local/bin/clinx-engine</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd starts agents with a minimal PATH; Homebrew's Apple-silicon
+             prefix must be explicit so tmux/claude/agy resolve. -->
+        <key>PATH</key>
+        <string>@HOME@/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>@HOME@</string>
+        <key>CLINX_ENGINE_HOST</key>
+        <string>imac</string>
+        <key>CLINX_ENGINE_PORT</key>
+        <string>18788</string>
+        <key>CLINX_ENGINE_MAX_CONCURRENT</key>
+        <string>4</string>
+        <key>CLINX_ENGINE_JITTER_MS</key>
+        <string>1500</string>
+        <!-- Optional overrides (native `claude` is resolved automatically):
+        <key>CLINX_ENGINE_CLAUDE_BIN</key>
+        <string>@HOME@/.local/bin/claude</string>
+        <key>CLINX_ENGINE_AGY_BIN</key>
+        <string>@HOME@/.local/bin/agy</string>
+        <key>CLINX_ENGINE_DB</key>
+        <string>@HOME@/.local/share/clinx/engine.sqlite3</string>
+        -->
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Restart only when the engine exits unsuccessfully. A clean SIGTERM
+         (launchctl bootout) should not be immediately relaunched. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>@HOME@/Library/Logs/clinx-engine.log</string>
+    <key>StandardErrorPath</key>
+    <string>@HOME@/Library/Logs/clinx-engine.log</string>
+</dict>
+</plist>

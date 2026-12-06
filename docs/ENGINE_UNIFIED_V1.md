@@ -148,6 +148,63 @@ systemctl --user daemon-reload
 systemctl --user enable --now clinx-engine
 ```
 
+### macOS（iMac 节点，launchd）
+
+iMac 与 P620 对等运行同一个 `clinx-engine` / `clinx-mcp`，各自持有本机
+SQLite（`~/.local/share/clinx/engine.sqlite3`）与本机 tmux/provider。
+
+节点身份来自 `CLINX_ENGINE_HOST`：取 trim 后的非空值，否则取本机短
+hostname（小写、去掉 `.local` 等域名后缀，`iMac.local` → `imac`），都不可得
+时回退 `p620`。该值写入 `tasks.host`，外部会话投影同样使用它；启动日志会打印
+`host=<host>`。模板 `/work/dev/clinx/launchd/com.pvxlabs.clinx.engine.plist`
+固定 `CLINX_ENGINE_HOST=imac`。
+
+构建并安装（macOS 上同样使用 `CARGO_TARGET_DIR` 指向 `/work/cache` 以外的
+本机缓存目录）：
+
+```sh
+cargo build --locked --manifest-path kernel/Cargo.toml --bins
+install -m 0755 kernel/target/debug/clinx-engine ~/.local/bin/clinx-engine
+install -m 0755 kernel/target/debug/clinx-mcp    ~/.local/bin/clinx-mcp
+```
+
+launchd 用户级启动（`@HOME@` 会替换为当前用户家目录）：
+
+```sh
+sed "s|@HOME@|$HOME|g" launchd/com.pvxlabs.clinx.engine.plist \
+  > ~/Library/LaunchAgents/com.pvxlabs.clinx.engine.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pvxlabs.clinx.engine.plist
+launchctl print gui/$(id -u)/com.pvxlabs.clinx.engine | head
+```
+
+日志：`~/Library/Logs/clinx-engine.log`。`KeepAlive` 仅在非 0 退出时重启；
+升级二进制后：
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.pvxlabs.clinx.engine
+```
+
+`launchd` 的极简 `PATH` 不包含 Homebrew 前缀，引擎已把
+`/opt/homebrew/bin`、`/opt/homebrew/sbin` 加入 provider 解析与子进程 `PATH`，
+因此 `tmux`、`claude`、`agy` 可直接由 brew 安装。
+
+Tailnet TLS 暴露（与 P620 相同）：
+
+```sh
+tailscale serve --bg --https=18789 http://127.0.0.1:18788
+```
+
+MacBook Air 端通过 SSH 注册 iMac 的 MCP（stdio 直连 iMac 本机引擎）：
+
+```sh
+claude mcp add clinx-imac -- ssh imac ~/.local/bin/clinx-mcp --stdio
+```
+
+若 SSH 目标使用 Tailscale MagicDNS，`imac` 即 `imac.<tailnet>.ts.net`；需要显式
+指定数据库时追加 `--db ~/.local/share/clinx/engine.sqlite3`。
+外部 CLI 观察器依赖 Linux `procfs`；macOS 上扫描为空列表，引擎不会刷错误日志，
+其余调度、tmux 与 MCP 行为与 P620 一致。
+
 ### MonitorApp 接入
 
 App 只接受 HTTPS。引擎只监听 `127.0.0.1:18788`，经 Tailnet TLS 暴露：
