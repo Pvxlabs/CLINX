@@ -11,14 +11,29 @@ use crate::engine::{
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// MonitorApp's `ActivityPage.items` cap; keep the projection inside it.
 pub const ACTIVITY_PAGE: usize = 40;
 /// `ActivityMessage.text` must stay below the client's 16 KiB inspection cap.
 const ACTIVITY_TEXT_BYTES: usize = 16_000;
-/// Tool inputs are summarized, never returned in full.
-const TOOL_DETAIL_CHARS: usize = 2_000;
+/// A tool call collapses to a short structured line; unknown tools keep a
+/// bounded parameter digest instead of their full JSON input.
+const TOOL_DETAIL_CHARS: usize = 180;
+/// Successful tool results keep at most this many characters in Activity.
+/// Raw command/source output remains in SQLite for audit.
+const TOOL_OUTPUT_CHARS: usize = 320;
+/// Error results keep a few key lines so diagnosis stays possible.
+const TOOL_ERROR_CHARS: usize = 800;
+const TOOL_ERROR_LINES: usize = 8;
+/// A successful result first line: `<N> lines (<size>)`.
+const TOOL_RESULT_LINES: usize = 5;
+/// Thinking is an internal monologue, not the transcript: keep one or two
+/// effective sentences.
+const THINKING_CHARS: usize = 240;
+/// Paths longer than this are shortened to their last two components.
+const DISPLAY_PATH_CHARS: usize = 80;
 
 static BEARER_SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer pattern")
@@ -376,10 +391,12 @@ pub fn activity_page(
     has_more: bool,
 ) -> Value {
     let available = execution_started || !events.is_empty();
+    let tools = ToolIndex::from_events(events);
+    let workspace = task.workspace.as_str();
     let items = if available {
         events
             .iter()
-            .filter_map(activity_item)
+            .filter_map(|event| activity_item(event, &tools, Some(workspace)))
             .take(ACTIVITY_PAGE)
             .collect::<Vec<_>>()
     } else {
@@ -407,15 +424,65 @@ pub fn activity_page(
     })
 }
 
-fn activity_item(event: &EventRow) -> Option<Value> {
+/// Names of the tool calls visible in this page, keyed by tool-use id. A tool
+/// result then renders relative to the tool that produced it (a large `Read`
+/// becomes a line/byte summary; command output keeps its tail).
+#[derive(Default)]
+struct ToolIndex {
+    names: HashMap<String, String>,
+}
+
+impl ToolIndex {
+    fn from_events(events: &[EventRow]) -> Self {
+        let mut names = HashMap::new();
+        for event in events {
+            if event.kind != "provider.assistant.tool_use" {
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<Value>(&event.payload) else {
+                continue;
+            };
+            let block = payload.get("block").unwrap_or(&payload);
+            let Some(name) = block
+                .get("name")
+                .or_else(|| payload.get("name"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if let Some(id) = tool_use_id(block).or_else(|| tool_use_id(&payload)) {
+                names.insert(id, name.to_owned());
+            }
+        }
+        Self { names }
+    }
+
+    fn name_for(&self, payload: &Value) -> Option<&str> {
+        let block = payload.get("block").unwrap_or(payload);
+        let id = tool_use_id(block).or_else(|| tool_use_id(payload))?;
+        self.names.get(&id).map(String::as_str)
+    }
+}
+
+fn tool_use_id(value: &Value) -> Option<String> {
+    ["tool_use_id", "call_id", "id"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn activity_item(event: &EventRow, tools: &ToolIndex, workspace: Option<&str>) -> Option<Value> {
     let payload = serde_json::from_str::<Value>(&event.payload).unwrap_or(Value::Null);
     let (kind, body) = match event.kind.as_str() {
         "provider.assistant.thinking" => ("feedback", thinking_text(&payload)),
         "provider.assistant.message" | "provider.assistant.content" => {
-            ("feedback", assistant_text(&payload))
+            ("feedback", assistant_text(&payload, workspace))
         }
-        "provider.assistant.tool_use" => ("feedback", tool_use_text(&payload)),
-        "provider.user.tool_result" => ("feedback", tool_result_text(&payload)),
+        "provider.assistant.tool_use" => ("feedback", tool_use_text(&payload, workspace)),
+        "provider.user.tool_result" => {
+            ("feedback", tool_result_text(&payload, tools.name_for(&payload)))
+        }
         "provider.user.message" => ("feedback", user_text(&payload)),
         "provider.result" => ("result", result_text(&payload)),
         "provider.error" => ("feedback", error_text(&payload)),
@@ -504,20 +571,50 @@ fn thinking_text(payload: &Value) -> String {
         .or_else(|| payload.get("text").and_then(Value::as_str))
         .or_else(|| payload.pointer("/block/thinking").and_then(Value::as_str))
         .unwrap_or("");
-    if body.trim().is_empty() {
+    let summary = thinking_summary(body);
+    if summary.is_empty() {
         String::new()
     } else {
-        format!("**Thinking**\n\n{body}")
+        format!("**Thinking**\n\n{summary}")
     }
 }
 
-fn assistant_text(payload: &Value) -> String {
+/// Keep the first one or two effective sentences. Thinking is useful context,
+/// but thousands of words of monologue must not dominate the activity feed.
+fn thinking_summary(text: &str) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return String::new();
+    }
+    if normalized.chars().count() <= THINKING_CHARS {
+        return normalized;
+    }
+    let mut out = String::new();
+    let mut sentences = 0;
+    for ch in normalized.chars() {
+        if out.chars().count() >= THINKING_CHARS - 1 {
+            break;
+        }
+        out.push(ch);
+        if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？') {
+            sentences += 1;
+            if sentences >= 2 {
+                break;
+            }
+        }
+    }
+    let mut out = out.trim_end().to_owned();
+    out.push('…');
+    clip_chars(&out, THINKING_CHARS)
+}
+
+fn assistant_text(payload: &Value, workspace: Option<&str>) -> String {
     if let Some(text) = payload.get("text").and_then(Value::as_str) {
         return text.to_owned();
     }
     for pointer in ["/message/content", "/content", "/block"] {
         if let Some(value) = payload.pointer(pointer) {
-            let text = render_blocks(value);
+            let text = render_blocks(value, workspace);
             if !text.trim().is_empty() {
                 return text;
             }
@@ -538,7 +635,7 @@ fn user_text(payload: &Value) -> String {
         .pointer("/message/content")
         .or_else(|| payload.get("content"))
     {
-        let rendered = render_blocks(content);
+        let rendered = render_blocks(content, None);
         if !rendered.trim().is_empty() {
             return rendered;
         }
@@ -550,67 +647,375 @@ fn user_text(payload: &Value) -> String {
         .to_owned()
 }
 
-fn render_blocks(value: &Value) -> String {
+fn render_blocks(value: &Value, workspace: Option<&str>) -> String {
     match value {
-        Value::Array(blocks) => blocks.iter().filter_map(render_block).collect::<Vec<_>>().join("\n\n"),
-        Value::Object(_) => render_block(value).unwrap_or_default(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| render_block(block, workspace))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        Value::Object(_) => render_block(value, workspace).unwrap_or_default(),
         Value::String(text) => text.clone(),
         _ => String::new(),
     }
 }
 
-fn render_block(block: &Value) -> Option<String> {
+fn render_block(block: &Value, workspace: Option<&str>) -> Option<String> {
     match block.get("type").and_then(Value::as_str).unwrap_or("") {
         "text" => block.get("text").and_then(Value::as_str).map(str::to_owned),
-        "thinking" => block
-            .get("thinking")
-            .and_then(Value::as_str)
-            .map(|text| format!("**Thinking**\n\n{text}")),
-        "tool_use" => Some(tool_use_text(block)),
-        "tool_result" => Some(tool_result_text(block)),
+        "thinking" => {
+            let summary =
+                thinking_summary(block.get("thinking").and_then(Value::as_str).unwrap_or(""));
+            (!summary.is_empty()).then(|| format!("**Thinking**\n\n{summary}"))
+        }
+        "tool_use" => Some(tool_use_text(block, workspace)),
+        "tool_result" => Some(tool_result_text(block, None)),
         _ => None,
     }
 }
 
-fn tool_use_text(payload: &Value) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolKind {
+    Read,
+    Edit,
+    MultiEdit,
+    Write,
+    Exec,
+    Search,
+    Other,
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    let lower = name.to_ascii_lowercase();
+    let leaf = lower.rsplit(['.', ':']).next().unwrap_or(lower.as_str());
+    // MCP tools arrive as `mcp__server__read_file`.
+    let leaf = leaf.rsplit("__").next().unwrap_or(leaf);
+    match leaf {
+        "read" | "readfile" | "read_file" | "notebookread" | "notebook_read" => ToolKind::Read,
+        "edit" | "editfile" | "edit_file" | "notebookedit" | "notebook_edit"
+        | "apply_patch" => ToolKind::Edit,
+        "multiedit" | "multi_edit" => ToolKind::MultiEdit,
+        "write" | "writefile" | "write_file" => ToolKind::Write,
+        "bash" | "shell" | "exec" | "exec_command" | "local_shell" | "run_command"
+        | "terminal" => ToolKind::Exec,
+        "grep" | "glob" | "search" | "search_files" | "find_files" | "rg" | "websearch"
+        | "web_search" => ToolKind::Search,
+        _ => ToolKind::Other,
+    }
+}
+
+/// Claude transcripts carry `input` as an object; Codex sometimes carries it as
+/// a JSON string. Normalize both without ever echoing the raw payload.
+fn tool_input(block: &Value) -> Value {
+    let raw = block
+        .get("input")
+        .or_else(|| block.get("arguments"))
+        .unwrap_or(&Value::Null);
+    match raw {
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| json!({ "_raw": text })),
+        other => other.clone(),
+    }
+}
+
+fn text_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .filter(|text| !text.is_empty())
+}
+
+fn number_field(value: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| value.get(*key))
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_u64(),
+            Value::String(text) => text.parse().ok(),
+            _ => None,
+        })
+}
+
+fn command_text(input: &Value, block: &Value) -> Option<String> {
+    for source in [input, block] {
+        if let Some(command) = text_field(source, &["command", "cmd", "script"]) {
+            return Some(command.to_owned());
+        }
+        if let Some(items) = source.get("command").and_then(Value::as_array) {
+            let joined = items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !joined.is_empty() {
+                return Some(joined);
+            }
+        }
+    }
+    None
+}
+
+fn file_path(input: &Value, block: &Value, workspace: Option<&str>) -> Option<String> {
+    ["file_path", "path", "notebook_path", "file"]
+        .iter()
+        .find_map(|key| {
+            input
+                .get(*key)
+                .and_then(Value::as_str)
+                .or_else(|| block.get(*key).and_then(Value::as_str))
+        })
+        .filter(|path| !path.is_empty())
+        .map(|path| display_path(path, workspace))
+}
+
+/// Show a workspace-relative path when possible, and never let an absolute
+/// prefix eat the whole Activity line. Short unrelated paths stay untouched.
+fn display_path(path: &str, workspace: Option<&str>) -> String {
+    let path = path.trim();
+    let relative = workspace
+        .filter(|workspace| !workspace.is_empty())
+        .and_then(|workspace| path.strip_prefix(workspace.trim_end_matches('/')))
+        .map(|rest| rest.trim_start_matches('/'))
+        .filter(|rest| !rest.is_empty());
+    let display = relative.unwrap_or(path);
+    if display.chars().count() <= DISPLAY_PATH_CHARS {
+        return display.to_owned();
+    }
+    let parts = display
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    if parts.len() < 2 {
+        return clip_chars(display, DISPLAY_PATH_CHARS);
+    }
+    format!("…/{}", parts[parts.len() - 2..].join("/"))
+}
+
+fn line_count(text: &str) -> usize {
+    if text.trim().is_empty() {
+        0
+    } else {
+        text.lines().count()
+    }
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
     let block = payload.get("block").unwrap_or(payload);
     let name = block
         .get("name")
         .and_then(Value::as_str)
         .or_else(|| payload.get("name").and_then(Value::as_str))
         .unwrap_or("tool");
-    let input = block
-        .get("input")
-        .or_else(|| payload.get("input"))
-        .unwrap_or(&Value::Null);
-    let detail = bounded_chars(
-        &serde_json::to_string(input).unwrap_or_default(),
-        TOOL_DETAIL_CHARS,
-    );
-    format!("**Tool · {name}**\n\n{}", quote(&detail))
+    let input = tool_input(block);
+    match tool_kind(name) {
+        ToolKind::Read => {
+            let mut out = match file_path(&input, block, workspace) {
+                Some(path) => format!("**Read** `{path}`"),
+                None => "**Read**".to_owned(),
+            };
+            if let Some(offset) = number_field(&input, &["offset"]) {
+                out.push_str(&format!(" · offset {offset}"));
+            }
+            if let Some(limit) = number_field(&input, &["limit"]) {
+                out.push_str(&format!(" · limit {limit}"));
+            }
+            out
+        }
+        ToolKind::Edit => {
+            let old = text_field(&input, &["old_string"]).unwrap_or("");
+            let new = text_field(&input, &["new_string"]).unwrap_or("");
+            let mut out = match file_path(&input, block, workspace) {
+                Some(path) => format!("**Edited** `{path}`"),
+                None => "**Edited**".to_owned(),
+            };
+            let added = line_count(new);
+            let removed = line_count(old);
+            if added > 0 || removed > 0 {
+                out.push_str(&format!(" · +{added}/-{removed} lines"));
+            }
+            out
+        }
+        ToolKind::MultiEdit => {
+            let edits = input.get("edits").and_then(Value::as_array);
+            let mut added = 0usize;
+            let mut removed = 0usize;
+            for edit in edits.into_iter().flatten() {
+                added += line_count(text_field(edit, &["new_string"]).unwrap_or(""));
+                removed += line_count(text_field(edit, &["old_string"]).unwrap_or(""));
+            }
+            let mut out = match file_path(&input, block, workspace) {
+                Some(path) => format!("**Edited** `{path}`"),
+                None => "**Edited**".to_owned(),
+            };
+            if let Some(count) = edits.map(Vec::len).filter(|count| *count > 0) {
+                out.push_str(&format!(" · {count} edits"));
+            }
+            if added > 0 || removed > 0 {
+                out.push_str(&format!(" · +{added}/-{removed} lines"));
+            }
+            out
+        }
+        ToolKind::Write => {
+            let lines = line_count(text_field(&input, &["content"]).unwrap_or(""));
+            match file_path(&input, block, workspace) {
+                Some(path) => format!("**Wrote** `{path}` ({lines} lines)"),
+                None => format!("**Wrote** ({lines} lines)"),
+            }
+        }
+        ToolKind::Exec => {
+            let description = text_field(&input, &["description"])
+                .or_else(|| text_field(block, &["description"]));
+            let raw = description
+                .map(str::to_owned)
+                .or_else(|| command_text(&input, block))
+                .unwrap_or_default();
+            let line = first_line(&raw);
+            if line.is_empty() {
+                "**Ran**".to_owned()
+            } else {
+                format!("**Ran** {}", clip_chars(&line, 120))
+            }
+        }
+        ToolKind::Search => {
+            let pattern = text_field(&input, &["pattern", "query", "glob", "regex"])
+                .or_else(|| text_field(block, &["pattern", "query"]))
+                .unwrap_or("");
+            if pattern.is_empty() {
+                return "**Searched**".to_owned();
+            }
+            let mut out = format!("**Searched** `{}`", clip_chars(pattern, TOOL_DETAIL_CHARS));
+            if let Some(path) = file_path(&input, block, workspace) {
+                out.push_str(&format!(" in `{path}`"));
+            }
+            out
+        }
+        ToolKind::Other => {
+            let detail = if input.is_null() {
+                String::new()
+            } else {
+                serde_json::to_string(&input).unwrap_or_default()
+            };
+            let detail = clip_chars(&detail, TOOL_DETAIL_CHARS);
+            if detail.is_empty() || detail == "null" || detail == "{}" {
+                format!("**Tool · {name}**")
+            } else {
+                format!("**Tool · {name}**\n\n{}", quote(&detail))
+            }
+        }
+    }
 }
 
-fn tool_result_text(payload: &Value) -> String {
+fn tool_result_text(payload: &Value, tool: Option<&str>) -> String {
     let block = payload.get("block").unwrap_or(payload);
+    let tool = block
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("name").and_then(Value::as_str))
+        .or(tool);
+    let exit_code =
+        number_field(block, &["exit_code"]).or_else(|| number_field(payload, &["exit_code"]));
     let is_error = block
         .get("is_error")
         .and_then(Value::as_bool)
         .or_else(|| payload.get("is_error").and_then(Value::as_bool))
-        .unwrap_or(false);
-    let content = block
-        .get("content")
-        .or_else(|| payload.get("content"))
-        .unwrap_or(&Value::Null);
-    let body = content_text(content);
-    let label = if is_error {
-        "**Tool error**"
+        .unwrap_or(false)
+        || exit_code.is_some_and(|code| code != 0);
+    let body = result_body(block);
+    if is_error {
+        tool_error_text(&body, exit_code)
     } else {
-        "**Tool result**"
-    };
+        tool_result_summary(&body, tool)
+    }
+}
+
+fn result_body(value: &Value) -> String {
+    for key in ["content", "output", "text", "result"] {
+        if let Some(raw) = value.get(key) {
+            let text = content_text(raw);
+            if !text.trim().is_empty() {
+                return text;
+            }
+        }
+    }
+    String::new()
+}
+
+fn tool_error_text(body: &str, exit_code: Option<u64>) -> String {
+    let suffix = exit_code
+        .filter(|code| *code != 0)
+        .map(|code| format!(" · exit {code}"))
+        .unwrap_or_default();
+    let lines = body
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return format!("**Tool error**{suffix}");
+    }
+    let shown = &lines[..lines.len().min(TOOL_ERROR_LINES)];
+    let mut text = format!("**Tool error**{suffix}\n\n{}", quote(&shown.join("\n")));
+    if lines.len() > shown.len() {
+        text.push_str(&format!("\n… (+{} more lines)", lines.len() - shown.len()));
+    }
+    clip_chars(&text, TOOL_ERROR_CHARS)
+}
+
+fn tool_result_summary(body: &str, tool: Option<&str>) -> String {
+    let body = body.trim_end();
     if body.trim().is_empty() {
-        label.to_owned()
+        return "**Tool result**".to_owned();
+    }
+    let lines = line_count(body);
+    // Small returns stay readable as-is; they cannot crowd the feed.
+    if body.len() <= TOOL_OUTPUT_CHARS && lines <= TOOL_RESULT_LINES {
+        return format!("**Tool result**\n\n{}", quote(body));
+    }
+    let header = format!(
+        "**Tool result** · {lines} lines ({})",
+        size_label(body.len())
+    );
+    let kind = tool.map(tool_kind);
+    let selected = match kind {
+        // Reading a large file is a fact, not content: line/byte count is the
+        // whole useful summary.
+        Some(ToolKind::Read) => Vec::new(),
+        // Command output is diagnosed from its tail.
+        Some(ToolKind::Exec) => body
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .take(TOOL_RESULT_LINES)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect(),
+        _ => body
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(TOOL_RESULT_LINES)
+            .collect(),
+    };
+    if selected.is_empty() {
+        return header;
+    }
+    clip_chars(
+        &format!("{header}\n\n{}", quote(&selected.join("\n"))),
+        TOOL_OUTPUT_CHARS,
+    )
+}
+
+fn size_label(bytes: usize) -> String {
+    if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
     } else {
-        format!("{label}\n\n{}", quote(&body))
+        format!("{bytes} B")
     }
 }
 
@@ -748,11 +1153,15 @@ fn bounded(text: &str, max_bytes: usize) -> (String, bool) {
     (format!("{}{}", &text[..end], suffix), true)
 }
 
-fn bounded_chars(text: &str, max_chars: usize) -> String {
+/// Truncate to exactly `max_chars` or fewer, including the ellipsis.
+fn clip_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
-    let mut out = text.chars().take(max_chars).collect::<String>();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out = text.chars().take(max_chars - 1).collect::<String>();
     out.push('…');
     out
 }
@@ -911,8 +1320,7 @@ mod tests {
         assert_eq!(items[0]["revision"], 7);
         assert!(items[0]["timestamp_ms"].is_i64());
         assert!(items[0]["text"].as_str().unwrap().contains("Thinking"));
-        assert!(items[1]["text"].as_str().unwrap().contains("Read"));
-        assert!(items[1]["text"].as_str().unwrap().contains("/tmp/x"));
+        assert_eq!(items[1]["text"], "**Read** `x`");
         assert!(items[2]["text"].as_str().unwrap().contains("Tool error"));
         let assistant = items[3]["text"].as_str().unwrap();
         assert!(assistant.contains("[REDACTED]"));
@@ -965,6 +1373,229 @@ mod tests {
         assert!(
             item["text"].as_str().unwrap().len() <= ACTIVITY_TEXT_BYTES,
             "activity text must fit the client cap"
+        );
+    }
+
+    #[test]
+    fn tool_calls_project_to_structured_lines() {
+        let read = tool_use_text(
+            &json!({
+                "name": "Read",
+                "input": {"file_path": "/tmp/read.rs", "offset": 10, "limit": 20}
+            }),
+            Some("/tmp"),
+        );
+        assert_eq!(read, "**Read** `read.rs` · offset 10 · limit 20");
+
+        let write = tool_use_text(
+            &json!({
+                "name": "Write",
+                "input": {"file_path": "/tmp/write.rs", "content": "SECRET_BODY\na\nb\nc"}
+            }),
+            Some("/tmp"),
+        );
+        assert_eq!(write, "**Wrote** `write.rs` (4 lines)");
+        assert!(!write.contains("SECRET_BODY"));
+
+        let edit = tool_use_text(
+            &json!({
+                "name": "Edit",
+                "input": {
+                    "file_path": "/tmp/edit.rs",
+                    "old_string": "OLD_ONE\nOLD_TWO",
+                    "new_string": "NEW_ONE\nNEW_TWO\nNEW_THREE"
+                }
+            }),
+            Some("/tmp"),
+        );
+        assert_eq!(edit, "**Edited** `edit.rs` · +3/-2 lines");
+        assert!(!edit.contains("OLD_"));
+        assert!(!edit.contains("NEW_"));
+
+        let multi = tool_use_text(
+            &json!({
+                "name": "MultiEdit",
+                "input": {
+                    "file_path": "/tmp/edit.rs",
+                    "edits": [
+                        {"old_string": "a", "new_string": "b"},
+                        {"old_string": "c\nd", "new_string": "e\nf\ng"}
+                    ]
+                }
+            }),
+            Some("/tmp"),
+        );
+        assert_eq!(multi, "**Edited** `edit.rs` · 2 edits · +4/-3 lines");
+
+        let described = tool_use_text(
+            &json!({
+                "name": "Bash",
+                "input": {"description": "Find tool calls", "command": "rg tool_use\n| head"}
+            }),
+            None,
+        );
+        assert_eq!(described, "**Ran** Find tool calls");
+
+        let command = tool_use_text(
+            &json!({
+                "name": "exec_command",
+                "command": "cargo test --lib engine::\nsecond line",
+                "call_id": "c1"
+            }),
+            None,
+        );
+        assert_eq!(command, "**Ran** cargo test --lib engine::");
+
+        let grep = tool_use_text(
+            &json!({
+                "name": "Grep",
+                "input": {"pattern": "tool_use", "path": "/work/dev/clinx/kernel"}
+            }),
+            Some("/work/dev/clinx"),
+        );
+        assert_eq!(grep, "**Searched** `tool_use` in `kernel`");
+
+        let glob = tool_use_text(
+            &json!({
+                "name": "Glob",
+                "input": {"pattern": "**/*.rs"}
+            }),
+            None,
+        );
+        assert_eq!(glob, "**Searched** `**/*.rs`");
+
+        let unknown = tool_use_text(
+            &json!({
+                "name": "TodoWrite",
+                "input": {"todos": ["x".repeat(500)]}
+            }),
+            None,
+        );
+        assert!(unknown.starts_with("**Tool · TodoWrite**"));
+        assert!(!unknown.contains(&"x".repeat(200)));
+        assert!(unknown.chars().count() < 240, "{unknown}");
+    }
+
+    #[test]
+    fn large_tool_result_is_trimmed_to_a_summary() {
+        let source = (1..=800)
+            .map(|line| format!("fn line_{line}() {{ /* source body */ }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let payload = json!({"tool_use_id": "tu_read", "content": source});
+        let text = tool_result_text(&payload, Some("Read"));
+        assert!(text.starts_with("**Tool result** · 800 lines ("));
+        assert!(text.contains("KB"));
+        assert!(!text.contains("fn line_1("), "source body must not reach Activity");
+        assert!(text.chars().count() <= TOOL_OUTPUT_CHARS, "{}", text.chars().count());
+
+        let output = (1..=100)
+            .map(|line| format!("out line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = tool_result_text(&json!({"content": output}), Some("Bash"));
+        assert!(text.starts_with("**Tool result** · 100 lines ("));
+        assert!(text.contains("out line 100"), "command tail stays visible");
+        assert!(text.chars().count() <= TOOL_OUTPUT_CHARS);
+    }
+
+    #[test]
+    fn tool_errors_keep_the_key_lines() {
+        let body = (1..=20)
+            .map(|line| format!("error line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = tool_result_text(&json!({"content": body, "is_error": true}), None);
+        assert!(text.starts_with("**Tool error**"));
+        assert!(text.contains("error line 1"));
+        assert!(text.contains("more lines"));
+        assert_eq!(
+            text.lines().filter(|line| line.starts_with("> ")).count(),
+            TOOL_ERROR_LINES
+        );
+        assert!(text.chars().count() <= TOOL_ERROR_CHARS);
+
+        let exit = tool_result_text(
+            &json!({"output": "boom", "exit_code": 2}),
+            Some("exec_command"),
+        );
+        assert_eq!(exit, "**Tool error** · exit 2\n\n> boom");
+    }
+
+    #[test]
+    fn thinking_is_trimmed_to_one_or_two_sentences() {
+        let thinking = format!("First sentence. Second sentence. {}", "x".repeat(600));
+        let summary = thinking_summary(&thinking);
+        assert!(summary.starts_with("First sentence. Second sentence."));
+        assert!(summary.ends_with('…'));
+        assert!(summary.chars().count() <= THINKING_CHARS);
+        assert!(!summary.contains(&"x".repeat(100)));
+    }
+
+    #[test]
+    fn read_result_associates_with_its_tool_call() {
+        let source = (1..=800)
+            .map(|line| format!("fn line_{line}() {{ /* source body */ }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let events = vec![
+            event(
+                1,
+                "provider.assistant.tool_use",
+                json!({"id": "tu_1", "name": "Read", "input": {"file_path": "/tmp/big.rs"}}),
+            ),
+            event(
+                2,
+                "provider.user.tool_result",
+                json!({"tool_use_id": "tu_1", "content": source, "is_error": false}),
+            ),
+        ];
+        let page = activity_page(
+            &task_row(),
+            "exe_abcdef",
+            true,
+            &events,
+            &crate::engine::model::now(),
+            None,
+            None,
+            false,
+        );
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items[0]["text"], "**Read** `big.rs`");
+        let result = items[1]["text"].as_str().unwrap();
+        assert!(result.starts_with("**Tool result** · 800 lines ("));
+        assert!(!result.contains("fn line_1("));
+        assert!(result.chars().count() <= TOOL_OUTPUT_CHARS);
+    }
+
+    #[test]
+    fn assistant_message_and_result_keep_their_full_body() {
+        let body = "Detailed explanation. ".repeat(300);
+        let events = vec![
+            event(1, "provider.assistant.message", json!({"text": body})),
+            event(
+                2,
+                "provider.result",
+                json!({"result_status": "PASS", "text": body}),
+            ),
+        ];
+        let page = activity_page(
+            &task_row(),
+            "exe_abcdef",
+            true,
+            &events,
+            &crate::engine::model::now(),
+            None,
+            None,
+            false,
+        );
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items[0]["text"], body.trim());
+        assert_eq!(items[1]["text"], body.trim());
+        assert_eq!(items[1]["kind"], "result");
+        assert!(
+            items[0]["text"].as_str().unwrap().len() > TOOL_OUTPUT_CHARS,
+            "direct assistant prose must stay complete"
         );
     }
 }

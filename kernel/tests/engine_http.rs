@@ -338,3 +338,172 @@ fn activity_projects_running_events_and_paginates() {
 
     runtime.invoke("observer_http.close", &bound, make()).unwrap();
 }
+
+#[test]
+fn activity_trims_large_tool_outputs_but_keeps_agent_prose() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = EngineConfig::for_tests(
+        dir.path().join("engine.sqlite3"),
+        TOKEN,
+        "claude".into(),
+        "agy".into(),
+    );
+    let store = Arc::new(Store::open(&config.db_path).unwrap());
+    let task = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "structured activity".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("tmux".into()),
+            tmux_tag: None,
+            continue_session: false,
+        })
+        .unwrap();
+    let execution_ref = model::new_execution_ref().unwrap();
+    assert!(store.claim(&task.task_ref, &execution_ref).unwrap());
+    store
+        .mark_execution_running(&task.task_ref, &execution_ref, "handle", 1)
+        .unwrap();
+
+    let source = (1..=500)
+        .map(|line| format!("fn source_line_{line}() {{ /* secret source body */ }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.tool_use",
+            "exact",
+            None,
+            &json!({
+                "id": "tu_read",
+                "name": "Read",
+                "input": {"file_path": format!("{}/big.rs", dir.path().display())},
+            }),
+        )
+        .unwrap();
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.user.tool_result",
+            "exact",
+            None,
+            &json!({"tool_use_id": "tu_read", "content": source, "is_error": false}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.user.tool_result",
+            "exact",
+            None,
+            &json!({
+                "tool_use_id": "tu_fail",
+                "is_error": true,
+                "content": "first error line\nsecond error line\nthird error line",
+            }),
+        )
+        .unwrap();
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.thinking",
+            "exact",
+            None,
+            &json!({"thinking": format!("Plan the work. Then verify it. {}", "x".repeat(600))}),
+        )
+        .unwrap();
+    let prose = "Agent-facing explanation that must stay complete. ".repeat(40);
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.message",
+            "exact",
+            None,
+            &json!({"text": prose}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.result",
+            "exact",
+            None,
+            &json!({"result_status": "PASS", "text": prose}),
+        )
+        .unwrap();
+
+    let runtime = observer_http::Runtime::default();
+    let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+    let make = || http::callback(store.clone(), TOKEN.into(), heartbeat.clone());
+    let bound = runtime
+        .invoke(
+            "observer_http.bind",
+            &json!({"port": 0, "audit_methods": false}),
+            make(),
+        )
+        .unwrap();
+    runtime.invoke("observer_http.start", &bound, make()).unwrap();
+    let port = bound["address"][1].as_u64().unwrap() as u16;
+    let path = format!(
+        "/v1/tasks/{}/activity?execution_ref={execution_ref}",
+        task.task_ref
+    );
+    let (status, body) = request(port, "GET", &path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let page = body_json(&body);
+    assert_eq!(page["schema_version"], "1");
+    assert_eq!(page["source"], "CODEX_NATIVE_HISTORY");
+    assert_eq!(page["availability"], "AVAILABLE");
+    let items = page["items"].as_array().unwrap();
+    let texts = items
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    let read = texts
+        .iter()
+        .find(|text| text.starts_with("**Read**"))
+        .expect("Read tool call stays structured");
+    assert!(read.contains("big.rs"));
+    assert!(!read.contains("secret source body"));
+
+    let result = texts
+        .iter()
+        .find(|text| text.starts_with("**Tool result** · 500 lines"))
+        .expect("large Read result is reduced to a line/byte summary");
+    assert!(result.contains("KB"));
+    assert!(!result.contains("secret source body"));
+    assert!(result.chars().count() <= 320);
+
+    let error = texts
+        .iter()
+        .find(|text| text.starts_with("**Tool error**"))
+        .expect("tool errors keep a bounded key-line summary");
+    assert!(error.contains("first error line"));
+    assert!(error.chars().count() <= 800);
+
+    let thinking = texts
+        .iter()
+        .find(|text| text.starts_with("**Thinking**"))
+        .expect("thinking stays a short summary");
+    assert!(thinking.contains("Plan the work. Then verify it."));
+    assert!(thinking.ends_with('…'));
+    assert!(thinking.chars().count() <= "**Thinking**\n\n".chars().count() + 240);
+
+    assert!(texts.contains(&prose.trim()));
+    assert_eq!(items.last().unwrap()["kind"], "result");
+    assert_eq!(items.last().unwrap()["text"], prose.trim());
+
+    runtime.invoke("observer_http.close", &bound, make()).unwrap();
+}
