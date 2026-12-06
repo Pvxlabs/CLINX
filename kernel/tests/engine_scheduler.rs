@@ -42,6 +42,7 @@ fn submit(store: &Store, workspace: &Path, provider: &str, prompt: &str) -> Stri
             parent_task_id: None,
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap()
         .task_ref

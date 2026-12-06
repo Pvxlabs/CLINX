@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   parent_task_id  TEXT REFERENCES tasks(task_ref),
   tmux_session    TEXT,
   tmux_tag        TEXT,
-  execution_mode  TEXT NOT NULL DEFAULT 'stdio'
+  execution_mode  TEXT NOT NULL DEFAULT 'stdio',
+  continue_session INTEGER NOT NULL DEFAULT 0,
+  parent_session_id TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS executions (
@@ -186,18 +188,24 @@ pub const EXTERNAL_LIST_LIMIT: usize = 50;
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
-const ADDED_COLUMNS: [(&str, &str, &str); 6] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 8] = [
     ("tasks", "tmux_session", "TEXT"),
     ("tasks", "tmux_tag", "TEXT"),
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
+    ("tasks", "continue_session", "INTEGER NOT NULL DEFAULT 0"),
+    ("tasks", "parent_session_id", "TEXT"),
     ("executions", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
     ("executions", "tmux_session", "TEXT"),
     ("executions", "tmux_pane", "TEXT"),
 ];
 
+/// A follow-up task may share the parent's live tmux session, so the session
+/// name is unique only among *non-terminal* tasks. Terminal tasks (the parent
+/// and every finished follow-up) may retain the same name as history.
 const TMUX_INDEX: &str =
     "CREATE UNIQUE INDEX IF NOT EXISTS tasks_tmux_session ON tasks(tmux_session) \
-     WHERE tmux_session IS NOT NULL";
+     WHERE tmux_session IS NOT NULL \
+       AND state NOT IN ('COMPLETED','FAILED','CANCELLED')";
 
 fn db<T>(value: rusqlite::Result<T>) -> Result<T> {
     value.map_err(|error| {
@@ -239,7 +247,22 @@ fn migrate(connection: &mut Connection) -> Result<()> {
             ))?;
         }
     }
-    db(transaction.execute_batch(TMUX_INDEX))?;
+    // Recreate the index only when an existing database still carries the old
+    // "all rows" uniqueness; a follow-up may share its parent's session name.
+    let existing_index: Option<String> = db(transaction
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'tasks_tmux_session'",
+            [],
+            |row| row.get(0),
+        )
+        .optional())?;
+    if existing_index
+        .as_deref()
+        .is_none_or(|sql| !sql.contains("state NOT IN"))
+    {
+        db(transaction.execute_batch("DROP INDEX IF EXISTS tasks_tmux_session"))?;
+        db(transaction.execute_batch(TMUX_INDEX))?;
+    }
     db(transaction.execute_batch(EXTERNAL_MIGRATION))?;
     db(transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) \
@@ -264,6 +287,8 @@ pub struct SubmitRequest {
     pub parent_task_id: Option<String>,
     pub execution_mode: Option<String>,
     pub tmux_tag: Option<String>,
+    /// Submit a follow-up turn in the terminal parent's native session.
+    pub continue_session: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -345,7 +370,7 @@ pub struct ExternalSessionRow {
 const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, 'p620', provider, \
      NULL, '', '', state, stage, NULL, 0, 0, created_at, updated_at, started_at, \
      last_progress_at, completed_at, NULL, error_code, NULL, result_status, result_text, \
-     NULL, tmux_session, NULL, 'external'";
+     NULL, tmux_session, NULL, 'external', 0, session_identity";
 
 const EXTERNAL_SESSION_COLUMNS: &str = "task_ref, execution_ref, provider, session_identity, \
      project, workspace, title, tmux_session, tty, pid, pid_start_ticks, boot_id, \
@@ -478,6 +503,9 @@ impl Store {
             .model
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
+        if request.continue_session && execution_mode != model::MODE_TMUX {
+            return Err("CONTINUE_SESSION_REQUIRES_TMUX".into());
+        }
         let parent = match request.parent_task_id.as_deref() {
             Some(reference) => Some(
                 self.get_task(reference)?
@@ -485,10 +513,43 @@ impl Store {
             ),
             None => None,
         };
-        let effective_prompt = model::compose_prompt(&prompt, parent.as_ref());
+        if request.continue_session {
+            let Some(parent) = parent.as_ref() else {
+                return Err("CONTINUE_SESSION_REQUIRES_PARENT".into());
+            };
+            if !model::terminal(&parent.state) {
+                return Err("PARENT_TASK_NOT_TERMINAL".into());
+            }
+            if parent.provider != request.provider {
+                return Err("PROVIDER_MISMATCH".into());
+            }
+        }
+        // A follow-up reuses the native session, so no `[Upstream Task
+        // Context]` block is composed here; the tmux runner only injects the
+        // upstream summary when it must fall back to a fresh conversation.
+        let effective_prompt = if request.continue_session {
+            prompt.clone()
+        } else {
+            model::compose_prompt(&prompt, parent.as_ref())
+        };
+        let parent_session_id = match (request.continue_session, parent.as_ref()) {
+            (true, Some(parent)) => self.native_session_id(&parent.provider, &parent.task_ref)?,
+            _ => None,
+        };
         let task_ref = model::new_task_ref()?;
+        let reuse_session = parent
+            .as_ref()
+            .filter(|_| request.continue_session && tmux_tag.is_none())
+            .and_then(|parent| {
+                (parent.workspace == workspace)
+                    .then(|| parent.tmux_session.clone())
+                    .flatten()
+            });
         let tmux_session = (execution_mode == model::MODE_TMUX)
-            .then(|| tmux::session_name(&task_ref, tmux_tag.as_deref()))
+            .then(|| match reuse_session {
+                Some(session) => Ok(session),
+                None => tmux::session_name(&task_ref, tmux_tag.as_deref()),
+            })
             .transpose()?;
         let now = model::now();
 
@@ -497,7 +558,8 @@ impl Store {
         let inserted = transaction.execute(
             &format!(
                 "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1,?2,?3,?4,'p620',?5,?6,?7,?8,'QUEUED',\
-                 'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10,?11,?12,?13)"
+                 'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10,?11,?12,?13,\
+                 ?14,?15)"
             ),
             params![
                 task_ref,
@@ -513,6 +575,8 @@ impl Store {
                 tmux_session,
                 tmux_tag,
                 execution_mode,
+                i64::from(request.continue_session),
+                parent_session_id,
             ],
         );
         if let Err(error) = inserted {
@@ -531,6 +595,8 @@ impl Store {
                 "parent_task_id": request.parent_task_id,
                 "execution_mode": execution_mode,
                 "tmux_session": tmux_session,
+                "continue_session": request.continue_session,
+                "parent_session_id": parent_session_id,
             }),
         )?;
         db(transaction.commit())?;
@@ -642,6 +708,56 @@ impl Store {
             return Ok(managed);
         }
         self.external_execution(task_ref, Some(execution_ref))
+    }
+
+    /// Latest payload for one event kind, used to recover the native provider
+    /// session id from launch/resume evidence.
+    fn latest_event_payload(&self, task_ref: &str, kind: &str) -> Result<Option<Value>> {
+        let connection = self.lock()?;
+        let payload: Option<String> = db(connection
+            .query_row(
+                "SELECT payload FROM events WHERE task_ref = ?1 AND kind = ?2 \
+                 ORDER BY seq DESC LIMIT 1",
+                params![task_ref, kind],
+                |row| row.get(0),
+            )
+            .optional())?;
+        Ok(payload.and_then(|text| serde_json::from_str::<Value>(&text).ok()))
+    }
+
+    /// The provider's own session identity for a task: the claude session UUID
+    /// or the agy conversation id. Falls back to the terminal execution handle
+    /// for stdio parents that never wrote a launch event.
+    pub fn native_session_id(&self, provider: &str, task_ref: &str) -> Result<Option<String>> {
+        if let Some(external) = self.external_session(task_ref)? {
+            return Ok(Some(external.session_identity));
+        }
+        let (kinds, key): (&[&str], &str) = match provider {
+            "agy" => (&["provider.hook.session_start"], "conversation_id"),
+            _ => (
+                &["provider.tmux.resume", "provider.tmux.launch"],
+                "session_id",
+            ),
+        };
+        for kind in kinds {
+            if let Some(payload) = self.latest_event_payload(task_ref, kind)?
+                && let Some(value) = payload[key]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                && (provider != "agy" || !value.starts_with(tmux::SESSION_PREFIX))
+            {
+                return Ok(Some(value.to_owned()));
+            }
+        }
+        let Some(execution) = self.latest_execution(task_ref)? else {
+            return Ok(None);
+        };
+        let handle = execution
+            .provider_handle
+            .filter(|value| !value.trim().is_empty())
+            .filter(|value| !value.starts_with(tmux::SESSION_PREFIX));
+        Ok(handle)
     }
 
     /// Newer activity events for an exact execution, oldest first.
@@ -1225,15 +1341,16 @@ impl Store {
         session: &str,
         pane: Option<&str>,
         pane_pid: Option<i64>,
+        provider_handle: &str,
     ) -> Result<()> {
         let now = model::now();
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         db(transaction.execute(
             "UPDATE executions SET state = 'RUNNING', provider_handle = ?1, \
-             tmux_session = ?1, tmux_pane = ?2, pid = ?3, \
-             started_at = COALESCE(started_at, ?4) WHERE execution_ref = ?5",
-            params![session, pane, pane_pid, now, execution_ref],
+             tmux_session = ?2, tmux_pane = ?3, pid = ?4, \
+             started_at = COALESCE(started_at, ?5) WHERE execution_ref = ?6",
+            params![provider_handle, session, pane, pane_pid, now, execution_ref],
         ))?;
         db(transaction.execute(
             "UPDATE tasks SET stage = 'RUNNING', started_at = COALESCE(started_at, ?1), \
@@ -1252,6 +1369,7 @@ impl Store {
                 "tmux_session": session,
                 "tmux_pane": pane,
                 "pane_pid": pane_pid,
+                "provider_handle": provider_handle,
             }),
         )?;
         db(transaction.commit())
@@ -1577,11 +1695,48 @@ impl Store {
         Ok(())
     }
 
+    /// Move a still-queued follow-up onto a different tmux session when the
+    /// parent's session is no longer alive. Uniqueness violations keep the
+    /// stable `TMUX_SESSION_CONFLICT` code.
+    /// Returns `false` when the scheduler already claimed the task; the runner
+    /// then owns the session choice and the caller must not create a
+    /// placeholder it will never use.
+    pub fn retarget_tmux_session(&self, task_ref: &str, session: &str) -> Result<bool> {
+        let now = model::now();
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "UPDATE tasks SET tmux_session = ?1, updated_at = ?2 \
+                 WHERE task_ref = ?3 AND state = 'QUEUED'",
+                params![session, now, task_ref],
+            )
+            .map(|changed| changed > 0)
+            .map_err(|error| store_write_error(error, "TMUX_SESSION_CONFLICT"))
+    }
+
+    /// Persist the prompt the runner actually injected. Follow-up turns decide
+    /// between native continuation (raw prompt) and a fresh session with the
+    /// upstream summary, so the submit-time value may be provisional.
+    pub fn set_effective_prompt(&self, task_ref: &str, effective: &str) -> Result<()> {
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE tasks SET effective_prompt = ?1 WHERE task_ref = ?2",
+            params![effective, task_ref],
+        ))?;
+        Ok(())
+    }
+
     /// Recompute the effective prompt from the parent's latest result at start.
+    ///
+    /// Follow-up tasks keep their raw prompt: the tmux runner adds the upstream
+    /// summary only when it cannot resume the native session.
     pub fn refresh_effective_prompt(&self, task_ref: &str) -> Result<String> {
         let task = self
             .get_task(task_ref)?
             .ok_or_else(|| "TASK_NOT_FOUND".to_owned())?;
+        if task.continue_session {
+            return Ok(task.effective_prompt);
+        }
         let Some(parent_ref) = task.parent_task_id.as_deref() else {
             return Ok(task.effective_prompt);
         };

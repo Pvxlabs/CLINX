@@ -29,6 +29,13 @@ const MAX_PENDING_BYTES: usize = 1 << 20;
 /// end, and a runaway transcript must not be read into memory in full.
 const TRANSCRIPT_TAIL_BYTES: u64 = 8 << 20;
 
+/// Location of an existing sink without creating or truncating it. A follow-up
+/// fast path keeps tailing the parent pane's sink because the pane environment
+/// (and therefore `CLINX_HOOK_SINK`) cannot be changed without a respawn.
+pub fn existing_sink_path(root: &Path, task_ref: &str) -> PathBuf {
+    root.join(task_ref).join("agy-hooks.ndjson")
+}
+
 /// Create (or reset) the per-task hook sink 0600 inside a 0700 directory.
 pub fn sink_path(root: &Path, task_ref: &str) -> Result<PathBuf> {
     let dir = root.join(task_ref);
@@ -141,6 +148,15 @@ impl Tailer {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Start a new turn at the current end of an append-only sink. Old
+    /// `SessionStart` / `Stop` records from the parent turn are skipped.
+    pub fn skip_to_end(&mut self) {
+        if let Ok(meta) = fs::metadata(&self.path) {
+            self.offset = meta.len();
+            self.pending.clear();
+        }
     }
 
     pub fn poll(&mut self) -> Result<Vec<HookRecord>> {

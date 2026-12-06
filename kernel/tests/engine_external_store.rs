@@ -45,6 +45,7 @@ fn managed(store: &Store, workspace: &std::path::Path, prompt: &str) -> model::T
             parent_task_id: None,
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap()
 }

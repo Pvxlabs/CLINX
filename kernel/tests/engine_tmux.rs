@@ -156,8 +156,17 @@ TRUST
 READY
         ;;
     esac
+    if [ -n "$hook" ]; then printf '%s' "$hook" > "$dir/hook"; fi
     if [ -n "$uuid" ] && [ -f "$FIXTURE" ]; then
+      printf '%s' "$uuid" > "$dir/uuid"
+      printf '%s' "$TROOT/proj/$uuid.jsonl" > "$dir/transcript"
       sed "s/__SESSION_ID__/$uuid/g" "$FIXTURE" > "$TROOT/proj/$uuid.jsonl"
+    elif [ -n "$uuid" ]; then
+      printf '%s' "$uuid" > "$dir/uuid"
+    fi
+    if [ -n "${tr:-}" ]; then
+      printf '%s' "$tr" > "$dir/agytranscript"
+      printf '%s' "conv-fixture" > "$dir/conversation"
     fi
     exit 0;;
   list-panes)
@@ -199,13 +208,24 @@ READY
     exit 0;;
   paste-buffer)
     name=$(target_name "$@")
+    dir="$STATE/sessions/$name"
     buf=""
     prev=""
     for a in "$@"; do
       if [ "$prev" = "-b" ]; then buf="$a"; fi
       prev="$a"
     done
-    cat "$STATE/buffers/$buf" >> "$STATE/sessions/$name/injected"
+    cat "$STATE/buffers/$buf" >> "$dir/injected"
+    # A follow-up fast path has no respawn; the fake provider answers the new
+    # injected turn by appending evidence the runner can tail from its offset.
+    if [ -f "$dir/followup" ]; then
+      if [ -f "$dir/transcript" ] && [ -f "$dir/uuid" ]; then
+        printf '%s\n' "{\"type\":\"assistant\",\"sessionId\":\"$(cat "$dir/uuid")\",\"message\":{\"model\":\"fixture\",\"content\":[{\"type\":\"text\",\"text\":\"FOLLOWUP_OK\"}],\"stop_reason\":\"end_turn\"}}" >> "$(cat "$dir/transcript")"
+      fi
+      if [ -f "$dir/hook" ] && [ -f "$dir/agytranscript" ]; then
+        printf '%s\n' "{\"hookEventName\":\"Stop\",\"conversationId\":\"$(cat "$dir/conversation")\",\"transcriptPath\":\"$(cat "$dir/agytranscript")\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"error\":\"\"}" >> "$(cat "$dir/hook")"
+      fi
+    fi
     exit 0;;
   send-keys)
     name=$(target_name "$@")
@@ -276,13 +296,20 @@ impl Fixture {
         let claude = dir.path().join("claude-go");
         std::fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agy = dir.path().join("fake-agy");
+        std::fs::write(
+            &agy,
+            "#!/bin/sh\nif [ \"${1:-}\" = \"--help\" ]; then echo \"Usage of agy:\"; echo \"  --conversation  Resume a previous conversation by ID\"; fi\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
         let db = dir.path().join("engine.sqlite3");
         let store = Arc::new(Store::open(&db).unwrap());
         let config = EngineConfig::for_tests(
             db,
             TOKEN,
             claude.to_string_lossy().into_owned(),
-            "agy".into(),
+            agy.to_string_lossy().into_owned(),
         )
         .with_tmux(tmux_bin.to_string_lossy().into_owned())
         .with_transcript_root(&transcript_root)
@@ -315,8 +342,41 @@ impl Fixture {
                 parent_task_id: None,
                 execution_mode: mode.map(str::to_owned),
                 tmux_tag: tag.map(str::to_owned),
+                continue_session: false,
             })
             .unwrap()
+    }
+
+    fn submit_continue(&self, provider: &str, tag: Option<&str>, parent: &str) -> model::TaskRow {
+        self.store
+            .submit(SubmitRequest {
+                provider: provider.into(),
+                workspace: self.workspace().to_string_lossy().into_owned(),
+                prompt: "follow up please".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: Some(parent.into()),
+                execution_mode: None,
+                tmux_tag: tag.map(str::to_owned),
+                continue_session: true,
+            })
+            .unwrap()
+    }
+
+    fn mark_followup(&self, session: &str) {
+        std::fs::write(self.session_dir(session).join("followup"), b"1").unwrap();
+    }
+
+    fn use_agy_without_resume(&mut self) {
+        let path = self.dir.path().join("fake-agy-plain");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\nif [ \"${1:-}\" = \"--help\" ]; then echo \"Usage of agy:\"; echo \"  --print  Run one prompt\"; fi\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.config.agy_bin = path.to_string_lossy().into_owned();
     }
 
     fn log(&self, name: &str) -> String {
@@ -438,6 +498,7 @@ fn execution_mode_defaults_route_both_providers_to_tmux() {
             parent_task_id: None,
             execution_mode: Some("batch".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap_err();
     assert_eq!(invalid, "EXECUTION_MODE_INVALID");
@@ -461,6 +522,7 @@ fn execution_mode_defaults_route_both_providers_to_tmux() {
             parent_task_id: None,
             execution_mode: Some("tmux".into()),
             tmux_tag: Some("demo-1".into()),
+            continue_session: false,
         })
         .unwrap_err();
     assert_eq!(duplicate, "TMUX_SESSION_CONFLICT");
@@ -542,6 +604,43 @@ VALUES ('tsk_legacy', '/tmp', 'tmp', 'legacy', 'claude', 'p', 'p', 'QUEUED', 'SU
         )
         .unwrap();
     assert_eq!(index, 1);
+    let index_sql: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='tasks_tmux_session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(index_sql.contains("state NOT IN"), "{index_sql}");
+    assert!(index_sql.contains("COMPLETED"), "{index_sql}");
+}
+
+#[test]
+fn tasks_tmux_session_index_allows_terminal_reuse_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.sqlite3");
+    {
+        let _ = Store::open(&path).unwrap();
+    }
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let insert = |task_ref: &str, state: &str, session: &str| {
+        connection.execute(
+            "INSERT INTO tasks (task_ref, workspace, project, title, provider, prompt, \
+             effective_prompt, state, stage, created_at, updated_at, tmux_session) \
+             VALUES (?1, '/tmp', 'tmp', 't', 'claude', 'p', 'p', ?2, ?2, \
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', ?3)",
+            rusqlite::params![task_ref, state, session],
+        )
+    };
+    insert("tsk_parent", "COMPLETED", "clx-shared").unwrap();
+    insert("tsk_child1", "COMPLETED", "clx-shared").unwrap();
+    insert("tsk_child2", "FAILED", "clx-shared").unwrap();
+    insert("tsk_live", "QUEUED", "clx-live").unwrap();
+    let duplicate = insert("tsk_live2", "RUNNING", "clx-live").unwrap_err();
+    assert!(
+        format!("{duplicate}").contains("UNIQUE"),
+        "{duplicate}"
+    );
 }
 
 #[test]
@@ -986,4 +1085,201 @@ fn agy_cancel_sends_ctrl_c_and_marks_cancelled() {
     assert_eq!(finished.state, model::TASK_CANCELLED);
     let keys = fixture.session_file(&session, "keys");
     assert!(keys.contains("C-c"), "{keys}");
+}
+
+fn respawn_lines(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .log("tmux.log")
+        .lines()
+        .filter(|line| line.starts_with("respawn-pane"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn run_task(fixture: &Fixture, task: &model::TaskRow, execution_ref: &str) {
+    assert!(fixture.store.claim(&task.task_ref, execution_ref).unwrap());
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, execution_ref).unwrap();
+}
+
+#[test]
+fn claude_followup_pastes_into_the_live_pane_without_respawn() {
+    let fixture = Fixture::new("normal", Some(&end_turn_fixture("__SESSION_ID__")), 30, 10);
+    let parent = fixture.submit("claude", None, Some("claude-fast"));
+    let session = parent.tmux_session.clone().unwrap();
+    run_task(&fixture, &parent, "exe_parent");
+    let parent_done = fixture.store.get_task(&parent.task_ref).unwrap().unwrap();
+    assert_eq!(parent_done.state, model::TASK_COMPLETED);
+    assert_eq!(parent_done.result_text.as_deref(), Some("TRANSCRIPT_OK"));
+    assert_eq!(respawn_lines(&fixture).len(), 1);
+
+    fixture.mark_followup(&session);
+    let child = fixture.submit_continue("claude", None, &parent.task_ref);
+    assert_eq!(child.tmux_session.as_deref(), Some(session.as_str()));
+    assert!(child.continue_session);
+    let parent_uuid = child.parent_session_id.clone().expect("parent session id");
+    run_task(&fixture, &child, "exe_child");
+
+    let child_done = fixture.store.get_task(&child.task_ref).unwrap().unwrap();
+    assert_eq!(child_done.state, model::TASK_COMPLETED);
+    assert_eq!(child_done.result_text.as_deref(), Some("FOLLOWUP_OK"));
+
+    // No second respawn: the live TUI received the follow-up in place.
+    assert_eq!(respawn_lines(&fixture).len(), 1);
+    let injected = fixture.session_file(&session, "injected");
+    assert!(injected.contains("follow up please"), "{injected}");
+    assert!(!injected.contains("[Upstream Task Context"), "{injected}");
+
+    let (events, _) = fixture.store.events_after(&child.task_ref, 0, 100).unwrap();
+    let resume = events
+        .iter()
+        .find(|event| event.kind == "provider.tmux.resume")
+        .expect("resume event");
+    assert!(resume.payload.contains("\"mode\":\"fast_path\""), "{}", resume.payload);
+    assert!(resume.payload.contains(&parent_uuid), "{}", resume.payload);
+}
+
+#[test]
+fn claude_followup_resumes_a_dead_pane_with_the_parent_uuid() {
+    let fixture = Fixture::new("normal", Some(&end_turn_fixture("__SESSION_ID__")), 30, 10);
+    let parent = fixture.submit("claude", None, Some("claude-dead"));
+    let session = parent.tmux_session.clone().unwrap();
+    run_task(&fixture, &parent, "exe_parent");
+    assert_eq!(respawn_lines(&fixture).len(), 1);
+
+    // Simulate the reaper/orphan cleanup leaving a dead pane behind.
+    std::fs::write(
+        fixture.session_dir(&session).join("pane"),
+        "pid=4242\ndead=1\nstatus=0\nsignal=\ncommand=claude\nattached=0\n",
+    )
+    .unwrap();
+    fixture.mark_followup(&session);
+
+    let child = fixture.submit_continue("claude", None, &parent.task_ref);
+    let parent_uuid = child.parent_session_id.clone().expect("parent session id");
+    run_task(&fixture, &child, "exe_child");
+
+    let child_done = fixture.store.get_task(&child.task_ref).unwrap().unwrap();
+    assert_eq!(child_done.state, model::TASK_COMPLETED);
+    assert_eq!(child_done.result_text.as_deref(), Some("FOLLOWUP_OK"));
+
+    let respawns = respawn_lines(&fixture);
+    assert_eq!(respawns.len(), 2);
+    assert!(respawns[1].contains("--resume"), "{}", respawns[1]);
+    assert!(respawns[1].contains(&parent_uuid), "{}", respawns[1]);
+    assert!(!respawns[1].contains("--session-id"), "{}", respawns[1]);
+    let injected = fixture.session_file(&session, "injected");
+    assert!(!injected.contains("[Upstream Task Context"), "{injected}");
+
+    let (events, _) = fixture.store.events_after(&child.task_ref, 0, 100).unwrap();
+    let resume = events
+        .iter()
+        .find(|event| event.kind == "provider.tmux.resume")
+        .expect("resume event");
+    assert!(resume.payload.contains("\"mode\":\"native_resume\""), "{}", resume.payload);
+}
+
+#[test]
+fn agy_followup_reuses_the_live_pane_and_parent_hook_sink() {
+    let fixture = Fixture::new("agy", None, 30, 10);
+    let parent = fixture.submit("agy", None, Some("agy-fast"));
+    let session = parent.tmux_session.clone().unwrap();
+    run_task(&fixture, &parent, "exe_parent");
+    let parent_done = fixture.store.get_task(&parent.task_ref).unwrap().unwrap();
+    assert_eq!(parent_done.state, model::TASK_COMPLETED);
+    assert_eq!(parent_done.result_text.as_deref(), Some("AGY_HOOK_OK"));
+    assert_eq!(respawn_lines(&fixture).len(), 1);
+
+    fixture.mark_followup(&session);
+    let child = fixture.submit_continue("agy", None, &parent.task_ref);
+    assert_eq!(child.tmux_session.as_deref(), Some(session.as_str()));
+    assert_eq!(child.parent_session_id.as_deref(), Some("conv-fixture"));
+    run_task(&fixture, &child, "exe_child");
+
+    let child_done = fixture.store.get_task(&child.task_ref).unwrap().unwrap();
+    assert_eq!(child_done.state, model::TASK_COMPLETED);
+    assert_eq!(child_done.result_text.as_deref(), Some("AGY_HOOK_OK"));
+    assert_eq!(respawn_lines(&fixture).len(), 1);
+
+    let injected = fixture.session_file(&session, "injected");
+    assert!(!injected.contains("[Upstream Task Context"), "{injected}");
+    let (events, _) = fixture.store.events_after(&child.task_ref, 0, 100).unwrap();
+    let resume = events
+        .iter()
+        .find(|event| event.kind == "provider.tmux.resume")
+        .expect("resume event");
+    assert!(resume.payload.contains("\"mode\":\"fast_path\""), "{}", resume.payload);
+}
+
+#[test]
+fn agy_followup_resumes_the_conversation_when_the_pane_is_dead() {
+    let fixture = Fixture::new("agy", None, 30, 10);
+    let parent = fixture.submit("agy", None, Some("agy-dead"));
+    let session = parent.tmux_session.clone().unwrap();
+    run_task(&fixture, &parent, "exe_parent");
+    std::fs::write(
+        fixture.session_dir(&session).join("pane"),
+        "pid=4242\ndead=1\nstatus=0\nsignal=\ncommand=agy\nattached=0\n",
+    )
+    .unwrap();
+
+    let child = fixture.submit_continue("agy", None, &parent.task_ref);
+    run_task(&fixture, &child, "exe_child");
+
+    let child_done = fixture.store.get_task(&child.task_ref).unwrap().unwrap();
+    assert_eq!(child_done.state, model::TASK_COMPLETED);
+    assert_eq!(child_done.result_text.as_deref(), Some("AGY_HOOK_OK"));
+    let respawns = respawn_lines(&fixture);
+    assert_eq!(respawns.len(), 2);
+    assert!(respawns[1].contains("--resume"), "{}", respawns[1]);
+    assert!(respawns[1].contains("conv-fixture"), "{}", respawns[1]);
+    let injected = fixture.session_file(&session, "injected");
+    assert!(!injected.contains("[Upstream Task Context"), "{injected}");
+    let (events, _) = fixture.store.events_after(&child.task_ref, 0, 100).unwrap();
+    let resume = events
+        .iter()
+        .find(|event| event.kind == "provider.tmux.resume")
+        .expect("resume event");
+    assert!(resume.payload.contains("\"mode\":\"native_resume\""), "{}", resume.payload);
+}
+
+#[test]
+fn agy_followup_falls_back_to_upstream_context_without_resume_support() {
+    let mut fixture = Fixture::new("agy", None, 30, 10);
+    fixture.use_agy_without_resume();
+    let parent = fixture.submit("agy", None, Some("agy-fallback"));
+    let session = parent.tmux_session.clone().unwrap();
+    run_task(&fixture, &parent, "exe_parent");
+    std::fs::write(
+        fixture.session_dir(&session).join("pane"),
+        "pid=4242\ndead=1\nstatus=0\nsignal=\ncommand=agy\nattached=0\n",
+    )
+    .unwrap();
+
+    let child = fixture.submit_continue("agy", None, &parent.task_ref);
+    run_task(&fixture, &child, "exe_child");
+
+    let child_done = fixture.store.get_task(&child.task_ref).unwrap().unwrap();
+    assert_eq!(child_done.state, model::TASK_COMPLETED);
+    assert_eq!(child_done.result_text.as_deref(), Some("AGY_HOOK_OK"));
+    let injected = fixture.session_file(&session, "injected");
+    assert!(
+        injected.contains("[Upstream Task Context:"),
+        "{injected}"
+    );
+    assert!(injected.contains("AGY_HOOK_OK"), "{injected}");
+    let (events, _) = fixture.store.events_after(&child.task_ref, 0, 100).unwrap();
+    let fallback = events
+        .iter()
+        .find(|event| event.kind == "provider.resume.fallback")
+        .expect("fallback event");
+    assert!(
+        fallback.payload.contains("AGY_RESUME_UNSUPPORTED"),
+        "{}",
+        fallback.payload
+    );
+    assert!(fixture.store.get_task(&child.task_ref).unwrap().unwrap().effective_prompt.contains("[Upstream Task Context"));
+    let respawns = respawn_lines(&fixture);
+    assert!(!respawns[1].contains("--resume"), "{}", respawns[1]);
 }

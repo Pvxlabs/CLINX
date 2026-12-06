@@ -58,6 +58,8 @@ pub fn task_row(session: &ExternalSessionRow) -> TaskRow {
         tmux_session: session.tmux_session.clone(),
         tmux_tag: None,
         execution_mode: model::MODE_EXTERNAL.into(),
+        continue_session: false,
+        parent_session_id: Some(session.session_identity.clone()),
     }
 }
 

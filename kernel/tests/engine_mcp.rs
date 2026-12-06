@@ -34,6 +34,20 @@ fn registry_exposes_exactly_five_tools() {
             "clinx_cancel_task"
         ]
     );
+    let submit = registry["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "clinx_submit_task")
+        .unwrap();
+    assert_eq!(
+        submit["inputSchema"]["properties"]["continue_session"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        submit["inputSchema"]["properties"]["continue_session"]["default"],
+        false
+    );
 }
 
 #[test]
@@ -96,6 +110,7 @@ fn parent_task_context_and_full_result_are_returned() {
             parent_task_id: None,
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap();
     store
@@ -180,4 +195,160 @@ fn invalid_arguments_are_rejected() {
             .unwrap_err(),
         "TASK_NOT_FOUND"
     );
+}
+
+#[test]
+fn continue_session_validates_parent_and_provider() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": workspace,
+                    "prompt": "follow up",
+                    "continue_session": true,
+                }),
+            )
+            .unwrap_err(),
+        "CONTINUE_SESSION_REQUIRES_PARENT"
+    );
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": workspace,
+                    "prompt": "follow up",
+                    "continue_session": "yes",
+                }),
+            )
+            .unwrap_err(),
+        "CONTINUE_SESSION_INVALID"
+    );
+    let parent = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: workspace.clone(),
+            prompt: "parent".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
+            continue_session: false,
+        })
+        .unwrap();
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": workspace,
+                    "prompt": "follow up",
+                    "parent_task_id": parent.task_ref,
+                    "continue_session": true,
+                }),
+            )
+            .unwrap_err(),
+        "PARENT_TASK_NOT_TERMINAL"
+    );
+    store
+        .finish(
+            &parent.task_ref,
+            "exe_parent",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("answered".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_submit_task",
+                &json!({
+                    "provider": "agy",
+                    "workspace": workspace,
+                    "prompt": "follow up",
+                    "parent_task_id": parent.task_ref,
+                    "continue_session": true,
+                }),
+            )
+            .unwrap_err(),
+        "PROVIDER_MISMATCH"
+    );
+}
+
+#[test]
+fn continue_session_submits_without_upstream_header() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let parent = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: workspace.clone(),
+            prompt: "parent".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
+            continue_session: false,
+        })
+        .unwrap();
+    assert!(store.claim(&parent.task_ref, "exe_parent").unwrap());
+    store
+        .mark_execution_running(&parent.task_ref, "exe_parent", "11111111-2222-4333-8444-555555555555", 1)
+        .unwrap();
+    store
+        .finish(
+            &parent.task_ref,
+            "exe_parent",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("answered".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+    let child = surface
+        .invoke(
+            "clinx_submit_task",
+            &json!({
+                "provider": "claude",
+                "workspace": workspace,
+                "prompt": "and then?",
+                "parent_task_id": parent.task_ref,
+                "continue_session": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(child["continue_session"], true);
+    assert_eq!(child["upstream_context_injected"], false);
+    assert_eq!(child["session_reused"], false);
+    let stored = store
+        .get_task(child["task_ref"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.effective_prompt, "and then?");
+    assert_eq!(
+        stored.parent_session_id.as_deref(),
+        Some("11111111-2222-4333-8444-555555555555")
+    );
+    let detail = surface
+        .invoke("clinx_get_task", &json!({"task_ref": child["task_ref"]}))
+        .unwrap();
+    assert_eq!(detail["continue_session"], true);
 }

@@ -16,7 +16,8 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -60,6 +61,30 @@ enum Terminal {
     Failed { code: String, message: String },
 }
 
+/// How a follow-up turn reaches the parent conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClaudeMode {
+    /// Paste into the still-live parent pane; no process restart.
+    FastPath { session_id: String },
+    /// The parent pane is gone or dead; resume its UUID in a new pane.
+    Native { session_id: String },
+    /// No native session is available; start over with the upstream summary.
+    Fresh,
+}
+
+#[derive(Clone, Debug)]
+enum AgyMode {
+    /// Paste into the live parent pane, tailing the parent's hook sink.
+    FastPath {
+        sink: PathBuf,
+        conversation: Option<String>,
+    },
+    /// Resume the parent conversation id in a new pane.
+    Resume { conversation: String },
+    /// Start a fresh conversation; `fallback` names the reason evidence.
+    Fresh { fallback: Option<&'static str> },
+}
+
 /// Build the interactive provider argv. A native `claude` gets
 /// `--permission-mode bypassPermissions` (plus an optional operator-supplied
 /// `--settings`); a `claude-go` wrapper already supplies both and must not
@@ -97,6 +122,103 @@ pub fn build_agy_argv(config: &EngineConfig, model: Option<&str>, workspace: &Pa
     argv
 }
 
+/// Resume an existing native `claude` session. `--session-id` is omitted: a
+/// resumed conversation already owns its id and passing both is rejected.
+pub fn build_resume_argv(config: &EngineConfig, model: Option<&str>, session_id: &str) -> Vec<String> {
+    let mut argv = vec![config.claude_bin.clone()];
+    argv.extend(config.claude_bare_args());
+    argv.push("--resume".into());
+    argv.push(session_id.to_owned());
+    if let Some(model) = model.filter(|value| !value.is_empty()) {
+        argv.push("--model".into());
+        argv.push(model.to_owned());
+    }
+    argv
+}
+
+/// Resume an existing `agy` conversation (`--resume` is an alias of
+/// `--conversation` on agy 1.5.25).
+pub fn build_agy_resume_argv(
+    config: &EngineConfig,
+    model: Option<&str>,
+    workspace: &Path,
+    conversation_id: &str,
+) -> Vec<String> {
+    let mut argv = build_agy_argv(config, model, workspace);
+    argv.push("--resume".into());
+    argv.push(conversation_id.to_owned());
+    argv
+}
+
+/// True when the help text advertises a resume switch.
+pub fn help_supports_resume(help: &str) -> bool {
+    help.contains("--conversation") || help.contains("--resume")
+}
+
+/// Probe `agy --help` once per follow-up. A missing binary or an older CLI
+/// without the switch makes the runner fall back to a fresh conversation with
+/// the upstream summary.
+pub fn agy_supports_resume(bin: &str) -> bool {
+    std::process::Command::new(bin)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .map(|output| {
+            output.status.success()
+                && help_supports_resume(&String::from_utf8_lossy(&output.stdout))
+        })
+        .unwrap_or(false)
+}
+
+fn pane_alive(bin: &str, session: &str) -> bool {
+    tmux::has_session(bin, session).unwrap_or(false)
+        && !tmux::pane_state(bin, session)
+            .map(|state| state.pane_dead)
+            .unwrap_or(true)
+}
+
+fn parent_task(store: &Store, task: &TaskRow) -> Result<Option<TaskRow>> {
+    match task.parent_task_id.as_deref() {
+        Some(reference) => store.get_task(reference),
+        None => Ok(None),
+    }
+}
+
+/// Prepare a pane for a follow-up. A live/dead parent session is reused in
+/// place; a missing one is recreated with the follow-up as owner.
+fn prepare_continued_session(
+    bin: &str,
+    session: &str,
+    task_ref: &str,
+    env: &[(String, String)],
+) -> Result<()> {
+    if !tmux::has_session(bin, session)? {
+        tmux::ensure_placeholder(bin, session, task_ref, env)?;
+    }
+    Ok(())
+}
+
+fn fallback_prompt(task: &TaskRow, parent: Option<&TaskRow>) -> String {
+    model::compose_prompt(&task.prompt, parent)
+}
+
+/// The hook sink of the pane a follow-up will reuse. A fast-path child has no
+/// sink of its own (the pane environment is unchanged), so walk the parent
+/// chain to the nearest ancestor that actually launched an `agy` process.
+fn inherited_agy_sink(store: &Store, root: &Path, task: &TaskRow) -> Result<Option<PathBuf>> {
+    let mut cursor = task.parent_task_id.clone();
+    while let Some(reference) = cursor {
+        let path = agy_hooks::existing_sink_path(root, &reference);
+        if path.is_file() {
+            return Ok(Some(path));
+        }
+        cursor = store
+            .get_task(&reference)?
+            .and_then(|parent| parent.parent_task_id);
+    }
+    Ok(None)
+}
+
 fn pane_env(config: &EngineConfig, task: &TaskRow, session: &str) -> Vec<(String, String)> {
     let mut env = config.tmux_env_for(&task.provider);
     env.push(("CLINX_TASK_REF".into(), task.task_ref.clone()));
@@ -129,20 +251,100 @@ fn run_claude(
     session: &str,
 ) -> Result<()> {
     let env = pane_env(config, task, session);
-    tmux::ensure_placeholder(&config.tmux_bin, session, &task.task_ref, &env)?;
-    let session_id = crate::provider_adapter::random_uuid()?;
-    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, effective_prompt)?;
-    let argv = build_argv(config, task.model.as_deref(), &session_id);
-    let mut tailer = transcript::Tailer::new(&session_id);
-    tailer.start_offset(&config.transcript_root);
+    let parent = if task.continue_session {
+        parent_task(store, task)?
+    } else {
+        None
+    };
+    let parent_session = task.parent_session_id.clone();
+    let same_parent_session = task.continue_session
+        && parent.as_ref().and_then(|parent| parent.tmux_session.as_deref())
+            == Some(session);
+    let live_parent = same_parent_session && pane_alive(&config.tmux_bin, session);
+    let mode = if !task.continue_session {
+        ClaudeMode::Fresh
+    } else if let Some(session_id) = parent_session.clone() {
+        if live_parent {
+            if transcript::locate(&config.transcript_root, &session_id).is_none() {
+                store.append_event(
+                    &task.task_ref,
+                    Some(execution_ref),
+                    "provider.error",
+                    "exact",
+                    None,
+                    &json!({
+                        "source": "tmux",
+                        "error_code": "CONTINUE_SESSION_UNAVAILABLE",
+                        "reason": "TRANSCRIPT_NOT_FOUND",
+                        "session_id": session_id,
+                    }),
+                )?;
+                return Err("CONTINUE_SESSION_UNAVAILABLE".into());
+            }
+            ClaudeMode::FastPath { session_id }
+        } else if transcript::locate(&config.transcript_root, &session_id).is_some() {
+            ClaudeMode::Native { session_id }
+        } else {
+            ClaudeMode::Fresh
+        }
+    } else {
+        ClaudeMode::Fresh
+    };
 
-    tmux::respawn(
-        &config.tmux_bin,
-        session,
-        Path::new(&task.workspace),
-        &argv,
-        &env,
-    )?;
+    let prompt_text = match &mode {
+        ClaudeMode::FastPath { .. } | ClaudeMode::Native { .. } => task.prompt.clone(),
+        ClaudeMode::Fresh if task.continue_session => fallback_prompt(task, parent.as_ref()),
+        ClaudeMode::Fresh => effective_prompt.to_owned(),
+    };
+    store.set_effective_prompt(&task.task_ref, &prompt_text)?;
+    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &prompt_text)?;
+
+    let (session_id, argv, tailer) = match &mode {
+        ClaudeMode::FastPath { session_id } | ClaudeMode::Native { session_id } => {
+            let mut tailer = transcript::Tailer::new(session_id);
+            tailer.start_offset(&config.transcript_root);
+            if tailer.path().is_none() {
+                // Never tail an unknown transcript from byte zero: the parent
+                // turn's old `end_turn` would complete the follow-up instantly.
+                return Err("CONTINUE_SESSION_UNAVAILABLE".into());
+            }
+            let argv = match &mode {
+                ClaudeMode::FastPath { .. } => Vec::new(),
+                _ => build_resume_argv(config, task.model.as_deref(), session_id),
+            };
+            (session_id.clone(), argv, tailer)
+        }
+        ClaudeMode::Fresh => {
+            let session_id = crate::provider_adapter::random_uuid()?;
+            let mut tailer = transcript::Tailer::new(&session_id);
+            tailer.start_offset(&config.transcript_root);
+            let argv = build_argv(config, task.model.as_deref(), &session_id);
+            (session_id, argv, tailer)
+        }
+    };
+    let mut tailer = tailer;
+
+    match &mode {
+        ClaudeMode::FastPath { .. } => {}
+        ClaudeMode::Native { .. } => {
+            prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
+        }
+        ClaudeMode::Fresh if task.continue_session => {
+            prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
+        }
+        ClaudeMode::Fresh => {
+            tmux::ensure_placeholder(&config.tmux_bin, session, &task.task_ref, &env)?;
+        }
+    }
+    if !matches!(&mode, ClaudeMode::FastPath { .. }) {
+        tmux::respawn(
+            &config.tmux_bin,
+            session,
+            Path::new(&task.workspace),
+            &argv,
+            &env,
+        )?;
+    }
     let pane = tmux::pane_state(&config.tmux_bin, session).unwrap_or_default();
     store.mark_tmux_running(
         &task.task_ref,
@@ -150,21 +352,75 @@ fn run_claude(
         session,
         pane.pane_id.as_deref(),
         pane.pane_pid,
+        &session_id,
     )?;
-    store.append_event(
-        &task.task_ref,
-        Some(execution_ref),
-        "provider.tmux.launch",
-        "exact",
-        None,
-        &json!({
-            "source": "tmux",
-            "tmux_session": session,
-            "session_id": session_id,
-            "argv": argv,
-            "prompt_file": prompt_path,
-        }),
-    )?;
+    match &mode {
+        ClaudeMode::FastPath { .. } => {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.resume",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "mode": "fast_path",
+                    "tmux_session": session,
+                    "session_id": session_id,
+                    "transcript_offset": tailer.offset(),
+                    "prompt_file": prompt_path,
+                }),
+            )?;
+        }
+        ClaudeMode::Native { .. } => {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.resume",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "mode": "native_resume",
+                    "tmux_session": session,
+                    "session_id": session_id,
+                    "argv": argv,
+                    "prompt_file": prompt_path,
+                }),
+            )?;
+        }
+        ClaudeMode::Fresh => {
+            if task.continue_session {
+                store.append_event(
+                    &task.task_ref,
+                    Some(execution_ref),
+                    "provider.resume.fallback",
+                    "exact",
+                    None,
+                    &json!({
+                        "source": "tmux",
+                        "provider": "claude",
+                        "reason": "NATIVE_SESSION_UNAVAILABLE",
+                        "parent_task_id": task.parent_task_id,
+                    }),
+                )?;
+            }
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.launch",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "tmux_session": session,
+                    "session_id": session_id,
+                    "argv": argv,
+                    "prompt_file": prompt_path,
+                }),
+            )?;
+        }
+    }
 
     let mut cancel_sent = false;
     let mut cancel_deadline: Option<Instant> = None;
@@ -258,7 +514,7 @@ fn run_claude(
                             &json!({
                                 "source": "tmux",
                                 "prompt_file": prompt_path,
-                                "bytes": effective_prompt.len(),
+                                "bytes": prompt_text.len(),
                             }),
                         )?;
                     } else if ready_since.is_none() {
@@ -408,41 +664,187 @@ fn run_agy(
     effective_prompt: &str,
     session: &str,
 ) -> Result<()> {
-    let sink = agy_hooks::sink_path(&config.agy_hook_root, &task.task_ref)?;
+    let parent = if task.continue_session {
+        parent_task(store, task)?
+    } else {
+        None
+    };
+    let parent_session = task.parent_session_id.clone();
+    let same_parent_session = task.continue_session
+        && parent.as_ref().and_then(|parent| parent.tmux_session.as_deref())
+            == Some(session);
+    let live_parent = same_parent_session && pane_alive(&config.tmux_bin, session);
+    let mode = if !task.continue_session {
+        AgyMode::Fresh { fallback: None }
+    } else if live_parent {
+        let Some(sink) = inherited_agy_sink(store, &config.agy_hook_root, task)? else {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.error",
+                "exact",
+                None,
+                &json!({
+                    "source": "hook",
+                    "error_code": "CONTINUE_SESSION_UNAVAILABLE",
+                    "reason": "HOOK_SINK_NOT_FOUND",
+                }),
+            )?;
+            return Err("CONTINUE_SESSION_UNAVAILABLE".into());
+        };
+        AgyMode::FastPath {
+            sink,
+            conversation: parent_session.clone(),
+        }
+    } else if let Some(conversation) = parent_session.clone() {
+        if agy_supports_resume(&config.agy_bin) {
+            AgyMode::Resume { conversation }
+        } else {
+            AgyMode::Fresh {
+                fallback: Some("AGY_RESUME_UNSUPPORTED"),
+            }
+        }
+    } else {
+        AgyMode::Fresh {
+            fallback: Some("PARENT_SESSION_UNKNOWN"),
+        }
+    };
+
+    let prompt_text = match &mode {
+        AgyMode::FastPath { .. } | AgyMode::Resume { .. } => task.prompt.clone(),
+        AgyMode::Fresh { .. } if task.continue_session => fallback_prompt(task, parent.as_ref()),
+        AgyMode::Fresh { .. } => effective_prompt.to_owned(),
+    };
+    store.set_effective_prompt(&task.task_ref, &prompt_text)?;
+    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &prompt_text)?;
+    let workspace = Path::new(&task.workspace);
+    let sink = match &mode {
+        AgyMode::FastPath { sink, .. } => sink.clone(),
+        _ => agy_hooks::sink_path(&config.agy_hook_root, &task.task_ref)?,
+    };
     let mut env = pane_env(config, task, session);
     env.push(("CLINX_HOOK_SINK".into(), sink.to_string_lossy().into_owned()));
-    tmux::ensure_placeholder(&config.tmux_bin, session, &task.task_ref, &env)?;
-    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, effective_prompt)?;
-    let workspace = Path::new(&task.workspace);
-    let argv = build_agy_argv(config, task.model.as_deref(), workspace);
-    tmux::respawn(&config.tmux_bin, session, workspace, &argv, &env)?;
+    let argv = match &mode {
+        AgyMode::FastPath { .. } => Vec::new(),
+        AgyMode::Resume { conversation } => {
+            build_agy_resume_argv(config, task.model.as_deref(), workspace, conversation)
+        }
+        AgyMode::Fresh { .. } => build_agy_argv(config, task.model.as_deref(), workspace),
+    };
+    match &mode {
+        AgyMode::FastPath { .. } => {}
+        AgyMode::Resume { .. } => {
+            prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
+        }
+        AgyMode::Fresh { .. } if task.continue_session => {
+            prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
+        }
+        AgyMode::Fresh { .. } => {
+            tmux::ensure_placeholder(&config.tmux_bin, session, &task.task_ref, &env)?;
+        }
+    }
+    if !matches!(&mode, AgyMode::FastPath { .. }) {
+        tmux::respawn(&config.tmux_bin, session, workspace, &argv, &env)?;
+    }
     let pane = tmux::pane_state(&config.tmux_bin, session).unwrap_or_default();
+    let provider_handle = match &mode {
+        AgyMode::FastPath { conversation, .. } => {
+            conversation.clone().unwrap_or_else(|| session.to_owned())
+        }
+        AgyMode::Resume { conversation } => conversation.clone(),
+        AgyMode::Fresh { .. } => session.to_owned(),
+    };
     store.mark_tmux_running(
         &task.task_ref,
         execution_ref,
         session,
         pane.pane_id.as_deref(),
         pane.pane_pid,
+        &provider_handle,
     )?;
-    store.append_event(
-        &task.task_ref,
-        Some(execution_ref),
-        "provider.tmux.launch",
-        "exact",
-        None,
-        &json!({
-            "source": "tmux",
-            "provider": "agy",
-            "tmux_session": session,
-            "argv": argv,
-            "prompt_file": prompt_path,
-            "hook_sink": sink,
-        }),
-    )?;
+    match &mode {
+        AgyMode::FastPath { conversation, .. } => {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.resume",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "provider": "agy",
+                    "mode": "fast_path",
+                    "tmux_session": session,
+                    "conversation_id": conversation,
+                    "prompt_file": prompt_path,
+                    "hook_sink": sink,
+                }),
+            )?;
+        }
+        AgyMode::Resume { conversation } => {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.resume",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "provider": "agy",
+                    "mode": "native_resume",
+                    "tmux_session": session,
+                    "conversation_id": conversation,
+                    "argv": argv,
+                    "prompt_file": prompt_path,
+                    "hook_sink": sink,
+                }),
+            )?;
+        }
+        AgyMode::Fresh { fallback } => {
+            if let Some(reason) = fallback {
+                store.append_event(
+                    &task.task_ref,
+                    Some(execution_ref),
+                    "provider.resume.fallback",
+                    "exact",
+                    None,
+                    &json!({
+                        "source": "tmux",
+                        "provider": "agy",
+                        "reason": reason,
+                        "parent_task_id": task.parent_task_id,
+                    }),
+                )?;
+            }
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.launch",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "provider": "agy",
+                    "tmux_session": session,
+                    "argv": argv,
+                    "prompt_file": prompt_path,
+                    "hook_sink": sink,
+                }),
+            )?;
+        }
+    }
+    let fast_path = matches!(&mode, AgyMode::FastPath { .. });
 
     let mut tailer = agy_hooks::Tailer::new(sink);
+    if fast_path {
+        tailer.skip_to_end();
+    }
     let mut session_start: Option<agy_hooks::HookRecord> = None;
-    let mut conversation: Option<String> = None;
+    let mut conversation: Option<String> = match &mode {
+        AgyMode::FastPath { conversation, .. } => conversation.clone(),
+        AgyMode::Resume { conversation } => Some(conversation.clone()),
+        AgyMode::Fresh { .. } => None,
+    };
     let mut transcript_path: Option<std::path::PathBuf> = None;
     let mut transcript_len = 0u64;
     let mut injected = false;
@@ -717,7 +1119,7 @@ fn run_agy(
                                 "source": "tmux",
                                 "provider": "agy",
                                 "prompt_file": prompt_path,
-                                "bytes": effective_prompt.len(),
+                                "bytes": prompt_text.len(),
                             }),
                         )?;
                     } else if ready_since.is_none() {
@@ -730,7 +1132,7 @@ fn run_agy(
             continue;
         }
 
-        if session_start.is_none() && Instant::now() >= hook_deadline {
+        if !fast_path && session_start.is_none() && Instant::now() >= hook_deadline {
             let tail =
                 tmux::capture_tail(&config.tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
             store.append_event(
@@ -1023,5 +1425,37 @@ mod tests {
         let ready = "> Auto mode: edits & safe commands auto-approved\n? for shortcuts\nCTX: 1%";
         assert!(matches!(classify_agy_screen(ready), Screen::Ready));
         assert!(matches!(classify_agy_screen("starting"), Screen::Waiting));
+    }
+
+    #[test]
+    fn resume_argv_uses_resume_and_never_session_id() {
+        let config = config("/home/u/.local/bin/claude");
+        let argv = build_resume_argv(&config, Some("m1"), "sid-9");
+        assert!(argv.windows(2).any(|pair| pair == ["--resume", "sid-9"]));
+        assert!(!argv.iter().any(|arg| arg == "--session-id"));
+        assert!(argv.windows(2).any(|pair| pair == ["--permission-mode", "bypassPermissions"]));
+    }
+
+    #[test]
+    fn agy_resume_argv_keeps_workspace_trust_and_resumes_by_id() {
+        let mut config = config("/home/u/.local/bin/claude");
+        config.agy_bin = "/home/u/.local/bin/agy".into();
+        let argv = build_agy_resume_argv(&config, None, Path::new("/work/dev/demo"), "conv-1");
+        assert!(argv.windows(2).any(|pair| pair == ["--resume", "conv-1"]));
+        assert!(argv.contains(&"--dangerously-skip-permissions".to_string()));
+        let settings_at = argv
+            .iter()
+            .position(|arg| arg == "--settings")
+            .expect("settings flag");
+        let settings: serde_json::Value =
+            serde_json::from_str(&argv[settings_at + 1]).expect("inline settings JSON");
+        assert_eq!(settings["trustedWorkspaces"][0], "/work/dev/demo");
+    }
+
+    #[test]
+    fn resume_help_probe_accepts_both_aliases() {
+        assert!(help_supports_resume("  --conversation  Resume a previous conversation"));
+        assert!(help_supports_resume("  -r, --resume [value]  Resume"));
+        assert!(!help_supports_resume("  --print  Run one prompt"));
     }
 }

@@ -71,6 +71,7 @@ fn observer_http_matches_monitor_contract() {
             parent_task_id: None,
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap();
 
@@ -174,6 +175,7 @@ fn activity_projects_running_events_and_paginates() {
             parent_task_id: None,
             execution_mode: Some("tmux".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap();
     let execution_ref = model::new_execution_ref().unwrap();

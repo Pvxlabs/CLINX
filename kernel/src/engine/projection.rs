@@ -274,6 +274,8 @@ fn event_label(kind: &str) -> String {
         "provider.stalled" => "Provider stalled",
         "provider.tmux.started" => "tmux session started",
         "provider.tmux.launch" => "Provider launched in tmux",
+        "provider.tmux.resume" => "Provider session resumed",
+        "provider.resume.fallback" => "Fresh session with upstream context",
         "provider.tmux.prompt_injected" => "Prompt injected",
         "provider.tmux.cancel_requested" => "Cancel sent to tmux",
         "provider.tmux.pane_dead" => "Pane exited",
@@ -430,6 +432,22 @@ fn activity_item(event: &EventRow) -> Option<Value> {
         "provider.tmux.launch" => (
             "feedback",
             detail_line("provider launched in tmux", &payload, &["tmux_session"]),
+        ),
+        "provider.tmux.resume" => {
+            let label = if payload["mode"].as_str() == Some("fast_path") {
+                "follow-up in the live pane"
+            } else {
+                "provider session resumed"
+            };
+            ("feedback", detail_line(label, &payload, &["tmux_session"]))
+        }
+        "provider.resume.fallback" => (
+            "feedback",
+            detail_line(
+                "fresh session with upstream context",
+                &payload,
+                &["provider", "reason"],
+            ),
         ),
         "provider.tmux.trust_accepted" => (
             "feedback",
@@ -823,6 +841,8 @@ mod tests {
             tmux_session: Some("clx-activity".into()),
             tmux_tag: None,
             execution_mode: "tmux".into(),
+            continue_session: false,
+            parent_session_id: None,
         }
     }
 

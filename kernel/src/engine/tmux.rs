@@ -522,16 +522,32 @@ pub fn plan(
         if !session.name.starts_with(SESSION_PREFIX) || session.keep {
             continue;
         }
-        let task = session
-            .task_ref
-            .as_deref()
-            .and_then(|task_ref| tasks.iter().find(|task| task.task_ref == task_ref));
-        if let Some(task) = task {
+        // A follow-up task can share its parent's session name, so retention
+        // must consider every task that references it. The session is only
+        // reaped once none of them is still active.
+        let owners = tasks.iter().filter(|task| {
+            task.tmux_session == session.name
+                || session.task_ref.as_deref() == Some(task.task_ref.as_str())
+        });
+        let mut active = false;
+        let mut newest: Option<&str> = None;
+        let mut found = false;
+        for task in owners {
+            found = true;
             if !model::terminal(&task.state) {
-                continue;
+                active = true;
+                break;
             }
             let at = task.completed_at.as_deref().or(Some(task.created_at.as_str()));
-            if pool_age(at, now).is_some_and(|age| age >= keep_s) {
+            if at.is_some_and(|at| newest.is_none_or(|current| at > current)) {
+                newest = at;
+            }
+        }
+        if active {
+            continue;
+        }
+        if found {
+            if pool_age(newest, now).is_some_and(|age| age >= keep_s) {
                 kills.push(session.name.clone());
             }
         } else if pool_age(session.created_at.as_deref(), now)

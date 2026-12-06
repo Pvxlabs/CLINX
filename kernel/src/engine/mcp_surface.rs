@@ -70,6 +70,7 @@ impl Surface {
         let parent_task_id = optional_str(arguments, "parent_task_id")?;
         let execution_mode = optional_str(arguments, "execution_mode")?;
         let tmux_tag = optional_str(arguments, "tmux_tag")?;
+        let continue_session = optional_bool(arguments, "continue_session")?.unwrap_or(false);
         let task = self.store.submit(SubmitRequest {
             provider: provider.to_owned(),
             workspace: workspace.to_owned(),
@@ -80,26 +81,79 @@ impl Surface {
             parent_task_id,
             execution_mode,
             tmux_tag,
+            continue_session,
         })?;
+        let parent = match task.parent_task_id.as_deref() {
+            Some(reference) => self.store.get_task(reference)?,
+            None => None,
+        };
+        let mut session = task.tmux_session.clone();
         let mut attach_ready = false;
-        if let Some(session) = task.tmux_session.as_deref() {
-            match self.tmux.ensure(&task.task_ref, session) {
-                Ok(ready) => attach_ready = ready,
-                Err(error) if error == "TMUX_SESSION_CONFLICT" => {
-                    let _ = self.store.fail_queued(&task.task_ref, &error);
-                    return Err(error);
+        let mut session_reused = false;
+        let mut ensure_session = true;
+        if let Some(current) = session.clone() {
+            let reuse_candidate = task.continue_session
+                && parent.as_ref().and_then(|parent| parent.tmux_session.as_deref())
+                    == Some(current.as_str());
+            if reuse_candidate {
+                let inspection = self.tmux.inspect(&current);
+                let alive = inspection["alive"] == true && inspection["pane_dead"] == false;
+                if alive {
+                    // The parent pane is still in its TUI: paste into it.
+                    session_reused = true;
+                    attach_ready = true;
+                } else {
+                    // The parent session died; keep the follow-up on a fresh
+                    // session and resume the native conversation from the
+                    // recorded provider handle.
+                    let replacement = tmux::session_name(&task.task_ref, task.tmux_tag.as_deref())?;
+                    match self
+                        .store
+                        .retarget_tmux_session(&task.task_ref, &replacement)
+                    {
+                        Ok(true) => session = Some(replacement),
+                        Ok(false) => {
+                            // The scheduler claimed the task first; the runner
+                            // owns the pane now. Follow the row's session and
+                            // do not create a placeholder it will not use.
+                            session = self
+                                .store
+                                .get_task(&task.task_ref)?
+                                .and_then(|current| current.tmux_session);
+                            attach_ready = session
+                                .as_deref()
+                                .is_some_and(|session| self.tmux.inspect(session)["alive"] == true);
+                            ensure_session = false;
+                        }
+                        Err(error) => {
+                            let _ = self.store.fail_queued(&task.task_ref, &error);
+                            return Err(error);
+                        }
+                    }
                 }
-                Err(error) => {
-                    // tmux unavailable is not fatal for enqueue: the task is
-                    // still visible and can be cancelled or retried.
-                    let _ = self.store.append_event(
-                        &task.task_ref,
-                        None,
-                        "provider.tmux.unavailable",
-                        "unknown",
-                        None,
-                        &json!({"error_code": error}),
-                    );
+            }
+            if ensure_session
+                && !session_reused
+                && let Some(session) = session.as_deref()
+            {
+                match self.tmux.ensure(&task.task_ref, session) {
+                    Ok(ready) => attach_ready = ready,
+                    Err(error) if error == "TMUX_SESSION_CONFLICT" => {
+                        let _ = self.store.fail_queued(&task.task_ref, &error);
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        // tmux unavailable is not fatal for enqueue: the task
+                        // is still visible and can be cancelled or retried.
+                        let _ = self.store.append_event(
+                            &task.task_ref,
+                            None,
+                            "provider.tmux.unavailable",
+                            "unknown",
+                            None,
+                            &json!({"error_code": error}),
+                        );
+                    }
                 }
             }
         }
@@ -115,9 +169,11 @@ impl Surface {
             "created_at": task.created_at,
             "upstream_context_injected": task.effective_prompt != task.prompt,
             "execution_mode": task.execution_mode,
-            "tmux_session": task.tmux_session,
-            "attach_command": task.tmux_session.as_deref().map(attach_command),
-            "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
+            "continue_session": task.continue_session,
+            "session_reused": session_reused,
+            "tmux_session": session,
+            "attach_command": session.as_deref().map(attach_command),
+            "attach_new_command": session.as_deref().map(attach_new_command),
             "attach_ready": attach_ready,
         }))
     }
@@ -219,6 +275,7 @@ impl Surface {
             "result_status": task.result_status,
             "result_text": task.result_text,
             "execution_mode": task.execution_mode,
+            "continue_session": task.continue_session,
             "tmux_session": task.tmux_session,
             "attach_command": task.tmux_session.as_deref().map(attach_command),
             "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
@@ -325,6 +382,14 @@ fn optional_str(arguments: &Value, key: &str) -> Result<Option<String>> {
             let value = value.trim();
             Ok((!value.is_empty()).then(|| value.to_owned()))
         }
+        Some(_) => Err(format!("{key}_INVALID").to_ascii_uppercase()),
+    }
+}
+
+fn optional_bool(arguments: &Value, key: &str) -> Result<Option<bool>> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(_) => Err(format!("{key}_INVALID").to_ascii_uppercase()),
     }
 }

@@ -25,6 +25,7 @@ fn submit(store: &Store, workspace: &std::path::Path, prompt: &str, parent: Opti
             parent_task_id: parent.map(str::to_owned),
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap()
 }
@@ -94,6 +95,7 @@ fn unknown_parent_is_rejected() {
             parent_task_id: Some("tsk_000000000000000000000000".into()),
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
+            continue_session: false,
         })
         .unwrap_err();
     assert_eq!(error, "PARENT_TASK_NOT_FOUND");
@@ -140,4 +142,163 @@ fn cursor_is_bound_to_task_and_sequence() {
         projection::parse_cursor("tsk_other", &cursor).unwrap_err(),
         "CURSOR_RESET_REQUIRED"
     );
+}
+
+fn submit_continue(
+    store: &Store,
+    workspace: &std::path::Path,
+    prompt: &str,
+    parent: &str,
+    provider: &str,
+    execution_mode: Option<&str>,
+) -> Result<clinx_decision_kernel::engine::model::TaskRow, String> {
+    store.submit(SubmitRequest {
+        provider: provider.into(),
+        workspace: workspace.to_string_lossy().into_owned(),
+        prompt: prompt.into(),
+        title: None,
+        project: None,
+        model: None,
+        parent_task_id: Some(parent.into()),
+        execution_mode: execution_mode.map(str::to_owned),
+        tmux_tag: None,
+        continue_session: true,
+    })
+}
+
+#[test]
+fn continue_session_requires_a_terminal_same_provider_parent() {
+    let dir = workspace();
+    let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+
+    // Missing parent id.
+    let no_parent = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "follow up".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("tmux".into()),
+            tmux_tag: None,
+            continue_session: true,
+        })
+        .unwrap_err();
+    assert_eq!(no_parent, "CONTINUE_SESSION_REQUIRES_PARENT");
+    // Unknown parent id.
+    let missing = submit_continue(&store, dir.path(), "follow up", "tsk_x", "claude", Some("tmux")).unwrap_err();
+    assert_eq!(missing, "PARENT_TASK_NOT_FOUND");
+
+    let parent = submit(&store, dir.path(), "parent", None);
+    let active = submit_continue(&store, dir.path(), "follow up", &parent.task_ref, "claude", Some("tmux")).unwrap_err();
+    assert_eq!(active, "PARENT_TASK_NOT_TERMINAL");
+
+    store
+        .finish(
+            &parent.task_ref,
+            "exe_parent",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("done".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+    let mismatch = submit_continue(&store, dir.path(), "follow up", &parent.task_ref, "agy", Some("tmux")).unwrap_err();
+    assert_eq!(mismatch, "PROVIDER_MISMATCH");
+    let stdio = submit_continue(&store, dir.path(), "follow up", &parent.task_ref, "claude", Some("stdio")).unwrap_err();
+    assert_eq!(stdio, "CONTINUE_SESSION_REQUIRES_TMUX");
+}
+
+#[test]
+fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
+    let dir = workspace();
+    let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+    let parent = submit(&store, dir.path(), "research", None);
+    assert!(store.claim(&parent.task_ref, "exe_parent").unwrap());
+    store
+        .mark_execution_running(&parent.task_ref, "exe_parent", "11111111-2222-4333-8444-555555555555", 1)
+        .unwrap();
+    store
+        .finish(
+            &parent.task_ref,
+            "exe_parent",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("upstream findings".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+
+    let child = submit_continue(&store, dir.path(), "keep going", &parent.task_ref, "claude", Some("tmux")).unwrap();
+    assert!(child.continue_session);
+    assert_eq!(
+        child.parent_session_id.as_deref(),
+        Some("11111111-2222-4333-8444-555555555555")
+    );
+    assert_eq!(child.effective_prompt, "keep going");
+    assert!(!child.effective_prompt.contains("[Upstream Task Context"));
+    // A stdio parent has no tmux session, so the follow-up gets its own.
+    assert!(child.tmux_session.is_some());
+    assert_ne!(child.tmux_session, parent.tmux_session);
+
+    let parent_from_event = submit(&store, dir.path(), "tmux parent", None);
+    store
+        .retarget_tmux_session(&parent_from_event.task_ref, "clx-tmux-parent")
+        .unwrap();
+    assert!(store.claim(&parent_from_event.task_ref, "exe_tmux").unwrap());
+    store
+        .mark_tmux_running(
+            &parent_from_event.task_ref,
+            "exe_tmux",
+            "clx-tmux-parent",
+            Some("%1"),
+            Some(42),
+            "clx-tmux-parent",
+        )
+        .unwrap();
+    store
+        .append_event(
+            &parent_from_event.task_ref,
+            Some("exe_tmux"),
+            "provider.tmux.launch",
+            "exact",
+            None,
+            &serde_json::json!({"session_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}),
+        )
+        .unwrap();
+    store
+        .finish(
+            &parent_from_event.task_ref,
+            "exe_tmux",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("tmux findings".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+    let from_event = submit_continue(
+        &store,
+        dir.path(),
+        "follow the tmux parent",
+        &parent_from_event.task_ref,
+        "claude",
+        Some("tmux"),
+    )
+    .unwrap();
+    assert_eq!(
+        from_event.parent_session_id.as_deref(),
+        Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+    );
+    assert_eq!(from_event.tmux_session.as_deref(), Some("clx-tmux-parent"));
 }
