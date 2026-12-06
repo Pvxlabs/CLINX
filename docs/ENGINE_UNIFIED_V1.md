@@ -111,6 +111,7 @@ result:
 | `clinx_list_tasks` | `state`(active\|recent\|all)、`limit`、`offset` |
 | `clinx_get_task` | 任务、execution、result、父任务 |
 | `clinx_get_events` | 按 `after` 游标分页，返回 kind/correlation/payload |
+| `clinx_wait_task` | 阻塞等待终态；`timeout_s`(1..600，默认 300)、`poll_ms`(250..5000，默认 1500)，额外返回 `timed_out`/`waited_ms` |
 | `clinx_cancel_task` | `approved=true` |
 
 注册到 Claude Code：
@@ -187,7 +188,7 @@ cargo test --locked --manifest-path kernel/Cargo.toml \
 ```
 
 - `engine_store`：迁移、入队、父任务注入、原子认领、游标。
-- `engine_mcp`：5 个工具、参数校验、取消、父任务回读。
+- `engine_mcp`：6 个工具、参数校验、取消、父任务回读、阻塞等待终态。
 - `engine_http`：Bearer/方法限制、`/v1` 字段与游标形状、`/v2` 空页。
 - `engine_scheduler`：跨 workspace 并行、同 workspace 串行、事件落库（fixture 驱动，无真实额度）。
 

@@ -1,12 +1,12 @@
-//! Engine MCP tool surface: five tools, validation, parent context and
-//! cancellation.
+//! Engine MCP tool surface: six tools, validation, parent context,
+//! cancellation and blocking waits.
 
 use clinx_decision_kernel::engine::{
     Store, mcp_surface::Surface, model,
     store::{Finish, SubmitRequest},
 };
 use serde_json::json;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 fn setup() -> (tempfile::TempDir, Arc<Store>, Surface) {
     let dir = tempfile::tempdir().unwrap();
@@ -16,7 +16,7 @@ fn setup() -> (tempfile::TempDir, Arc<Store>, Surface) {
 }
 
 #[test]
-fn registry_exposes_exactly_five_tools() {
+fn registry_exposes_exactly_six_tools() {
     let registry = clinx_decision_kernel::engine::mcp_surface::registry();
     let names = registry["tools"]
         .as_array()
@@ -31,6 +31,7 @@ fn registry_exposes_exactly_five_tools() {
             "clinx_list_tasks",
             "clinx_get_task",
             "clinx_get_events",
+            "clinx_wait_task",
             "clinx_cancel_task"
         ]
     );
@@ -48,6 +49,33 @@ fn registry_exposes_exactly_five_tools() {
         submit["inputSchema"]["properties"]["continue_session"]["default"],
         false
     );
+    let wait = registry["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "clinx_wait_task")
+        .unwrap();
+    assert_eq!(wait["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        wait["inputSchema"]["properties"]["timeout_s"]["default"],
+        300
+    );
+    assert_eq!(wait["inputSchema"]["properties"]["timeout_s"]["minimum"], 1);
+    assert_eq!(
+        wait["inputSchema"]["properties"]["timeout_s"]["maximum"],
+        600
+    );
+    assert_eq!(
+        wait["inputSchema"]["properties"]["poll_ms"]["default"],
+        1500
+    );
+    assert_eq!(wait["inputSchema"]["properties"]["poll_ms"]["minimum"], 250);
+    assert_eq!(
+        wait["inputSchema"]["properties"]["poll_ms"]["maximum"],
+        5000
+    );
+    assert_eq!(wait["annotations"]["readOnlyHint"], true);
+    assert_eq!(wait["annotations"]["destructiveHint"], false);
 }
 
 #[test]
@@ -351,4 +379,140 @@ fn continue_session_submits_without_upstream_header() {
         .invoke("clinx_get_task", &json!({"task_ref": child["task_ref"]}))
         .unwrap();
     assert_eq!(detail["continue_session"], true);
+}
+
+fn submit_queued(store: &Store, workspace: &str) -> String {
+    store
+        .submit(SubmitRequest {
+            provider: "agy".into(),
+            workspace: workspace.into(),
+            prompt: "wait for me".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
+            continue_session: false,
+        })
+        .unwrap()
+        .task_ref
+}
+
+#[test]
+fn wait_task_returns_terminal_task_immediately() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+    store
+        .finish(
+            &task_ref,
+            "exe_done",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("already finished".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+
+    let waited = surface
+        .invoke("clinx_wait_task", &json!({"task_ref": task_ref}))
+        .unwrap();
+    assert_eq!(waited["state"], "COMPLETED");
+    assert_eq!(waited["result_text"], "already finished");
+    assert_eq!(waited["timed_out"], false);
+    assert!(waited["waited_ms"].as_u64().unwrap() < 1000);
+}
+
+#[test]
+fn wait_task_wakes_when_background_thread_finishes() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+
+    let worker = {
+        let store = store.clone();
+        let task_ref = task_ref.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            store
+                .finish(
+                    &task_ref,
+                    "exe_background",
+                    Finish {
+                        state: model::TASK_COMPLETED,
+                        result_status: Some("PASS".into()),
+                        result_text: Some("background result".into()),
+                        error_code: None,
+                        error_message: None,
+                    },
+                )
+                .unwrap();
+        })
+    };
+
+    let waited = surface
+        .invoke(
+            "clinx_wait_task",
+            &json!({"task_ref": task_ref, "timeout_s": 5, "poll_ms": 250}),
+        )
+        .unwrap();
+    worker.join().unwrap();
+
+    assert_eq!(waited["state"], "COMPLETED");
+    assert_eq!(waited["result_text"], "background result");
+    assert_eq!(waited["timed_out"], false);
+    assert!(waited["waited_ms"].as_u64().unwrap() >= 200);
+}
+
+#[test]
+fn wait_task_times_out_with_current_state() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+
+    let waited = surface
+        .invoke(
+            "clinx_wait_task",
+            &json!({"task_ref": task_ref, "timeout_s": 1, "poll_ms": 250}),
+        )
+        .unwrap();
+    assert_eq!(waited["state"], "QUEUED");
+    assert_eq!(waited["result_text"], serde_json::Value::Null);
+    assert_eq!(waited["timed_out"], true);
+    assert!(waited["waited_ms"].as_u64().unwrap() >= 900);
+}
+
+#[test]
+fn wait_task_rejects_missing_task_and_out_of_range_options() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    assert_eq!(
+        surface
+            .invoke("clinx_wait_task", &json!({"task_ref": "tsk_missing"}))
+            .unwrap_err(),
+        "TASK_NOT_FOUND"
+    );
+    let task_ref = submit_queued(&store, &workspace);
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_wait_task",
+                &json!({"task_ref": task_ref, "timeout_s": 0}),
+            )
+            .unwrap_err(),
+        "TIMEOUT_S_INVALID"
+    );
+    assert_eq!(
+        surface
+            .invoke(
+                "clinx_wait_task",
+                &json!({"task_ref": task_ref, "poll_ms": 100}),
+            )
+            .unwrap_err(),
+        "POLL_MS_INVALID"
+    );
 }

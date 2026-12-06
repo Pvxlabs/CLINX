@@ -5,6 +5,10 @@
 
 ## 未发布 — 2026-12-06（方案 B 第二期：agy 原生 tmux）
 
+- 新增只读 MCP 工具 `clinx_wait_task`：按 `poll_ms`（250..5000，默认 1500）
+  只读轮询，阻塞到任务进入 `COMPLETED`/`FAILED`/`CANCELLED` 或
+  `timeout_s`（1..600，默认 300）到期；返回 `clinx_get_task` 同构载荷并附加
+  `timed_out`/`waited_ms`，未知 `task_ref` 立即返回 `TASK_NOT_FOUND`。
 - `agy` 默认改为原生交互式 tmux PTY；显式 `execution_mode=stdio` 保留回滚。
   移除 `TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER` 拦截。
 - 新增 `kernel/src/engine/agy_hooks.rs`：增量解析 `CLINX_HOOK_SINK` 的

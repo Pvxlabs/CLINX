@@ -3,7 +3,7 @@
   "discover_protocol": "2026-07-28",
   "server_name": "clinx-engine",
   "server_version": "0.1.0",
-  "instructions": "CLINX engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (native claude CLI, falling back to the claude-go wrapper) or agy (Antigravity CLI). Both providers use a native interactive tmux PTY by default; claude is followed through its JSONL transcript and agy through SessionStart/Stop hooks. Pass execution_mode=stdio to use the legacy headless adapter as a rollback path. Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header; add continue_session=true to follow up inside the terminal parent's native session instead (the upstream header is then only injected when a fresh conversation is unavoidable). Poll clinx_get_task or clinx_get_events for progress. Cancellation requires approved=true. This server is read-only apart from enqueue and cancel; it never returns provider credentials or raw tool output.",
+  "instructions": "CLINX engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (native claude CLI, falling back to the claude-go wrapper) or agy (Antigravity CLI). Both providers use a native interactive tmux PTY by default; claude is followed through its JSONL transcript and agy through SessionStart/Stop hooks. Pass execution_mode=stdio to use the legacy headless adapter as a rollback path. Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header; add continue_session=true to follow up inside the terminal parent's native session instead (the upstream header is then only injected when a fresh conversation is unavoidable). Poll clinx_get_task or clinx_get_events for progress, or call clinx_wait_task to block until the task reaches a terminal state without spending tokens on polling. Cancellation requires approved=true. This server is read-only apart from enqueue and cancel; it never returns provider credentials or raw tool output.",
   "tools": [
     {
       "name": "clinx_submit_task",
@@ -86,6 +86,33 @@
           "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
           "after": { "type": "string", "maxLength": 64 },
           "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+        },
+        "required": ["task_ref"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "clinx_wait_task",
+      "description": "Block until one task reaches a terminal state (COMPLETED/FAILED/CANCELLED) or the timeout expires. Returns the same payload as clinx_get_task plus timed_out and waited_ms.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600,
+            "default": 300,
+            "description": "Maximum seconds to wait for a terminal state."
+          },
+          "poll_ms": {
+            "type": "integer",
+            "minimum": 250,
+            "maximum": 5000,
+            "default": 1500,
+            "description": "Read-only re-check interval in milliseconds."
+          }
         },
         "required": ["task_ref"],
         "additionalProperties": false

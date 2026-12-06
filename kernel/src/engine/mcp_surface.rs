@@ -1,7 +1,7 @@
 //! MCP stdio surface for the unified engine.
 //!
 //! The framing is the same newline-delimited JSON-RPC loop used by the legacy
-//! `clinx-mcp`, but the tool surface is the five engine tools. No authority
+//! `clinx-mcp`, but the tool surface is the six engine tools. No authority
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 pub fn registry() -> Value {
@@ -55,6 +56,7 @@ impl Surface {
             "clinx_list_tasks" => self.list(arguments),
             "clinx_get_task" => self.get(arguments),
             "clinx_get_events" => self.events(arguments),
+            "clinx_wait_task" => self.wait(arguments),
             "clinx_cancel_task" => self.cancel(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
@@ -221,7 +223,51 @@ impl Surface {
     }
 
     fn get(&self, arguments: &Value) -> Result<Value> {
+        self.task_view(required_str(arguments, "task_ref")?)
+    }
+
+    /// Block until the task reaches a terminal state or the timeout expires.
+    /// Polling is a read-only `store.get_task`; the response is `clinx_get_task`
+    /// plus `timed_out` and `waited_ms`.
+    fn wait(&self, arguments: &Value) -> Result<Value> {
         let task_ref = required_str(arguments, "task_ref")?;
+        // Existence is validated before anything else, so an unknown reference
+        // fails immediately even when the timeout options are malformed.
+        if self.store.get_task(task_ref)?.is_none() {
+            return Err("TASK_NOT_FOUND".into());
+        }
+        let timeout_s = optional_usize(arguments, "timeout_s")?.unwrap_or(300);
+        if !(1..=600).contains(&timeout_s) {
+            return Err("TIMEOUT_S_INVALID".into());
+        }
+        let poll_ms = optional_usize(arguments, "poll_ms")?.unwrap_or(1500);
+        if !(250..=5000).contains(&poll_ms) {
+            return Err("POLL_MS_INVALID".into());
+        }
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(timeout_s as u64);
+        let mut view = self.task_view(task_ref)?;
+        loop {
+            let terminal = view["state"].as_str().is_some_and(model::terminal);
+            if terminal || Instant::now() >= deadline {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(poll_ms as u64)));
+            view = self.task_view(task_ref)?;
+        }
+        let timed_out = !view["state"].as_str().is_some_and(model::terminal);
+        if let Some(object) = view.as_object_mut() {
+            object.insert("timed_out".into(), json!(timed_out));
+            object.insert(
+                "waited_ms".into(),
+                json!(started.elapsed().as_millis() as u64),
+            );
+        }
+        Ok(view)
+    }
+
+    fn task_view(&self, task_ref: &str) -> Result<Value> {
         let task = self
             .store
             .get_task(task_ref)?
