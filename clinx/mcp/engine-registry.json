@@ -17,7 +17,11 @@
             "description": "Absolute path to an existing directory (repository or worktree)."
           },
           "prompt": { "type": "string", "minLength": 1, "maxLength": 200000 },
-          "title": { "type": "string", "maxLength": 200 },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional short structured title, e.g. 项目「主题」. Leading Markdown markers are stripped from a derived title when this is omitted."
+          },
           "project": { "type": "string", "maxLength": 120 },
           "model": { "type": "string", "maxLength": 120 },
           "parent_task_id": {

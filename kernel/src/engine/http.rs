@@ -120,10 +120,93 @@ fn activity(
         .get_task(&task_ref)
         .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?
         .ok_or((404, "TASK_NOT_FOUND"))?;
+    let execution_ref = arguments["execution_ref"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or((400, "INVALID_QUERY"))?;
     let execution = store
-        .latest_execution(&task_ref)
+        .execution_for_task(&task_ref, execution_ref)
         .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
-    Ok(projection::activity_page(&task, execution.as_ref(), now))
+    let after = activity_cursor_argument(&task_ref, arguments, "after")?;
+    let before = activity_cursor_argument(&task_ref, arguments, "before")?;
+    if after.is_some() && before.is_some() {
+        return Err((400, "INVALID_QUERY"));
+    }
+    let limit = arguments["limit"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(projection::ACTIVITY_PAGE)
+        .clamp(1, projection::ACTIVITY_PAGE);
+    let started = execution.is_some() || task.started_at.is_some();
+    if execution.is_none() {
+        return Ok(projection::activity_page(
+            &task, execution_ref, started, &[], now, None, None, false,
+        ));
+    }
+    let (events, next_cursor, older_cursor, has_more) = if let Some(after) = after {
+        let (rows, has_more) = store
+            .activity_after(&task_ref, execution_ref, after, limit)
+            .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+        let next = rows
+            .last()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq))
+            .unwrap_or_else(|| projection::activity_cursor(&task_ref, after));
+        (rows, Some(next), None, has_more)
+    } else if let Some(before) = before {
+        let (rows, has_more) = store
+            .activity_before(&task_ref, execution_ref, before, limit)
+            .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+        let next = rows
+            .last()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let older = (has_more)
+            .then(|| rows.first())
+            .flatten()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq));
+        (rows, next, older, has_more)
+    } else {
+        let (rows, has_more) = store
+            .activity_latest(&task_ref, execution_ref, limit)
+            .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+        let next = rows
+            .last()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq))
+            .unwrap_or_else(|| projection::activity_cursor(&task_ref, 0));
+        let older = (has_more)
+            .then(|| rows.first())
+            .flatten()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq));
+        (rows, Some(next), older, has_more)
+    };
+    Ok(projection::activity_page(
+        &task,
+        execution_ref,
+        started,
+        &events,
+        now,
+        next_cursor,
+        older_cursor,
+        has_more,
+    ))
+}
+
+fn activity_cursor_argument(
+    task_ref: &str,
+    arguments: &Value,
+    key: &str,
+) -> std::result::Result<Option<i64>, (u16, &'static str)> {
+    let Some(cursor) = arguments[key].as_str().filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    projection::parse_activity_cursor(task_ref, cursor)
+        .map(Some)
+        .map_err(|code| {
+            if code == "CURSOR_RESET_REQUIRED" {
+                (409, "CURSOR_RESET_REQUIRED")
+            } else {
+                (400, "INVALID_QUERY")
+            }
+        })
 }
 
 fn task_ref(arguments: &Value) -> std::result::Result<String, (u16, &'static str)> {

@@ -4,11 +4,11 @@
 use clinx_decision_kernel::{
     engine::{
         EngineConfig, Store, http, model,
-        store::SubmitRequest,
+        store::{Finish, SubmitRequest},
     },
     observer_http,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -149,6 +149,190 @@ fn observer_http_matches_monitor_contract() {
     let (status, body) = request(port, "GET", "/v2/observations", Some(TOKEN));
     assert_eq!(status, 200, "{body}");
     assert_eq!(body_json(&body)["schema_version"], "clinx-observation-v1");
+
+    runtime.invoke("observer_http.close", &bound, make()).unwrap();
+}
+
+#[test]
+fn activity_projects_running_events_and_paginates() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = EngineConfig::for_tests(
+        dir.path().join("engine.sqlite3"),
+        TOKEN,
+        "claude".into(),
+        "agy".into(),
+    );
+    let store = Arc::new(Store::open(&config.db_path).unwrap());
+    let task = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "activity contract".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("tmux".into()),
+            tmux_tag: None,
+        })
+        .unwrap();
+    let execution_ref = model::new_execution_ref().unwrap();
+    assert!(store.claim(&task.task_ref, &execution_ref).unwrap());
+    store
+        .mark_execution_running(&task.task_ref, &execution_ref, "handle", 1)
+        .unwrap();
+    let _thinking = store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.thinking",
+            "exact",
+            None,
+            &json!({"thinking": "inspect the API surface"}),
+        )
+        .unwrap();
+    let tool_use = store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.tool_use",
+            "exact",
+            None,
+            &json!({"name": "Read", "input": {"file_path": "/work/dev/clinx/README.md"}}),
+        )
+        .unwrap();
+    let _tool_result = store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.user.tool_result",
+            "exact",
+            None,
+            &json!({"content": "read ok", "is_error": false}),
+        )
+        .unwrap();
+    let message = store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.message",
+            "exact",
+            None,
+            &json!({"text": "Implemented the fix."}),
+        )
+        .unwrap();
+    let _result = store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.result",
+            "exact",
+            None,
+            &json!({"source": "transcript", "result_status": "PASS", "text": "Done."}),
+        )
+        .unwrap();
+
+    let runtime = observer_http::Runtime::default();
+    let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+    let make = || http::callback(store.clone(), TOKEN.into(), heartbeat.clone());
+    let bound = runtime
+        .invoke(
+            "observer_http.bind",
+            &json!({"port": 0, "audit_methods": false}),
+            make(),
+        )
+        .unwrap();
+    runtime.invoke("observer_http.start", &bound, make()).unwrap();
+    let port = bound["address"][1].as_u64().unwrap() as u16;
+    let base = format!("/v1/tasks/{}/activity", task.task_ref);
+
+    let path = format!("{base}?execution_ref={execution_ref}");
+    let (status, body) = request(port, "GET", &path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let page = body_json(&body);
+    assert_eq!(page["schema_version"], "1");
+    assert_eq!(page["task_ref"], task.task_ref);
+    assert_eq!(page["execution_ref"], execution_ref);
+    assert_eq!(page["source"], "CODEX_NATIVE_HISTORY");
+    assert_eq!(page["availability"], "AVAILABLE");
+    assert_eq!(page["reason"], Value::Null);
+    let items = page["items"].as_array().unwrap();
+    // task.started + execution.started + thinking + tool_use + tool_result
+    // + assistant message + result.
+    assert_eq!(items.len(), 7);
+    assert!(items.iter().all(|item| matches!(
+        item["kind"].as_str(),
+        Some("feedback" | "result")
+    )));
+    assert!(
+        items
+            .iter()
+            .all(|item| item["text"].as_str().unwrap().len() <= 16_384)
+    );
+    let texts = items
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(texts.iter().any(|text| text.contains("Thinking")));
+    assert!(texts.iter().any(|text| text.contains("Read")));
+    assert!(texts.iter().any(|text| text.contains("Tool result")));
+    assert!(texts.iter().any(|text| text.contains("Implemented the fix.")));
+    assert_eq!(items.last().unwrap()["kind"], "result");
+    assert_eq!(items.last().unwrap()["text"], "Done.");
+
+    // Activity cursors are opaque and match MonitorApp's URL-safe shape.
+    let next = page["next_cursor"].as_str().unwrap();
+    assert!(
+        next.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    );
+    let after_path = format!("{base}?execution_ref={execution_ref}&after={next}");
+    let (status, body) = request(port, "GET", &after_path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let after_page = body_json(&body);
+    assert!(after_page["items"].as_array().unwrap().is_empty());
+    assert_eq!(after_page["next_cursor"], next);
+    assert_eq!(after_page["has_more"], false);
+
+    // Initial pages are the newest window; `before` walks older events.
+    let paged_path = format!("{base}?execution_ref={execution_ref}&limit=2");
+    let (status, body) = request(port, "GET", &paged_path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let paged = body_json(&body);
+    let paged_items = paged["items"].as_array().unwrap();
+    assert_eq!(paged_items.len(), 2);
+    assert_eq!(paged_items[0]["ordinal"], message);
+    assert_eq!(paged["has_more"], true);
+    let older = paged["older_cursor"].as_str().unwrap();
+    let older_path = format!("{base}?execution_ref={execution_ref}&before={older}&limit=2");
+    let (status, body) = request(port, "GET", &older_path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let older_page = body_json(&body);
+    let older_items = older_page["items"].as_array().unwrap();
+    assert_eq!(older_items.len(), 2);
+    assert_eq!(older_items[0]["ordinal"], tool_use);
+    assert_eq!(older_page["has_more"], true);
+
+    store
+        .finish(
+            &task.task_ref,
+            &execution_ref,
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("Done.".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+    let (status, body) = request(port, "GET", &format!("{base}?execution_ref={execution_ref}"), Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let completed = body_json(&body);
+    assert_eq!(completed["availability"], "AVAILABLE");
+    let completed_items = completed["items"].as_array().unwrap();
+    assert_eq!(completed_items.last().unwrap()["kind"], "result");
+    assert_eq!(completed_items.last().unwrap()["text"], "Done.");
 
     runtime.invoke("observer_http.close", &bound, make()).unwrap();
 }

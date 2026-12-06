@@ -331,7 +331,7 @@ fn request(a: &Value, call: &Callback) -> Response {
     let activity = &ACTIVITY;
     if let Some(c) = activity.captures(&path) {
         let eref = arg(&query, "execution_ref", json!(""));
-        if !allowed(&query, &["execution_ref", "after", "before"])
+        if !allowed(&query, &["execution_ref", "after", "before", "limit"])
             || (query.contains_key("after") && query.contains_key("before"))
             || !IDENTIFIER.is_match(text(&eref))
             || ["after", "before"]
@@ -340,11 +340,12 @@ fn request(a: &Value, call: &Callback) -> Response {
         {
             return Err(Failure::api(400, "INVALID_QUERY"));
         }
+        let limit = query.get("limit").map(integer).transpose()?.unwrap_or(Value::Null);
         return read(
             call,
             "store",
             "task_activity",
-            json!({"task_ref":&c[1],"execution_ref":eref,"after":arg(&query,"after",Value::Null),"before":arg(&query,"before",Value::Null)}),
+            json!({"task_ref":&c[1],"execution_ref":eref,"after":arg(&query,"after",Value::Null),"before":arg(&query,"before",Value::Null),"limit":limit}),
         );
     }
     let task = &TASK;

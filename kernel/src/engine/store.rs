@@ -371,6 +371,108 @@ impl Store {
             .optional())
     }
 
+    /// Exact execution lookup used by the activity projection. A stale
+    /// execution reference must not read another task's events.
+    pub fn execution_for_task(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+    ) -> Result<Option<ExecutionRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {EXEC_COLUMNS} FROM executions \
+                     WHERE task_ref = ?1 AND execution_ref = ?2"
+                ),
+                params![task_ref, execution_ref],
+                model::execution_from_row,
+            )
+            .optional())
+    }
+
+    /// Newer activity events for an exact execution, oldest first.
+    pub fn activity_after(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<(Vec<EventRow>, bool)> {
+        let limit = limit.clamp(1, 40);
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events \
+             WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
+             ORDER BY seq ASC LIMIT ?4"
+        )))?;
+        let rows = db(statement.query_map(
+            params![task_ref, execution_ref, after_seq, (limit + 1) as i64],
+            model::event_from_row,
+        ))?;
+        let mut events = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        let has_more = events.len() > limit;
+        events.truncate(limit);
+        Ok((events, has_more))
+    }
+
+    /// Older activity events for an exact execution, oldest first.
+    pub fn activity_before(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        before_seq: i64,
+        limit: usize,
+    ) -> Result<(Vec<EventRow>, bool)> {
+        let limit = limit.clamp(1, 40);
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events \
+             WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
+             ORDER BY seq DESC LIMIT ?4"
+        )))?;
+        let rows = db(statement.query_map(
+            params![task_ref, execution_ref, before_seq, (limit + 1) as i64],
+            model::event_from_row,
+        ))?;
+        let mut events = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        let has_more = events.len() > limit;
+        events.truncate(limit);
+        events.reverse();
+        Ok((events, has_more))
+    }
+
+    /// Newest activity events for an exact execution, oldest first.
+    pub fn activity_latest(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        limit: usize,
+    ) -> Result<(Vec<EventRow>, bool)> {
+        let limit = limit.clamp(1, 40);
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events \
+             WHERE task_ref = ?1 AND execution_ref = ?2 \
+             ORDER BY seq DESC LIMIT ?3"
+        )))?;
+        let rows = db(statement.query_map(
+            params![task_ref, execution_ref, (limit + 1) as i64],
+            model::event_from_row,
+        ))?;
+        let mut events = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        let has_more = events.len() > limit;
+        events.truncate(limit);
+        events.reverse();
+        Ok((events, has_more))
+    }
+
     pub fn list_queued(&self, limit: usize) -> Result<Vec<TaskRow>> {
         let connection = self.lock()?;
         let mut statement = db(connection.prepare(&format!(

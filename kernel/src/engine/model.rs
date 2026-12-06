@@ -242,9 +242,13 @@ pub fn project_name(workspace: &Path) -> String {
         .unwrap_or_else(|| workspace.to_string_lossy().into_owned())
 }
 
+/// Derive a short title from an untitled prompt. Leading Markdown markers
+/// (`#`, `**`, backticks) are presentation noise in a task list, so they are
+/// removed before the 80-character cut.
 pub fn default_title(prompt: &str) -> String {
     let line = prompt.lines().next().unwrap_or("").trim();
-    let mut title: String = line.chars().take(80).collect();
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '`'));
+    let mut title: String = line.trim().chars().take(80).collect();
     if title.is_empty() {
         title = "Untitled task".into();
     }
@@ -433,6 +437,15 @@ mod tests {
         let (encoded, bytes) = bounded_payload(&value, 64);
         assert_eq!(bytes, serde_json::to_string(&value).unwrap().len() as i64);
         assert!(encoded.contains("truncated"));
+    }
+
+    #[test]
+    fn default_title_strips_leading_markdown_and_truncates() {
+        assert_eq!(default_title("## Fix the **observer**"), "Fix the **observer**");
+        assert_eq!(default_title("**Bold** summary"), "Bold** summary");
+        assert_eq!(default_title("```rust"), "rust");
+        assert_eq!(default_title("   #      "), "Untitled task");
+        assert_eq!(default_title("x".repeat(100).as_str()).chars().count(), 80);
     }
 
     #[test]
