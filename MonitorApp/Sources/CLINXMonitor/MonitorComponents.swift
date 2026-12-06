@@ -440,3 +440,94 @@ struct MetadataGrid: View {
         }
     }
 }
+
+/// Manages extra unified-engine Observer nodes (for example `imac` alongside `p620`).
+struct AdditionalNodesSection: View {
+    @ObservedObject var store: MonitorStore
+
+    @State private var label = ""
+    @State private var endpoint = ""
+    @State private var accessKey = ""
+    @State private var feedback: String?
+    @State private var feedbackIsError = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Additional nodes")
+                .font(DS.Font.bodyEmphasis)
+                .foregroundStyle(DS.Palette.textSecondary)
+
+            if !store.additionalNodes.isEmpty {
+                ForEach(store.additionalNodes) { node in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(node.label).font(DS.Font.bodyEmphasis)
+                            Text(node.endpoint)
+                                .font(DS.Font.mono(10.5))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("Remove", role: .destructive) {
+                            store.removeAdditionalNode(id: node.id)
+                            feedbackIsError = false
+                            feedback = "Removed node \(node.label)."
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary))
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("Host (e.g. imac)", text: $label)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 130)
+                TextField("Observer HTTPS address", text: $endpoint)
+                    .textFieldStyle(.roundedBorder)
+                    .font(DS.Font.mono(11))
+            }
+
+            HStack(spacing: 8) {
+                SecureField("Read-only access key…", text: $accessKey)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { addNode() }
+                Button { addNode() } label: { Text("Add").frame(width: 64) }
+                    .disabled(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || accessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Text("Tasks from all configured nodes merge into the sidebar and group under Hosts.")
+                .font(DS.Font.micro)
+                .foregroundStyle(DS.Palette.textTertiary)
+
+            if let feedback {
+                Text(feedback)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(feedbackIsError ? DS.Palette.error : DS.Palette.success)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func addNode() {
+        do {
+            try store.addAdditionalNode(label: label, endpoint: endpoint, token: accessKey)
+            let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            label = ""
+            endpoint = ""
+            accessKey = ""
+            feedbackIsError = false
+            feedback = "Added node \(name). Polling restarted."
+        } catch MonitorError.credentialUnavailable {
+            feedbackIsError = true
+            feedback = "The access key was rejected (32–256 characters, A–Z a–z 0–9 _ -)."
+        } catch {
+            feedbackIsError = true
+            feedback = "The endpoint must be a private HTTPS URL without credentials, path or query."
+        }
+    }
+}

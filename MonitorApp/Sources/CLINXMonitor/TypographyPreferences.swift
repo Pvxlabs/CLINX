@@ -106,6 +106,7 @@ struct InterfaceFont {
 private struct InterfaceFontModifier: ViewModifier {
     let font: InterfaceFont
     private var preferences = TypographyPreferences()
+    init(font: InterfaceFont) { self.font = font }
     func body(content: Content) -> some View {
         content.font(font.resolved(in: preferences.style))
     }

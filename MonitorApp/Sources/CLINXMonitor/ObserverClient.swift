@@ -264,3 +264,167 @@ public actor ObserverClient: ObserverServing, ActivityServing, NetworkObservatio
     }
 
 }
+
+/// A manually configured read-only Observer host (for example `imac` alongside `p620`).
+struct ManualObserverNode: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var label: String
+    var endpoint: String
+
+    var credentialAccount: String { "manual-node:\(id)" }
+}
+
+/// Aggregates multiple independent unified-engine Observers (for example P620 + iMac)
+/// behind the existing single-observer protocols without altering the read-only contract.
+actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationServing {
+    private let clients: [ObserverClient]
+    private var taskOwners: [String: Int] = [:]
+
+    init(clients: [ObserverClient]) {
+        self.clients = clients
+    }
+
+    func health() async throws -> ObserverHealth {
+        var firstError: Error?
+        var okHealth: ObserverHealth?
+        for client in clients {
+            do {
+                let value = try await client.health()
+                if value.status == "OK" { return value }
+                okHealth = okHealth ?? value
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        if let okHealth { return okHealth }
+        throw firstError ?? MonitorError.invalidEndpoint
+    }
+
+    func tasks(active: Bool, offset: Int = 0) async throws -> TaskPage {
+        var merged: [ObservedTask] = []
+        var latestObservedAt = ""
+        var anyHasMore = false
+        var nextOffset: Int?
+        var succeeded = 0
+        var firstError: Error?
+
+        await withTaskGroup(of: (Int, Result<TaskPage, Error>).self) { group in
+            for (index, client) in clients.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await client.tasks(active: active, offset: offset))) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            for await (index, outcome) in group {
+                switch outcome {
+                case .success(let page):
+                    succeeded += 1
+                    if page.observedAt > latestObservedAt { latestObservedAt = page.observedAt }
+                    if page.hasMore {
+                        anyHasMore = true
+                        nextOffset = nextOffset ?? page.nextOffset
+                    }
+                    for item in page.items {
+                        taskOwners[item.taskRef] = index
+                        merged.append(item)
+                    }
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+            }
+        }
+
+        if succeeded == 0 { throw firstError ?? MonitorError.invalidResponse }
+        merged.sort { lhs, rhs in
+            let l = lhs.timestamps.lastProgressAt ?? lhs.timestamps.updatedAt ?? ""
+            let r = rhs.timestamps.lastProgressAt ?? rhs.timestamps.updatedAt ?? ""
+            return l > r
+        }
+        return TaskPage(
+            schemaVersion: "1",
+            observedAt: latestObservedAt,
+            items: merged,
+            nextOffset: nextOffset,
+            hasMore: anyHasMore
+        )
+    }
+
+    private func orderedClients(for ref: String) -> [(Int, ObserverClient)] {
+        var order = Array(clients.indices)
+        if let owner = taskOwners[ref], owner < clients.count {
+            order.removeAll { $0 == owner }
+            order.insert(owner, at: 0)
+        }
+        return order.map { ($0, clients[$0]) }
+    }
+
+    func task(_ ref: String) async throws -> ObservedTask {
+        var firstError: Error?
+        for (index, client) in orderedClients(for: ref) {
+            do {
+                let value = try await client.task(ref)
+                taskOwners[ref] = index
+                return value
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? MonitorError.server(404)
+    }
+
+    func events(_ ref: String, after: String? = nil) async throws -> EventPage {
+        var firstError: Error?
+        for (index, client) in orderedClients(for: ref) {
+            do {
+                let value = try await client.events(ref, after: after)
+                taskOwners[ref] = index
+                return value
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? MonitorError.server(404)
+    }
+
+    func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage {
+        var firstError: Error?
+        for (index, client) in orderedClients(for: ref) {
+            do {
+                let value = try await client.activity(ref, execution: execution, after: after, before: before)
+                taskOwners[ref] = index
+                return value
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? MonitorError.server(404)
+    }
+
+    func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
+        if let first = clients.first {
+            return try await first.observations(filters: filters, cursor: cursor)
+        }
+        throw MonitorError.invalidEndpoint
+    }
+
+    func observation(_ id: String, cursor: String?) async throws -> ObservationDetail {
+        if let first = clients.first {
+            return try await first.observation(id, cursor: cursor)
+        }
+        throw MonitorError.invalidEndpoint
+    }
+
+    func observationContext(_ id: String, cursor: String?) async throws -> ObservationContext {
+        if let first = clients.first {
+            return try await first.observationContext(id, cursor: cursor)
+        }
+        throw MonitorError.invalidEndpoint
+    }
+
+    func observationActivity(_ id: String, cursor: String?) async throws -> ObservationActivityPage {
+        if let first = clients.first {
+            return try await first.observationActivity(id, cursor: cursor)
+        }
+        throw MonitorError.invalidEndpoint
+    }
+}

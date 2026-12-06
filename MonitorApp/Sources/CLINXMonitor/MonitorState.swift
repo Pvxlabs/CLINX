@@ -99,6 +99,7 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var endpointText: String
     @Published private(set) var linkedDeviceID: String?
     @Published private(set) var linkedDeviceName: String?
+    @Published private(set) var additionalNodes: [ManualObserverNode] = []
     var credentialAccount: String { linkedDeviceID.map { "device:\($0)" } ?? "p620-observer" }
     @Published private(set) var syntheticScenario: SyntheticScenario?
 
@@ -121,6 +122,7 @@ final class MonitorStore: ObservableObject {
     private let lowPowerMode: () -> Bool
     private let defaults: UserDefaults
     private static let archiveKey = "monitor.localArchives.v1"
+    private static let additionalNodesKey = "monitor.additionalNodes.v1"
 
     var activityService: (any ActivityServing)? { service as? any ActivityServing }
     var observationService: (any NetworkObservationServing)? { networkService }
@@ -148,14 +150,17 @@ final class MonitorStore: ObservableObject {
         self.defaults = defaults
         localArchives = defaults.data(forKey: Self.archiveKey)
             .flatMap { try? JSONDecoder().decode([LocalArchiveEntry].self, from: $0) } ?? []
+        additionalNodes = defaults.data(forKey: Self.additionalNodesKey)
+            .flatMap { try? JSONDecoder().decode([ManualObserverNode].self, from: $0) } ?? []
         self.service = service
         self.networkService = networkService ?? (service as? any NetworkObservationServing)
         endpointText = defaults.string(forKey: "monitor.endpoint") ?? ""
         linkedDeviceID = defaults.string(forKey: "monitor.deviceID")
         linkedDeviceName = defaults.string(forKey: "monitor.deviceName")
-        if service == nil, !endpointText.isEmpty, let url = URL(string: endpointText) {
-            self.service = try? ObserverClient(baseURL: url, credentialAccount: credentialAccount)
-            self.networkService = self.service as? any NetworkObservationServing
+        if service == nil {
+            let built = buildLiveService()
+            self.service = built
+            self.networkService = built as? any NetworkObservationServing
         }
     }
 
@@ -565,27 +570,94 @@ final class MonitorStore: ObservableObject {
 
     // MARK: - Sources
 
+    private func buildLiveService() -> (any ObserverServing)? {
+        var clients: [ObserverClient] = []
+        let trimmedPrimary = endpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPrimary.isEmpty, let url = URL(string: trimmedPrimary),
+           let primary = try? ObserverClient(baseURL: url, credentialAccount: credentialAccount) {
+            clients.append(primary)
+        }
+        if linkedDeviceID == nil {
+            for node in additionalNodes {
+                if let url = URL(string: node.endpoint),
+                   let client = try? ObserverClient(baseURL: url, credentialAccount: node.credentialAccount) {
+                    clients.append(client)
+                }
+            }
+        }
+        if clients.count > 1 {
+            return MultiNodeObserver(clients: clients)
+        }
+        return clients.first
+    }
+
+    private func persistAdditionalNodes() {
+        guard let data = try? JSONEncoder().encode(additionalNodes) else { return }
+        defaults.set(data, forKey: Self.additionalNodesKey)
+    }
+
     func configure(endpoint: String) throws {
-        guard let url = URL(string: endpoint) else { throw MonitorError.invalidEndpoint }
-        let newService = try ObserverClient(baseURL: url)
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { throw MonitorError.invalidEndpoint }
+        _ = try ObserverClient(baseURL: url)
         linkedDeviceID = nil
         linkedDeviceName = nil
         defaults.removeObject(forKey: "monitor.deviceID")
         defaults.removeObject(forKey: "monitor.deviceName")
-        defaults.set(endpoint, forKey: "monitor.manualEndpoint")
+        defaults.set(trimmed, forKey: "monitor.manualEndpoint")
         pollTask?.cancel()
-        service = newService
-        networkService = newService
         syntheticScenario = nil
-        endpointText = endpoint
-        defaults.set(endpoint, forKey: "monitor.endpoint") // Public endpoint only.
+        endpointText = trimmed
+        defaults.set(trimmed, forKey: "monitor.endpoint") // Public endpoint only.
+        let built = buildLiveService()
+        service = built
+        networkService = built as? any NetworkObservationServing
+        resetForNewSource()
+        start()
+    }
+
+    func addAdditionalNode(label: String, endpoint: String, token: String) throws {
+        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedLabel.isEmpty, let url = URL(string: trimmedEndpoint) else {
+            throw MonitorError.invalidEndpoint
+        }
+        _ = try ObserverClient(baseURL: url)
+        let slug = trimmedLabel.lowercased()
+            .map { $0.isLetter || $0.isNumber || $0 == "-" ? String($0) : "-" }
+            .joined()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let nodeID = slug.isEmpty ? UUID().uuidString.lowercased() : slug
+        let node = ManualObserverNode(id: nodeID, label: trimmedLabel, endpoint: trimmedEndpoint)
+        try ObserverKeychain.replace(trimmedToken, account: node.credentialAccount)
+        additionalNodes.removeAll { $0.id == node.id }
+        additionalNodes.append(node)
+        persistAdditionalNodes()
+        let built = buildLiveService()
+        service = built
+        networkService = built as? any NetworkObservationServing
+        resetForNewSource()
+        start()
+    }
+
+    func removeAdditionalNode(id: String) {
+        if let node = additionalNodes.first(where: { $0.id == id }) {
+            try? ObserverKeychain.revokeLocal(account: node.credentialAccount)
+        }
+        additionalNodes.removeAll { $0.id == id }
+        persistAdditionalNodes()
+        let built = buildLiveService()
+        service = built
+        networkService = built as? any NetworkObservationServing
         resetForNewSource()
         start()
     }
 
     /// Called only after candidate health validation and successful Keychain storage.
     func configurePaired(endpoint: String, nodeID: String, name: String) throws {
-        guard let url = URL(string: endpoint) else { throw MonitorError.invalidEndpoint }
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { throw MonitorError.invalidEndpoint }
         let client = try ObserverClient(baseURL: url, credentialAccount: "device:\(nodeID)")
         if linkedDeviceID == nil { defaults.set(endpointText, forKey: "monitor.manualEndpoint") }
         pollTask?.cancel()
@@ -594,8 +666,8 @@ final class MonitorStore: ObservableObject {
         syntheticScenario = nil
         linkedDeviceID = nodeID
         linkedDeviceName = name
-        endpointText = endpoint
-        defaults.set(endpoint, forKey: "monitor.endpoint")
+        endpointText = trimmed
+        defaults.set(trimmed, forKey: "monitor.endpoint")
         defaults.set(nodeID, forKey: "monitor.deviceID")
         defaults.set(name, forKey: "monitor.deviceName")
         resetForNewSource()
@@ -638,13 +710,9 @@ final class MonitorStore: ObservableObject {
     func useLiveObserver() {
         pollTask?.cancel()
         syntheticScenario = nil
-        if !endpointText.isEmpty, let url = URL(string: endpointText) {
-            service = try? ObserverClient(baseURL: url, credentialAccount: credentialAccount)
-            networkService = service as? any NetworkObservationServing
-        } else {
-            service = nil
-            networkService = nil
-        }
+        let built = buildLiveService()
+        service = built
+        networkService = built as? any NetworkObservationServing
         resetForNewSource()
         start()
     }

@@ -81,15 +81,30 @@ struct DevicesSettingsView: View {
         }
     }
 
+    private var isManualModeOnly: Bool {
+        monitor.linkedDeviceID == nil && !monitor.endpointText.isEmpty
+    }
+
     private var localNodeService: some View {
-        HStack(spacing: 12) {
+        let suppressedInManual: Bool = {
+            guard isManualModeOnly else { return false }
+            switch nodeService.state {
+            case .requiresApproval(_), .failed(_), .notInstalled, .disabled: return true
+            default: return false
+            }
+        }()
+        return HStack(spacing: 12) {
             Image(systemName: "bolt.horizontal.circle")
                 .font(.system(size: 20)).foregroundStyle(DS.Palette.textSecondary)
                 .frame(width: 34)
             VStack(alignment: .leading, spacing: 4) {
                 Text("This Mac · CLINX node").font(DS.Font.bodyEmphasis)
-                Text(nodeService.state.label).font(DS.Font.meta)
+                Text(suppressedInManual
+                     ? "Not used in Manual connection mode (manage hosts in Connection tab)."
+                     : nodeService.state.label)
+                    .font(DS.Font.meta)
                     .foregroundStyle({
+                        if suppressedInManual { return DS.Palette.textSecondary }
                         switch nodeService.state {
                         case .running: return DS.Palette.success
                         case .degraded(_): return DS.Palette.warning
@@ -99,17 +114,19 @@ struct DevicesSettingsView: View {
                     }())
             }
             Spacer()
-            switch nodeService.state {
-            case .running:
-                Button("Disable") { nodeService.disable() }.controlSize(.small)
-            case .degraded(_):
-                Button("Refresh") { nodeService.refresh() }.controlSize(.small)
-            case .requiresApproval(_), .failed(_), .disabled, .notInstalled:
-                Button(nodeService.state == .notInstalled ? "Enable" : "Retry") {
-                    nodeService.installAndEnable()
-                }.controlSize(.small)
-            case .starting:
-                ProgressView().controlSize(.small)
+            if !suppressedInManual {
+                switch nodeService.state {
+                case .running:
+                    Button("Disable") { nodeService.disable() }.controlSize(.small)
+                case .degraded(_):
+                    Button("Refresh") { nodeService.refresh() }.controlSize(.small)
+                case .requiresApproval(_), .failed(_), .disabled, .notInstalled:
+                    Button(nodeService.state == .notInstalled ? "Enable" : "Retry") {
+                        nodeService.installAndEnable()
+                    }.controlSize(.small)
+                case .starting:
+                    ProgressView().controlSize(.small)
+                }
             }
         }
         .padding(14)

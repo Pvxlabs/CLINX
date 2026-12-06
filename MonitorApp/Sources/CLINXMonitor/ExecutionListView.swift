@@ -220,32 +220,22 @@ struct ExecutionRowView: View {
                         .frame(width: 58, alignment: .trailing)
                         .opacity(hovering && status.canArchiveLocally ? 0 : 1)
                 }
-                HStack(spacing: 8) {
-                    HStack(spacing: 2) {
-                        Text(task.workspaceName)
-                            .font(DS.Font.metaEmphasis)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                            .help(task.projectText)
-                        Text("·")
-                            .font(DS.Font.meta)
-                            .foregroundStyle(DS.Palette.textTertiary)
-                        Text(task.hostText)
-                            .font(DS.Font.monoRowMeta)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                        Text("·")
-                            .font(DS.Font.meta)
-                            .foregroundStyle(DS.Palette.textTertiary)
-                        Text(task.providerDisplayName)
-                            .font(DS.Font.monoRowMeta)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text("\(task.workspaceName) · \(task.hostText) · \(task.providerDisplayName)")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0.5)
+                        .help("\(task.projectText) · \(task.hostText) · \(task.providerDisplayName)")
 
                     StageBadge(stage: task.displayStage, tone: StageBadge.Tone.forStatus(status))
+                        .fixedSize()
                         .layoutPriority(1)
                     if task.isExternalSession {
                         ExternalSessionBadge()
+                            .fixedSize()
+                            .layoutPriority(1)
                     }
 
                     Spacer(minLength: 4)
@@ -254,8 +244,8 @@ struct ExecutionRowView: View {
                         .font(DS.Font.rowTrailing)
                         .monospacedDigit()
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(tailColor(status))
-                        .frame(width: 84, alignment: .trailing)
                 }
                 .padding(.leading, 20)
             }

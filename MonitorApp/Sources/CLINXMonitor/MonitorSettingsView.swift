@@ -83,6 +83,7 @@ private struct ConnectionSettingsView: View {
     @State private var checkingCredential = true
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 18) {
             Text("Configure a manual Observer connection.")
                 .font(DS.Font.body).foregroundStyle(DS.Palette.textSecondary)
@@ -146,6 +147,8 @@ private struct ConnectionSettingsView: View {
                     .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
             }
 
+            AdditionalNodesSection(store: store)
+
             VStack(alignment: .leading, spacing: 8) {
                 Text("Tmux attach command").font(DS.Font.bodyEmphasis)
                     .foregroundStyle(DS.Palette.textSecondary)
@@ -162,7 +165,6 @@ private struct ConnectionSettingsView: View {
                     .foregroundStyle(statusIsError ? DS.Palette.error : DS.Palette.success)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Image(systemName: "lock.shield")
                 Text("Monitor access is read-only. Credentials stay in this Mac’s Keychain.")
@@ -173,7 +175,8 @@ private struct ConnectionSettingsView: View {
             .overlay(alignment: .top) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
         }
         .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
         .task {
             endpoint = store.manualEndpoint
             checkingCredential = true
