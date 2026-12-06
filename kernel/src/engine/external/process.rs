@@ -183,8 +183,53 @@ pub fn alive(pid: i64, start_ticks: Option<i64>, expected_boot: Option<&str>) ->
 }
 
 /// Current user id, without a libc dependency.
+///
+/// `/proc/self` is a magic symlink owned by root, so `symlink_metadata` reports
+/// uid 0 and the observer would scan the wrong user. Follow the link to the
+/// real `/proc/<pid>` directory, which is owned by the process's user, and fall
+/// back to the `Uid:` line of `/proc/self/status` if it cannot be followed.
 pub fn current_uid() -> u32 {
-    fs::symlink_metadata("/proc/self")
-        .map(|meta| meta.uid())
+    if let Ok(meta) = fs::metadata("/proc/self") {
+        return meta.uid();
+    }
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Uid:"))
+                .and_then(|value| value.split_whitespace().next())
+                .and_then(|value| value.parse::<u32>().ok())
+        })
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Independent oracle: the real uid reported by `/proc/self/status`.
+    fn status_uid() -> Option<u32> {
+        fs::read_to_string("/proc/self/status")
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    #[test]
+    fn current_uid_is_the_process_user_not_the_proc_symlink_owner() {
+        let expected = status_uid().expect("status exposes Uid");
+        assert_eq!(current_uid(), expected);
+        // `/proc/self` itself is root-owned; the old implementation used this
+        // and reported 0 for every non-root service.
+        let symlink_owner = fs::symlink_metadata("/proc/self")
+            .map(|meta| meta.uid())
+            .unwrap_or(expected);
+        if symlink_owner == 0 && expected != 0 {
+            assert_ne!(current_uid(), symlink_owner);
+        }
+    }
 }
