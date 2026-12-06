@@ -189,11 +189,13 @@ pub fn ensure_placeholder(
 ) -> Result<Placeholder> {
     if has_session(bin, name)? {
         let owner = show_option(bin, name, OPT_TASK_REF)?;
-        return if owner.as_deref() == Some(task_ref) {
-            Ok(Placeholder::Existing)
-        } else {
-            Err("TMUX_SESSION_CONFLICT".into())
-        };
+        if owner.as_deref() != Some(task_ref) {
+            return Err("TMUX_SESSION_CONFLICT".into());
+        }
+        // Re-apply on an existing owned session so a session created by an
+        // older engine (or an operator) still gains wheel scrolling.
+        apply_scroll_options(bin, name)?;
+        return Ok(Placeholder::Existing);
     }
     let mut args = vec!["new-session".into(), "-d".into(), "-s".into(), name.into()];
     args.extend(["-x".into(), "220".into(), "-y".into(), "50".into()]);
@@ -204,7 +206,22 @@ pub fn ensure_placeholder(
     set_option(bin, name, OPT_OWNER, OWNER)?;
     set_option(bin, name, OPT_CREATED_AT, &model::now())?;
     set_option(bin, name, OPT_KEEP, "0")?;
+    apply_scroll_options(bin, name)?;
     Ok(Placeholder::Created)
+}
+
+/// Mouse-wheel scrolling inside `clx-*` sessions.
+///
+/// The observed root cause of "agy cannot scroll in tmux": the global default
+/// is `mouse off` (no `~/.tmux.conf` on this host), while `agy` neither enables
+/// mouse reporting (`#{mouse_any_flag}=0`) nor keeps the alternate screen on
+/// (`#{alternate_on}=0`) in its main view. With mouse off tmux ignores the
+/// wheel completely, so the pane never enters copy-mode. Enabling the session
+/// option makes tmux's default `WheelUpPane` binding enter copy-mode for a pane
+/// that does not report mouse; panes that do report mouse (`claude`) still get
+/// the wheel forwarded by the same binding.
+pub fn apply_scroll_options(bin: &str, name: &str) -> Result<()> {
+    set_option(bin, name, "mouse", "on")
 }
 
 /// Replace the placeholder shell with the provider process.

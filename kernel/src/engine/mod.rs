@@ -7,6 +7,7 @@
 //! The legacy authority/centre/tunnel modules stay compiled but are not
 //! reachable from this engine (M0 keeps them for rollback).
 
+pub mod agy_hooks;
 pub mod config;
 pub mod http;
 pub mod mcp_surface;

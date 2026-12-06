@@ -530,6 +530,18 @@ impl Store {
         db(transaction.commit())
     }
 
+    /// Replace the execution handle with the provider's own conversation id
+    /// once `agy` reports it through `SessionStart`. The tmux session stays in
+    /// `tasks.tmux_session` / `executions.tmux_session`.
+    pub fn set_provider_handle(&self, execution_ref: &str, handle: &str) -> Result<()> {
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE executions SET provider_handle = ?1 WHERE execution_ref = ?2",
+            params![handle, execution_ref],
+        ))?;
+        Ok(())
+    }
+
     /// Persist a pane exit that happened before the provider end-of-turn.
     pub fn record_pane_dead(
         &self,

@@ -41,21 +41,48 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
 - 崩溃恢复：启动时把遗留 RUNNING/STARTING 标为 `FAILED`（`ENGINE_RESTARTED`）并写
   `engine.recovered` 事件。
 
-## 3.5 tmux 原生执行（方案 B 第一期）
+## 3.5 tmux 原生执行（方案 B 第二期）
 
-- `claude` 默认 `execution_mode=tmux`：提交时预创建 `clx-<12 hex>`（或
-  `clx-<tmux_tag>`）占位会话，`clx_submit_task` 返回 `attach_command` /
-  `attach_new_command` / `attach_ready`。
-- 调度器 claim 后用 `respawn-pane -k` 启动 `claude-go`（裸 `claude` 才补
-  `--permission-mode`），并通过 `--session-id` 跟踪
-  `~/.claude/projects/*/<uuid>.jsonl`；`stop_reason=end_turn` 即完成。
-- `agy` 默认 `stdio`；一期显式 `agy + tmux` 在提交阶段返回
-  `TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER`。`claude + stdio` 保留旧
-  `ClaudeStreamAdapter` 回滚通道。
+- `claude` 与 `agy` 都默认 `execution_mode=tmux`：提交时预创建
+  `clx-<12 hex>`（或 `clx-<tmux_tag>`）占位会话，`clx_submit_task` 返回
+  `attach_command` / `attach_new_command` / `attach_ready`。显式
+  `execution_mode=stdio` 保留旧 headless adapter 作为回滚通道。
+- 调度器 claim 后用 `respawn-pane -k` 启动 provider：
+  - `claude`（裸 `claude` 才补 `--permission-mode`）通过 `--session-id` 跟踪
+    `~/.claude/projects/*/<uuid>.jsonl`，`stop_reason=end_turn` 即完成；
+  - `agy` 通过 `--settings` 会话级预信任当前 workspace（不写用户全局配置）
+    并加 `--dangerously-skip-permissions`，以 `SessionStart`/`Stop` hook 判定
+    开始与结束；`Stop` 的 `transcript_full.jsonl` 中最后一条非空
+    `PLANNER_RESPONSE.content` 作为结果文本，不可读时回退 `capture-pane` 并
+    标记 `source=screen`。
+- `agy` 的 hook sink 为 `~/.local/share/clinx/runs/<task_ref>/agy-hooks.ndjson`
+  （`CLINX_ENGINE_AGY_HOOK_ROOT` 可覆盖），由
+  `~/.gemini/config/hooks.json` 的 `clinx-task` 条目在设置 `CLINX_HOOK_SINK`
+  时写入；未设置时该 hook 完全 no-op：
+
+  ```json
+  "clinx-task": {
+    "SessionStart": [{"type": "command", "command": "/bin/sh -c 'if [ -n \"${CLINX_HOOK_SINK:-}\" ]; then mkdir -p \"$(dirname \"$CLINX_HOOK_SINK\")\" 2>/dev/null; /usr/bin/env cat >> \"$CLINX_HOOK_SINK\"; printf \"\\n\" >> \"$CLINX_HOOK_SINK\"; else /usr/bin/env cat >/dev/null 2>&1; fi; printf \"%s\\n\" \"{}\"'", "timeout": 10}],
+    "Stop": [{"type": "command", "command": "/bin/sh -c 'if [ -n \"${CLINX_HOOK_SINK:-}\" ]; then mkdir -p \"$(dirname \"$CLINX_HOOK_SINK\")\" 2>/dev/null; /usr/bin/env cat >> \"$CLINX_HOOK_SINK\"; printf \"\\n\" >> \"$CLINX_HOOK_SINK\"; else /usr/bin/env cat >/dev/null 2>&1; fi; printf \"%s\\n\" \"{}\"'", "timeout": 10}]
+  }
+  ```
+
+  修改前先对 `hooks.json` 做时间戳备份；`orca-status` 等其他条目保持不变。
+  `SessionStart` 超过
+  `CLINX_ENGINE_AGY_HOOK_GRACE_S`（默认 60 秒）未到达则 fail-closed 为
+  `AGY_HOOK_UNAVAILABLE`；workspace 不一致为 `AGY_WORKSPACE_MISMATCH`。
+- 取消：`claude` 发送 `Escape`，`agy` 发送 `C-c`；两者都在宽限期后
+  `kill-pane` 并标记 `CANCELLED`。
+- `clx-*` 会话统一设置 `mouse on`：本机没有 `~/.tmux.conf`，全局默认
+  `mouse off`，而 `agy` 主视图不启用 mouse reporting、也不停留在备用屏，
+  滚轮因此完全不会进入 copy-mode。会话级 `mouse on` 让 tmux 默认
+  `WheelUpPane` 对 `agy` 进入 copy-mode，对自带 mouse reporting 的
+  `claude` 仍转发滚轮。
 - 相关环境变量：`CLINX_ENGINE_TMUX_BIN`、`CLINX_ENGINE_TMUX_IDLE_TIMEOUT_S`
   （默认 1800，0 关闭）、`CLINX_ENGINE_TMUX_KEEP_S`（默认 86400）、
   `CLINX_ENGINE_TMUX_ORPHAN_KEEP_S`（默认 3600）、
-  `CLINX_ENGINE_TMUX_CANCEL_GRACE_S`（默认 10）。
+  `CLINX_ENGINE_TMUX_CANCEL_GRACE_S`（默认 10）、
+  `CLINX_ENGINE_AGY_HOOK_GRACE_S`（默认 60）、`CLINX_ENGINE_AGY_HOOK_ROOT`。
 - 所有 tmux 目标使用 `=<name>:` 精确匹配；reaper 只扫描 `clx-*`，尊重
   `@clx_keep=1`，绝不触碰其他会话。
 

@@ -3,7 +3,25 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
-## 未发布 — 2026-12-06
+## 未发布 — 2026-12-06（方案 B 第二期：agy 原生 tmux）
+
+- `agy` 默认改为原生交互式 tmux PTY；显式 `execution_mode=stdio` 保留回滚。
+  移除 `TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER` 拦截。
+- 新增 `kernel/src/engine/agy_hooks.rs`：增量解析 `CLINX_HOOK_SINK` 的
+  `SessionStart`/`Stop`（camelCase，兼容 snake_case），`SessionStart` 写入
+  `executions.provider_handle` 并校验 `cwd`/`workspacePaths`；`Stop` 从
+  `transcript_full.jsonl` 提取最后一条非空 `PLANNER_RESPONSE.content`，
+  不可读时回退 `capture-pane`（`source=screen`）。
+- `agy` 启动参数使用会话级 `--settings` 预信任 workspace（不写全局配置）并加
+  `--dangerously-skip-permissions`；`SessionStart` 在
+  `CLINX_ENGINE_AGY_HOOK_GRACE_S`（默认 60 秒）内缺失时 fail-closed 为
+  `AGY_HOOK_UNAVAILABLE`；workspace 不一致为 `AGY_WORKSPACE_MISMATCH`。
+- `agy` 取消发送 `C-c`，宽限期后 `kill-pane` 标 `CANCELLED`；复用 idle
+  watchdog、`pane_dead` 检测与 `pid`/`exit_code` 落库。
+- `clx-*` 会话创建时设置 `mouse on`，修复本机 `mouse off` 默认下 `agy`
+  滚轮无法滚动的问题；已用 pty 客户端实测 `mouse on` 时滚轮进入 copy-mode。
+- `~/.gemini/config/hooks.json` 增加 `clinx-task`（`SessionStart` + `Stop`）
+  条目：未设置 `CLINX_HOOK_SINK` 时完全 no-op，不影响现有 `orca-status`。
 
 - tmux 原生执行第一期（方案 B）：
   - `clinx_submit_task` 新增 `execution_mode`（`tmux`/`stdio`）与 `tmux_tag`；

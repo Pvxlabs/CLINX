@@ -3,7 +3,7 @@
   "discover_protocol": "2026-07-28",
   "server_name": "clinx-engine",
   "server_version": "0.1.0",
-  "instructions": "CLINX engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (through the claude-go wrapper) or agy. claude uses a native interactive tmux PTY by default and agy keeps the headless stdio adapter; pass execution_mode to override (agy+tmux is rejected in phase 1). Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header. Poll clinx_get_task or clinx_get_events for progress. Cancellation requires approved=true. This server is read-only apart from enqueue and cancel; it never returns provider credentials or raw tool output.",
+  "instructions": "CLINX engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (native claude CLI, falling back to the claude-go wrapper) or agy (Antigravity CLI). Both providers use a native interactive tmux PTY by default; claude is followed through its JSONL transcript and agy through SessionStart/Stop hooks. Pass execution_mode=stdio to use the legacy headless adapter as a rollback path. Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header. Poll clinx_get_task or clinx_get_events for progress. Cancellation requires approved=true. This server is read-only apart from enqueue and cancel; it never returns provider credentials or raw tool output.",
   "tools": [
     {
       "name": "clinx_submit_task",
@@ -28,7 +28,7 @@
           "execution_mode": {
             "type": "string",
             "enum": ["tmux", "stdio"],
-            "description": "claude defaults to tmux (native interactive PTY); agy defaults to stdio. Phase 1 rejects agy+tmux."
+            "description": "Both providers default to tmux (native interactive PTY). Use stdio to keep the legacy headless adapter for rollback."
           },
           "tmux_tag": {
             "type": "string",

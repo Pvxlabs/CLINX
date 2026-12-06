@@ -260,19 +260,13 @@ pub const MODE_TMUX: &str = "tmux";
 
 /// Resolve the execution mode from the optional request value.
 ///
-/// Defaults preserve existing behaviour: `claude` uses the native interactive
-/// tmux PTY, `agy` keeps the headless stdio adapter. An explicit unsupported
-/// combination fails closed (phase 1 supports tmux for `claude` only).
-pub fn resolve_execution_mode(provider: &str, requested: Option<&str>) -> Result<&'static str> {
+/// Phase 2 routes both qualified providers through the native interactive tmux
+/// PTY by default (`claude` via transcript, `agy` via hooks). An explicit
+/// `stdio` request keeps the legacy headless adapter as the rollback path.
+pub fn resolve_execution_mode(_provider: &str, requested: Option<&str>) -> Result<&'static str> {
     match requested {
-        None => Ok(if provider == "claude" { MODE_TMUX } else { MODE_STDIO }),
-        Some(MODE_TMUX) => {
-            if provider == "claude" {
-                Ok(MODE_TMUX)
-            } else {
-                Err("TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER".into())
-            }
-        }
+        None => Ok(MODE_TMUX),
+        Some(MODE_TMUX) => Ok(MODE_TMUX),
         Some(MODE_STDIO) => Ok(MODE_STDIO),
         Some(_) => Err("EXECUTION_MODE_INVALID".into()),
     }

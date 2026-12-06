@@ -64,22 +64,17 @@ case "$cmd" in
   set-option)
     name=$(target_name "$@")
     key=""
+    val=""
+    skip=""
     for a in "$@"; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
       case "$a" in
-        @*) key="$a";;
+        -t) skip=1;;
+        -p) ;;
+        *) if [ -z "$key" ]; then key="$a"; elif [ -z "$val" ]; then val="$a"; fi;;
       esac
     done
-    val=""
-    if [ -z "$key" ]; then
-      key="remain-on-exit"
-      val="on"
-    else
-      prev=""
-      for a in "$@"; do
-        if [ "$prev" = "$key" ]; then val="$a"; fi
-        prev="$a"
-      done
-    fi
+    if [ -z "$key" ]; then key="remain-on-exit"; val="on"; fi
     printf '%s=%s\n' "$key" "$val" >> "$STATE/sessions/$name/meta"
     exit 0;;
   show-options)
@@ -100,13 +95,40 @@ case "$cmd" in
     rm -f "$dir/saw_down" "$dir/trust_pending"
     found=0
     uuid=""
+    hook=""
+    ws=""
     prev=""
     for a in "$@"; do
       if [ "$found" = 1 ] && [ "$prev" = "--session-id" ]; then uuid="$a"; fi
+      case "$a" in
+        CLINX_HOOK_SINK=*) hook="${a#CLINX_HOOK_SINK=}";;
+      esac
       if [ "$a" = "--" ]; then found=1; fi
+      if [ "$prev" = "-c" ]; then ws="$a"; fi
       prev="$a"
     done
     case "$MODE" in
+      agy|agy-nohook|agy-cancel|agy-screen)
+        printf 'pid=4242\ndead=0\nstatus=\nsignal=\ncommand=agy.real\nattached=0\n' > "$dir/pane"
+        cat > "$dir/screen" <<'AGYREADY'
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+? for shortcuts
+CTX: 1%
+AGYREADY
+        if [ "$MODE" = "agy-screen" ]; then printf 'AGY_SCREEN_RESULT\n' >> "$dir/screen"; fi
+        if [ "$MODE" = "agy-nohook" ]; then printf 'AGY_NO_HOOK_TAIL\n' >> "$dir/screen"; fi
+        tr="$dir/agy-transcript.jsonl"
+        printf '%s\n' '{"type":"USER_INPUT","content":"do the thing"}' > "$tr"
+        printf '%s\n' '{"type":"PLANNER_RESPONSE","content":"AGY_HOOK_OK"}' >> "$tr"
+        if [ -n "$hook" ] && [ "$MODE" != "agy-nohook" ]; then
+          printf '%s\n' "{\"hookEventName\":\"SessionStart\",\"conversationId\":\"conv-fixture\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$tr\",\"modelName\":\"fixture\"}" >> "$hook"
+          if [ "$MODE" = "agy" ] || [ "$MODE" = "agy-screen" ]; then
+            stop_transcript="$tr"
+            [ "$MODE" = "agy-screen" ] && stop_transcript="$dir/missing-transcript.jsonl"
+            ( sleep 1; printf '%s\n' "{\"hookEventName\":\"Stop\",\"conversationId\":\"conv-fixture\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$stop_transcript\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"error\":\"\"}" >> "$hook" ) >/dev/null 2>&1 </dev/null &
+          fi
+        fi
+        ;;
       dead)
         printf 'pid=4242\ndead=1\nstatus=3\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
         printf 'fixture-fatal: workspace not trusted (exit 1)\n' > "$dir/screen"
@@ -265,6 +287,7 @@ impl Fixture {
         .with_tmux(tmux_bin.to_string_lossy().into_owned())
         .with_transcript_root(&transcript_root)
         .with_prompt_dir(dir.path().join("prompts"))
+        .with_agy_hook_root(dir.path().join("runs"))
         .with_tmux_timing(idle_s, grace_s);
         Self {
             dir,
@@ -380,10 +403,11 @@ fn placeholder_creation_is_idempotent_and_detects_conflicts() {
     assert!(meta.contains("@clx_owner=clinx-engine"));
     assert!(meta.contains("@clx_keep=0"));
     assert!(meta.contains("remain-on-exit=on"));
+    assert!(meta.contains("mouse=on"), "{meta}");
 }
 
 #[test]
-fn execution_mode_defaults_and_fail_closed_routing() {
+fn execution_mode_defaults_route_both_providers_to_tmux() {
     let fixture = Fixture::new("normal", None, 0, 0);
     let claude = fixture.submit("claude", None, None);
     assert_eq!(claude.execution_mode, "tmux");
@@ -392,10 +416,17 @@ fn execution_mode_defaults_and_fail_closed_routing() {
         Some(tmux::session_name(&claude.task_ref, None).unwrap().as_str())
     );
     let agy = fixture.submit("agy", None, None);
-    assert_eq!(agy.execution_mode, "stdio");
-    assert!(agy.tmux_session.is_none());
+    assert_eq!(agy.execution_mode, "tmux");
+    assert_eq!(
+        agy.tmux_session.as_deref(),
+        Some(tmux::session_name(&agy.task_ref, None).unwrap().as_str())
+    );
 
-    let error = fixture
+    let agy_tmux = fixture.submit("agy", Some("tmux"), Some("agy-explicit"));
+    assert_eq!(agy_tmux.execution_mode, "tmux");
+    assert_eq!(agy_tmux.tmux_session.as_deref(), Some("clx-agy-explicit"));
+
+    let invalid = fixture
         .store
         .submit(SubmitRequest {
             provider: "agy".into(),
@@ -405,13 +436,13 @@ fn execution_mode_defaults_and_fail_closed_routing() {
             project: None,
             model: None,
             parent_task_id: None,
-            execution_mode: Some("tmux".into()),
+            execution_mode: Some("batch".into()),
             tmux_tag: None,
         })
         .unwrap_err();
-    assert_eq!(error, "TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER");
+    assert_eq!(invalid, "EXECUTION_MODE_INVALID");
 
-    let stdio = fixture.submit("claude", Some("stdio"), None);
+    let stdio = fixture.submit("agy", Some("stdio"), None);
     assert_eq!(stdio.execution_mode, "stdio");
     assert!(stdio.tmux_session.is_none());
 
@@ -729,15 +760,15 @@ fn surface_projects_tmux_fields_and_cancels_queued_session() {
     assert_eq!(cancelled["tmux_session"], "clx-surface");
     assert!(fixture.log("killed.log").contains("clx-surface"));
 
-    assert_eq!(
-        surface
-            .invoke(
-                "clinx_submit_task",
-                &json!({"provider": "agy", "workspace": fixture.workspace(), "prompt": "x", "execution_mode": "tmux"}),
-            )
-            .unwrap_err(),
-        "TMUX_EXECUTION_UNSUPPORTED_FOR_PROVIDER"
-    );
+    let agy = surface
+        .invoke(
+            "clinx_submit_task",
+            &json!({"provider": "agy", "workspace": fixture.workspace(), "prompt": "x", "tmux_tag": "agy-surface"}),
+        )
+        .unwrap();
+    assert_eq!(agy["execution_mode"], "tmux");
+    assert_eq!(agy["tmux_session"], "clx-agy-surface");
+    assert_eq!(agy["attach_ready"], true);
 }
 
 #[test]
@@ -823,4 +854,136 @@ fn reaper_kills_only_old_clx_sessions_on_disk() {
     assert!(log.contains("clx-old"), "{log}");
     assert!(!log.contains("clx-keep"), "{log}");
     assert!(!log.contains("other-session"), "{log}");
+}
+
+#[test]
+fn agy_native_tmux_completes_from_hooks_and_transcript() {
+    let fixture = Fixture::new("agy", None, 30, 10);
+    let task = fixture.submit("agy", None, Some("agy-ok"));
+    let session = task.tmux_session.clone().unwrap();
+    fixture.store.claim(&task.task_ref, "exe_agy_ok").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_agy_ok").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    assert_eq!(finished.result_status.as_deref(), Some("PASS"));
+    assert_eq!(finished.result_text.as_deref(), Some("AGY_HOOK_OK"));
+
+    let execution = fixture
+        .store
+        .latest_execution(&task.task_ref)
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.provider_handle.as_deref(), Some("conv-fixture"));
+    assert_eq!(execution.tmux_session.as_deref(), Some(session.as_str()));
+
+    let injected = fixture.session_file(&session, "injected");
+    assert!(injected.contains("do the thing"), "{injected}");
+
+    let log = fixture.log("tmux.log");
+    let respawn = log
+        .lines()
+        .find(|line| line.starts_with("respawn-pane"))
+        .unwrap();
+    assert!(respawn.contains("--settings"), "{respawn}");
+    assert!(respawn.contains("trustedWorkspaces"), "{respawn}");
+    assert!(respawn.contains("--dangerously-skip-permissions"), "{respawn}");
+    assert!(respawn.contains("CLINX_HOOK_SINK="), "{respawn}");
+
+    let meta = fixture.session_file(&session, "meta");
+    assert!(meta.contains("mouse=on"), "{meta}");
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let kinds = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&"provider.hook.session_start"), "{kinds:?}");
+    assert!(kinds.contains(&"provider.hook.stop"), "{kinds:?}");
+    assert!(kinds.contains(&"provider.tmux.prompt_injected"), "{kinds:?}");
+    assert!(kinds.contains(&"provider.result"), "{kinds:?}");
+    let result = events
+        .iter()
+        .find(|event| event.kind == "provider.result")
+        .unwrap();
+    assert!(result.payload.contains("\"source\":\"hook\""), "{}", result.payload);
+}
+
+#[test]
+fn agy_missing_session_start_fails_closed() {
+    let mut fixture = Fixture::new("agy-nohook", None, 30, 10);
+    fixture.config.agy_hook_grace_s = 1;
+    let task = fixture.submit("agy", None, Some("agy-nohook"));
+    fixture.store.claim(&task.task_ref, "exe_agy_nohook").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_agy_nohook").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_FAILED);
+    assert_eq!(finished.error_code.as_deref(), Some("AGY_HOOK_UNAVAILABLE"));
+    let message = finished.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("AGY_NO_HOOK_TAIL"), "{message}");
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let error = events
+        .iter()
+        .find(|event| event.kind == "provider.error")
+        .unwrap();
+    assert!(error.payload.contains("AGY_HOOK_UNAVAILABLE"), "{}", error.payload);
+}
+
+#[test]
+fn agy_result_falls_back_to_screen_when_transcript_is_missing() {
+    let fixture = Fixture::new("agy-screen", None, 30, 10);
+    let task = fixture.submit("agy", None, Some("agy-screen"));
+    fixture.store.claim(&task.task_ref, "exe_agy_screen").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_agy_screen").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    let text = finished.result_text.as_deref().unwrap_or_default();
+    assert!(text.contains("AGY_SCREEN_RESULT"), "{text}");
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let result = events
+        .iter()
+        .find(|event| event.kind == "provider.result")
+        .unwrap();
+    assert!(result.payload.contains("\"source\":\"screen\""), "{}", result.payload);
+}
+
+#[test]
+fn agy_cancel_sends_ctrl_c_and_marks_cancelled() {
+    let fixture = Fixture::new("agy-cancel", None, 60, 0);
+    let task = fixture.submit("agy", None, Some("agy-cancel"));
+    let session = task.tmux_session.clone().unwrap();
+    fixture.store.claim(&task.task_ref, "exe_agy_cancel").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    let store = fixture.store.clone();
+    let config = fixture.config.clone();
+    let reference = task.task_ref.clone();
+    let handle = std::thread::spawn(move || {
+        runner::run(&store, &config, &snapshot, "exe_agy_cancel").unwrap();
+    });
+    wait_until(
+        || fixture.session_file(&session, "injected").contains("do the thing"),
+        Duration::from_secs(20),
+        "agy prompt injection",
+    );
+    let outcome = fixture.store.request_cancel(&reference).unwrap();
+    assert_eq!(
+        outcome,
+        clinx_decision_kernel::engine::store::CancelOutcome::Requested
+    );
+    handle.join().unwrap();
+    let finished = fixture.store.get_task(&reference).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_CANCELLED);
+    let keys = fixture.session_file(&session, "keys");
+    assert!(keys.contains("C-c"), "{keys}");
 }

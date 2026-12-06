@@ -36,6 +36,11 @@ pub struct EngineConfig {
     pub tmux_orphan_keep_s: u64,
     pub tmux_cancel_grace_s: u64,
     pub tmux_reaper_enabled: bool,
+    /// How long a launched `agy` may take to deliver its `SessionStart` hook
+    /// before the runner fails closed with `AGY_HOOK_UNAVAILABLE`.
+    pub agy_hook_grace_s: u64,
+    /// Root of per-task hook sinks: `<root>/<task_ref>/agy-hooks.ndjson`.
+    pub agy_hook_root: PathBuf,
 }
 
 impl EngineConfig {
@@ -74,6 +79,9 @@ impl EngineConfig {
         let transcript_root = std::env::var_os("CLINX_ENGINE_CLAUDE_PROJECTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude/projects"));
+        let agy_hook_root = std::env::var_os("CLINX_ENGINE_AGY_HOOK_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data.join("runs"));
         Ok(Self {
             db_path,
             port: port as u16,
@@ -111,6 +119,13 @@ impl EngineConfig {
                 600,
             )?,
             tmux_reaper_enabled: boolean("CLINX_ENGINE_TMUX_REAPER", true),
+            agy_hook_grace_s: number(
+                "CLINX_ENGINE_AGY_HOOK_GRACE_S",
+                60,
+                1,
+                3_600,
+            )?,
+            agy_hook_root,
         })
     }
 
@@ -143,6 +158,8 @@ impl EngineConfig {
             tmux_orphan_keep_s: 3_600,
             tmux_cancel_grace_s: 10,
             tmux_reaper_enabled: false,
+            agy_hook_grace_s: 60,
+            agy_hook_root: home.join(".local/share/clinx/runs"),
         }
     }
 
@@ -173,15 +190,37 @@ impl EngineConfig {
         self
     }
 
+    pub fn with_agy_hook_grace(mut self, grace_s: u64) -> Self {
+        self.agy_hook_grace_s = grace_s;
+        self
+    }
+
+    pub fn with_agy_hook_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.agy_hook_root = root.into();
+        self
+    }
+
     /// Environment every tmux client call and pane receives.
     pub fn tmux_env(&self) -> Vec<(String, String)> {
+        self.tmux_env_for("claude")
+    }
+
+    /// Provider-specific pane environment. `claude` inherits the legacy
+    /// `claude_env` overrides; `agy` uses `agy_env` so the two providers never
+    /// leak each other's variables into the pane.
+    pub fn tmux_env_for(&self, provider: &str) -> Vec<(String, String)> {
         let home = std::env::var("HOME").unwrap_or_default();
         let mut env = vec![
             ("PATH".into(), self.child_path()),
             ("HOME".into(), home),
             ("LANG".into(), "en_US.UTF-8".into()),
         ];
-        env.extend(self.claude_env.iter().cloned());
+        let extra = if provider == "agy" {
+            &self.agy_env
+        } else {
+            &self.claude_env
+        };
+        env.extend(extra.iter().cloned());
         env
     }
 

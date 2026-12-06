@@ -231,6 +231,8 @@ fn event_label(kind: &str) -> String {
         "provider.tmux.cancel_requested" => "Cancel sent to tmux",
         "provider.tmux.pane_dead" => "Pane exited",
         "provider.tmux.unavailable" => "tmux unavailable",
+        "provider.hook.session_start" => "Session started",
+        "provider.hook.stop" => "Session stopped",
         "engine.cancel.requested" => "Cancel requested",
         _ => "Running",
     }
