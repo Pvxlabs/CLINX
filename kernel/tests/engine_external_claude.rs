@@ -214,7 +214,7 @@ fn observer_streams_activity_idle_and_writes_result_only_after_exit() {
     let path = root.join(SLUG).join(format!("{ID}.jsonl"));
     write_lines(&path, &[assistant("working", "")]);
     let (task_ref, execution_ref) = model::external_refs("claude", ID);
-    let mut tailers = HashMap::new();
+    let mut tailers = external::Tailers::new();
 
     assert_eq!(
         external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers)
@@ -249,7 +249,7 @@ fn observer_streams_activity_idle_and_writes_result_only_after_exit() {
 
     // A restarted observer resumes the persisted offset without duplicates.
     let count = store.recent_events(&task_ref, 50).unwrap().len();
-    let mut restarted = HashMap::new();
+    let mut restarted = external::Tailers::new();
     external::observe_candidates(&store, &config, vec![candidate(&root)], &mut restarted).unwrap();
     assert_eq!(store.recent_events(&task_ref, 50).unwrap().len(), count);
 
@@ -287,7 +287,7 @@ fn observer_completes_a_session_only_when_its_process_is_gone() {
     let mut gone = candidate(&root);
     gone.pid = 999_999;
     gone.boot_id = "another-boot".into();
-    let mut tailers = HashMap::new();
+    let mut tailers = external::Tailers::new();
     external::observe_candidates(&store, &config, vec![gone], &mut tailers).unwrap();
     let (task_ref, _) = model::external_refs("claude", ID);
     assert_eq!(

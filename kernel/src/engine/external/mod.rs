@@ -6,7 +6,9 @@
 //! External evidence lands in `external_*` tables, which the read projection
 //! merges only when a managed row is missing.
 
+pub mod agy;
 pub mod claude;
+pub mod codex;
 pub mod process;
 pub mod record;
 pub mod registry;
@@ -16,6 +18,7 @@ use crate::engine::{EngineConfig, Result, Store, model, transcript};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -26,6 +29,147 @@ use std::{
 
 /// Exponential backoff cap for a failing scan loop.
 const MAX_BACKOFF_MS: u64 = 60_000;
+
+/// Stage values written to `external_sessions.stage`. `IDLE` keeps the wire
+/// state at `RUNNING`: the process is alive and waiting for the next prompt.
+pub const STAGE_IDLE: &str = "IDLE";
+
+struct Poll {
+    events: Vec<crate::provider_adapter::NormalizedEvent>,
+    offset: u64,
+    grew: bool,
+    last_text: Option<String>,
+    stage: &'static str,
+    activity: agy::Activity,
+    last_event_unix: Option<u64>,
+}
+
+enum Reader {
+    Claude(transcript::Tailer),
+    Codex(codex::Tailer),
+    Agy(agy::Tailer),
+}
+
+impl Reader {
+    fn poll(&mut self, config: &EngineConfig) -> Result<Poll> {
+        match self {
+            Reader::Claude(tailer) => {
+                let batch = tailer.poll(&config.transcript_root)?;
+                Ok(Poll {
+                    events: batch.events,
+                    offset: tailer.offset(),
+                    grew: batch.grew,
+                    last_text: if batch.end_turn_text.trim().is_empty() {
+                        tailer.last_text().map(str::to_owned)
+                    } else {
+                        Some(batch.end_turn_text)
+                    },
+                    stage: if batch.last_end_turn {
+                        STAGE_IDLE
+                    } else {
+                        model::TASK_RUNNING
+                    },
+                    activity: agy::Activity::None,
+                    last_event_unix: None,
+                })
+            }
+            Reader::Codex(tailer) => {
+                let batch = tailer.poll();
+                Ok(Poll {
+                    events: batch.events,
+                    offset: batch.offset,
+                    grew: batch.grew,
+                    last_text: batch.last_text,
+                    stage: batch.stage,
+                    activity: agy::Activity::None,
+                    last_event_unix: None,
+                })
+            }
+            Reader::Agy(tailer) => {
+                let batch = tailer.poll(&config.agy_home);
+                Ok(Poll {
+                    events: batch.events,
+                    offset: batch.offset,
+                    grew: batch.grew,
+                    last_text: batch.last_text,
+                    // Refined by `observe_candidates` with the summary row.
+                    stage: model::TASK_RUNNING,
+                    activity: batch.activity,
+                    last_event_unix: batch.last_event_unix,
+                })
+            }
+        }
+    }
+}
+
+/// Per-session readers plus the throttled agy summary cache. The map is keyed
+/// by `task_ref`, which is stable for a provider session identity.
+pub struct Tailers {
+    readers: HashMap<String, Reader>,
+    summaries: agy::SummaryCache,
+}
+
+impl Default for Tailers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tailers {
+    pub fn new() -> Self {
+        Self {
+            readers: HashMap::new(),
+            summaries: agy::SummaryCache::new(),
+        }
+    }
+
+    /// Qualification helper: zero interval makes every agy scan refresh the
+    /// read-only summary database.
+    pub fn with_summary_interval(interval: Duration) -> Self {
+        Self {
+            readers: HashMap::new(),
+            summaries: agy::SummaryCache::with_interval(interval),
+        }
+    }
+
+    fn ensure(
+        &mut self,
+        row: &crate::engine::store::ExternalSessionRow,
+        config: &EngineConfig,
+    ) -> Option<&mut Reader> {
+        if !self.readers.contains_key(&row.task_ref) {
+            let reader = match row.provider.as_str() {
+                "claude" => {
+                    let tailer = if row.transcript_offset > 0 {
+                        transcript::Tailer::with_offset(
+                            &row.session_identity,
+                            row.transcript_offset as u64,
+                        )
+                    } else {
+                        transcript::Tailer::from_start(&row.session_identity)
+                    };
+                    Reader::Claude(tailer)
+                }
+                "codex" => {
+                    let path = row.transcript_path.as_deref().map(Path::new)?;
+                    Reader::Codex(codex::Tailer::open(path, row.transcript_offset as u64))
+                }
+                "agy" => Reader::Agy(agy::Tailer::open(
+                    &config.agy_home,
+                    &row.session_identity,
+                    row.transcript_offset as u64,
+                )),
+                _ => return None,
+            };
+            self.readers.insert(row.task_ref.clone(), reader);
+        }
+        self.readers.get_mut(&row.task_ref)
+    }
+
+    fn remove(&mut self, task_ref: &str) {
+        self.readers.remove(task_ref);
+    }
+}
 
 pub struct Handle {
     stop: Arc<AtomicBool>,
@@ -57,7 +201,7 @@ pub fn stop(mut handle: Handle) {
 fn run(store: Arc<Store>, config: Arc<EngineConfig>, stop: Arc<AtomicBool>) {
     let interval = Duration::from_millis(config.external_scan_ms.max(100));
     let mut backoff = interval;
-    let mut tailers: HashMap<String, transcript::Tailer> = HashMap::new();
+    let mut tailers = Tailers::new();
     while !stop.load(Ordering::Acquire) {
         match scan_once(&store, &config, &mut tailers) {
             Ok(_) => backoff = interval,
@@ -84,15 +228,35 @@ fn sleep_unless_stopped(stop: &AtomicBool, duration: Duration) {
 
 /// One complete read-only discovery pass. Public so qualification tests can
 /// drive it without spawning a thread or depending on the host's live CLIs.
-pub fn scan_once(
+pub fn scan_once(store: &Store, config: &EngineConfig, tailers: &mut Tailers) -> Result<usize> {
+    scan_once_uid(store, config, tailers, process::current_uid())
+}
+
+/// Same scan for an explicit uid. The service scans its own uid; qualification
+/// runs use this entry point to inspect the owning user when the test harness
+/// itself runs as root.
+pub fn scan_once_uid(
     store: &Store,
     config: &EngineConfig,
-    tailers: &mut HashMap<String, transcript::Tailer>,
+    tailers: &mut Tailers,
+    uid: u32,
 ) -> Result<usize> {
-    let processes = process::scan_uid(process::current_uid());
+    let processes = process::scan_uid(uid);
     let panes = tmux::snapshot(&config.tmux_bin).unwrap_or_default();
     let parents = process::parent_map(&processes);
-    let candidates = claude::discover(&processes, &panes, &parents, &config.transcript_root);
+    let mut candidates = claude::discover(&processes, &panes, &parents, &config.transcript_root);
+    candidates.extend(codex::discover(
+        &processes,
+        &panes,
+        &parents,
+        &config.codex_home,
+    ));
+    candidates.extend(agy::discover(
+        &processes,
+        &panes,
+        &parents,
+        &config.agy_home,
+    ));
     let managed_pids = store.active_execution_pids()?;
     let managed_sessions = store
         .tmux_tasks()?
@@ -109,7 +273,7 @@ pub fn observe_candidates(
     store: &Store,
     config: &EngineConfig,
     candidates: Vec<registry::Candidate>,
-    tailers: &mut HashMap<String, transcript::Tailer>,
+    tailers: &mut Tailers,
 ) -> Result<usize> {
     let existing = store.list_external_sessions()?;
     let mut by_identity = HashMap::new();
@@ -123,7 +287,10 @@ pub fn observe_candidates(
     let mut count = 0usize;
 
     for candidate in candidates {
-        let key = (candidate.provider.clone(), candidate.session_identity.clone());
+        let key = (
+            candidate.provider.clone(),
+            candidate.session_identity.clone(),
+        );
         let previous = by_identity.get(&key);
         let (pid, start_ticks, boot_id) = match previous {
             Some(session)
@@ -137,7 +304,11 @@ pub fn observe_candidates(
             {
                 // A still-live adopted process keeps its PID; the new PID is a
                 // child or a stale duplicate of the same identity.
-                (session.pid, session.pid_start_ticks, session.boot_id.clone())
+                (
+                    session.pid,
+                    session.pid_start_ticks,
+                    session.boot_id.clone(),
+                )
             }
             _ => (
                 Some(candidate.pid as i64),
@@ -145,6 +316,7 @@ pub fn observe_candidates(
                 Some(candidate.boot_id.clone()),
             ),
         };
+        let previous_stage = previous.map(|session| session.stage.clone());
         let started_at = previous
             .map(|session| session.started_at.clone())
             .unwrap_or_else(|| rfc3339(candidate.started_unix));
@@ -161,7 +333,12 @@ pub fn observe_candidates(
             Some(session) if candidate.tmux_session.is_none() && candidate.tty.is_none() => {
                 session.title.clone()
             }
-            _ => record::title(&candidate.project, tmux_session.as_deref(), tty.as_deref()),
+            _ => record::title(
+                &candidate.project,
+                tmux_session.as_deref(),
+                tty.as_deref(),
+                &candidate.provider,
+            ),
         };
         let write = crate::engine::store::ExternalSessionWrite {
             provider: candidate.provider.clone(),
@@ -181,56 +358,74 @@ pub fn observe_candidates(
             started_at,
         };
         let row = store.upsert_external_session(&write)?;
-        let tailer = tailers.entry(row.task_ref.clone()).or_insert_with(|| {
-            if row.transcript_offset > 0 {
-                transcript::Tailer::with_offset(
-                    &row.session_identity,
-                    row.transcript_offset as u64,
+        let poll = match tailers.ensure(&row, config) {
+            Some(reader) => Some(reader.poll(config)?),
+            None => None,
+        };
+        let stage = match row.provider.as_str() {
+            // Claude only knows the turn ended from newly appended records.
+            "claude" if !poll.as_ref().is_some_and(|poll| poll.grew) => previous_stage
+                .clone()
+                .unwrap_or_else(|| model::TASK_RUNNING.to_owned()),
+            "agy" => {
+                let poll = poll.as_ref();
+                let summary = tailers
+                    .summaries
+                    .get(&config.agy_home, &row.session_identity);
+                agy::stage(
+                    summary,
+                    poll.map(|value| value.activity)
+                        .unwrap_or(agy::Activity::None),
+                    poll.and_then(|value| value.last_event_unix),
+                    model::unix_now(),
                 )
-            } else {
-                transcript::Tailer::from_start(&row.session_identity)
+                .to_owned()
             }
-        });
-        let batch = tailer.poll(&config.transcript_root)?;
-        if batch.grew {
-            let events = batch
-                .events
-                .iter()
-                .enumerate()
-                .map(|(index, event)| {
-                    let mut payload = event.payload.clone();
-                    if let Value::Object(object) = &mut payload {
-                        object.insert("source".into(), json!("external"));
-                    }
-                    crate::engine::store::ExternalEventWrite {
-                        kind: normalize_kind(&event.kind),
-                        correlation: "exact".into(),
-                        occurred_at: None,
-                        payload,
-                        event_key: format!(
-                            "{}:{}:{}",
-                            row.execution_ref,
-                            tailer.offset(),
-                            index
-                        ),
-                    }
-                })
-                .collect::<Vec<_>>();
-            let stage = if batch.last_end_turn { "IDLE" } else { "RUNNING" };
-            let text = if batch.end_turn_text.trim().is_empty() {
-                tailer.last_text()
-            } else {
-                Some(batch.end_turn_text.as_str())
-            };
-            store.record_external_poll(
-                &row.task_ref,
-                &row.execution_ref,
-                &events,
-                tailer.offset(),
-                stage,
-                text,
-                true,
-            )?;
+            _ => poll
+                .as_ref()
+                .map(|poll| poll.stage.to_owned())
+                .or(previous_stage.clone())
+                .unwrap_or_else(|| model::TASK_RUNNING.to_owned()),
+        };
+        if let Some(poll) = poll {
+            let should_write = poll.grew || previous_stage.as_deref() != Some(stage.as_str());
+            if should_write {
+                let events = poll
+                    .events
+                    .iter()
+                    .enumerate()
+                    .map(|(index, event)| {
+                        let mut payload = event.payload.clone();
+                        if let Value::Object(object) = &mut payload {
+                            object.insert("source".into(), json!("external"));
+                        }
+                        let event_key = event
+                            .cursor
+                            .as_deref()
+                            .and_then(|cursor| cursor.strip_prefix("stable:"))
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                format!("{}:{}:{}", row.execution_ref, poll.offset, index)
+                            });
+                        crate::engine::store::ExternalEventWrite {
+                            kind: normalize_kind(&event.kind),
+                            correlation: "exact".into(),
+                            occurred_at: None,
+                            payload,
+                            event_key,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                store.record_external_poll(
+                    &row.task_ref,
+                    &row.execution_ref,
+                    &events,
+                    poll.offset,
+                    &stage,
+                    poll.last_text.as_deref(),
+                    poll.grew,
+                )?;
+            }
         }
         observed_tasks.insert(row.task_ref.clone());
         count += 1;
@@ -270,8 +465,6 @@ fn rfc3339(unix: u64) -> String {
     if unix == 0 {
         return model::now();
     }
-    chrono::DateTime::<chrono::Utc>::from(
-        std::time::UNIX_EPOCH + Duration::from_secs(unix),
-    )
-    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    chrono::DateTime::<chrono::Utc>::from(std::time::UNIX_EPOCH + Duration::from_secs(unix))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }

@@ -1056,8 +1056,9 @@ impl Store {
     }
 
     /// Complete an external session after its process exits. Writes exactly one
-    /// `provider.result` with `result_status = COMPLETED`; it never fabricates
-    /// `PASS` and never runs while the process is alive.
+    /// `provider.result`; the status is `CANCELLED` when the newest turn was
+    /// aborted and `COMPLETED` otherwise. It never fabricates `PASS` and never
+    /// runs while the process is alive.
     pub fn complete_external_session(
         &self,
         task_ref: &str,
@@ -1067,15 +1068,23 @@ impl Store {
         let mut connection = self.lock()?;
         let transaction =
             db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        let row: Option<(String, String, i64, Option<String>)> = db(transaction
+        let row: Option<(String, String, i64, Option<String>, String)> = db(transaction
             .query_row(
-                "SELECT state, execution_ref, result_written, result_text \
+                "SELECT state, execution_ref, result_written, result_text, stage \
                  FROM external_sessions WHERE task_ref = ?1",
                 params![task_ref],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional())?;
-        let Some((state, execution_ref, result_written, existing_text)) = row else {
+        let Some((state, execution_ref, result_written, existing_text, stage)) = row else {
             db(transaction.commit())?;
             return Ok(false);
         };
@@ -1083,22 +1092,27 @@ impl Store {
             db(transaction.commit())?;
             return Ok(false);
         }
+        let status = if stage == "CANCELLED" {
+            "CANCELLED"
+        } else {
+            "COMPLETED"
+        };
         let text = result_text.map(str::to_owned).or(existing_text);
         db(transaction.execute(
-            "UPDATE external_sessions SET state = 'COMPLETED', stage = 'COMPLETED', \
-             completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
-             result_status = 'COMPLETED', result_text = ?2, result_written = 1 \
-             WHERE task_ref = ?3 AND result_written = 0",
-            params![now, text, task_ref],
+            "UPDATE external_sessions SET state = ?1, stage = ?1, \
+             completed_at = ?2, updated_at = ?2, last_progress_at = ?2, \
+             result_status = ?1, result_text = ?3, result_written = 1 \
+             WHERE task_ref = ?4 AND result_written = 0",
+            params![status, now, text, task_ref],
         ))?;
         db(transaction.execute(
-            "UPDATE external_executions SET state = 'COMPLETED', completed_at = ?1 \
-             WHERE execution_ref = ?2",
-            params![now, execution_ref],
+            "UPDATE external_executions SET state = ?1, completed_at = ?2 \
+             WHERE execution_ref = ?3",
+            params![status, now, execution_ref],
         ))?;
         let payload = json!({
             "source": "external",
-            "result_status": "COMPLETED",
+            "result_status": status,
             "text": text.clone().unwrap_or_default(),
         });
         let (encoded, bytes) = model::bounded_payload(&payload, EVENT_PAYLOAD_LIMIT);

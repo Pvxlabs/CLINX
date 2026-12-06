@@ -39,11 +39,12 @@ pub struct Candidate {
 
 pub const SESSION_PREFIX: &str = "clx-";
 
-const INFRASTRUCTURE: [&str; 7] = [
+const INFRASTRUCTURE: [&str; 8] = [
     "claude-router",
     "codex app-server",
     "agy-keeper",
     "language_server",
+    "antigravity-hub-server",
     ".claude/remote/srv/",
     "claude-code-router",
     "claude_router",

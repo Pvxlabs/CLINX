@@ -226,6 +226,9 @@ fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
     if task.stage == "IDLE" {
         return "Idle".into();
     }
+    if task.stage == "CANCELLED" {
+        return "Cancelled".into();
+    }
     if task.state == "QUEUED" {
         return match task.queue_reason.as_deref() {
             Some("WORKSPACE_BUSY") => "Waiting for workspace".into(),

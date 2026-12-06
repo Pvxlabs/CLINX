@@ -9,13 +9,23 @@ use crate::engine::{
     store::ExternalSessionRow,
 };
 
-/// `<project>「<tmux name | tty> · Claude」`.
-pub fn title(project: &str, tmux_session: Option<&str>, tty: Option<&str>) -> String {
+/// `<project>「<tmux name | tty> · <provider label>」`.
+pub fn title(
+    project: &str,
+    tmux_session: Option<&str>,
+    tty: Option<&str>,
+    provider: &str,
+) -> String {
     let label = tmux_session
         .filter(|value| !value.is_empty())
         .or(tty.filter(|value| !value.is_empty()))
         .unwrap_or("unknown");
-    format!("{project}「{label} · Claude」")
+    let provider = match provider {
+        "codex" => "Codex",
+        "agy" => "Agy",
+        _ => "Claude",
+    };
+    format!("{project}「{label} · {provider}」")
 }
 
 pub fn task_row(session: &ExternalSessionRow) -> TaskRow {

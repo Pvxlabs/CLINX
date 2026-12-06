@@ -29,6 +29,10 @@ pub struct EngineConfig {
     pub prompt_dir: PathBuf,
     /// Root holding `~/.claude/projects/*/<session-id>.jsonl` transcripts.
     pub transcript_root: PathBuf,
+    /// Root holding `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
+    pub codex_home: PathBuf,
+    /// Root holding `~/.gemini/antigravity-cli` summaries and brain logs.
+    pub agy_home: PathBuf,
     /// Optional `--settings` file for a bare `claude` binary.
     pub claude_settings: Option<String>,
     pub tmux_idle_timeout_s: u64,
@@ -84,6 +88,12 @@ impl EngineConfig {
         let transcript_root = std::env::var_os("CLINX_ENGINE_CLAUDE_PROJECTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude/projects"));
+        let codex_home = std::env::var_os("CLINX_ENGINE_CODEX_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".codex"));
+        let agy_home = std::env::var_os("CLINX_ENGINE_AGY_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
         let agy_hook_root = std::env::var_os("CLINX_ENGINE_AGY_HOOK_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("runs"));
@@ -100,6 +110,8 @@ impl EngineConfig {
             tmux_bin,
             prompt_dir: data.join("prompts"),
             transcript_root,
+            codex_home,
+            agy_home,
             claude_settings: std::env::var("CLINX_ENGINE_CLAUDE_SETTINGS")
                 .ok()
                 .map(|value| value.trim().to_owned())
@@ -159,6 +171,8 @@ impl EngineConfig {
             tmux_bin: "tmux".into(),
             prompt_dir: home.join(".local/share/clinx/prompts"),
             transcript_root: home.join(".claude/projects"),
+            codex_home: home.join(".codex"),
+            agy_home: home.join(".gemini/antigravity-cli"),
             claude_settings: None,
             tmux_idle_timeout_s: 1_800,
             tmux_keep_s: 86_400,
@@ -191,6 +205,16 @@ impl EngineConfig {
 
     pub fn with_transcript_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.transcript_root = root.into();
+        self
+    }
+
+    pub fn with_codex_home(mut self, root: impl Into<PathBuf>) -> Self {
+        self.codex_home = root.into();
+        self
+    }
+
+    pub fn with_agy_home(mut self, root: impl Into<PathBuf>) -> Self {
+        self.agy_home = root.into();
         self
     }
 

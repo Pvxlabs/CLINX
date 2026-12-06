@@ -1621,7 +1621,15 @@
   },
   "kernel/src/engine/external/mod.rs": {
    "role": "runtime",
-   "dependencies": ["kernel/src/engine/mod.rs", "kernel/src/engine/external/claude.rs", "kernel/src/engine/external/process.rs", "kernel/src/engine/external/record.rs", "kernel/src/engine/external/registry.rs", "kernel/src/engine/external/tmux.rs"]
+   "dependencies": ["kernel/src/engine/mod.rs", "kernel/src/provider_adapter.rs", "kernel/src/engine/external/agy.rs", "kernel/src/engine/external/claude.rs", "kernel/src/engine/external/codex.rs", "kernel/src/engine/external/process.rs", "kernel/src/engine/external/record.rs", "kernel/src/engine/external/registry.rs", "kernel/src/engine/external/tmux.rs"]
+  },
+  "kernel/src/engine/external/agy.rs": {
+   "role": "runtime",
+   "dependencies": ["kernel/src/engine/mod.rs", "kernel/src/provider_adapter.rs"]
+  },
+  "kernel/src/engine/external/codex.rs": {
+   "role": "runtime",
+   "dependencies": ["kernel/src/engine/mod.rs", "kernel/src/provider_adapter.rs"]
   },
   "kernel/src/engine/external/claude.rs": {
    "role": "runtime",
@@ -1750,6 +1758,18 @@
    ]
   },
   "kernel/tests/engine_external_claude.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_external_codex.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_external_agy.rs": {
    "role": "qualification",
    "dependencies": [
     "kernel/src/engine/mod.rs"
