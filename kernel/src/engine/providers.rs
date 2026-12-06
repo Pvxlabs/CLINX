@@ -1,8 +1,10 @@
 //! Adapter construction for the two qualified providers.
 //!
-//! Claude always runs through the `claude-go` wrapper so the LiteLLM route and
-//! permission mode stay identical to an interactive session. `agy` uses its
-//! own login state. The engine never injects credentials.
+//! Claude runs the native `claude` CLI by default (falling back to the
+//! `claude-go` wrapper only when `claude` is missing). The native binary needs
+//! `--permission-mode bypassPermissions` for headless stream-json turns; a
+//! wrapper already supplies it, so the flags are not duplicated. `agy` uses
+//! its own login state. The engine never injects credentials.
 
 use crate::{
     engine::{EngineConfig, Result},
@@ -24,10 +26,12 @@ pub fn build(
         "claude" => Ok(Box::new(ClaudeStreamAdapter::new(ClaudeStreamProfile {
             bin: config.claude_bin.clone(),
             cwd: workspace.to_path_buf(),
-            extra_args: Vec::new(),
+            // Empty for wrappers (they inject their own flags); a native
+            // `claude` needs the permission mode or headless tool use stalls
+            // on approval prompts.
+            extra_args: config.claude_bare_args(),
             env: with_path(&config.claude_env, &config.child_path()),
             model: model.map(str::to_owned),
-            // The wrapper already runs --permission-mode bypassPermissions.
             permission_policy: PermissionPolicy::Allow,
         }))),
         "agy" => Ok(Box::new(GeminiCliAdapter::new(GeminiCliProfile {

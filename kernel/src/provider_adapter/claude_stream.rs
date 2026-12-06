@@ -2,8 +2,11 @@
 //!
 //! Speaks the wire protocol verified on P620 2026-11-25
 //! (`claude -p --input-format stream-json --output-format stream-json
-//! --verbose`, typically launched through the `claude-deepseek`/`claude-go`
-//! wrappers that inject `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`):
+//! --verbose`). The binary may be the native `claude` CLI or a wrapper
+//! (`claude-deepseek`/`claude-go`) that injects
+//! `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`. Headless turns of the native
+//! binary require `--permission-mode bypassPermissions` in `extra_args`;
+//! wrappers already supply it and must not receive it twice:
 //!
 //! - handshake: declares protocol capabilities and probes `<bin> --version`.
 //!   It does NOT spawn a session: measured on P620, `system/init` is only

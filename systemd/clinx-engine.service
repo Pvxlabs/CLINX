@@ -17,8 +17,8 @@ Environment="PATH=%h/.local/bin:%h/.nvm/versions/node/v24.19.0/bin:/usr/local/bi
 Environment=CLINX_ENGINE_PORT=18788
 Environment=CLINX_ENGINE_MAX_CONCURRENT=4
 Environment=CLINX_ENGINE_JITTER_MS=1500
-# Optional overrides:
-# Environment=CLINX_ENGINE_CLAUDE_BIN=%h/.local/bin/claude-go
+# Optional overrides (native `claude` is resolved automatically):
+# Environment=CLINX_ENGINE_CLAUDE_BIN=%h/.local/bin/claude
 # Environment=CLINX_ENGINE_AGY_BIN=%h/.local/bin/agy
 # Environment=CLINX_ENGINE_DB=%h/.local/share/clinx/engine.sqlite3
 # EnvironmentFile=-%h/.config/clinx/engine.env

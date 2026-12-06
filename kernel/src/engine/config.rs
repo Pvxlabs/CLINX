@@ -185,8 +185,26 @@ impl EngineConfig {
         env
     }
 
-    /// PATH handed to provider child processes. `claude-go` shells out to
-    /// `claude` (nvm global bin) and both wrappers need ~/.local/bin.
+    /// Flags the native `claude` CLI needs but a wrapper (e.g. `claude-go`)
+    /// already supplies. Wrappers inject their own permission mode and
+    /// settings, so passing these again would duplicate them.
+    pub fn claude_bare_args(&self) -> Vec<String> {
+        if !is_bare_claude(&self.claude_bin) {
+            return Vec::new();
+        }
+        let mut args = vec![
+            "--permission-mode".into(),
+            "bypassPermissions".into(),
+        ];
+        if let Some(settings) = self.claude_settings.as_deref() {
+            args.push("--settings".into());
+            args.push(settings.to_owned());
+        }
+        args
+    }
+
+    /// PATH handed to provider child processes. Both the native `claude`
+    /// (nvm global bin) and the optional `claude-go` wrapper need ~/.local/bin.
     pub fn child_path(&self) -> String {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         self.child_path_for(&home)
@@ -354,6 +372,24 @@ fn nvm_bin_dirs(home: &std::path::Path) -> Vec<PathBuf> {
     bins
 }
 
+/// Provider binary names in resolution order. The native `claude` CLI is the
+/// default; `claude-go` is only a fallback for hosts without it.
+fn provider_candidates(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "claude" => &["claude", "claude-go"],
+        _ => &["agy"],
+    }
+}
+
+/// True when `bin` is the native `claude` CLI rather than a wrapper script
+/// such as `claude-go` or `claude-deepseek`.
+pub fn is_bare_claude(bin: &str) -> bool {
+    std::path::Path::new(bin)
+        .file_name()
+        .map(|name| name == "claude")
+        .unwrap_or(false)
+}
+
 fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
     let candidate = std::path::Path::new(name);
     if candidate.is_absolute() || name.contains('/') {
@@ -375,6 +411,9 @@ fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
 
 /// Absolute provider binary. `CLINX_ENGINE_CLAUDE_BIN` / `_AGY_BIN` win; a
 /// non-absolute value is searched through PATH, ~/.local/bin and nvm.
+///
+/// The native `claude` CLI is the default. `claude-go` is only a fallback for
+/// hosts where `claude` is not installed.
 fn resolve_provider(kind: &str, configured: Option<String>, home: &std::path::Path) -> String {
     if let Some(value) = configured.filter(|value| !value.trim().is_empty()) {
         let value = value.trim().to_owned();
@@ -382,10 +421,7 @@ fn resolve_provider(kind: &str, configured: Option<String>, home: &std::path::Pa
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or(value);
     }
-    let candidates: &[&str] = match kind {
-        "claude" => &["claude-go", "claude"],
-        _ => &["agy"],
-    };
+    let candidates = provider_candidates(kind);
     for name in candidates {
         let local = home.join(".local/bin").join(name);
         if executable(&local) {
@@ -414,6 +450,61 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn claude_candidates_prefer_the_native_cli() {
+        assert_eq!(provider_candidates("claude"), &["claude", "claude-go"]);
+    }
+
+    #[test]
+    fn native_claude_wins_over_claude_go_in_local_bin() {
+        let home = tempfile::tempdir().unwrap();
+        let native = home.path().join(".local/bin/claude");
+        fake_binary(&native);
+        fake_binary(&home.path().join(".local/bin/claude-go"));
+        assert_eq!(
+            resolve_provider("claude", None, home.path()),
+            native.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn bare_claude_args_cover_permission_mode_and_optional_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            home.path().join(".local/bin/claude").to_string_lossy().into_owned(),
+            "agy".into(),
+        );
+        assert_eq!(
+            config.claude_bare_args(),
+            vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()]
+        );
+        config.claude_settings = Some("/tmp/settings.json".into());
+        assert_eq!(
+            config.claude_bare_args(),
+            vec![
+                "--permission-mode".to_owned(),
+                "bypassPermissions".to_owned(),
+                "--settings".to_owned(),
+                "/tmp/settings.json".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_go_wrapper_supplies_its_own_args() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            home.path().join(".local/bin/claude-go").to_string_lossy().into_owned(),
+            "agy".into(),
+        );
+        config.claude_settings = Some("/tmp/settings.json".into());
+        assert!(config.claude_bare_args().is_empty());
     }
 
     #[test]

@@ -53,23 +53,13 @@ enum Terminal {
     Failed { code: String, message: String },
 }
 
-/// Build the interactive provider argv. The `claude-go` wrapper already adds
-/// `--permission-mode bypassPermissions --settings ...`; only a bare `claude`
-/// needs those flags supplied here.
+/// Build the interactive provider argv. A native `claude` gets
+/// `--permission-mode bypassPermissions` (plus an optional operator-supplied
+/// `--settings`); a `claude-go` wrapper already supplies both and must not
+/// receive them twice.
 pub fn build_argv(config: &EngineConfig, model: Option<&str>, session_id: &str) -> Vec<String> {
-    let bare = Path::new(&config.claude_bin)
-        .file_name()
-        .map(|name| name == "claude")
-        .unwrap_or(false);
     let mut argv = vec![config.claude_bin.clone()];
-    if bare {
-        argv.push("--permission-mode".into());
-        argv.push("bypassPermissions".into());
-        if let Some(settings) = config.claude_settings.as_deref() {
-            argv.push("--settings".into());
-            argv.push(settings.to_owned());
-        }
-    }
+    argv.extend(config.claude_bare_args());
     argv.push("--session-id".into());
     argv.push(session_id.to_owned());
     if let Some(model) = model.filter(|value| !value.is_empty()) {
