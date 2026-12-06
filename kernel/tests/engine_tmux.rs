@@ -97,6 +97,7 @@ case "$cmd" in
     dir="$STATE/sessions/$name"
     mkdir -p "$dir"
     printf 'pid=4242\ndead=0\nstatus=\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
+    rm -f "$dir/saw_down" "$dir/trust_pending"
     found=0
     uuid=""
     prev=""
@@ -105,9 +106,35 @@ case "$cmd" in
       if [ "$a" = "--" ]; then found=1; fi
       prev="$a"
     done
-    if [ "$MODE" = "dead" ]; then
-      printf 'pid=4242\ndead=1\nstatus=3\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
-    elif [ -n "$uuid" ] && [ -f "$FIXTURE" ]; then
+    case "$MODE" in
+      dead)
+        printf 'pid=4242\ndead=1\nstatus=3\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
+        printf 'fixture-fatal: workspace not trusted (exit 1)\n' > "$dir/screen"
+        ;;
+      trust)
+        touch "$dir/trust_pending"
+        cat > "$dir/screen" <<'TRUST'
+ Accessing workspace:
+ /tmp/workspace
+
+ Quick safety check: Is this a project you created or one you trust?
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+TRUST
+        ;;
+      *)
+        cat > "$dir/screen" <<'READY'
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯
+  ? for shortcuts                     bypass permissions on (shift+tab to cycle)
+READY
+        ;;
+    esac
+    if [ -n "$uuid" ] && [ -f "$FIXTURE" ]; then
       sed "s/__SESSION_ID__/$uuid/g" "$FIXTURE" > "$TROOT/proj/$uuid.jsonl"
     fi
     exit 0;;
@@ -129,7 +156,13 @@ case "$cmd" in
     done
     exit 0;;
   capture-pane)
-    echo "Claude Code ready"
+    name=$(target_name "$@")
+    dir="$STATE/sessions/$name"
+    if [ -f "$dir/screen" ]; then
+      cat "$dir/screen"
+    else
+      echo "Claude Code starting"
+    fi
     exit 0;;
   load-buffer)
     buf=""
@@ -154,9 +187,30 @@ case "$cmd" in
     exit 0;;
   send-keys)
     name=$(target_name "$@")
+    dir="$STATE/sessions/$name"
     key=""
     for a in "$@"; do key="$a"; done
-    printf '%s\n' "$key" >> "$STATE/sessions/$name/keys"
+    printf '%s\n' "$key" >> "$dir/keys"
+    if [ -f "$dir/trust_pending" ]; then
+      case "$key" in
+        Down) touch "$dir/saw_down";;
+        Enter)
+          if [ -f "$dir/saw_down" ]; then
+            rm -f "$dir/trust_pending"
+            cat > "$dir/screen" <<'READY'
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯
+  ? for shortcuts                     bypass permissions on (shift+tab to cycle)
+READY
+          else
+            rm -f "$dir/trust_pending"
+            printf "Claude Code didn't start because this folder isn't trusted.\n" > "$dir/screen"
+            printf 'pid=4242\ndead=1\nstatus=1\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
+          fi
+          ;;
+      esac
+    fi
     exit 0;;
   kill-pane)
     name=$(target_name "$@")
@@ -518,6 +572,82 @@ fn tmux_runner_fails_when_pane_exits_early() {
     assert_eq!(finished.error_code.as_deref(), Some("PROVIDER_EXITED_EARLY"));
     let execution = fixture.store.latest_execution(&task.task_ref).unwrap().unwrap();
     assert_eq!(execution.exit_code, Some(3));
+}
+
+#[test]
+fn tmux_runner_early_exit_surfaces_pane_tail_in_error_message() {
+    let fixture = Fixture::new("dead", None, 30, 10);
+    let task = fixture.submit("claude", None, Some("dead-tail"));
+    fixture.store.claim(&task.task_ref, "exe_dead_tail").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_dead_tail").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_FAILED);
+    assert_eq!(finished.error_code.as_deref(), Some("PROVIDER_EXITED_EARLY"));
+    let message = finished.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("provider exited before end_turn"), "{message}");
+    assert!(
+        message.contains("fixture-fatal: workspace not trusted"),
+        "{message}"
+    );
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let error = events
+        .iter()
+        .find(|event| event.kind == "provider.error")
+        .unwrap();
+    assert!(error.payload.contains("pane_tail"), "{}", error.payload);
+    assert!(error.payload.contains("fixture-fatal"), "{}", error.payload);
+}
+
+#[test]
+fn tmux_runner_accepts_workspace_trust_prompt_before_prompt_injection() {
+    let fixture = Fixture::new("trust", Some(&end_turn_fixture("__SESSION_ID__")), 30, 10);
+    let task = fixture.submit("claude", None, Some("trust"));
+    let session = task.tmux_session.clone().unwrap();
+    fixture.store.claim(&task.task_ref, "exe_trust").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_trust").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    assert_eq!(finished.result_text.as_deref(), Some("TRANSCRIPT_OK"));
+
+    // The trust dialog defaults to "No, exit": Down must precede the first
+    // Enter, and the prompt Enter only comes after the dialog is gone.
+    let keys = fixture
+        .session_file(&session, "keys")
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(keys.first().map(String::as_str), Some("Down"), "{keys:?}");
+    assert_eq!(keys.get(1).map(String::as_str), Some("Enter"), "{keys:?}");
+    assert!(
+        keys.iter().filter(|key| key.as_str() == "Enter").count() >= 2,
+        "{keys:?}"
+    );
+
+    assert!(fixture.session_file(&session, "injected").contains("do the thing"));
+    let screen = fixture.session_file(&session, "screen");
+    assert!(!screen.contains("Quick safety check"), "{screen}");
+    assert!(screen.contains("? for shortcuts"), "{screen}");
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let kinds = events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>();
+    assert!(kinds.contains(&"provider.tmux.trust_accepted"), "{kinds:?}");
+    assert!(kinds.contains(&"provider.tmux.prompt_injected"), "{kinds:?}");
+    let trust_at = events
+        .iter()
+        .position(|event| event.kind == "provider.tmux.trust_accepted")
+        .unwrap();
+    let injected_at = events
+        .iter()
+        .position(|event| event.kind == "provider.tmux.prompt_injected")
+        .unwrap();
+    assert!(trust_at < injected_at, "{kinds:?}");
 }
 
 #[test]

@@ -291,30 +291,71 @@ pub fn capture(bin: &str, name: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub fn send_enter(bin: &str, name: &str) -> Result<()> {
+/// Evidence-friendly tail of the visible pane: the last `max_lines` non-empty
+/// lines of `capture-pane -p -S -30`, bounded to `max_bytes` at a UTF-8
+/// boundary. A dead pane still exposes its final screen with `remain-on-exit`.
+pub fn capture_tail(bin: &str, name: &str, max_lines: usize, max_bytes: usize) -> String {
+    let output = match checked(
+        bin,
+        &[
+            "capture-pane".into(),
+            "-p".into(),
+            "-t".into(),
+            target(name),
+            "-S".into(),
+            "-30".into(),
+        ],
+    ) {
+        Ok(output) => output,
+        Err(_) => return String::new(),
+    };
+    tail_text(&String::from_utf8_lossy(&output.stdout), max_lines, max_bytes)
+}
+
+fn tail_text(screen: &str, max_lines: usize, max_bytes: usize) -> String {
+    let lines = screen
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    let start = lines.len().saturating_sub(max_lines);
+    truncate_utf8(lines[start..].join("\n"), max_bytes)
+}
+
+fn truncate_utf8(text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+pub fn send_key(bin: &str, name: &str, key: &str) -> Result<()> {
     checked(
         bin,
         &[
             "send-keys".into(),
             "-t".into(),
             target(name),
-            "Enter".into(),
+            key.into(),
         ],
     )?;
     Ok(())
 }
 
+pub fn send_enter(bin: &str, name: &str) -> Result<()> {
+    send_key(bin, name, "Enter")
+}
+
 pub fn send_escape(bin: &str, name: &str) -> Result<()> {
-    checked(
-        bin,
-        &[
-            "send-keys".into(),
-            "-t".into(),
-            target(name),
-            "Escape".into(),
-        ],
-    )?;
-    Ok(())
+    send_key(bin, name, "Escape")
+}
+
+pub fn send_down(bin: &str, name: &str) -> Result<()> {
+    send_key(bin, name, "Down")
 }
 
 pub fn kill_pane(bin: &str, name: &str) -> Result<()> {

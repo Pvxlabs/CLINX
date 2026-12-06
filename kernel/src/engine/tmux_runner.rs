@@ -20,15 +20,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(500);
-const READY_DEADLINE: Duration = Duration::from_secs(120);
-const READY_MARKERS: [&str; 5] = [
-    "Claude Code",
+const POLL: Duration = Duration::from_millis(250);
+const READY_DEADLINE: Duration = Duration::from_secs(30);
+/// The interactive screen must stay stable this long before the prompt paste.
+const READY_STABLE: Duration = Duration::from_millis(500);
+const PANE_TAIL_LINES: usize = 8;
+const PANE_TAIL_BYTES: usize = 500;
+/// Markers of the interactive main view. The splash banner and an unrendered
+/// pane deliberately do not count: injecting into those loses the prompt.
+const READY_MARKERS: [&str; 4] = [
     "bypass permissions",
     "? for shortcuts",
-    "Welcome to Claude",
+    "shift+tab",
     "│ >",
 ];
+const TRUST_DIALOG_MARKERS: [&str; 2] = ["Quick safety check", "Yes, I trust this folder"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    /// Workspace trust prompt. `highlight_on_yes` reports whether the `❯`
+    /// cursor already sits on "Yes, I trust this folder".
+    TrustDialog { highlight_on_yes: bool },
+    /// Interactive main view; safe to paste the prompt after a stable pause.
+    Ready,
+    /// Blank, splash, or transitional frame; keep waiting.
+    Waiting,
+}
 
 enum Terminal {
     Completed { result_text: String, source: &'static str },
@@ -123,6 +140,8 @@ pub fn run(
     let mut cancel_deadline: Option<Instant> = None;
     let mut last_activity = Instant::now();
     let mut injected = false;
+    let mut trust_handled = false;
+    let mut ready_since: Option<Instant> = None;
     let ready_deadline = Instant::now() + READY_DEADLINE;
 
     let terminal = loop {
@@ -142,30 +161,81 @@ pub fn run(
             if pane_is_dead(&config.tmux_bin, &session) {
                 break early_exit(store, config, task, execution_ref, &session);
             }
-            if tui_ready(&config.tmux_bin, &session) {
-                if let Err(error) =
-                    tmux::inject_prompt(&config.tmux_bin, &session, &task.task_ref, &prompt_path)
-                {
-                    break Terminal::Failed {
-                        code: error.clone(),
-                        message: error,
-                    };
+            match screen_state(&config.tmux_bin, &session) {
+                // Never paste into the workspace trust prompt: the default
+                // choice is "No, exit" and an Enter there kills the provider.
+                Screen::TrustDialog { highlight_on_yes } => {
+                    ready_since = None;
+                    if !trust_handled {
+                        let highlight_move = if highlight_on_yes {
+                            Ok(())
+                        } else {
+                            tmux::send_down(&config.tmux_bin, &session)
+                        };
+                        if let Err(error) = highlight_move {
+                            break Terminal::Failed {
+                                code: error.clone(),
+                                message: error,
+                            };
+                        }
+                        if let Err(error) = tmux::send_enter(&config.tmux_bin, &session) {
+                            break Terminal::Failed {
+                                code: error.clone(),
+                                message: error,
+                            };
+                        }
+                        trust_handled = true;
+                        store.append_event(
+                            &task.task_ref,
+                            Some(execution_ref),
+                            "provider.tmux.trust_accepted",
+                            "exact",
+                            None,
+                            &json!({
+                                "source": "tmux",
+                                "highlight_on_yes": highlight_on_yes,
+                                "action": if highlight_on_yes { "enter" } else { "down+enter" },
+                            }),
+                        )?;
+                    }
                 }
-                injected = true;
-                last_activity = Instant::now();
-                let _ = store.touch(&task.task_ref);
-                store.append_event(
-                    &task.task_ref,
-                    Some(execution_ref),
-                    "provider.tmux.prompt_injected",
-                    "exact",
-                    None,
-                    &json!({
-                        "source": "tmux",
-                        "prompt_file": prompt_path,
-                        "bytes": effective_prompt.len(),
-                    }),
-                )?;
+                Screen::Ready => {
+                    let now = Instant::now();
+                    let stable = ready_since
+                        .is_some_and(|since| now.duration_since(since) >= READY_STABLE);
+                    if stable {
+                        if let Err(error) = tmux::inject_prompt(
+                            &config.tmux_bin,
+                            &session,
+                            &task.task_ref,
+                            &prompt_path,
+                        ) {
+                            break Terminal::Failed {
+                                code: error.clone(),
+                                message: error,
+                            };
+                        }
+                        injected = true;
+                        ready_since = None;
+                        last_activity = Instant::now();
+                        let _ = store.touch(&task.task_ref);
+                        store.append_event(
+                            &task.task_ref,
+                            Some(execution_ref),
+                            "provider.tmux.prompt_injected",
+                            "exact",
+                            None,
+                            &json!({
+                                "source": "tmux",
+                                "prompt_file": prompt_path,
+                                "bytes": effective_prompt.len(),
+                            }),
+                        )?;
+                    } else if ready_since.is_none() {
+                        ready_since = Some(now);
+                    }
+                }
+                Screen::Waiting => ready_since = None,
             }
             std::thread::sleep(POLL);
             continue;
@@ -307,10 +377,17 @@ fn early_exit(
         pane.pane_dead_status,
         pane.pane_dead_signal.as_deref(),
     );
-    let message = format!(
+    // The real cause (untrusted folder, bad flag, crash banner) is only on the
+    // pane; without it `clinx_get_task` shows an opaque exit status.
+    let tail = tmux::capture_tail(&config.tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
+    let mut message = format!(
         "provider exited before end_turn (status={:?}, signal={:?})",
         pane.pane_dead_status, pane.pane_dead_signal
     );
+    if !tail.is_empty() {
+        message.push('\n');
+        message.push_str(&tail);
+    }
     store.append_event(
         &task.task_ref,
         Some(execution_ref),
@@ -322,6 +399,7 @@ fn early_exit(
             "error_code": "PROVIDER_EXITED_EARLY",
             "exit_code": pane.pane_dead_status,
             "signal": pane.pane_dead_signal,
+            "pane_tail": tail,
         }),
     ).ok();
     Terminal::Failed {
@@ -340,17 +418,45 @@ fn pane_is_dead(bin: &str, session: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn tui_ready(bin: &str, session: &str) -> bool {
-    let state = tmux::pane_state(bin, session).ok();
-    if state
-        .as_ref()
-        .and_then(|state| state.current_command.as_deref())
-        .is_some_and(|command| command.contains("claude"))
-    {
-        return true;
+fn screen_state(bin: &str, session: &str) -> Screen {
+    let Ok(screen) = tmux::capture(bin, session) else {
+        return Screen::Waiting;
+    };
+    classify_screen(&screen)
+}
+
+/// Classify a `capture-pane -p` snapshot. Trust detection is checked first so
+/// a dialog is never mistaken for the main view.
+fn classify_screen(screen: &str) -> Screen {
+    if is_trust_dialog(screen) {
+        return Screen::TrustDialog {
+            highlight_on_yes: trust_highlight_on_yes(screen),
+        };
     }
-    let screen = tmux::capture(bin, session).unwrap_or_default();
-    READY_MARKERS.iter().any(|marker| screen.contains(marker))
+    if READY_MARKERS.iter().any(|marker| screen.contains(marker)) {
+        return Screen::Ready;
+    }
+    Screen::Waiting
+}
+
+fn is_trust_dialog(screen: &str) -> bool {
+    TRUST_DIALOG_MARKERS
+        .iter()
+        .all(|marker| screen.contains(marker))
+}
+
+/// The selected option is drawn with a leading `❯` (or `>` on terminals that
+/// fold the glyph). Only a cursor on the trust option means Enter is safe;
+/// anything else needs one Down first.
+fn trust_highlight_on_yes(screen: &str) -> bool {
+    screen.lines().any(|line| {
+        let line = line.trim_start_matches(|character: char| {
+            character.is_whitespace() || character == '│' || character == '|'
+        });
+        let selected =
+            line.starts_with('❯') || line.starts_with('>') || line.starts_with('»');
+        selected && line.contains("Yes, I trust this folder")
+    })
 }
 
 #[cfg(test)]
