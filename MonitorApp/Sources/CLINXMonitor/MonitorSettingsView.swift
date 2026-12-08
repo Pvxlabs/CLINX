@@ -7,12 +7,13 @@ struct MonitorSettingsView: View {
     @SceneStorage("monitor.settingsTab") private var selectedTab = SettingsTab.devices.rawValue
 
     private enum SettingsTab: String, CaseIterable {
-        case devices = "Devices", connection = "Connection", appearance = "Appearance", shortcuts = "Shortcuts"
+        case devices = "Devices", connection = "Connection", ssh = "SSH", appearance = "Appearance", shortcuts = "Shortcuts"
 
         var symbol: String {
             switch self {
             case .devices: return "desktopcomputer"
             case .connection: return "bolt.horizontal"
+            case .ssh: return "terminal"
             case .appearance: return "circle.lefthalf.filled"
             case .shortcuts: return "keyboard"
             }
@@ -47,15 +48,20 @@ struct MonitorSettingsView: View {
                 switch SettingsTab(rawValue: selectedTab) ?? .devices {
                 case .devices: DevicesSettingsView(monitor: store)
                 case .connection: ConnectionSettingsView(store: store)
+                case .ssh: SSHSettingsView()
                 case .appearance: AppearanceSettingsView(store: store)
                 case .shortcuts: ShortcutSettingsView()
                 }
             }
             .frame(height: selectedTab == SettingsTab.connection.rawValue
+                   || selectedTab == SettingsTab.ssh.rawValue
                    || selectedTab == SettingsTab.appearance.rawValue ? 600 : 440)
         }
-        .frame(width: 620)
+        .frame(width: 640)
         .background(SettingsWindowChrome())
+        .onReceive(NotificationCenter.default.publisher(for: .clinxOpenSSHSettings)) { _ in
+            selectedTab = SettingsTab.ssh.rawValue
+        }
     }
 }
 

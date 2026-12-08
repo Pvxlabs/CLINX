@@ -57,8 +57,8 @@ enum DS {
     enum Metric {
         /// Figma: "Single 52px unified toolbar".
         static let toolbarHeight: CGFloat = 52
-        /// Figma: "Two-line 54px row".
-        static let rowHeight: CGFloat = 54
+        /// Compact single-line 36px task row.
+        static let rowHeight: CGFloat = 36
         static let listHeaderHeight: CGFloat = 40
         static let listGroupHeaderHeight: CGFloat = 32
         static let paginationHeight: CGFloat = 26
@@ -67,9 +67,9 @@ enum DS {
         static let sidebarItemHeight: CGFloat = 28
         static let sidebarRailWidth: CGFloat = 52
         static let sidebarWidth: CGFloat = 208
-        static let listWidthWide: CGFloat = 384
-        static let listWidthMedium: CGFloat = 340
-        static let listWidthNarrow: CGFloat = 300
+        static let listWidthWide: CGFloat = 264
+        static let listWidthMedium: CGFloat = 250
+        static let listWidthNarrow: CGFloat = 228
         static let windowRadius: CGFloat = 0
         static let panelRadius: CGFloat = 10
         static let blockerRadius: CGFloat = 8

@@ -59,7 +59,10 @@ pub struct HookRecord {
     pub workspace_paths: Vec<String>,
     pub model_name: Option<String>,
     pub termination_reason: Option<String>,
-    pub fully_idle: bool,
+    /// Explicit `fullyIdle` / `fully_idle` flag from `agy`. `Some(false)` means
+    /// background work or follow-up steps are still running and the turn MUST
+    /// NOT terminate yet even when `terminationReason` is `NO_TOOL_CALL`.
+    pub fully_idle: Option<bool>,
     pub error: Option<String>,
     pub raw: Value,
 }
@@ -79,8 +82,7 @@ impl HookRecord {
             fully_idle: value
                 .get("fullyIdle")
                 .or_else(|| value.get("fully_idle"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+                .and_then(Value::as_bool),
             error: text(&value, &["error"]),
             raw: value,
         })
@@ -92,6 +94,18 @@ impl HookRecord {
 
     pub fn is_stop(&self) -> bool {
         self.event == EVENT_STOP
+    }
+
+    /// True only when a `Stop` hook represents a genuinely finished turn.
+    /// An explicit `fullyIdle: false` always means mid-turn progress while
+    /// background commands/steps continue; `None` falls back to
+    /// `termination_reason` for older CLI versions that omit `fullyIdle`.
+    pub fn is_terminal_stop(&self) -> bool {
+        match self.fully_idle {
+            Some(true) => true,
+            Some(false) => false,
+            None => self.termination_reason.is_some(),
+        }
     }
 
     /// A `Stop` that reports a provider-side failure.
@@ -294,8 +308,30 @@ mod tests {
         assert_eq!(records[0].workspace_paths, vec!["/tmp/ws".to_string()]);
         assert!(records[1].is_stop());
         assert_eq!(records[1].conversation_id.as_deref(), Some("conv-1"));
-        assert!(records[1].fully_idle);
+        assert_eq!(records[1].fully_idle, Some(true));
+        assert!(records[1].is_terminal_stop());
         assert!(!records[1].failed());
+
+        // Explicit fullyIdle: false must NOT terminate even with NO_TOOL_CALL.
+        let mid_turn = HookRecord::parse(serde_json::json!({
+            "hookEventName": "Stop",
+            "conversationId": "conv-1",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": false,
+        }))
+        .unwrap();
+        assert_eq!(mid_turn.fully_idle, Some(false));
+        assert!(!mid_turn.is_terminal_stop());
+
+        // Older payloads without fullyIdle still fall back to terminationReason.
+        let legacy = HookRecord::parse(serde_json::json!({
+            "hookEventName": "Stop",
+            "conversationId": "conv-1",
+            "terminationReason": "NO_TOOL_CALL",
+        }))
+        .unwrap();
+        assert_eq!(legacy.fully_idle, None);
+        assert!(legacy.is_terminal_stop());
         // No new bytes: no duplicate records.
         assert!(tailer.poll().unwrap().is_empty());
     }

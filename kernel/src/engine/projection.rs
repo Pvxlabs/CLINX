@@ -674,6 +674,9 @@ fn render_block(block: &Value, workspace: Option<&str>) -> Option<String> {
     }
 }
 
+const PLAN_DETAIL_CHARS: usize = 1_600;
+const PLAN_STEP_CHARS: usize = 140;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToolKind {
     Read,
@@ -685,23 +688,93 @@ enum ToolKind {
     Other,
 }
 
-fn tool_kind(name: &str) -> ToolKind {
+fn tool_leaf(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     let leaf = lower.rsplit(['.', ':']).next().unwrap_or(lower.as_str());
     // MCP tools arrive as `mcp__server__read_file`.
-    let leaf = leaf.rsplit("__").next().unwrap_or(leaf);
-    match leaf {
-        "read" | "readfile" | "read_file" | "notebookread" | "notebook_read" => ToolKind::Read,
-        "edit" | "editfile" | "edit_file" | "notebookedit" | "notebook_edit"
-        | "apply_patch" => ToolKind::Edit,
-        "multiedit" | "multi_edit" => ToolKind::MultiEdit,
-        "write" | "writefile" | "write_file" => ToolKind::Write,
+    leaf.rsplit("__").next().unwrap_or(leaf).to_owned()
+}
+
+fn is_plan_tool(name: &str) -> bool {
+    matches!(
+        tool_leaf(name).as_str(),
+        "update_steps" | "todowrite" | "todo_write" | "update_plan"
+    )
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match tool_leaf(name).as_str() {
+        "read" | "readfile" | "read_file" | "view_file" | "viewfile" | "list_dir"
+        | "listdir" | "notebookread" | "notebook_read" => ToolKind::Read,
+        "edit" | "editfile" | "edit_file" | "replace_file_content" | "notebookedit"
+        | "notebook_edit" | "apply_patch" => ToolKind::Edit,
+        "multiedit" | "multi_edit" | "multi_replace_file_content" => ToolKind::MultiEdit,
+        "write" | "writefile" | "write_file" | "write_to_file" => ToolKind::Write,
         "bash" | "shell" | "exec" | "exec_command" | "local_shell" | "run_command"
-        | "terminal" => ToolKind::Exec,
-        "grep" | "glob" | "search" | "search_files" | "find_files" | "rg" | "websearch"
-        | "web_search" => ToolKind::Search,
+        | "terminal" | "command_status" => ToolKind::Exec,
+        "grep" | "grep_search" | "glob" | "find_by_name" | "search" | "search_files"
+        | "find_files" | "rg" | "websearch" | "web_search" => ToolKind::Search,
         _ => ToolKind::Other,
     }
+}
+
+fn plan_text(input: &Value) -> Option<String> {
+    let items = ["steps", "todos", "plan", "items"]
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_array))
+        .or_else(|| input.as_array())?;
+    if items.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(items.len());
+    let mut completed = 0usize;
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return None;
+        };
+        let raw_title = ["title", "content", "step", "label", "description"]
+            .iter()
+            .find_map(|key| obj.get(*key).and_then(Value::as_str))
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        if raw_title.is_empty() {
+            return None;
+        }
+        let status = ["status", "state"]
+            .iter()
+            .find_map(|key| obj.get(*key).and_then(Value::as_str))
+            .map(|value| value.trim().to_ascii_lowercase());
+        let marker = match status.as_deref() {
+            Some("completed" | "done" | "passed" | "finished") => {
+                completed += 1;
+                "[x]"
+            }
+            Some("in_progress" | "in-progress" | "running" | "active" | "current" | "working") => {
+                "[/]"
+            }
+            Some(_) => "[ ]",
+            None => {
+                let done_flag = obj
+                    .get("completed")
+                    .or_else(|| obj.get("done"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if done_flag {
+                    completed += 1;
+                    "[x]"
+                } else {
+                    "[ ]"
+                }
+            }
+        };
+        lines.push(format!(
+            "- {marker} {}",
+            clip_chars(&raw_title, PLAN_STEP_CHARS)
+        ));
+    }
+    let total = lines.len();
+    let rendered = format!("**Plan** · {completed}/{total} steps\n{}", lines.join("\n"));
+    Some(clip_chars(&rendered, PLAN_DETAIL_CHARS))
 }
 
 /// Claude transcripts carry `input` as an object; Codex sometimes carries it as
@@ -735,7 +808,10 @@ fn number_field(value: &Value, keys: &[&str]) -> Option<u64> {
 
 fn command_text(input: &Value, block: &Value) -> Option<String> {
     for source in [input, block] {
-        if let Some(command) = text_field(source, &["command", "cmd", "script"]) {
+        if let Some(command) = text_field(
+            source,
+            &["command", "cmd", "script", "CommandLine", "command_line"],
+        ) {
             return Some(command.to_owned());
         }
         if let Some(items) = source.get("command").and_then(Value::as_array) {
@@ -753,16 +829,27 @@ fn command_text(input: &Value, block: &Value) -> Option<String> {
 }
 
 fn file_path(input: &Value, block: &Value, workspace: Option<&str>) -> Option<String> {
-    ["file_path", "path", "notebook_path", "file"]
-        .iter()
-        .find_map(|key| {
-            input
-                .get(*key)
-                .and_then(Value::as_str)
-                .or_else(|| block.get(*key).and_then(Value::as_str))
-        })
-        .filter(|path| !path.is_empty())
-        .map(|path| display_path(path, workspace))
+    [
+        "file_path",
+        "path",
+        "Path",
+        "AbsolutePath",
+        "TargetFile",
+        "DirectoryPath",
+        "SearchPath",
+        "SearchDirectory",
+        "notebook_path",
+        "file",
+    ]
+    .iter()
+    .find_map(|key| {
+        input
+            .get(*key)
+            .and_then(Value::as_str)
+            .or_else(|| block.get(*key).and_then(Value::as_str))
+    })
+    .filter(|path| !path.is_empty())
+    .map(|path| display_path(path, workspace))
 }
 
 /// Show a workspace-relative path when possible, and never let an absolute
@@ -804,6 +891,23 @@ fn first_line(text: &str) -> String {
         .to_owned()
 }
 
+fn multi_edit_items(input: &Value) -> Vec<Value> {
+    if let Some(items) = input.get("edits").and_then(Value::as_array) {
+        return items.clone();
+    }
+    if let Some(chunks) = input.get("ReplacementChunks") {
+        if let Some(items) = chunks.as_array() {
+            return items.clone();
+        }
+        if let Some(raw) = chunks.as_str()
+            && let Ok(parsed) = serde_json::from_str::<Vec<Value>>(raw)
+        {
+            return parsed;
+        }
+    }
+    Vec::new()
+}
+
 fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
     let block = payload.get("block").unwrap_or(payload);
     let name = block
@@ -812,23 +916,40 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
         .or_else(|| payload.get("name").and_then(Value::as_str))
         .unwrap_or("tool");
     let input = tool_input(block);
+    if is_plan_tool(name)
+        && let Some(plan) = plan_text(&input)
+    {
+        return plan;
+    }
     match tool_kind(name) {
         ToolKind::Read => {
             let mut out = match file_path(&input, block, workspace) {
                 Some(path) => format!("**Read** `{path}`"),
                 None => "**Read**".to_owned(),
             };
+            let has_offset = number_field(&input, &["offset"]).is_some();
+            let has_limit = number_field(&input, &["limit"]).is_some();
             if let Some(offset) = number_field(&input, &["offset"]) {
                 out.push_str(&format!(" · offset {offset}"));
             }
             if let Some(limit) = number_field(&input, &["limit"]) {
                 out.push_str(&format!(" · limit {limit}"));
             }
+            if !has_offset && !has_limit {
+                let start = number_field(&input, &["StartLine", "start_line"]);
+                let end = number_field(&input, &["EndLine", "end_line"]);
+                match (start, end) {
+                    (Some(s), Some(e)) => out.push_str(&format!(" · lines {s}–{e}")),
+                    (Some(s), None) => out.push_str(&format!(" · from line {s}")),
+                    (None, Some(e)) => out.push_str(&format!(" · to line {e}")),
+                    (None, None) => {}
+                }
+            }
             out
         }
         ToolKind::Edit => {
-            let old = text_field(&input, &["old_string"]).unwrap_or("");
-            let new = text_field(&input, &["new_string"]).unwrap_or("");
+            let old = text_field(&input, &["old_string", "TargetContent"]).unwrap_or("");
+            let new = text_field(&input, &["new_string", "ReplacementContent"]).unwrap_or("");
             let mut out = match file_path(&input, block, workspace) {
                 Some(path) => format!("**Edited** `{path}`"),
                 None => "**Edited**".to_owned(),
@@ -841,19 +962,22 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
             out
         }
         ToolKind::MultiEdit => {
-            let edits = input.get("edits").and_then(Value::as_array);
+            let edits = multi_edit_items(&input);
             let mut added = 0usize;
             let mut removed = 0usize;
-            for edit in edits.into_iter().flatten() {
-                added += line_count(text_field(edit, &["new_string"]).unwrap_or(""));
-                removed += line_count(text_field(edit, &["old_string"]).unwrap_or(""));
+            for edit in &edits {
+                added += line_count(
+                    text_field(edit, &["new_string", "ReplacementContent"]).unwrap_or(""),
+                );
+                removed +=
+                    line_count(text_field(edit, &["old_string", "TargetContent"]).unwrap_or(""));
             }
             let mut out = match file_path(&input, block, workspace) {
                 Some(path) => format!("**Edited** `{path}`"),
                 None => "**Edited**".to_owned(),
             };
-            if let Some(count) = edits.map(Vec::len).filter(|count| *count > 0) {
-                out.push_str(&format!(" · {count} edits"));
+            if !edits.is_empty() {
+                out.push_str(&format!(" · {} edits", edits.len()));
             }
             if added > 0 || removed > 0 {
                 out.push_str(&format!(" · +{added}/-{removed} lines"));
@@ -861,7 +985,7 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
             out
         }
         ToolKind::Write => {
-            let lines = line_count(text_field(&input, &["content"]).unwrap_or(""));
+            let lines = line_count(text_field(&input, &["content", "Content"]).unwrap_or(""));
             match file_path(&input, block, workspace) {
                 Some(path) => format!("**Wrote** `{path}` ({lines} lines)"),
                 None => format!("**Wrote** ({lines} lines)"),
@@ -870,9 +994,12 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
         ToolKind::Exec => {
             let description = text_field(&input, &["description"])
                 .or_else(|| text_field(block, &["description"]));
+            let fallback_summary = text_field(&input, &["toolSummary", "intent", "explanation"])
+                .or_else(|| text_field(block, &["toolSummary", "intent", "explanation"]));
             let raw = description
                 .map(str::to_owned)
                 .or_else(|| command_text(&input, block))
+                .or_else(|| fallback_summary.map(str::to_owned))
                 .unwrap_or_default();
             let line = first_line(&raw);
             if line.is_empty() {
@@ -882,9 +1009,12 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
             }
         }
         ToolKind::Search => {
-            let pattern = text_field(&input, &["pattern", "query", "glob", "regex"])
-                .or_else(|| text_field(block, &["pattern", "query"]))
-                .unwrap_or("");
+            let pattern = text_field(
+                &input,
+                &["pattern", "Pattern", "query", "Query", "glob", "regex"],
+            )
+            .or_else(|| text_field(block, &["pattern", "Pattern", "query", "Query"]))
+            .unwrap_or("");
             if pattern.is_empty() {
                 return "**Searched**".to_owned();
             }
@@ -1597,5 +1727,95 @@ mod tests {
             items[0]["text"].as_str().unwrap().len() > TOOL_OUTPUT_CHARS,
             "direct assistant prose must stay complete"
         );
+    }
+
+    #[test]
+    fn agy_and_claude_plan_and_pascal_case_tools_project_cleanly() {
+        let plan = tool_use_text(
+            &json!({
+                "name": "update_steps",
+                "input": {
+                    "steps": [
+                        {"status": "completed", "title": "核查治理规范、磁盘容量与冷盘I/O状态"},
+                        {"status": "in_progress", "title": "清点XPL与BTC可用日期与7路流结构"},
+                        {"status": "pending", "title": "展开XPL与BTC数据至/hot并转Parquet"},
+                        {"status": "pending", "title": "执行7路对齐与双时钟微观物理审计"},
+                        {"status": "pending", "title": "测算0.8ms反事实先导与逆向markout"},
+                        {"status": "pending", "title": "输出Phase 1验收报告并等待拍板"}
+                    ]
+                }
+            }),
+            None,
+        );
+        assert!(plan.starts_with("**Plan** · 1/6 steps\n"));
+        assert!(plan.contains("- [x] 核查治理规范、磁盘容量与冷盘I/O状态"));
+        assert!(plan.contains("- [/] 清点XPL与BTC可用日期与7路流结构"));
+        assert!(plan.contains("- [ ] 输出Phase 1验收报告并等待拍板"));
+
+        let claude_todos = tool_use_text(
+            &json!({
+                "name": "TodoWrite",
+                "input": {
+                    "todos": [
+                        {"content": "Inspect projection", "status": "completed"},
+                        {"content": "Build MonitorApp", "status": "in_progress"}
+                    ]
+                }
+            }),
+            None,
+        );
+        assert_eq!(
+            claude_todos,
+            "**Plan** · 1/2 steps\n- [x] Inspect projection\n- [/] Build MonitorApp"
+        );
+
+        let agy_cmd = tool_use_text(
+            &json!({
+                "name": "run_command",
+                "input": {
+                    "CommandLine": "df -hT / /work /hot\nwhich orion-mkt-recorder",
+                    "toolSummary": "Check disk and binary"
+                }
+            }),
+            None,
+        );
+        assert_eq!(agy_cmd, "**Ran** df -hT / /work /hot");
+
+        let agy_read = tool_use_text(
+            &json!({
+                "name": "read_file",
+                "input": {
+                    "Path": "/work/dev/orion-hft/AGENTS.md",
+                    "StartLine": 250
+                }
+            }),
+            Some("/work/dev/orion-hft"),
+        );
+        assert_eq!(agy_read, "**Read** `AGENTS.md` · from line 250");
+
+        let agy_edit = tool_use_text(
+            &json!({
+                "name": "replace_file_content",
+                "input": {
+                    "TargetFile": "/work/dev/clinx/src/lib.rs",
+                    "TargetContent": "old1\nold2",
+                    "ReplacementContent": "new1\nnew2\nnew3"
+                }
+            }),
+            Some("/work/dev/clinx"),
+        );
+        assert_eq!(agy_edit, "**Edited** `src/lib.rs` · +3/-2 lines");
+
+        let agy_search = tool_use_text(
+            &json!({
+                "name": "grep_search",
+                "input": {
+                    "Query": "fn stage",
+                    "SearchPath": "/work/dev/orion-mkt-recorder/src/dataset.rs"
+                }
+            }),
+            Some("/work/dev/orion-mkt-recorder"),
+        );
+        assert_eq!(agy_search, "**Searched** `fn stage` in `src/dataset.rs`");
     }
 }

@@ -38,7 +38,13 @@ pub fn run(store: &Store, config: &EngineConfig, task: &TaskRow, execution_ref: 
         return tmux_runner::run(store, config, task, execution_ref, &effective);
     }
     let workspace = PathBuf::from(&task.workspace);
-    let mut adapter = providers::build(&task.provider, config, &workspace, task.model.as_deref())?;
+    let mut adapter = providers::build(
+        &task.provider,
+        config,
+        &workspace,
+        task.model.as_deref(),
+        &task.task_ref,
+    )?;
     adapter.handshake()?;
     let session = adapter.create_session(&task.task_ref, &task.workspace, task.model.as_deref())?;
     store.mark_execution_running(

@@ -21,6 +21,7 @@ pub fn build(
     config: &EngineConfig,
     workspace: &Path,
     model: Option<&str>,
+    task_ref: &str,
 ) -> Result<Box<dyn ProviderAdapter>> {
     match provider {
         "claude" => Ok(Box::new(ClaudeStreamAdapter::new(ClaudeStreamProfile {
@@ -30,7 +31,7 @@ pub fn build(
             // `claude` needs the permission mode or headless tool use stalls
             // on approval prompts.
             extra_args: config.claude_bare_args(),
-            env: with_path(&config.claude_env, &config.child_path()),
+            env: with_managed_env(&config.claude_env, &config.child_path(), task_ref),
             model: model.map(str::to_owned),
             permission_policy: PermissionPolicy::Allow,
         }))),
@@ -38,7 +39,7 @@ pub fn build(
             provider_id: "agy".into(),
             bin: config.agy_bin.clone(),
             extra_args: Vec::new(),
-            env: with_path(&config.agy_env, &config.child_path()),
+            env: with_managed_env(&config.agy_env, &config.child_path(), task_ref),
             cwd: workspace.to_path_buf(),
             resume_arg: Some("--conversation".into()),
             model_arg: Some("--model".into()),
@@ -47,9 +48,14 @@ pub fn build(
     }
 }
 
-/// Always hand the child a PATH that can find `claude`/`agy`, unless the
-/// operator supplied an explicit PATH override.
-fn with_path(env: &[(String, String)], path: &str) -> Vec<(String, String)> {
+/// Always hand the child a PATH that can find `claude`/`agy` (unless the
+/// operator supplied an explicit PATH override) plus `CLINX_TASK_REF` so the
+/// external CLI observer never re-adopts a managed stdio process.
+fn with_managed_env(
+    env: &[(String, String)],
+    path: &str,
+    task_ref: &str,
+) -> Vec<(String, String)> {
     let mut env = env.to_vec();
     if !env
         .iter()
@@ -57,5 +63,7 @@ fn with_path(env: &[(String, String)], path: &str) -> Vec<(String, String)> {
     {
         env.push(("PATH".into(), path.to_owned()));
     }
+    env.retain(|(key, _)| key != "CLINX_TASK_REF");
+    env.push(("CLINX_TASK_REF".into(), task_ref.to_owned()));
     env
 }

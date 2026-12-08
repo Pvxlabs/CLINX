@@ -40,11 +40,12 @@ enum ConnectionState: Equatable {
 }
 
 enum TimeWindow: String, CaseIterable, Identifiable {
-    case hour = "1h", day = "24h", week = "7d"
+    case all = "All", hour = "1h", day = "24h", week = "7d"
 
     var id: String { rawValue }
-    var minutes: Int {
+    var minutes: Int? {
         switch self {
+        case .all: return nil
         case .hour: return 60
         case .day: return 1440
         case .week: return 10080
@@ -80,6 +81,14 @@ struct FilterOption: Identifiable, Hashable {
     var id: String { name }
 }
 
+private struct ConversationThreadRecord {
+    let id: String
+    /// Chronological turns from oldest (`Turn 1`) to newest (`Turn N`).
+    let turns: [ObservedTask]
+    var rootTurn: ObservedTask { turns.first! }
+    var latestTurn: ObservedTask { turns.last! }
+}
+
 @MainActor
 final class MonitorStore: ObservableObject {
     // Canonical pages
@@ -104,11 +113,11 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var syntheticScenario: SyntheticScenario?
 
     // Presentation state
-    @Published var view: MonitorView = .active
+    @Published var view: MonitorView = .recent
     @Published var searchText = ""
     @Published var projectFilter: String?
     @Published var hostFilter: String?
-    @Published var timeWindow: TimeWindow = .day
+    @Published var timeWindow: TimeWindow = .all
     @Published var executionOrder: ExecutionOrder = .activity
     @Published var settingsPresented = false
     @Published private(set) var selectedRef: String?
@@ -133,6 +142,7 @@ final class MonitorStore: ObservableObject {
     private var networkObservations: [NetworkObservation] = []
     private var observationRows: [ObservedTask] = []
     private var pollTask: Task<Void, Never>?
+    private var turnMetaCancellable: AnyCancellable?
     private var eventCursor: String?
     private var selectionToken = 0
     private var sourceToken = 0
@@ -162,6 +172,11 @@ final class MonitorStore: ObservableObject {
             self.service = built
             self.networkService = built as? any NetworkObservationServing
         }
+        turnMetaCancellable = ConversationTurnStore.shared.$revision
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
     }
 
     // MARK: - Derived state
@@ -186,13 +201,22 @@ final class MonitorStore: ObservableObject {
     }
 
     func archiveLocally(_ task: ObservedTask) {
-        guard status(of: task).canArchiveLocally, !isLocallyArchived(task) else { return }
-        localArchives.append(LocalArchiveEntry(id: UUID(), source: archiveSource,
-                                              taskRef: task.taskRef, executionRef: task.executionRef,
-                                              title: task.titleText))
+        let turns = conversationTurns(for: task)
+        let archivable = turns.filter { status(of: $0).canArchiveLocally && !isLocallyArchived($0) }
+        guard !archivable.isEmpty else { return }
+        let archivedSelection = isSelectedThread(task)
+        for item in archivable {
+            localArchives.append(LocalArchiveEntry(
+                id: UUID(),
+                source: archiveSource,
+                taskRef: item.taskRef,
+                executionRef: item.executionRef,
+                title: threadTitle(for: task)
+            ))
+            removeHistory(for: item.taskRef)
+        }
         persistArchives()
-        removeHistory(for: task.taskRef)
-        if selectedRef == task.taskRef && selectedExecutionRef == task.executionRef {
+        if archivedSelection {
             selectionToken += 1
             clearSelection()
         }
@@ -206,6 +230,176 @@ final class MonitorStore: ObservableObject {
     private func persistArchives() {
         guard let data = try? JSONEncoder().encode(localArchives) else { return }
         defaults.set(data, forKey: Self.archiveKey)
+    }
+
+    // MARK: - Continuous Conversation Thread Grouping (Gemini Desktop model)
+
+    private var threadIndexSnapshot: (
+        threads: [ConversationThreadRecord],
+        byIdentity: [String: ConversationThreadRecord],
+        byTaskRef: [String: ConversationThreadRecord]
+    ) {
+        Self.buildConversationThreads(from: unarchivedTasks)
+    }
+
+    private static func buildConversationThreads(from tasks: [ObservedTask]) -> (
+        threads: [ConversationThreadRecord],
+        byIdentity: [String: ConversationThreadRecord],
+        byTaskRef: [String: ConversationThreadRecord]
+    ) {
+        var singleThreads: [ConversationThreadRecord] = []
+        var managed: [ObservedTask] = []
+        var managedIndexByRef: [String: Int] = [:]
+
+        for task in tasks {
+            if task.isExternalSession || task.observationId != nil {
+                let id = "ext:\(task.executionIdentity)"
+                singleThreads.append(ConversationThreadRecord(id: id, turns: [task]))
+            } else {
+                // If multiple execution attempts exist for the same managed taskRef, keep the freshest one for turn rendering
+                if let existingIdx = managedIndexByRef[task.taskRef] {
+                    managed[existingIdx] = merge([managed[existingIdx], task])[0]
+                } else {
+                    managedIndexByRef[task.taskRef] = managed.count
+                    managed.append(task)
+                }
+            }
+        }
+
+        var parent = Array(0..<managed.count)
+        func find(_ x: Int) -> Int {
+            var r = x
+            while parent[r] != r { r = parent[r] }
+            var cur = x
+            while cur != r {
+                let next = parent[cur]
+                parent[cur] = r
+                cur = next
+            }
+            return r
+        }
+        func unite(_ a: Int, _ b: Int) {
+            let ra = find(a), rb = find(b)
+            if ra != rb { parent[rb] = ra }
+        }
+
+        // 1. Group managed turns sharing the same `(host, tmux_session)`
+        var firstByTmux: [String: Int] = [:]
+        for (idx, task) in managed.enumerated() {
+            if let session = task.tmuxSession?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !session.isEmpty {
+                let key = "\(task.hostText.lowercased())::\(session)"
+                if let first = firstByTmux[key] {
+                    unite(first, idx)
+                } else {
+                    firstByTmux[key] = idx
+                }
+            }
+        }
+
+        // 2. Group managed turns linked via `parent_task_id`
+        let turnStore = ConversationTurnStore.shared
+        for (idx, task) in managed.enumerated() {
+            if let parentRef = turnStore.parentTaskID(for: task.taskRef),
+               let parentIdx = managedIndexByRef[parentRef] {
+                unite(parentIdx, idx)
+            }
+        }
+
+        var components: [Int: [ObservedTask]] = [:]
+        for (idx, task) in managed.enumerated() {
+            components[find(idx), default: []].append(task)
+        }
+
+        var allThreads = singleThreads
+        for (_, group) in components {
+            let sortedTurns = group.sorted { lhs, rhs in
+                if turnStore.parentTaskID(for: rhs.taskRef) == lhs.taskRef { return true }
+                if turnStore.parentTaskID(for: lhs.taskRef) == rhs.taskRef { return false }
+                let lDate = TimestampParser.date(from: lhs.timestamps.createdAt) ?? lhs.startedDate ?? .distantPast
+                let rDate = TimestampParser.date(from: rhs.timestamps.createdAt) ?? rhs.startedDate ?? .distantPast
+                if lDate != rDate { return lDate < rDate }
+                return lhs.taskRef < rhs.taskRef
+            }
+            guard let root = sortedTurns.first else { continue }
+            let threadID: String
+            if let session = root.tmuxSession?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !session.isEmpty {
+                threadID = "tmux:\(root.hostText.lowercased()):\(session)"
+            } else {
+                threadID = "task:\(root.taskRef)"
+            }
+            allThreads.append(ConversationThreadRecord(id: threadID, turns: sortedTurns))
+        }
+
+        var byIdentity: [String: ConversationThreadRecord] = [:]
+        var byTaskRef: [String: ConversationThreadRecord] = [:]
+        for record in allThreads {
+            byIdentity[record.id] = record
+            for turn in record.turns {
+                byTaskRef[turn.taskRef] = record
+            }
+        }
+        return (allThreads, byIdentity, byTaskRef)
+    }
+
+    func threadIdentity(for task: ObservedTask) -> String {
+        if task.isExternalSession || task.observationId != nil {
+            return "ext:\(task.executionIdentity)"
+        }
+        if let record = threadIndexSnapshot.byTaskRef[task.taskRef] {
+            return record.id
+        }
+        if let session = task.tmuxSession?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !session.isEmpty {
+            return "tmux:\(task.hostText.lowercased()):\(session)"
+        }
+        return "task:\(task.taskRef)"
+    }
+
+    var selectedThreadIdentity: String? {
+        if let selected {
+            return threadIdentity(for: selected)
+        }
+        if let selectedRef, let record = threadIndexSnapshot.byTaskRef[selectedRef] {
+            return record.id
+        }
+        return nil
+    }
+
+    func isSelectedThread(_ task: ObservedTask) -> Bool {
+        if task.isExternalSession || task.observationId != nil {
+            return selectedRef == task.taskRef &&
+                (selectedExecutionRef == nil || selectedExecutionRef == task.executionRef)
+        }
+        guard let currentThread = selectedThreadIdentity else {
+            return selectedRef == task.taskRef
+        }
+        return currentThread == threadIdentity(for: task)
+    }
+
+    func conversationTurns(for task: ObservedTask) -> [ObservedTask] {
+        if let record = threadIndexSnapshot.byTaskRef[task.taskRef] {
+            return record.turns
+        }
+        return [task]
+    }
+
+    func threadTitle(for task: ObservedTask) -> String {
+        conversationTurns(for: task).first?.titleText ?? task.titleText
+    }
+
+    /// Advances selection to a newly submitted follow-up turn inside the active thread
+    /// without pushing duplicate navigation history or resetting the thread identity.
+    func advanceSelectionWithinThread(to newTaskRef: String, expectedThreadIdentity: String) {
+        guard selectedThreadIdentity == nil || selectedThreadIdentity == expectedThreadIdentity else { return }
+        guard let newTask = allTasks.first(where: { $0.taskRef == newTaskRef }) else { return }
+        selectedRef = newTaskRef
+        selectedExecutionRef = newTask.executionRef
+        seedSelection(newTask)
+        selectionToken += 1
+        let token = selectionToken
+        Task { await loadSelection(ref: newTaskRef, expectedExecutionRef: newTask.executionRef, token: token) }
     }
 
     var connection: ConnectionState {
@@ -316,38 +510,49 @@ final class MonitorStore: ObservableObject {
     }
 
     var hostOptions: [FilterOption] {
-        Dictionary(grouping: unarchivedTasks, by: { $0.hostText })
+        let representatives = threadIndexSnapshot.threads.map(\.latestTurn)
+        return Dictionary(grouping: representatives, by: { $0.hostText })
             .map { FilterOption(name: $0.key, count: $0.value.count) }
             .sorted { $0.name < $1.name }
     }
 
     var projectOptions: [FilterOption] {
-        Dictionary(grouping: unarchivedTasks, by: { $0.projectText })
+        let representatives = threadIndexSnapshot.threads.map(\.latestTurn)
+        return Dictionary(grouping: representatives, by: { $0.projectText })
             .map { FilterOption(name: $0.key, count: $0.value.count) }
             .sorted { $0.name < $1.name }
     }
 
     var visibleTasks: [ObservedTask] {
         let freshness = freshness
-        return executionOrder.ordered(filteredTasks.filter { view.matches($0.status(freshness: freshness)) })
+        let ordered = executionOrder.ordered(filteredTasks.filter { view.matches($0.status(freshness: freshness)) })
+        guard view == .recent, executionOrder == .activity else { return ordered }
+        let running = ordered.filter { $0.status(freshness: freshness) == .running }
+        let others = ordered.filter { $0.status(freshness: freshness) != .running }
+        return running + others
     }
 
-    /// Sidebar counts and list rows use the same scope before selecting a status view.
+    /// Sidebar counts and list rows collapse multi-turn conversations into one thread row
+    /// represented by its latest turn, matching across all turns in search.
     private var filteredTasks: [ObservedTask] {
-        unarchivedTasks
-            .filter { projectFilter == nil || $0.projectText == projectFilter }
-            .filter { hostFilter == nil || $0.hostText == hostFilter }
-            .filter { task in
-                guard let minutes = task.lastProgressMinutes else { return true }
-                return minutes <= timeWindow.minutes
+        threadIndexSnapshot.threads
+            .filter { thread in
+                let latest = thread.latestTurn
+                guard projectFilter == nil || latest.projectText == projectFilter else { return false }
+                guard hostFilter == nil || latest.hostText == hostFilter else { return false }
+                if let limit = timeWindow.minutes, let minutes = latest.lastProgressMinutes, minutes > limit {
+                    return false
+                }
+                return thread.turns.contains { matchesSearch($0) }
             }
-            .filter { matchesSearch($0) }
+            .map(\.latestTurn)
     }
 
     private func matchesSearch(_ task: ObservedTask) -> Bool {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return true }
-        let haystack = [task.titleText, task.taskRef, task.stage, task.projectText, task.hostText]
+        let prompt = ConversationTurnStore.shared.prompt(for: task.taskRef) ?? ""
+        let haystack = [task.titleText, task.taskRef, task.stage, task.projectText, task.hostText, task.tmuxSession ?? "", prompt]
             .joined(separator: " ")
             .lowercased()
         return haystack.contains(query.lowercased())
@@ -368,12 +573,12 @@ final class MonitorStore: ObservableObject {
         return groups
     }
 
-    /// Which Observer page can still add rows to the current view: the Active and Blocked
-    /// views are fed by the non-terminal page, the rest by the recent page.
+    /// Which Observer page can still add rows to the current view.
     var hasMoreInCurrentView: Bool {
         switch view {
         case .active, .blocked: return activeNextOffset != nil
-        case .recent, .completed, .failed: return recentNextOffset != nil
+        case .recent: return activeNextOffset != nil || recentNextOffset != nil
+        case .completed, .failed: return recentNextOffset != nil
         }
     }
 
@@ -425,7 +630,7 @@ final class MonitorStore: ObservableObject {
             navigationHistory = Array(navigationHistory.prefix(index + 1))
         }
         navigationHistory.append(NavigationEntry(taskRef: ref, executionRef: task.executionRef,
-                                                title: task.titleText, status: status(of: task), view: view,
+                                                title: threadTitle(for: task), status: status(of: task), view: view,
                                                 project: projectFilter, host: hostFilter,
                                                 timeWindow: timeWindow, order: executionOrder, search: searchText))
         if navigationHistory.count > 50 { navigationHistory.removeFirst() }
@@ -440,11 +645,8 @@ final class MonitorStore: ObservableObject {
     }
 
     func selectionIndex() -> Int? {
-        guard let selectedRef else { return nil }
-        return visibleTasks.firstIndex {
-            $0.taskRef == selectedRef &&
-                (selectedExecutionRef == nil || $0.executionRef == selectedExecutionRef)
-        }
+        guard selectedRef != nil else { return nil }
+        return visibleTasks.firstIndex { isSelectedThread($0) }
     }
 
     func moveSelection(by delta: Int) {
@@ -823,6 +1025,10 @@ final class MonitorStore: ObservableObject {
                 lastSuccessfulFetch = now()
                 failed = false; authFailed = false; failureCount = 0; errorCategory = nil
             }
+            if syntheticScenario == nil && !endpointText.isEmpty {
+                ConversationTurnStore.shared.clearPendingFollowUpIfAppeared(in: allTasks)
+                ConversationTurnStore.shared.backfillTurnsIfNeeded(allTasks)
+            }
             if selectedRef != nil { await reloadSelected(using: service) }
         } catch {
             guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
@@ -835,7 +1041,7 @@ final class MonitorStore: ObservableObject {
     }
 
     private func reloadSelected(using service: any ObserverServing) async {
-        guard let ref = selectedRef else { return }
+        guard var ref = selectedRef else { return }
         if let task = selected, NetworkObservationAdapter.supersedesAdoption(task, observations: networkObservations),
            let identity = task.nativeConversation,
            let item = networkObservations.first(where: {
@@ -849,8 +1055,22 @@ final class MonitorStore: ObservableObject {
             else { clearSelection() }
             return
         }
+        // If a newer follow-up turn joined the selected managed conversation thread
+        // (e.g. via clinx-mcp or follow-up submit), keep `selected` synced to the latest turn.
+        var targetExecution = selectedExecutionRef
+        if let current = selected,
+           !current.isExternalSession,
+           current.observationId == nil,
+           let latestTurn = conversationTurns(for: current).last,
+           latestTurn.taskRef != current.taskRef {
+            ref = latestTurn.taskRef
+            targetExecution = latestTurn.executionRef
+            selectedRef = ref
+            selectedExecutionRef = targetExecution
+            seedSelection(latestTurn)
+        }
         selectionToken += 1
-        await loadSelection(ref: ref, expectedExecutionRef: selectedExecutionRef, token: selectionToken)
+        await loadSelection(ref: ref, expectedExecutionRef: targetExecution, token: selectionToken)
     }
 
     func loadMoreEvents() async {
@@ -889,7 +1109,12 @@ final class MonitorStore: ObservableObject {
         let token = sourceToken
         listRequestGeneration += 1
         let requestGeneration = listRequestGeneration
-        let isActive = view == .active || view == .blocked
+        let isActive: Bool
+        if view == .recent {
+            isActive = activeNextOffset != nil
+        } else {
+            isActive = view == .active || view == .blocked
+        }
         guard let offset = isActive ? activeNextOffset : recentNextOffset else { return }
         do {
             let page = try await service.tasks(active: isActive, offset: offset)
@@ -1080,6 +1305,10 @@ extension ObservedTask {
                      hostOperations: hostOperations, hostOperationsHasMore: hostOperationsHasMore,
                      finalResult: finalResult, artifacts: artifacts, artifactsStatus: artifactsStatus,
                      menuState: menuState, observationId: observationId, nativeConversation: nativeConversation,
-                     codexUri: codexUri)
+                     codexUri: codexUri, observationFreshness: observationFreshness,
+                     observationLivenessReason: observationLivenessReason,
+                     observationLivenessValidUntil: observationLivenessValidUntil,
+                     executionMode: executionMode, tmuxSession: tmuxSession,
+                     attachCommand: attachCommand, attachNewCommand: attachNewCommand)
     }
 }

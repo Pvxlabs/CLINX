@@ -9,6 +9,9 @@ enum ActivityContentPolicy {
     /// until the user explicitly expands it (and even then large bodies stay as
     /// plain, selectable text instead of a MarkdownUI tree).
     static let eagerMarkdownLimit = 4000
+    /// Assistant answers up to this size are prepared asynchronously off the main
+    /// thread so full reports render directly as Markdown instead of collapsing.
+    static let assistantMarkdownLimit = 24_000
     /// A collapsed row shows a one-line preview of at most this many characters.
     static let previewCharacterLimit = 140
     /// Expanded bodies above this size are rendered as plain monospaced text.
@@ -266,4 +269,1201 @@ public struct ActivityPage: Codable, Sendable {
 /// Optional read capability: synthetic/status-only sources explicitly lack a native feed.
 public protocol ActivityServing: Sendable {
     func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage
+}
+
+// MARK: - Task Plan & Step Progress (agy CLI / TodoWrite model)
+
+enum PlanStepStatus: String, Equatable, Sendable {
+    case completed
+    case inProgress
+    case pending
+}
+
+struct PlanStepItem: Identifiable, Equatable, Sendable {
+    let id: Int
+    let title: String
+    let status: PlanStepStatus
+}
+
+struct TaskPlanSnapshot: Equatable, Sendable {
+    let steps: [PlanStepItem]
+    let isPartial: Bool
+
+    var completedCount: Int {
+        steps.filter { $0.status == .completed }.count
+    }
+
+    var totalCount: Int {
+        steps.count
+    }
+
+    var activeStep: PlanStepItem? {
+        steps.first(where: { $0.status == .inProgress })
+            ?? steps.first(where: { $0.status == .pending })
+    }
+
+    var progressFractionText: String {
+        "\(completedCount)/\(totalCount)\(isPartial ? "+" : "") steps"
+    }
+
+    /// When a turn completes cleanly (`PASS`), any final step left `inProgress` at exit
+    /// (because the agent emitted its final answer right after finishing the last step)
+    /// resolves to `.completed`.
+    func resolved(turnCompletedCleanly: Bool) -> TaskPlanSnapshot {
+        guard turnCompletedCleanly, !isPartial else { return self }
+        let hasRemainingPending = steps.contains { $0.status == .pending }
+        guard !hasRemainingPending else { return self }
+        let mapped = steps.map { item in
+            item.status == .inProgress
+                ? PlanStepItem(id: item.id, title: item.title, status: .completed)
+                : item
+        }
+        return TaskPlanSnapshot(steps: mapped, isPartial: false)
+    }
+}
+
+enum TaskPlanParser {
+    private static let planToolNames: Set<String> = [
+        "update_steps", "todowrite", "todo_write", "update_plan"
+    ]
+
+    static func parse(_ rawText: String) -> TaskPlanSnapshot? {
+        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        guard let firstIdx = lines.firstIndex(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }) else { return nil }
+
+        let header = lines[firstIdx].trimmingCharacters(in: .whitespaces)
+        let plainHeader = header
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespaces)
+
+        // 1. Structured `**Plan** · X/Y steps` block emitted by upgraded `projection.rs`
+        if plainHeader == "Plan" || plainHeader.hasPrefix("Plan ·") || plainHeader.hasPrefix("Plan:") {
+            var steps: [PlanStepItem] = []
+            for rawLine in lines[(firstIdx + 1)...] {
+                var line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix(">") {
+                    line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+                }
+                guard line.hasPrefix("- [") || line.hasPrefix("* [") else { continue }
+                let rest = String(line.dropFirst(3))
+                guard let closeIdx = rest.firstIndex(of: "]") else { continue }
+                let marker = String(rest[..<closeIdx]).trimmingCharacters(in: .whitespaces).lowercased()
+                let title = String(rest[rest.index(after: closeIdx)...])
+                    .trimmingCharacters(in: .whitespaces)
+                guard !title.isEmpty else { continue }
+                let status: PlanStepStatus
+                switch marker {
+                case "x", "✓", "done":
+                    status = .completed
+                case "/", "~", ">", "•", "●":
+                    status = .inProgress
+                default:
+                    status = .pending
+                }
+                steps.append(PlanStepItem(id: steps.count, title: title, status: status))
+            }
+            return steps.isEmpty ? nil : TaskPlanSnapshot(steps: steps, isPartial: false)
+        }
+
+        // 2. Legacy `**Tool · update_steps**` / `**Tool · TodoWrite**` JSON snippet
+        //    (including 180-char truncated JSON payloads before engine restart)
+        let lowerHeader = plainHeader.lowercased()
+        guard lowerHeader.hasPrefix("tool ·") || lowerHeader.hasPrefix("tool:") else { return nil }
+        let rawName = plainHeader
+            .components(separatedBy: CharacterSet(charactersIn: "·:"))
+            .dropFirst()
+            .joined(separator: ":")
+            .trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        let leaf = rawName
+            .components(separatedBy: CharacterSet(charactersIn: ".:"))
+            .last?
+            .components(separatedBy: "__")
+            .last ?? rawName
+        guard planToolNames.contains(leaf) else { return nil }
+
+        let bodyLines = lines[(firstIdx + 1)...].compactMap { raw -> String? in
+            var s = raw.trimmingCharacters(in: .whitespaces)
+            while s.hasPrefix(">") {
+                s.removeFirst()
+                s = s.trimmingCharacters(in: .whitespaces)
+            }
+            return s.isEmpty ? nil : s
+        }
+        let body = bodyLines.joined(separator: "\n")
+        guard !body.isEmpty else { return nil }
+        return parseJSONPlan(body)
+    }
+
+    private static func parseJSONPlan(_ rawBody: String) -> TaskPlanSnapshot? {
+        let wasClipped = rawBody.hasSuffix("…")
+        let candidate = wasClipped ? String(rawBody.dropLast()) : rawBody
+
+        if let data = candidate.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) {
+            if let dict = root as? [String: Any] {
+                for key in ["steps", "todos", "plan", "items"] {
+                    if let arr = dict[key] as? [[String: Any]] {
+                        let steps = extractSteps(from: arr)
+                        if !steps.isEmpty {
+                            return TaskPlanSnapshot(steps: steps, isPartial: false)
+                        }
+                    }
+                }
+            } else if let arr = root as? [[String: Any]] {
+                let steps = extractSteps(from: arr)
+                if !steps.isEmpty {
+                    return TaskPlanSnapshot(steps: steps, isPartial: false)
+                }
+            }
+        }
+
+        // Partial JSON recovery: extract every balanced inner `{ ... }` step object
+        let innerObjects = extractCompleteStepObjects(from: candidate)
+        let steps = extractSteps(from: innerObjects)
+        guard !steps.isEmpty else { return nil }
+        return TaskPlanSnapshot(steps: steps, isPartial: true)
+    }
+
+    private static func extractSteps(from dicts: [[String: Any]]) -> [PlanStepItem] {
+        var steps: [PlanStepItem] = []
+        for dict in dicts {
+            let title = ["title", "content", "step", "label", "description"]
+                .compactMap { dict[$0] as? String }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty })
+            guard let title else { continue }
+            let rawStatus = ((dict["status"] as? String) ?? (dict["state"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let status: PlanStepStatus
+            switch rawStatus {
+            case "completed", "done", "passed", "finished":
+                status = .completed
+            case "in_progress", "in-progress", "running", "active", "current", "working":
+                status = .inProgress
+            default:
+                if (dict["completed"] as? Bool) == true || (dict["done"] as? Bool) == true {
+                    status = .completed
+                } else {
+                    status = .pending
+                }
+            }
+            steps.append(PlanStepItem(id: steps.count, title: title, status: status))
+        }
+        return steps
+    }
+
+    private static func extractCompleteStepObjects(from text: String) -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        let chars = Array(text)
+        var inString = false
+        var escaped = false
+        var stack: [Int] = []
+
+        for (i, ch) in chars.enumerated() {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+                continue
+            }
+            if ch == "\"" {
+                inString = true
+            } else if ch == "{" {
+                stack.append(i)
+            } else if ch == "}", let start = stack.popLast() {
+                let slice = String(chars[start...i])
+                if let data = slice.data(using: .utf8),
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   obj["steps"] == nil, obj["todos"] == nil, obj["plan"] == nil {
+                    results.append(obj)
+                }
+            }
+        }
+        return results
+    }
+}
+
+// MARK: - agy-CLI-style Execution Timeline & Coalesced Action Feed
+
+enum ExecutionStepKind: Equatable, Sendable {
+    case thinking, read, search, edit, command, tool, plan, result, error
+
+    var symbol: String {
+        switch self {
+        case .thinking: return "brain"
+        case .read: return "doc.text"
+        case .search: return "magnifyingglass"
+        case .edit: return "pencil"
+        case .command: return "terminal"
+        case .tool: return "wrench.and.screwdriver"
+        case .plan: return "checklist"
+        case .result: return "text.alignleft"
+        case .error: return "exclamationmark.triangle"
+        }
+    }
+}
+
+struct ExecutionStep: Identifiable, Equatable, Sendable {
+    let id: String
+    let kind: ExecutionStepKind
+    let title: String
+    let detail: String?
+    let rawText: String
+    let date: Date?
+    var durationSeconds: Double? = nil
+}
+
+enum ExecutionActionCategory: Equatable, Sendable {
+    case explore
+    case search
+    case command
+    case edit
+    case tool
+    case error
+}
+
+enum ExecutionFeedRow: Identifiable, Equatable, Sendable {
+    case thought(id: String, durationText: String?, summary: String)
+    case action(
+        id: String,
+        category: ExecutionActionCategory,
+        verb: String,
+        countLabel: String?,
+        detail: String?,
+        rawCount: Int
+    )
+
+    var id: String {
+        switch self {
+        case .thought(let id, _, _): return "th:\(id)"
+        case .action(let id, _, _, _, _, _): return "ac:\(id)"
+        }
+    }
+
+    var isThought: Bool {
+        if case .thought = self { return true }
+        return false
+    }
+}
+
+struct FoldedExecutionFeed: Equatable, Sendable {
+    let headRows: [ExecutionFeedRow]
+    let hiddenSummary: String?
+    let tailRows: [ExecutionFeedRow]
+    let allRows: [ExecutionFeedRow]
+}
+
+struct ExecutionActivityGroup: Identifiable, Equatable, Sendable {
+    let id: String
+    var steps: [ExecutionStep]
+    var latestPlan: TaskPlanSnapshot? = nil
+    var startedAt: Date?
+    var endedAt: Date?
+
+    var readCount: Int { steps.filter { $0.kind == .read || $0.kind == .search }.count }
+    var editCount: Int { steps.filter { $0.kind == .edit }.count }
+    var commandCount: Int { steps.filter { $0.kind == .command }.count }
+    var otherToolCount: Int { steps.filter { $0.kind == .tool }.count }
+    var errorCount: Int { steps.filter { $0.kind == .error }.count }
+
+    var latestActionLabel: String {
+        if let lastAction = steps.last(where: { $0.kind != .result && $0.kind != .plan }) {
+            return lastAction.title
+        }
+        return steps.last?.title ?? "执行任务"
+    }
+
+    var summaryLine: String {
+        var parts: [String] = []
+        if readCount > 0 { parts.append("读取 \(readCount) 个文件") }
+        if editCount > 0 { parts.append("修改 \(editCount) 个文件") }
+        if commandCount > 0 { parts.append("执行 \(commandCount) 条命令") }
+        if otherToolCount > 0 { parts.append("调用 \(otherToolCount) 次工具") }
+        if errorCount > 0 { parts.append("\(errorCount) 项异常") }
+        if parts.isEmpty {
+            return "执行 \(max(steps.count, 1)) 项操作"
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var durationText: String? {
+        guard let start = startedAt, let end = endedAt else { return nil }
+        let seconds = max(0, Int(end.timeIntervalSince(start)))
+        guard seconds > 0 else { return nil }
+        if seconds < 60 { return "\(seconds) 秒" }
+        let mins = seconds / 60
+        let rem = seconds % 60
+        return rem == 0 ? "\(mins) 分" : "\(mins) 分 \(rem) 秒"
+    }
+
+    /// Coalesces consecutive fine-grained steps into `agy` CLI's clean visual bullets:
+    /// `○ Thought for 19.8s (...)`, `● Explored 1 file (AGENTS.md)`, `● Ran 2 commands (...)`.
+    var feedRows: [ExecutionFeedRow] {
+        var rows: [ExecutionFeedRow] = []
+
+        var runKind: ExecutionStepKind? = nil
+        var runID: String = ""
+        var runDetails: [String] = []
+        var runCount: Int = 0
+
+        func flushActionRun() {
+            guard let kind = runKind, runCount > 0 else { return }
+            defer {
+                runKind = nil
+                runID = ""
+                runDetails = []
+                runCount = 0
+            }
+            let nonEmpty = uniquePreservingOrder(runDetails.filter { !$0.isEmpty })
+            switch kind {
+            case .read:
+                let countLabel = runCount == 1 ? "1 file" : "\(runCount) files"
+                let detail = nonEmpty.isEmpty ? nil : nonEmpty.prefix(3).joined(separator: " · ")
+                rows.append(.action(
+                    id: runID,
+                    category: .explore,
+                    verb: "Explored",
+                    countLabel: countLabel,
+                    detail: detail,
+                    rawCount: runCount
+                ))
+            case .search:
+                let countLabel = runCount == 1 ? nil : "\(runCount) searches"
+                let detail: String? = {
+                    if !nonEmpty.isEmpty {
+                        return nonEmpty.prefix(3).map { Self.clip($0, limit: runCount == 1 ? 84 : 42) }.joined(separator: " · ")
+                    }
+                    return runCount == 1 ? "codebase" : nil
+                }()
+                rows.append(.action(
+                    id: runID,
+                    category: .search,
+                    verb: "Searched",
+                    countLabel: countLabel,
+                    detail: detail,
+                    rawCount: runCount
+                ))
+            case .command:
+                if runCount == 1 {
+                    if let first = nonEmpty.first {
+                        rows.append(.action(
+                            id: runID,
+                            category: .command,
+                            verb: "Ran",
+                            countLabel: nil,
+                            detail: Self.clip(first, limit: 92),
+                            rawCount: 1
+                        ))
+                    } else {
+                        rows.append(.action(
+                            id: runID,
+                            category: .command,
+                            verb: "Ran",
+                            countLabel: "1 command",
+                            detail: nil,
+                            rawCount: 1
+                        ))
+                    }
+                } else {
+                    let detail = nonEmpty.isEmpty
+                        ? nil
+                        : nonEmpty.prefix(3).map { Self.clip($0, limit: 38) }.joined(separator: " · ")
+                    rows.append(.action(
+                        id: runID,
+                        category: .command,
+                        verb: "Ran",
+                        countLabel: "\(runCount) commands",
+                        detail: detail,
+                        rawCount: runCount
+                    ))
+                }
+            case .edit:
+                let countLabel = runCount == 1 ? "1 file" : "\(runCount) files"
+                let detail = nonEmpty.isEmpty ? nil : nonEmpty.prefix(3).joined(separator: " · ")
+                rows.append(.action(
+                    id: runID,
+                    category: .edit,
+                    verb: "Edited",
+                    countLabel: countLabel,
+                    detail: detail,
+                    rawCount: runCount
+                ))
+            case .tool:
+                if runCount == 1 {
+                    let label = nonEmpty.first ?? "1 tool"
+                    rows.append(.action(
+                        id: runID,
+                        category: .tool,
+                        verb: "Used",
+                        countLabel: label,
+                        detail: nil,
+                        rawCount: 1
+                    ))
+                } else {
+                    let detail = nonEmpty.isEmpty ? nil : nonEmpty.prefix(3).joined(separator: " · ")
+                    rows.append(.action(
+                        id: runID,
+                        category: .tool,
+                        verb: "Used",
+                        countLabel: "\(runCount) tools",
+                        detail: detail,
+                        rawCount: runCount
+                    ))
+                }
+            default:
+                break
+            }
+        }
+
+        var pendingThoughtID: String? = nil
+        var pendingThoughtSummary: String = ""
+        var pendingThoughtDuration: Double = 0
+
+        func flushThought() {
+            guard let id = pendingThoughtID, !pendingThoughtSummary.isEmpty else {
+                pendingThoughtID = nil
+                pendingThoughtSummary = ""
+                pendingThoughtDuration = 0
+                return
+            }
+            let durText: String? = pendingThoughtDuration >= 1.0
+                ? String(format: "%.1fs", pendingThoughtDuration)
+                : nil
+            rows.append(.thought(id: id, durationText: durText, summary: pendingThoughtSummary))
+            pendingThoughtID = nil
+            pendingThoughtSummary = ""
+            pendingThoughtDuration = 0
+        }
+
+        for step in steps {
+            switch step.kind {
+            case .result, .plan:
+                continue
+            case .thinking:
+                flushActionRun()
+                if pendingThoughtID == nil {
+                    pendingThoughtID = step.id
+                }
+                if let detail = step.detail, !detail.isEmpty {
+                    pendingThoughtSummary = detail
+                } else if !step.title.isEmpty {
+                    pendingThoughtSummary = step.title
+                }
+                if let d = step.durationSeconds, d > 0 {
+                    pendingThoughtDuration += d
+                }
+            case .error:
+                flushThought()
+                flushActionRun()
+                let errDetail = (step.detail?.isEmpty == false ? step.detail : step.title)
+                    .map { Self.clip($0, limit: 96) }
+                rows.append(.action(
+                    id: step.id,
+                    category: .error,
+                    verb: "Error",
+                    countLabel: nil,
+                    detail: errDetail,
+                    rawCount: 1
+                ))
+            case .read, .search, .command, .edit, .tool:
+                flushThought()
+                if runKind == step.kind {
+                    runCount += 1
+                    if let d = step.detail, !d.isEmpty {
+                        runDetails.append(d)
+                    }
+                } else {
+                    flushActionRun()
+                    runKind = step.kind
+                    runID = step.id
+                    runCount = 1
+                    if let d = step.detail, !d.isEmpty {
+                        runDetails = [d]
+                    } else {
+                        runDetails = []
+                    }
+                }
+            }
+        }
+
+        flushThought()
+        flushActionRun()
+        return rows
+    }
+
+    /// Computes middle folding (`… 8 more actions (1 read, 7 commands) …`) when
+    /// a group contains more than ~5 visual rows, keeping the opening context and
+    /// the latest live actions immediately visible.
+    var foldedFeed: FoldedExecutionFeed {
+        let all = feedRows
+        let headCount = (all.first?.isThought == true) ? 3 : 2
+        let tailCount = 2
+        guard all.count > headCount + tailCount + 1 else {
+            return FoldedExecutionFeed(headRows: all, hiddenSummary: nil, tailRows: [], allRows: all)
+        }
+        let head = Array(all.prefix(headCount))
+        let tail = Array(all.suffix(tailCount))
+        let middle = Array(all[headCount..<(all.count - tailCount)])
+
+        var reads = 0
+        var searches = 0
+        var commands = 0
+        var edits = 0
+        var tools = 0
+        var errors = 0
+        var thoughts = 0
+
+        for item in middle {
+            switch item {
+            case .thought:
+                thoughts += 1
+            case .action(_, let category, _, _, _, let rawCount):
+                switch category {
+                case .explore: reads += rawCount
+                case .search: searches += rawCount
+                case .command: commands += rawCount
+                case .edit: edits += rawCount
+                case .tool: tools += rawCount
+                case .error: errors += rawCount
+                }
+            }
+        }
+
+        var parts: [String] = []
+        let totalReads = reads + searches
+        if totalReads > 0 { parts.append("\(totalReads) read\(totalReads == 1 ? "" : "s")") }
+        if commands > 0 { parts.append("\(commands) command\(commands == 1 ? "" : "s")") }
+        if edits > 0 { parts.append("\(edits) edit\(edits == 1 ? "" : "s")") }
+        if tools > 0 { parts.append("\(tools) tool\(tools == 1 ? "" : "s")") }
+        if errors > 0 { parts.append("\(errors) error\(errors == 1 ? "" : "s")") }
+
+        let totalActions = max(middle.count, totalReads + commands + edits + tools + errors + thoughts)
+        let summary = parts.isEmpty
+            ? "… \(totalActions) more actions …"
+            : "… \(totalActions) more actions (\(parts.joined(separator: ", "))) …"
+
+        return FoldedExecutionFeed(
+            headRows: head,
+            hiddenSummary: summary,
+            tailRows: tail,
+            allRows: all
+        )
+    }
+
+    private func uniquePreservingOrder(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0).inserted }
+    }
+
+    private static func clip(_ text: String, limit: Int) -> String {
+        let single = text
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard single.count > limit else { return single }
+        return String(single.prefix(max(1, limit - 1))) + "…"
+    }
+}
+
+enum ChatTranscriptEntry: Identifiable, Equatable {
+    case user(id: String, text: String, date: Date?)
+    case executionGroup(ExecutionActivityGroup)
+    case assistant(id: String, text: String, prepared: MarkdownContent?, date: Date?, isFinal: Bool, truncated: Bool)
+
+    var id: String {
+        switch self {
+        case .user(let id, _, _): return "u:\(id)"
+        case .executionGroup(let group): return "g:\(group.id)"
+        case .assistant(let id, _, _, _, _, _): return "a:\(id)"
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.user(lId, lText, lDate), .user(rId, rText, rDate)):
+            return lId == rId && lText == rText && lDate == rDate
+        case let (.executionGroup(lGroup), .executionGroup(rGroup)):
+            return lGroup == rGroup
+        case let (.assistant(lId, lText, _, lDate, lFinal, lTrunc), .assistant(rId, rText, _, rDate, rFinal, rTrunc)):
+            return lId == rId && lText == rText && lDate == rDate && lFinal == rFinal && lTrunc == rTrunc
+        default:
+            return false
+        }
+    }
+}
+
+struct ChatTranscriptSnapshot: Equatable {
+    let entries: [ChatTranscriptEntry]
+    let liveThinking: Bool
+    let latestPlan: TaskPlanSnapshot?
+    let liveActivityLabel: String
+}
+
+enum ChatTranscriptBuilder {
+    private enum Role {
+        case noise(injectedPromptBytes: Int?)
+        case thinking(String)
+        case plan(TaskPlanSnapshot)
+        case user(String)
+        case tool(ExecutionStepKind, title: String, detail: String?)
+        case assistant(String, isFinal: Bool)
+    }
+
+    static func build(
+        from messages: [ActivityMessage],
+        knownUserPrompt: String? = nil,
+        defaultPromptDate: Date? = nil
+    ) -> ChatTranscriptSnapshot {
+        let cleanKnownPrompt = knownUserPrompt?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedKnownPrompt = cleanKnownPrompt.map(normalizeForDedup)
+
+        var entries: [ChatTranscriptEntry] = []
+        var pendingGroup: ExecutionActivityGroup?
+        var pendingAssistant: (id: String, text: String, prepared: MarkdownContent?, date: Date?, isFinal: Bool, truncated: Bool)?
+        var lastWasThinking = false
+        var latestPlan: TaskPlanSnapshot? = nil
+        var liveActivityLabel = "Starting session..."
+        var expectedInjectedBytes: Int? = nil
+        var expectUserPromptNext = false
+
+        func stampLastThinkingDuration(until nextDate: Date?) {
+            guard let nextDate, var group = pendingGroup,
+                  let idx = group.steps.indices.last,
+                  group.steps[idx].kind == .thinking,
+                  group.steps[idx].durationSeconds == nil,
+                  let start = group.steps[idx].date else { return }
+            let delta = nextDate.timeIntervalSince(start)
+            if delta >= 0.8 && delta <= 600 {
+                group.steps[idx].durationSeconds = delta
+                pendingGroup = group
+            }
+        }
+
+        func appendStep(_ step: ExecutionStep) {
+            if var group = pendingGroup {
+                group.steps.append(step)
+                group.latestPlan = latestPlan
+                if group.startedAt == nil { group.startedAt = step.date }
+                if let d = step.date { group.endedAt = d }
+                pendingGroup = group
+            } else {
+                pendingGroup = ExecutionActivityGroup(
+                    id: step.id,
+                    steps: [step],
+                    latestPlan: latestPlan,
+                    startedAt: step.date,
+                    endedAt: step.date
+                )
+            }
+        }
+
+        func flushGroup() {
+            if var group = pendingGroup {
+                if !group.steps.isEmpty {
+                    group.latestPlan = latestPlan
+                    entries.append(.executionGroup(group))
+                }
+                pendingGroup = nil
+            }
+        }
+
+        func flushAssistant() {
+            if let a = pendingAssistant {
+                entries.append(.assistant(id: a.id, text: a.text, prepared: a.prepared, date: a.date, isFinal: a.isFinal, truncated: a.truncated))
+                pendingAssistant = nil
+            }
+        }
+
+        for msg in messages {
+            let role = classify(
+                msg,
+                expectUserPrompt: expectUserPromptNext,
+                expectedInjectedBytes: expectedInjectedBytes,
+                knownPrompt: cleanKnownPrompt,
+                normalizedKnownPrompt: normalizedKnownPrompt
+            )
+            switch role {
+            case .noise(let injectedBytes):
+                if let injectedBytes {
+                    expectUserPromptNext = true
+                    expectedInjectedBytes = injectedBytes > 0 ? injectedBytes : nil
+                }
+                continue
+            case .thinking(let summary):
+                expectUserPromptNext = false
+                expectedInjectedBytes = nil
+                stampLastThinkingDuration(until: msg.date)
+                flushAssistant()
+                lastWasThinking = true
+                liveActivityLabel = "Thinking..."
+                appendStep(ExecutionStep(
+                    id: msg.id,
+                    kind: .thinking,
+                    title: "Thinking",
+                    detail: summary,
+                    rawText: msg.text,
+                    date: msg.date
+                ))
+            case .plan(let snapshot):
+                expectUserPromptNext = false
+                expectedInjectedBytes = nil
+                stampLastThinkingDuration(until: msg.date)
+                flushAssistant()
+                lastWasThinking = false
+                latestPlan = snapshot
+                liveActivityLabel = "Updating plan..."
+                appendStep(ExecutionStep(
+                    id: msg.id,
+                    kind: .plan,
+                    title: "Plan · \(snapshot.progressFractionText)",
+                    detail: snapshot.activeStep?.title,
+                    rawText: msg.text,
+                    date: msg.date
+                ))
+            case .user(let text):
+                expectUserPromptNext = false
+                expectedInjectedBytes = nil
+                stampLastThinkingDuration(until: msg.date)
+                lastWasThinking = false
+                flushGroup()
+                flushAssistant()
+                let normUser = normalizeForDedup(text)
+                let alreadyEmitted = entries.contains { entry in
+                    if case .user(_, let existing, _) = entry {
+                        return normalizeForDedup(existing) == normUser
+                    }
+                    return false
+                }
+                if !alreadyEmitted {
+                    entries.append(.user(id: msg.id, text: text, date: msg.date ?? defaultPromptDate))
+                }
+                liveActivityLabel = "Waiting for response..."
+            case .tool(let kind, let title, let detail):
+                expectUserPromptNext = false
+                expectedInjectedBytes = nil
+                stampLastThinkingDuration(until: msg.date)
+                lastWasThinking = false
+                flushAssistant()
+                switch kind {
+                case .command: liveActivityLabel = "Running command..."
+                case .read: liveActivityLabel = "Reading files..."
+                case .search: liveActivityLabel = "Searching codebase..."
+                case .edit: liveActivityLabel = "Editing files..."
+                case .tool: liveActivityLabel = "Running tool..."
+                case .result: liveActivityLabel = "Analyzing output..."
+                case .error: liveActivityLabel = "Handling error..."
+                case .thinking: liveActivityLabel = "Thinking..."
+                case .plan: liveActivityLabel = "Updating plan..."
+                }
+                appendStep(ExecutionStep(
+                    id: msg.id,
+                    kind: kind,
+                    title: title,
+                    detail: detail,
+                    rawText: msg.text,
+                    date: msg.date
+                ))
+            case .assistant(let text, let isFinal):
+                expectUserPromptNext = false
+                expectedInjectedBytes = nil
+                stampLastThinkingDuration(until: msg.date)
+                lastWasThinking = false
+                liveActivityLabel = isFinal ? "Completed" : "Generating response..."
+                let normNext = normalizeForDedup(text)
+                if isFinal {
+                    if let current = pendingAssistant {
+                        let normCurrent = normalizeForDedup(current.text)
+                        if normNext == normCurrent || normCurrent.hasSuffix(normNext) || normCurrent.contains(normNext) {
+                            pendingAssistant?.isFinal = true
+                            pendingAssistant?.date = msg.date ?? current.date
+                            continue
+                        }
+                    } else if let lastAssistant = entries.last(where: { if case .assistant = $0 { return true }; return false }),
+                              case .assistant(_, let prevText, _, _, _, _) = lastAssistant {
+                        let normPrev = normalizeForDedup(prevText)
+                        if normNext == normPrev || normPrev.hasSuffix(normNext) || normPrev.contains(normNext) {
+                            continue
+                        }
+                    }
+                }
+                flushGroup()
+                if var current = pendingAssistant {
+                    let normCurrent = normalizeForDedup(current.text)
+                    if normNext == normCurrent || normCurrent.hasSuffix(normNext) {
+                        current.isFinal = current.isFinal || isFinal
+                        current.date = msg.date ?? current.date
+                        pendingAssistant = current
+                    } else if normNext.hasPrefix(normCurrent) {
+                        current.text = text
+                        current.prepared = msg.formattedText
+                        current.date = msg.date ?? current.date
+                        current.isFinal = current.isFinal || isFinal
+                        current.truncated = current.truncated || msg.truncated
+                        pendingAssistant = current
+                    } else {
+                        current.text = current.text + "\n\n" + text
+                        current.prepared = nil
+                        current.date = msg.date ?? current.date
+                        current.isFinal = current.isFinal || isFinal
+                        current.truncated = current.truncated || msg.truncated
+                        pendingAssistant = current
+                    }
+                } else {
+                    pendingAssistant = (
+                        id: msg.id,
+                        text: text,
+                        prepared: msg.formattedText,
+                        date: msg.date,
+                        isFinal: isFinal,
+                        truncated: msg.truncated
+                    )
+                }
+            }
+        }
+
+        flushGroup()
+        flushAssistant()
+
+        // Ensure the turn's known user prompt always leads in a left-aligned user bubble
+        // even when the provider (such as Agy hooks or Claude fast-path) does not echo `provider.user.message`.
+        if let cleanKnownPrompt, !cleanKnownPrompt.isEmpty {
+            let hasUserEntry = entries.contains {
+                if case .user = $0 { return true }
+                return false
+            }
+            if !hasUserEntry {
+                let firstDate = defaultPromptDate ?? messages.first?.date
+                entries.insert(.user(id: "turn_prompt", text: cleanKnownPrompt, date: firstDate), at: 0)
+            }
+        }
+
+        return ChatTranscriptSnapshot(
+            entries: entries,
+            liveThinking: lastWasThinking,
+            latestPlan: latestPlan,
+            liveActivityLabel: liveActivityLabel
+        )
+    }
+
+    private static func normalizeForDedup(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseInjectedBytes(from line: String) -> Int {
+        let parts = line.components(separatedBy: "·")
+        if let tail = parts.last?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let value = Int(tail), value > 0 {
+            return value
+        }
+        return 0
+    }
+
+    private static func extractThinkingSummary(_ trimmed: String, summary: ToolOutputSummary?) -> String {
+        if let preview = summary?.preview, !preview.isEmpty, preview != "No output" {
+            return preview
+        }
+        let lines = trimmed
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+        let firstPlain = lines[0].replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
+        if firstPlain.lowercased().hasPrefix("thinking") {
+            let inline = String(firstPlain.dropFirst("thinking".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: " :·-"))
+            if !inline.isEmpty { return inline }
+            return lines.dropFirst().joined(separator: " ")
+        }
+        return lines.joined(separator: " ")
+    }
+
+    private static func classify(
+        _ msg: ActivityMessage,
+        expectUserPrompt: Bool,
+        expectedInjectedBytes: Int?,
+        knownPrompt: String?,
+        normalizedKnownPrompt: String?
+    ) -> Role {
+        let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .noise(injectedPromptBytes: nil) }
+
+        let xmlNoiseMarkers = [
+            "<command-name>", "<command-message>", "<command-args>",
+            "<local-command-stdout>", "<local-command-caveat>", "<system-reminder>",
+        ]
+        if xmlNoiseMarkers.contains(where: { trimmed.contains($0) }) {
+            return .noise(injectedPromptBytes: nil)
+        }
+
+        let plainFirstLine = firstNonEmptyLine(trimmed)
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "*", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerFirst = plainFirstLine.lowercased()
+        let lifecycleCandidate = plainFirstLine
+            .replacingOccurrences(of: "_", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        if lifecycleCandidate.hasPrefix("prompt injected") {
+            return .noise(injectedPromptBytes: parseInjectedBytes(from: lifecycleCandidate))
+        }
+
+        let lifecyclePrefixes = [
+            "task started",
+            "execution started",
+            "tmux session started",
+            "provider launched in tmux",
+            "provider session resumed",
+            "follow-up in the live pane",
+            "fresh session with upstream context",
+            "workspace trust accepted",
+            "session ready",
+            "session started",
+            "session stopped",
+            "session resumed",
+            "cancel sent to tmux",
+            "cancel requested",
+            "tmux pane exited",
+            "tmux unavailable",
+            "result received",
+            "prompt accepted",
+        ]
+        if lifecyclePrefixes.contains(where: { lifecycleCandidate.hasPrefix($0) }) {
+            return .noise(injectedPromptBytes: nil)
+        }
+
+        if msg.toolOutput?.kind == .thinking || lowerFirst.hasPrefix("thinking") {
+            return .thinking(extractThinkingSummary(trimmed, summary: msg.toolOutput))
+        }
+
+        let lowerKind = msg.kind.lowercased()
+
+        // Structured plan updates (`**Plan**` or `**Tool · update_steps**` / `TodoWrite`)
+        if lowerKind != "result", let planSnapshot = TaskPlanParser.parse(trimmed) {
+            return .plan(planSnapshot)
+        }
+
+        if lowerKind == "user" || lowerKind == "prompt" {
+            let clean = unwrapAgyUserRequest(trimmed) ?? trimmed
+            return .user(knownPrompt ?? clean)
+        }
+
+        if lowerKind != "result", let unwrapped = unwrapAgyUserRequest(trimmed) {
+            if let knownPrompt, !knownPrompt.isEmpty,
+               let normalizedKnownPrompt, !normalizedKnownPrompt.isEmpty {
+                let normUnwrapped = normalizeForDedup(unwrapped)
+                if normUnwrapped == normalizedKnownPrompt ||
+                    normalizedKnownPrompt.hasPrefix(normUnwrapped) ||
+                    normUnwrapped.hasPrefix(normalizedKnownPrompt) ||
+                    (unwrapped.hasPrefix("[Upstream Task Context]") && normUnwrapped.hasSuffix(normalizedKnownPrompt)) {
+                    return .user(knownPrompt)
+                }
+            }
+            return .user(unwrapped)
+        }
+
+        if let summary = msg.toolOutput {
+            switch summary.kind {
+            case .error:
+                let detail = summary.preview == "No output" ? plainFirstLine : summary.preview
+                return .tool(.error, title: plainFirstLine, detail: detail)
+            case .result, .output:
+                return .tool(.result, title: summary.preview, detail: summary.preview)
+            case .toolCall:
+                let kind = inferToolKind(from: summary.title + " " + summary.preview)
+                let cleanName = cleanToolName(from: summary.title)
+                return .tool(kind, title: summary.title, detail: cleanName)
+            case .thinking:
+                return .thinking(extractThinkingSummary(trimmed, summary: summary))
+            case .longText:
+                break
+            }
+        }
+
+        if let parsed = parseInlineToolLine(plainFirstLine, fullText: trimmed) {
+            return .tool(parsed.kind, title: parsed.title, detail: parsed.detail)
+        }
+
+        // Exact match against the turn's known user prompt (or upstream-context-wrapped prompt)
+        if lowerKind != "result",
+           let knownPrompt, !knownPrompt.isEmpty,
+           let normalizedKnownPrompt, !normalizedKnownPrompt.isEmpty {
+            let normCandidate = normalizeForDedup(trimmed)
+            if normCandidate == normalizedKnownPrompt ||
+                (trimmed.hasPrefix("[Upstream Task Context]") && normCandidate.hasSuffix(normalizedKnownPrompt)) {
+                return .user(knownPrompt)
+            }
+            return .assistant(trimmed, isFinal: false)
+        }
+
+        // Fallback when prompt text has not yet backfilled: only treat the feedback message
+        // immediately after `prompt injected` as user prompt if its byte count matches.
+        if expectUserPrompt && lowerKind != "result" {
+            if let expectedBytes = expectedInjectedBytes {
+                if abs(trimmed.utf8.count - expectedBytes) <= 32 {
+                    return .user(trimmed)
+                }
+            } else {
+                return .user(trimmed)
+            }
+        }
+
+        return .assistant(trimmed, isFinal: lowerKind == "result")
+    }
+
+    /// Unwraps `agy` CLI's `USER_INPUT` envelope (`<USER_REQUEST>...</USER_REQUEST>`
+    /// plus trailing `<ADDITIONAL_METADATA>` / `<USER_SETTINGS_CHANGE>` blocks)
+    /// so user prompts are never misclassified as assistant replies.
+    private static func unwrapAgyUserRequest(_ text: String) -> String? {
+        let openTag = "<USER_REQUEST>"
+        guard text.hasPrefix(openTag) else { return nil }
+        var body = String(text.dropFirst(openTag.count))
+        if let closeRange = body.range(of: "</USER_REQUEST>") {
+            body = String(body[..<closeRange.lowerBound])
+        } else {
+            for trailingTag in ["<ADDITIONAL_METADATA>", "<USER_SETTINGS_CHANGE>"] {
+                if let tagRange = body.range(of: trailingTag) {
+                    body = String(body[..<tagRange.lowerBound])
+                    break
+                }
+            }
+        }
+        let cleaned = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func firstNonEmptyLine(_ text: String) -> String {
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { return line }
+        }
+        return text
+    }
+
+    private static func cleanToolName(from header: String) -> String {
+        let stripped = header
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        let afterPrefix: String
+        if let range = stripped.range(of: "Tool ·", options: .caseInsensitive) {
+            afterPrefix = String(stripped[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+        } else if let range = stripped.range(of: "Tool:", options: .caseInsensitive) {
+            afterPrefix = String(stripped[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+        } else {
+            afterPrefix = stripped
+        }
+        let leaf = afterPrefix
+            .components(separatedBy: "__")
+            .last ?? afterPrefix
+        return leaf.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func inferToolKind(from text: String) -> ExecutionStepKind {
+        let lower = text.lowercased()
+        if lower.contains("grep") || lower.contains("glob") || lower.contains("search") || lower.contains("find_by_name") {
+            return .search
+        }
+        if lower.contains("read") || lower.contains("view_file") || lower.contains("list_dir") || lower.contains("list") {
+            return .read
+        }
+        if lower.contains("write") || lower.contains("edit") || lower.contains("replace_file") || lower.contains("patch") || lower.contains("create") {
+            return .edit
+        }
+        if lower.contains("bash") || lower.contains("ran") || lower.contains("command") || lower.contains("shell") || lower.contains("exec") {
+            return .command
+        }
+        return .tool
+    }
+
+    private static func stripActionPrefix(_ line: String, prefixes: [String]) -> String? {
+        let lower = line.lowercased()
+        for prefix in prefixes {
+            if lower == prefix {
+                return ""
+            }
+            if lower.hasPrefix(prefix + " ") || lower.hasPrefix(prefix + ":") {
+                let dropped = String(line.dropFirst(prefix.count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " :"))
+                return dropped
+            }
+        }
+        return nil
+    }
+
+    /// Cleans path targets like `src/dataset.rs · from line 250` -> `dataset.rs`
+    /// so coalesced pills read as `● Explored 1 file (dataset.rs)`.
+    private static func cleanFileTarget(_ raw: String) -> String {
+        let primary = raw.components(separatedBy: " · ").first?
+            .trimmingCharacters(in: .whitespaces) ?? raw
+        let withoutLineCount: String
+        if let parenRange = primary.range(of: " (", options: .backwards),
+           primary.hasSuffix("lines)") || primary.hasSuffix("line)") {
+            withoutLineCount = String(primary[..<parenRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+        } else {
+            withoutLineCount = primary
+        }
+        let parts = withoutLineCount.split(separator: "/").map(String.init)
+        if parts.count >= 2 {
+            let tail = parts.last ?? withoutLineCount
+            return tail.count <= 28 ? tail : withoutLineCount
+        }
+        return withoutLineCount
+    }
+
+    private static func parseInlineToolLine(
+        _ firstLine: String,
+        fullText: String
+    ) -> (kind: ExecutionStepKind, title: String, detail: String?)? {
+        let lineCount = fullText.components(separatedBy: .newlines).count
+        let lower = firstLine.lowercased()
+
+        if lower.hasPrefix("tool ·") || lower.hasPrefix("tool:") {
+            let kind = inferToolKind(from: firstLine)
+            let name = cleanToolName(from: firstLine)
+            return (kind, firstLine, name.isEmpty ? nil : name)
+        }
+        if lower.hasPrefix("tool result") {
+            return (.result, firstLine, nil)
+        }
+        if lower.hasPrefix("tool error") {
+            let detail = stripActionPrefix(firstLine, prefixes: ["tool error"])?
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ·"))
+            return (.error, firstLine, (detail?.isEmpty == false) ? detail : firstLine)
+        }
+
+        guard lineCount <= 6 else { return nil }
+
+        if let cmd = stripActionPrefix(firstLine, prefixes: ["ran", "bash", "command"]) {
+            return (.command, firstLine, cmd.isEmpty ? nil : cmd)
+        }
+        if let target = stripActionPrefix(firstLine, prefixes: ["searched", "grep", "glob"]) {
+            return (.search, firstLine, target.isEmpty ? nil : target)
+        }
+        if let target = stripActionPrefix(firstLine, prefixes: ["read"]) {
+            let cleaned = cleanFileTarget(target)
+            return (.read, firstLine, cleaned.isEmpty ? nil : cleaned)
+        }
+        if let target = stripActionPrefix(firstLine, prefixes: ["edited", "wrote", "edit", "write"]) {
+            let cleaned = cleanFileTarget(target)
+            return (.edit, firstLine, cleaned.isEmpty ? nil : cleaned)
+        }
+        return nil
+    }
 }

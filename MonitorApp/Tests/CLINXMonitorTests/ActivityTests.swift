@@ -346,6 +346,96 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(store.messages.map(\.kind), ["result"])
         XCTAssertNotNil(store.notice)
     }
+
+    func testTaskPlanParserHandlesStructuredAndTruncatedLegacyPlans() throws {
+        let markdownPlan = """
+        **Plan** · 1/6 steps
+        - [x] 核查治理规范、磁盘容量与冷盘I/O状态
+        - [/] 清点XPL与BTC可用日期与7路流结构
+        - [ ] 展开XPL与BTC数据至/hot并转Parquet
+        - [ ] 执行7路对齐与双时钟微观物理审计
+        - [ ] 测算0.8ms反事实先导与逆向markout
+        - [ ] 输出Phase 1验收报告并等待拍板
+        """
+        let plan = try XCTUnwrap(TaskPlanParser.parse(markdownPlan))
+        XCTAssertFalse(plan.isPartial)
+        XCTAssertEqual(plan.completedCount, 1)
+        XCTAssertEqual(plan.totalCount, 6)
+        XCTAssertEqual(plan.progressFractionText, "1/6 steps")
+        XCTAssertEqual(plan.activeStep?.title, "清点XPL与BTC可用日期与7路流结构")
+
+        let truncatedJSON = """
+        **Tool · update_steps**
+
+        > {"steps":[{"status":"completed","title":"前置安全与仓库状态检查"},{"status":"in_progress","title":"安全合入 perf 分支到 main"},{"status":"pending","title":"构建并原子切换…
+        """
+        let partial = try XCTUnwrap(TaskPlanParser.parse(truncatedJSON))
+        XCTAssertTrue(partial.isPartial)
+        XCTAssertEqual(partial.steps.count, 2)
+        XCTAssertEqual(partial.completedCount, 1)
+        XCTAssertEqual(partial.progressFractionText, "1/2+ steps")
+        XCTAssertEqual(partial.activeStep?.title, "安全合入 perf 分支到 main")
+    }
+
+    func testExecutionFeedCoalescesActionsAndFoldsMiddleSteps() throws {
+        let items: [ActivityMessage] = [
+            ActivityMessage(id: "t0", ordinal: 1, revision: 1, timestampMs: 100_000, kind: "feedback",
+                            text: "**Thinking**\n\nDisk metrics confirm abundant capacity.", truncated: false),
+            ActivityMessage(id: "r1", ordinal: 2, revision: 1, timestampMs: 119_800, kind: "feedback",
+                            text: "**Read** `AGENTS.md`", truncated: false),
+            ActivityMessage(id: "c1", ordinal: 3, revision: 1, timestampMs: 121_000, kind: "feedback",
+                            text: "**Ran** df -hT / /work /hot", truncated: false),
+            ActivityMessage(id: "c2", ordinal: 4, revision: 1, timestampMs: 122_000, kind: "feedback",
+                            text: "**Ran** which orion-mkt-recorder", truncated: false),
+            ActivityMessage(id: "r2", ordinal: 5, revision: 1, timestampMs: 123_000, kind: "feedback",
+                            text: "**Read** `README.md`", truncated: false),
+            ActivityMessage(id: "c3", ordinal: 6, revision: 1, timestampMs: 124_000, kind: "feedback",
+                            text: "**Ran** ls -la /hot", truncated: false),
+            ActivityMessage(id: "e1", ordinal: 7, revision: 1, timestampMs: 125_000, kind: "feedback",
+                            text: "**Edited** `src/lib.rs` · +3/-1 lines", truncated: false),
+            ActivityMessage(id: "r3", ordinal: 8, revision: 1, timestampMs: 126_000, kind: "feedback",
+                            text: "**Read** `src/dataset.rs`", truncated: false),
+            ActivityMessage(id: "c4", ordinal: 9, revision: 1, timestampMs: 127_000, kind: "feedback",
+                            text: "**Ran** grep -n fn stage /work/dev/orion-mkt-recorder/src/dataset.rs", truncated: false),
+            ActivityMessage(id: "p1", ordinal: 10, revision: 1, timestampMs: 127_500, kind: "feedback",
+                            text: "**Plan** · 1/3 steps\n- [x] Step 1\n- [/] Step 2\n- [ ] Step 3", truncated: false)
+        ]
+
+        let snapshot = ChatTranscriptBuilder.build(from: items, knownUserPrompt: "审计并展开数据")
+        XCTAssertEqual(snapshot.latestPlan?.progressFractionText, "1/3 steps")
+        guard let groupEntry = snapshot.entries.last,
+              case .executionGroup(let group) = groupEntry else {
+            return XCTFail("Expected execution group")
+        }
+
+        let rows = group.feedRows
+        XCTAssertEqual(rows.count, 8)
+        if case .thought(_, let dur, let summary) = rows[0] {
+            XCTAssertEqual(dur, "19.8s")
+            XCTAssertEqual(summary, "Disk metrics confirm abundant capacity.")
+        } else {
+            XCTFail("Expected leading thought row")
+        }
+        if case .action(_, .explore, let verb, let count, let detail, _) = rows[1] {
+            XCTAssertEqual(verb, "Explored")
+            XCTAssertEqual(count, "1 file")
+            XCTAssertEqual(detail, "AGENTS.md")
+        } else {
+            XCTFail("Expected Explored 1 file row")
+        }
+        if case .action(_, .command, let verb, let count, let detail, _) = rows[2] {
+            XCTAssertEqual(verb, "Ran")
+            XCTAssertEqual(count, "2 commands")
+            XCTAssertTrue(detail?.contains("df -hT") == true)
+        } else {
+            XCTFail("Expected coalesced Ran 2 commands row")
+        }
+
+        let folded = group.foldedFeed
+        XCTAssertEqual(folded.headRows.count, 3)
+        XCTAssertEqual(folded.tailRows.count, 2)
+        XCTAssertEqual(folded.hiddenSummary, "… 3 more actions (1 read, 1 command, 1 edit) …")
+    }
 }
 
 private struct EmptyDeltaActivityService: ActivityServing {

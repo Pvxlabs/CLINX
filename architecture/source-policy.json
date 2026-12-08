@@ -63,6 +63,9 @@
   "MonitorApp/Sources/CLINXMonitor/CaptureHarness.swift": {
    "role": "ui"
   },
+  "MonitorApp/Sources/CLINXMonitor/ComposerView.swift": {
+   "role": "ui"
+  },
   "MonitorApp/Sources/CLINXMonitor/CopyableMetadataValue.swift": {
    "role": "ui"
   },
@@ -145,6 +148,12 @@
    "role": "ui"
   },
   "MonitorApp/Sources/CLINXMonitor/ObserverModels.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/CLINXMonitor/SSHHostStore.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/CLINXMonitor/SSHSettingsView.swift": {
    "role": "ui"
   },
   "MonitorApp/Sources/CLINXMonitor/SidebarView.swift": {

@@ -845,6 +845,12 @@ fn run_agy(
         AgyMode::Resume { conversation } => Some(conversation.clone()),
         AgyMode::Fresh { .. } => None,
     };
+    let mut agy_tailer = conversation.as_deref().map(|conv| {
+        let full = crate::engine::external::agy::transcript_path(&config.agy_home, conv);
+        let initial_offset = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+        crate::engine::external::agy::Tailer::open(&config.agy_home, conv, initial_offset)
+    });
+    let mut last_streamed_text: Option<String> = None;
     let mut transcript_path: Option<std::path::PathBuf> = None;
     let mut transcript_len = 0u64;
     let mut injected = false;
@@ -895,6 +901,21 @@ fn run_agy(
         if !records.is_empty() {
             last_activity = Instant::now();
             let _ = store.touch(&task.task_ref);
+        }
+        if let Some(stream) = agy_tailer.as_mut() {
+            let batch = stream.poll(&config.agy_home);
+            if batch.grew {
+                last_activity = Instant::now();
+                for event in &batch.events {
+                    persist(store, task, execution_ref, event);
+                }
+                if let Some(text) = batch.last_text {
+                    last_streamed_text = Some(text);
+                }
+                if !batch.events.is_empty() {
+                    let _ = store.touch(&task.task_ref);
+                }
+            }
         }
         // A long turn may run many tool calls between the two hooks; growing
         // transcript bytes are the activity signal the claude runner gets from
@@ -954,6 +975,13 @@ fn run_agy(
                     conversation = record.conversation_id.clone();
                     if let Some(handle) = conversation.as_deref() {
                         store.set_provider_handle(execution_ref, handle)?;
+                        if agy_tailer.is_none() {
+                            agy_tailer = Some(crate::engine::external::agy::Tailer::open(
+                                &config.agy_home,
+                                handle,
+                                0,
+                            ));
+                        }
                     }
                     store.append_event(
                         &task.task_ref,
@@ -986,6 +1014,17 @@ fn run_agy(
                     {
                         continue;
                     }
+                    if let Some(stream) = agy_tailer.as_mut() {
+                        let batch = stream.poll(&config.agy_home);
+                        if batch.grew {
+                            for event in &batch.events {
+                                persist(store, task, execution_ref, event);
+                            }
+                            if let Some(text) = batch.last_text {
+                                last_streamed_text = Some(text);
+                            }
+                        }
+                    }
                     store.append_event(
                         &task.task_ref,
                         Some(execution_ref),
@@ -1010,9 +1049,11 @@ fn run_agy(
                             message: runner::bounded_text(&message),
                         };
                     }
-                    // A per-step stop can arrive before the whole turn is
-                    // idle; only a terminal stop may finish the task.
-                    if !record.fully_idle && record.termination_reason.is_none() {
+                    // A per-step stop can arrive while background commands or
+                    // follow-up steps are still running (`fullyIdle: false`,
+                    // even when `terminationReason` is `NO_TOOL_CALL`). Only a
+                    // terminal stop may finish the task.
+                    if !record.is_terminal_stop() {
                         continue;
                     }
                     let mut source = agy_hooks::SOURCE;
@@ -1020,6 +1061,7 @@ fn run_agy(
                         .transcript_path
                         .as_deref()
                         .and_then(agy_hooks::last_assistant_text)
+                        .or_else(|| last_streamed_text.clone())
                         .unwrap_or_default();
                     if text.trim().is_empty() {
                         text = tmux::capture_tail(

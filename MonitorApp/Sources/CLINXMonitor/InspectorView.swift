@@ -1,21 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// Level 3 — the inspector. Header and tabs stay fixed; the body scrolls.
+/// Level 3 — Codex-style streaming conversation view for the selected task.
 struct InspectorView: View {
     @ObservedObject var store: MonitorStore
     let stacked: Bool
 
-    @State private var tab: Tab = .inspection
-
-    enum Tab { case inspection, raw, activity }
+    @ObservedObject private var turnMetaStore = ConversationTurnStore.shared
+    @State private var diagnosticsOpen = false
+    @State private var originDraft = ""
+    @State private var handoffFlash = false
 
     var body: some View {
         Group {
             if let task = store.selected {
                 content(for: task)
             } else {
-                EmptyStateView(hasTasks: !store.allTasks.isEmpty)
+                NewTaskHomeView(store: store)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -23,138 +24,182 @@ struct InspectorView: View {
     }
 
     @ViewBuilder private func content(for task: ObservedTask) -> some View {
-        let status = task.monitorStatus
+        let turns = store.conversationTurns(for: task)
+        let rootTurn = turns.first ?? task
+        let latestTurn = turns.last ?? task
+        let threadID = store.threadIdentity(for: task)
+        let status = latestTurn.monitorStatus
+
         VStack(spacing: 0) {
-            ExecutionHeaderView(task: task, stacked: stacked)
-            if store.selectedDetailIncomplete {
-                Text("当前 Observer 未提供该历史 execution 的 task 详情；保留精确列表快照，未用当前 execution 替代。")
-                    .font(DS.Font.meta)
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            conversationHeader(
+                rootTurn: rootTurn,
+                latestTurn: latestTurn,
+                threadID: threadID,
+                turnCount: turns.count
+            )
+            if let blocker = latestTurn.blocker {
+                BlockerPanelView(task: latestTurn, status: status, blocker: blocker)
                     .padding(.horizontal, 24)
-                    .padding(.vertical, 10)
+                    .padding(.top, 12)
+                    .padding(.bottom, 4)
             }
-            tabBar(task)
-            if tab == .activity {
-                if let id = task.observationId {
-                    ObservationActivityView(observationID: id, service: store.observationService)
-                        .id(store.activitySource + id)
-                } else {
-                    ActivityView(task: task, service: store.activityService)
-                        .equatable()
-                        .id(store.activitySource + task.taskRef + (task.executionRef ?? ""))
-                }
+            if let id = latestTurn.observationId {
+                ObservationActivityView(observationID: id, service: store.observationService)
+                    .id(store.activitySource + id)
             } else {
-                ScrollView {
-                    if tab == .raw {
-                        RawSnapshotView(task: task)
-                    } else {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if let blocker = task.blocker {
-                                BlockerPanelView(task: task, status: status, blocker: blocker)
-                            }
-                            if stacked {
-                                VStack(alignment: .leading, spacing: 20) {
-                                    overview(task)
-                                    timeline(task, status: status)
-                                }
-                            } else {
-                                HStack(alignment: .top, spacing: 28) {
-                                    overview(task).frame(minWidth: 240, maxWidth: 300, alignment: .leading)
-                                    timeline(task, status: status)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.top, 20)
-                        .padding(.bottom, 24)
-                    }
-                }
+                ActivityView(turns: turns, threadIdentity: threadID, service: store.activityService)
+                    .equatable()
+                    .id(store.activitySource + "::" + threadID)
             }
+            TaskFollowUpDockView(store: store, task: latestTurn, threadIdentity: threadID)
         }
     }
 
-    private func tabBar(_ task: ObservedTask) -> some View {
-        HStack(spacing: 20) {
-            tabButton("Inspection", .inspection)
-            tabButton("Raw snapshot", .raw)
-            tabButton("Activity", .activity)
-            Spacer()
-            Text("snapshot \(RelativeTime.clock(TimestampParser.date(from: task.timestamps.observedAt)))")
-                .font(DS.Font.mono(10))
-                .foregroundStyle(DS.Palette.textTertiary)
-                .padding(.bottom, 7)
-        }
-        .padding(.horizontal, 24)
-        .frame(height: DS.Metric.inspectorTabsHeight, alignment: .bottom)
-        .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
-    }
+    private func conversationHeader(
+        rootTurn: ObservedTask,
+        latestTurn: ObservedTask,
+        threadID: String,
+        turnCount: Int
+    ) -> some View {
+        let originTitle = turnMetaStore.geminiOrigin(for: threadID)
 
-    private func tabButton(_ title: String, _ value: Tab) -> some View {
-        Button {
-            tab = value
-        } label: {
-            Text(title)
-                .interfaceFont(size: 12.5, weight: .medium)
-                .foregroundStyle(tab == value ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-                .frame(height: DS.Metric.inspectorTabsHeight)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(tab == value ? DS.Palette.textPrimary : .clear)
-                        .frame(height: 1)
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
+        return HStack(spacing: 10) {
+            Text(rootTurn.titleText)
+                .interfaceFont(size: 14, weight: .semibold)
+                .foregroundStyle(DS.Palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(rootTurn.titleText)
 
-    private func overview(_ task: ObservedTask) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(title: "OVERVIEW")
-            MetadataGrid(rows: task.overviewRows)
-            if let uri = task.codexUri, let url = URL(string: uri),
-               url.scheme == "codex", url.host == "threads" {
-                HStack(spacing: 16) {
-                    Link("Open in Codex", destination: url)
-                    CopyableMetadataValue(label: "LINK", value: uri, displayText: "Copy link")
-                }
-                .font(DS.Font.body)
-            }
-        }
-    }
-
-    private func timeline(_ task: ObservedTask, status: MonitorStatus) -> some View {
-        let items = task.timeline
-        return VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(title: "TIMELINE", trailing: "\(items.count) events")
-            if items.isEmpty {
-                Text("No available event evidence")
-                    .font(DS.Font.meta)
-                    .foregroundStyle(DS.Palette.textTertiary)
-            } else {
-                TimelineView(items: items, live: status == .running)
-                    .id(task.executionRef ?? task.taskRef)
-            }
-            HStack(spacing: 10) {
-                Text("COVERAGE \(store.eventCoverage)")
+            StatusPill(status: latestTurn.monitorStatus, label: latestTurn.statusLabel)
+            if latestTurn.isExternalSession { ExternalSessionBadge() }
+            if turnCount > 1 {
+                Text("共 \(turnCount) 轮")
                     .font(DS.Font.micro)
                     .foregroundStyle(DS.Palette.textTertiary)
-                if store.eventHasMore {
-                    Button("Load more events") { Task { await store.loadMoreEvents() } }
-                        .buttonStyle(.plain)
-                        .font(DS.Font.micro)
-                        .foregroundStyle(DS.Palette.accent)
-                }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+                    .fixedSize()
             }
-            .padding(.top, 4)
+
+            Text("\(latestTurn.hostText) · \(latestTurn.workspaceName) · \(latestTurn.providerDisplayName)")
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textTertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help("\(latestTurn.hostText) · \(latestTurn.projectText) · \(latestTurn.providerDisplayName)")
+
+            Spacer(minLength: 8)
+
+            if let originTitle {
+                Button {
+                    originDraft = originTitle
+                    diagnosticsOpen = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "link")
+                            .font(.system(size: 9.5, weight: .medium))
+                        Text(originTitle)
+                            .font(DS.Font.micro)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .frame(maxWidth: 160)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("源头 Gemini 对话：\(originTitle)（点击修改或复制）")
+            }
+
+            Button {
+                GeminiDesktopBridge.handoff(
+                    rootTitle: rootTurn.titleText,
+                    latestTurn: latestTurn,
+                    threadIdentity: threadID,
+                    turnCount: turnCount
+                )
+                handoffFlash = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                    handoffFlash = false
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: handoffFlash ? "checkmark" : "sparkles")
+                        .font(.system(size: 10.5, weight: .medium))
+                    Text(handoffFlash ? "已复制" : "回 Gemini")
+                        .font(DS.Font.micro)
+                }
+                .foregroundStyle(handoffFlash ? DS.Palette.success : DS.Palette.textPrimary)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("复制本会话最新进展并唤起 Gemini Desktop（粘贴即可继续接手）")
+
+            ToolbarIconButton(system: "info.circle", size: 13, help: "任务概览 (Overview)", active: diagnosticsOpen) {
+                originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
+                diagnosticsOpen.toggle()
+            }
+            .popover(isPresented: $diagnosticsOpen, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        SectionLabel(title: "OVERVIEW")
+                        Spacer(minLength: 8)
+                        if let attach = latestTurn.tmuxAttachCommand {
+                            CopyButton(text: attach, label: "Copy tmux")
+                            OpenTmuxButton(task: latestTurn)
+                        }
+                    }
+                    MetadataGrid(rows: latestTurn.overviewRows)
+
+                    Divider().overlay(DS.Palette.divider)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            SectionLabel(title: "GEMINI 源头对话")
+                            Spacer(minLength: 8)
+                            if let saved = turnMetaStore.geminiOrigin(for: threadID) {
+                                CopyButton(text: saved, label: "复制名称")
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            TextField("输入源头 Gemini Desktop 对话名称…", text: $originDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .font(DS.Font.meta)
+                                .onSubmit {
+                                    turnMetaStore.setGeminiOrigin(originDraft, for: threadID)
+                                }
+                            Button("保存") {
+                                turnMetaStore.setGeminiOrigin(originDraft, for: threadID)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(width: 440)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(DS.Palette.surface)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .frame(height: 46)
+        .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
     }
 }
 
 // MARK: - Execution header
 
-/// Execution facts are independent of the Observer connection indicator.
+/// Kept for compatibility with tests and snapshots.
 struct ExecutionHeaderView: View {
     let task: ObservedTask
     let stacked: Bool

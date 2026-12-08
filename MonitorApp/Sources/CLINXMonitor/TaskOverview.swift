@@ -13,7 +13,7 @@ extension ObservedTask {
         ]
         if let session = tmuxSession?.trimmingCharacters(in: .whitespacesAndNewlines),
            !session.isEmpty {
-            rows.insert(.init(label: "TMUX", value: session, mono: true, copyable: true), at: 4)
+            rows.insert(.init(label: "TMUX SESSION", value: "tmux new -As \(session)", mono: true, copyable: true), at: 4)
         }
         if let result = exactResult {
             rows.append(.init(label: "RESULT", value: result.status, mono: false))

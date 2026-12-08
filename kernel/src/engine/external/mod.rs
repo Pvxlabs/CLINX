@@ -112,6 +112,7 @@ impl Reader {
 /// by `task_ref`, which is stable for a provider session identity.
 pub struct Tailers {
     readers: HashMap<String, Reader>,
+    managed: HashMap<String, Reader>,
     summaries: agy::SummaryCache,
 }
 
@@ -125,6 +126,7 @@ impl Tailers {
     pub fn new() -> Self {
         Self {
             readers: HashMap::new(),
+            managed: HashMap::new(),
             summaries: agy::SummaryCache::new(),
         }
     }
@@ -134,8 +136,45 @@ impl Tailers {
     pub fn with_summary_interval(interval: Duration) -> Self {
         Self {
             readers: HashMap::new(),
+            managed: HashMap::new(),
             summaries: agy::SummaryCache::with_interval(interval),
         }
+    }
+
+    fn ensure_managed(
+        &mut self,
+        row: &crate::engine::store::PostCompletionTmuxTask,
+        config: &EngineConfig,
+    ) -> Option<&mut Reader> {
+        if !self.managed.contains_key(&row.task_ref) {
+            let reader = match row.provider.as_str() {
+                "claude" => {
+                    let mut tailer = transcript::Tailer::new(&row.provider_handle);
+                    tailer.start_offset(&config.transcript_root);
+                    Reader::Claude(tailer)
+                }
+                "agy" => {
+                    let full = agy::transcript_path(&config.agy_home, &row.provider_handle);
+                    let alt = config
+                        .agy_home
+                        .join("brain")
+                        .join(&row.provider_handle)
+                        .join(".system_generated/logs/transcript.jsonl");
+                    let existing_len = std::fs::metadata(&full)
+                        .or_else(|_| std::fs::metadata(&alt))
+                        .map(|meta| meta.len())
+                        .unwrap_or(0);
+                    Reader::Agy(agy::Tailer::open(
+                        &config.agy_home,
+                        &row.provider_handle,
+                        existing_len,
+                    ))
+                }
+                _ => return None,
+            };
+            self.managed.insert(row.task_ref.clone(), reader);
+        }
+        self.managed.get_mut(&row.task_ref)
     }
 
     fn ensure(
@@ -269,8 +308,101 @@ pub fn scan_once_uid(
         .into_iter()
         .map(|task| task.tmux_session)
         .collect::<HashSet<_>>();
-    let selected = registry::select(candidates, &managed_pids, &managed_sessions);
-    observe_candidates(store, config, selected, tailers)
+    let managed_handles = store.managed_provider_handles()?;
+    let selected = registry::select_with_handles(
+        candidates,
+        &managed_pids,
+        &managed_sessions,
+        &managed_handles,
+    );
+    let count = observe_candidates(store, config, selected, tailers)?;
+    observe_post_completion_tmux(store, config, &panes, tailers)?;
+    Ok(count)
+}
+
+/// Observe manual turns typed directly inside a still-live `clx-*` tmux pane
+/// after its managed execution has already completed.
+fn observe_post_completion_tmux(
+    store: &Store,
+    config: &EngineConfig,
+    panes: &[tmux::Pane],
+    tailers: &mut Tailers,
+) -> Result<()> {
+    let rows = store.post_completion_tmux_tasks()?;
+    let live_sessions: HashSet<&str> = panes.iter().map(|pane| pane.session.as_str()).collect();
+    let tracked: HashSet<String> = rows.iter().map(|row| row.task_ref.clone()).collect();
+    tailers.managed.retain(|task_ref, _| tracked.contains(task_ref));
+    let now_unix = model::unix_now();
+
+    for row in rows {
+        if !live_sessions.contains(row.tmux_session.as_str()) {
+            tailers.managed.remove(&row.task_ref);
+            if row.state == model::TASK_RUNNING {
+                store.set_manual_tmux_state(&row.task_ref, false, None)?;
+            }
+            continue;
+        }
+        let Some(reader) = tailers.ensure_managed(&row, config) else {
+            continue;
+        };
+        let poll = reader.poll(config)?;
+        if poll.grew {
+            for event in &poll.events {
+                let kind = normalize_kind(&event.kind);
+                let payload = model::public_json(event.payload.clone());
+                let _ = store.append_event(
+                    &row.task_ref,
+                    Some(&row.execution_ref),
+                    &kind,
+                    "exact",
+                    None,
+                    &payload,
+                );
+            }
+            let _ = store.touch(&row.task_ref);
+        }
+        let completed_unix = row
+            .completed_at
+            .as_deref()
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+            .and_then(|dt| u64::try_from(dt.timestamp()).ok())
+            .unwrap_or(0);
+        let is_running = match row.provider.as_str() {
+            "agy" => {
+                let summary = tailers.summaries.get(&config.agy_home, &row.provider_handle);
+                if row.state == model::TASK_RUNNING {
+                    agy::stage(summary, poll.activity, poll.last_event_unix, now_unix)
+                        == model::TASK_RUNNING
+                } else {
+                    poll.grew
+                        || summary.is_some_and(|s| {
+                            s.not_fully_idle
+                                || (s.last_modified_unix > (completed_unix as i64) + 3
+                                    && agy::stage(
+                                        Some(s),
+                                        poll.activity,
+                                        poll.last_event_unix,
+                                        now_unix,
+                                    ) == model::TASK_RUNNING)
+                        })
+                }
+            }
+            "claude" => {
+                if row.state == model::TASK_RUNNING {
+                    poll.stage == model::TASK_RUNNING
+                } else {
+                    poll.grew && poll.stage == model::TASK_RUNNING
+                }
+            }
+            _ => false,
+        };
+        if is_running && row.state != model::TASK_RUNNING {
+            store.set_manual_tmux_state(&row.task_ref, true, poll.last_text.as_deref())?;
+        } else if !is_running && row.state == model::TASK_RUNNING {
+            store.set_manual_tmux_state(&row.task_ref, false, poll.last_text.as_deref())?;
+        }
+    }
+    Ok(())
 }
 
 /// Adopt candidates, append new transcript evidence and archive sessions whose

@@ -73,8 +73,8 @@ final class ActivityStore: ObservableObject {
             }
             do {
                 let delay: UInt64 = terminal ?
-                    (terminalTailIncomplete ? 10_000_000_000 : 1_000_000_000) :
-                    (notice == nil ? 2_000_000_000 : 10_000_000_000)
+                    (terminalTailIncomplete ? 10_000_000_000 : 600_000_000) :
+                    (notice == nil ? 750_000_000 : 10_000_000_000)
                 try await sleep(delay)
             }
             catch { return }

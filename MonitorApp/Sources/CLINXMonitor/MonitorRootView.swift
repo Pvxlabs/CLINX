@@ -10,20 +10,14 @@ import SwiftUI
 struct MonitorRootView: View {
     @ObservedObject var store: MonitorStore
     @State private var windowWidth: CGFloat = 1440
-    @State private var sidebarExpanded: Bool?
-    @State private var navigationOpen = false
-    @State private var navigationButtonHovered = false
-    @State private var navigationDrawerHovered = false
-    @State private var navigationCloseTask: Task<Void, Never>?
+    @State private var listExpanded = true
     @State private var historyOpen = false
     @State private var listPopover: ListPopover?
     @State private var preferredListWidth: CGFloat?
     @State private var listResizeStartWidth: CGFloat?
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Wide windows start with a docked sidebar; compact windows use the overlay drawer.
-    private var sidebarDocked: Bool { sidebarExpanded ?? (windowWidth >= 1280) }
+    private var sidebarWidth: CGFloat { DS.Metric.sidebarRailWidth }
     private var listWidth: CGFloat {
         let defaultWidth = windowWidth < 1000 ? DS.Metric.listWidthNarrow
             : (windowWidth < 1280 ? DS.Metric.listWidthMedium : DS.Metric.listWidthWide)
@@ -31,8 +25,7 @@ struct MonitorRootView: View {
                           windowWidth - sidebarWidth - 8 - DS.Metric.inspectorMinWidth)
         return min(max(preferredListWidth ?? defaultWidth, DS.Metric.listWidthNarrow), maximum)
     }
-    private var sidebarWidth: CGFloat { sidebarDocked ? DS.Metric.sidebarWidth : 8 }
-    private var inspectorWidth: CGFloat { max(0, windowWidth - sidebarWidth - listWidth - 8) }
+    private var inspectorWidth: CGFloat { max(0, windowWidth - sidebarWidth - (listExpanded ? listWidth : 0) - 8) }
     private var inspectorStacked: Bool { inspectorWidth < DS.Metric.inspectorStackThreshold }
     private var borderWidth: CGFloat { 1 / max(displayScale, 1) }
 
@@ -42,49 +35,47 @@ struct MonitorRootView: View {
                 VStack(spacing: 0) {
                     header
                     HStack(spacing: 0) {
-                        Group {
-                            if sidebarDocked {
-                                SidebarView(store: store, rail: false)
-                            } else {
-                                Color.clear
-                            }
+                        SidebarView(store: store, rail: true) {
+                            if !listExpanded { listExpanded = true }
                         }
                             .frame(width: sidebarWidth)
                             .captureGeometry("sidebar")
                             .background(DS.Palette.canvas)
 
                         HStack(spacing: 0) {
-                            ExecutionListView(store: store, popover: $listPopover)
-                                .frame(width: listWidth)
-                                .captureGeometry("list")
-                                // Draw the shared boundary once, inside the list's existing bounds.
-                                .overlay(alignment: .trailing) {
-                                    Rectangle().fill(DS.Palette.border)
-                                        .frame(width: borderWidth)
-                                        .allowsHitTesting(false)
-                                }
-                                .overlay(alignment: .trailing) {
-                                    Color.clear
-                                        .frame(width: 10)
-                                        .contentShape(Rectangle())
-                                        .offset(x: 5)
-                                        .onHover { hovering in
-                                            if hovering { NSCursor.resizeLeftRight.set() }
-                                            else { NSCursor.arrow.set() }
-                                        }
-                                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                                            .onChanged { value in
-                                                let start = listResizeStartWidth ?? listWidth
-                                                listResizeStartWidth = start
-                                                preferredListWidth = start + value.translation.width
+                            if listExpanded {
+                                ExecutionListView(store: store, popover: $listPopover)
+                                    .frame(width: listWidth)
+                                    .captureGeometry("list")
+                                    // Draw the shared boundary once, inside the list's existing bounds.
+                                    .overlay(alignment: .trailing) {
+                                        Rectangle().fill(DS.Palette.border)
+                                            .frame(width: borderWidth)
+                                            .allowsHitTesting(false)
+                                    }
+                                    .overlay(alignment: .trailing) {
+                                        Color.clear
+                                            .frame(width: 10)
+                                            .contentShape(Rectangle())
+                                            .offset(x: 5)
+                                            .onHover { hovering in
+                                                if hovering { NSCursor.resizeLeftRight.set() }
+                                                else { NSCursor.arrow.set() }
                                             }
-                                            .onEnded { _ in
-                                                preferredListWidth = listWidth
-                                                listResizeStartWidth = nil
-                                            })
-                                        .accessibilityLabel("Resize task list")
-                                        .accessibilityValue("\(Int(listWidth)) points")
-                                }
+                                            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                                                .onChanged { value in
+                                                    let start = listResizeStartWidth ?? listWidth
+                                                    listResizeStartWidth = start
+                                                    preferredListWidth = start + value.translation.width
+                                                }
+                                                .onEnded { _ in
+                                                    preferredListWidth = listWidth
+                                                    listResizeStartWidth = nil
+                                                })
+                                            .accessibilityLabel("Resize task list")
+                                            .accessibilityValue("\(Int(listWidth)) points")
+                                    }
+                            }
 
                             InspectorView(store: store, stacked: inspectorStacked)
                                 .frame(maxWidth: .infinity)
@@ -154,9 +145,8 @@ struct MonitorRootView: View {
                         .overlay(RoundedRectangle(cornerRadius: 12)
                             .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
                         .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
-                        .padding(.leading, max(12, sidebarWidth + listWidth - 16
-                            - (popover == .archive ? 36 + 360 : 330)))
-                        .padding(.top, DS.Metric.contentHeaderHeight + DS.Metric.listHeaderHeight - 2)
+                        .padding(.leading, popover == .archive ? 154 : 188)
+                        .padding(.top, DS.Metric.contentHeaderHeight)
                     }
                     .ignoresSafeArea()
                     .background {
@@ -176,67 +166,15 @@ struct MonitorRootView: View {
                     .padding(.bottom, DS.Metric.runtimeStatusBottomInset)
                     .padding(.trailing, DS.Metric.runtimeStatusTrailingInset)
             }
-            .overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    if navigationOpen {
-                        Color.black.opacity(0.24)
-                            .allowsHitTesting(false)
-                            .transition(.opacity)
-                        Color.clear.contentShape(Rectangle())
-                            .onTapGesture { navigationOpen = false }
-                            .padding(.top, DS.Metric.contentHeaderHeight)
-                        VStack(spacing: 4) {
-                            HStack {
-                                Text("Navigation").font(DS.Font.bodyEmphasis)
-                                Spacer()
-                            }
-                            .frame(height: 26)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 10)
-                            SidebarView(store: store, rail: false) { navigationOpen = false }
-                        }
-                        .frame(width: DS.Metric.sidebarWidth + 32)
-                        .background(DS.Palette.canvas)
-                        .clipShape(PanelShape(radius: 12, corners: [.topRight, .bottomRight]))
-                        .shadow(color: .black.opacity(0.12), radius: 12, x: 4)
-                        .onHover { hovering in
-                            navigationDrawerHovered = hovering
-                            updateNavigationHover()
-                        }
-                        .padding(.top, DS.Metric.contentHeaderHeight)
-                        .transition(reduceMotion ? .opacity : .move(edge: .leading))
-                        .zIndex(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .clipped()
-                .ignoresSafeArea()
-                .allowsHitTesting(navigationOpen)
-                // Animate only the floating navigation, never the list or inspector layout.
-                .animation(reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.24),
-                           value: navigationOpen)
-                .background {
-                    if navigationOpen {
-                        Button("Close navigation", action: { navigationOpen = false })
-                            .keyboardShortcut(.cancelAction)
-                            .hidden()
-                            .accessibilityHidden(true)
-                    }
-                }
-            }
             .onAppear { windowWidth = proxy.size.width }
             .onChange(of: proxy.size.width) { windowWidth = $0 }
-            .onDisappear { navigationCloseTask?.cancel() }
-            .onChange(of: listPopover) { if $0 != nil { historyOpen = false; navigationOpen = false } }
+            .onChange(of: listPopover) { if $0 != nil { historyOpen = false } }
             .onChange(of: historyOpen) { if $0 { listPopover = nil } }
-            .onChange(of: navigationOpen) { if $0 { listPopover = nil } }
         }
         .background(FullSizeContentConfigurator())
         .onExitCommand {
             if listPopover != nil {
                 listPopover = nil
-            } else if navigationOpen {
-                navigationOpen = false
             } else if historyOpen {
                 historyOpen = false
             } else if store.selectedRef != nil {
@@ -247,44 +185,38 @@ struct MonitorRootView: View {
 
     // MARK: header
 
-    private func updateNavigationHover() {
-        navigationCloseTask?.cancel()
-        if navigationButtonHovered || navigationDrawerHovered {
-            if !sidebarDocked {
-                historyOpen = false
-                navigationOpen = true
-            }
-        } else {
-            // Bridge the small gap between the toolbar button and the drawer without flicker.
-            navigationCloseTask = Task { @MainActor in
-                do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-                if !navigationButtonHovered && !navigationDrawerHovered { navigationOpen = false }
-            }
-        }
-    }
-
     /// One compact header with navigation following the native traffic lights.
     private var header: some View {
         HStack(spacing: 0) {
             WindowDragRegion().frame(width: 90)
             HStack(spacing: 6) {
                 ToolbarIconButton(system: "sidebar.left", size: 14,
-                                  help: sidebarDocked ? "Collapse sidebar" : "Expand sidebar",
-                                  active: navigationOpen) {
-                    navigationCloseTask?.cancel()
+                                  help: listExpanded ? "Collapse task list" : "Expand task list") {
                     historyOpen = false
-                    sidebarExpanded = !sidebarDocked
-                    navigationOpen = false
+                    listExpanded.toggle()
                 }
-                .accessibilityLabel(sidebarDocked ? "Collapse sidebar" : "Expand sidebar")
-                .onHover { hovering in
-                    navigationButtonHovered = hovering
-                    updateNavigationHover()
-                }
-                ToolbarIconButton(system: "clock", size: 14, help: "Opened history", active: historyOpen) {
+                .accessibilityLabel(listExpanded ? "Collapse task list" : "Expand task list")
+                ToolbarIconButton(system: "clock", size: 14, help: "Recently viewed", active: historyOpen) {
                     historyOpen.toggle()
                 }
-                .accessibilityLabel("Opened history")
+                .accessibilityLabel("Recently viewed")
+                ToolbarIconButton(system: "archivebox", size: 13.5,
+                                  help: "已归档对话 (\(store.currentArchives.count))",
+                                  active: listPopover == .archive) {
+                    listPopover = listPopover == .archive ? nil : .archive
+                }
+                .accessibilityLabel("Archived conversations")
+                ToolbarIconButton(system: "line.3.horizontal.decrease", size: 13.5,
+                                  help: "筛选与排序",
+                                  active: listPopover == .options
+                                    || store.projectFilter != nil
+                                    || store.hostFilter != nil
+                                    || store.view != .recent
+                                    || store.timeWindow != .all
+                                    || store.executionOrder != .activity) {
+                    listPopover = listPopover == .options ? nil : .options
+                }
+                .accessibilityLabel("Filter and sort")
                 ToolbarIconButton(system: "chevron.left", help: "Back  ⌘[") { store.goBack() }
                     .disabled(!store.canGoBack)
                     .opacity(store.canGoBack ? 1 : 0.35)

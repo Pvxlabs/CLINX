@@ -6,11 +6,13 @@ import SwiftUI
 struct CLINXMonitorApp: App {
     @NSApplicationDelegateAdaptor(MonitorAppDelegate.self) private var appDelegate
     @StateObject private var store = MonitorStore()
+    @StateObject private var dispatch = DispatchStore()
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("CLINX", id: "monitor") {
             MonitorRootView(store: store)
+                .environmentObject(dispatch)
                 .background(MonitorWindowRegistration(appDelegate: appDelegate))
                 .font(DS.Font.body)
                 .frame(minWidth: DS.Metric.windowMinWidth, minHeight: DS.Metric.windowMinHeight)
@@ -28,6 +30,7 @@ struct CLINXMonitorApp: App {
 
         Settings {
             MonitorSettingsView(store: store)
+                .environmentObject(dispatch)
                 .font(DS.Font.body)
         }
 

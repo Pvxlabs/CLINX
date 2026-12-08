@@ -303,6 +303,19 @@ pub struct TmuxTaskRow {
     pub completed_at: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct PostCompletionTmuxTask {
+    pub task_ref: String,
+    pub execution_ref: String,
+    pub provider: String,
+    pub workspace: String,
+    pub tmux_session: String,
+    pub provider_handle: String,
+    pub state: String,
+    pub stage: String,
+    pub completed_at: Option<String>,
+}
+
 pub struct Finish {
     pub state: &'static str,
     pub result_status: Option<String>,
@@ -1012,7 +1025,14 @@ impl Store {
         };
         let connection = self.lock()?;
         let mut statement = db(connection.prepare(&format!(
-            "SELECT {select} FROM external_sessions WHERE {filter} \
+            "SELECT {select} FROM external_sessions \
+             WHERE ({filter}) \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM executions e \
+                 WHERE e.provider = external_sessions.provider \
+                   AND e.provider_handle IS NOT NULL \
+                   AND LOWER(e.provider_handle) = LOWER(external_sessions.session_identity) \
+               ) \
              ORDER BY COALESCE(last_progress_at, started_at) DESC, task_ref DESC LIMIT ?1"
         )))?;
         let rows = db(statement.query_map(
@@ -1139,6 +1159,22 @@ impl Store {
              AND pid IS NOT NULL",
         ))?;
         let rows = db(statement.query_map([], |row| row.get::<_, i64>(0)))?;
+        rows.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// `(provider, lowercase provider_handle)` pairs already owned by managed
+    /// executions so the external observer never creates duplicate rows for
+    /// managed stdio or tmux sessions.
+    pub fn managed_provider_handles(&self) -> Result<HashSet<(String, String)>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT provider, LOWER(provider_handle) FROM executions \
+             WHERE provider_handle IS NOT NULL AND provider_handle <> ''",
+        ))?;
+        let rows = db(statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }))?;
         rows.collect::<rusqlite::Result<HashSet<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
     }
@@ -1491,6 +1527,86 @@ impl Store {
         }))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Latest managed task per `tmux_session` whose worker execution has already
+    /// finished (`executions.state NOT IN ('STARTING','RUNNING')` and no `QUEUED`
+    /// follow-up shares the session). Allows the external observer to track
+    /// manual interactive turns typed directly via `tmux attach` inside a `clx-*`
+    /// pane without creating a duplicate `tsk_ext_*` row.
+    pub fn post_completion_tmux_tasks(&self) -> Result<Vec<PostCompletionTmuxTask>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT t.task_ref, e.execution_ref, t.provider, t.workspace, \
+             t.tmux_session, e.provider_handle, t.state, t.stage, t.completed_at \
+             FROM tasks t \
+             JOIN executions e ON e.task_ref = t.task_ref \
+               AND e.attempt = (SELECT MAX(e2.attempt) FROM executions e2 WHERE e2.task_ref = t.task_ref) \
+             WHERE t.tmux_session IS NOT NULL \
+               AND e.state NOT IN ('STARTING','RUNNING') \
+               AND e.provider_handle IS NOT NULL \
+               AND e.provider_handle <> '' \
+               AND e.provider_handle NOT LIKE 'clx-%' \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM tasks q \
+                 WHERE q.tmux_session = t.tmux_session AND q.state = 'QUEUED' \
+               ) \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM executions r \
+                 WHERE r.tmux_session = t.tmux_session AND r.state IN ('STARTING','RUNNING') \
+               ) \
+               AND t.rowid = ( \
+                 SELECT t2.rowid FROM tasks t2 \
+                 WHERE t2.tmux_session = t.tmux_session \
+                 ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1 \
+               )",
+        ))?;
+        let rows = db(statement.query_map([], |row| {
+            Ok(PostCompletionTmuxTask {
+                task_ref: row.get(0)?,
+                execution_ref: row.get(1)?,
+                provider: row.get(2)?,
+                workspace: row.get(3)?,
+                tmux_session: row.get(4)?,
+                provider_handle: row.get(5)?,
+                state: row.get(6)?,
+                stage: row.get(7)?,
+                completed_at: row.get(8)?,
+            })
+        }))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Toggle `tasks.state` when the operator runs a manual turn directly inside
+    /// a post-completion `clx-*` tmux pane. `executions.state` stays terminal so
+    /// `recover_interrupted` and worker admission remain strictly unaffected.
+    pub fn set_manual_tmux_state(
+        &self,
+        task_ref: &str,
+        running: bool,
+        last_text: Option<&str>,
+    ) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        if running {
+            db(connection.execute(
+                "UPDATE tasks SET state = 'RUNNING', stage = 'RUNNING', \
+                 completed_at = NULL, updated_at = ?1, last_progress_at = ?1 \
+                 WHERE task_ref = ?2",
+                params![now, task_ref],
+            ))?;
+        } else {
+            db(connection.execute(
+                "UPDATE tasks SET state = 'COMPLETED', stage = 'COMPLETED', \
+                 completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
+                 result_status = COALESCE(result_status, 'PASS'), \
+                 result_text = COALESCE(?2, result_text) \
+                 WHERE task_ref = ?3 AND state = 'RUNNING'",
+                params![now, last_text, task_ref],
+            ))?;
+        }
+        Ok(())
     }
 
     pub fn touch(&self, task_ref: &str) -> Result<()> {

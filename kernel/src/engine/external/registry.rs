@@ -61,11 +61,18 @@ fn excluded(
     candidate: &Candidate,
     managed_pids: &HashSet<i64>,
     managed_sessions: &HashSet<String>,
+    managed_handles: &HashSet<(String, String)>,
 ) -> bool {
     if is_infrastructure(&candidate.cmdline) {
         return true;
     }
     if managed_pids.contains(&(candidate.pid as i64)) {
+        return true;
+    }
+    if managed_handles.contains(&(
+        candidate.provider.clone(),
+        candidate.session_identity.to_ascii_lowercase(),
+    )) {
         return true;
     }
     if let Some(session) = candidate.tmux_session.as_deref() {
@@ -83,9 +90,20 @@ pub fn select(
     managed_pids: &HashSet<i64>,
     managed_sessions: &HashSet<String>,
 ) -> Vec<Candidate> {
+    select_with_handles(candidates, managed_pids, managed_sessions, &HashSet::new())
+}
+
+/// Same as [`select`], plus excluding any candidate whose `(provider,
+/// session_identity)` already belongs to a managed execution handle.
+pub fn select_with_handles(
+    candidates: Vec<Candidate>,
+    managed_pids: &HashSet<i64>,
+    managed_sessions: &HashSet<String>,
+    managed_handles: &HashSet<(String, String)>,
+) -> Vec<Candidate> {
     let mut unique: BTreeMap<(String, String), Candidate> = BTreeMap::new();
     for candidate in candidates {
-        if excluded(&candidate, managed_pids, managed_sessions) {
+        if excluded(&candidate, managed_pids, managed_sessions, managed_handles) {
             continue;
         }
         let key = (candidate.provider.clone(), candidate.session_identity.clone());
@@ -153,5 +171,26 @@ mod tests {
         let selected = select(vec![cwd, fd, cmdline], &HashSet::new(), &HashSet::new());
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].pid, 22);
+    }
+
+    #[test]
+    fn managed_provider_handles_are_excluded_case_insensitively() {
+        let stdio_dup = candidate("A1B2C3D4-0000-4000-8000-000000000001", 30, None);
+        let truly_external = candidate("f1f2f3f4-0000-4000-8000-000000000002", 31, None);
+        let handles = HashSet::from([(
+            "claude".to_owned(),
+            "a1b2c3d4-0000-4000-8000-000000000001".to_owned(),
+        )]);
+        let selected = select_with_handles(
+            vec![stdio_dup, truly_external],
+            &HashSet::new(),
+            &HashSet::new(),
+            &handles,
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            selected[0].session_identity,
+            "f1f2f3f4-0000-4000-8000-000000000002"
+        );
     }
 }

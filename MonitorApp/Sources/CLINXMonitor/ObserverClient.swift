@@ -143,7 +143,7 @@ public actor ObserverClient: ObserverServing, ActivityServing, NetworkObservatio
         configuration.timeoutIntervalForRequest = 10
         configuration.timeoutIntervalForResource = 15
         configuration.waitsForConnectivity = false
-        configuration.httpMaximumConnectionsPerHost = 1
+        configuration.httpMaximumConnectionsPerHost = 4
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
     private func get<T: Decodable & Sendable>(_ path: String,
@@ -279,6 +279,7 @@ struct ManualObserverNode: Codable, Identifiable, Equatable, Sendable {
 actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationServing {
     private let clients: [ObserverClient]
     private var taskOwners: [String: Int] = [:]
+    private var cachedPages: [String: TaskPage] = [:]
 
     init(clients: [ObserverClient]) {
         self.clients = clients
@@ -316,9 +317,11 @@ actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationSer
                 }
             }
             for await (index, outcome) in group {
+                let cacheKey = "\(index):\(active):\(offset)"
                 switch outcome {
                 case .success(let page):
                     succeeded += 1
+                    cachedPages[cacheKey] = page
                     if page.observedAt > latestObservedAt { latestObservedAt = page.observedAt }
                     if page.hasMore {
                         anyHasMore = true
@@ -330,11 +333,22 @@ actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationSer
                     }
                 case .failure(let error):
                     firstError = firstError ?? error
+                    if let cached = cachedPages[cacheKey] {
+                        if cached.observedAt > latestObservedAt { latestObservedAt = cached.observedAt }
+                        if cached.hasMore {
+                            anyHasMore = true
+                            nextOffset = nextOffset ?? cached.nextOffset
+                        }
+                        for item in cached.items {
+                            taskOwners[item.taskRef] = index
+                            merged.append(item)
+                        }
+                    }
                 }
             }
         }
 
-        if succeeded == 0 { throw firstError ?? MonitorError.invalidResponse }
+        if succeeded == 0 && merged.isEmpty { throw firstError ?? MonitorError.invalidResponse }
         merged.sort { lhs, rhs in
             let l = lhs.timestamps.lastProgressAt ?? lhs.timestamps.updatedAt ?? ""
             let r = rhs.timestamps.lastProgressAt ?? rhs.timestamps.updatedAt ?? ""
@@ -425,6 +439,6 @@ actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationSer
         if let first = clients.first {
             return try await first.observationActivity(id, cursor: cursor)
         }
-        throw MonitorError.invalidEndpoint
+        throw MonitorError.incompatibleSchema
     }
 }

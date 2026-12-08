@@ -311,6 +311,16 @@ enum MonitorView: String, CaseIterable, Identifiable {
         }
     }
 
+    var navigationTitle: String {
+        switch self {
+        case .recent: return "所有对话"
+        case .active: return "运行中"
+        case .blocked: return "需关注"
+        case .failed: return "失败"
+        case .completed: return "已完成"
+        }
+    }
+
     /// ⌘1 – ⌘5, per the Developer Handoff keyboard table.
     var shortcutIndex: Int {
         switch self {

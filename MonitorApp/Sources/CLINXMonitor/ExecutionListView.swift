@@ -6,77 +6,60 @@ enum ListPopover { case archive, options }
 /// Level 2 — the execution list. Header, grouped rows, pagination.
 struct ExecutionListView: View {
     @ObservedObject var store: MonitorStore
-    @FocusState private var listFocused: Bool
     @Binding var popover: ListPopover?
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            activeFiltersBar
             content
             pagination
         }
         .background(DS.Palette.surface)
     }
 
-    // MARK: header
+    // MARK: active filters chip strip (only shown when a filter chip is active)
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            Text(store.view.label)
-                .interfaceFont(size: 13, weight: .medium)
-                .foregroundStyle(DS.Palette.textPrimary)
-            Text("\(store.visibleTasks.count)")
-                .font(DS.Font.meta)
-                .monospacedDigit()
-                .foregroundStyle(DS.Palette.textTertiary)
-            Spacer(minLength: 8)
-
-            if let project = store.projectFilter {
-                Button {
-                    store.projectFilter = nil
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(project).font(DS.Font.micro)
-                        Image(systemName: "xmark").font(.system(size: 8))
+    @ViewBuilder private var activeFiltersBar: some View {
+        if store.projectFilter != nil || store.hostFilter != nil {
+            HStack(spacing: 6) {
+                if let project = store.projectFilter {
+                    Button {
+                        store.projectFilter = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(project).font(DS.Font.micro)
+                            Image(systemName: "xmark").font(.system(size: 8))
+                        }
+                        .foregroundStyle(DS.Palette.accent)
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.selection))
                     }
-                    .foregroundStyle(DS.Palette.accent)
-                    .padding(.horizontal, 6)
-                    .frame(height: 18)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.selection))
+                    .buttonStyle(.plain)
+                    .help("Clear project filter")
                 }
-                .buttonStyle(.plain)
-                .help("Clear project filter")
-            }
-            if let host = store.hostFilter {
-                Button {
-                    store.hostFilter = nil
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(host).font(DS.Font.mono(10))
-                        Image(systemName: "xmark").font(.system(size: 8))
+                if let host = store.hostFilter {
+                    Button {
+                        store.hostFilter = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(host).font(DS.Font.mono(10))
+                            Image(systemName: "xmark").font(.system(size: 8))
+                        }
+                        .foregroundStyle(DS.Palette.accent)
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.selection))
                     }
-                    .foregroundStyle(DS.Palette.accent)
-                    .padding(.horizontal, 6)
-                    .frame(height: 18)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.selection))
+                    .buttonStyle(.plain)
+                    .help("Clear host filter")
                 }
-                .buttonStyle(.plain)
-                .help("Clear host filter")
+                Spacer(minLength: 0)
             }
-
-            ToolbarIconButton(system: "archivebox", help: "Archived on this Mac (\(store.currentArchives.count))",
-                              active: popover == .archive) {
-                popover = popover == .archive ? nil : .archive
-            }
-            ToolbarIconButton(system: "line.3.horizontal.decrease", size: 13, help: "Filter and sort",
-                              active: popover == .options || store.projectFilter != nil || store.hostFilter != nil
-                                || store.timeWindow != .day || store.executionOrder != .activity) {
-                popover = popover == .options ? nil : .options
-            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
         }
-        .padding(.horizontal, 16)
-        .frame(height: DS.Metric.listHeaderHeight)
-        .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
     }
 
     // MARK: body
@@ -99,17 +82,9 @@ struct ExecutionListView: View {
                         }
                     }
                 }
+                .padding(.vertical, 4)
             }
-            .focusable()
-            .focused($listFocused)
-            .onMoveCommand { direction in
-                switch direction {
-                case .up: store.moveSelection(by: -1)
-                case .down: store.moveSelection(by: 1)
-                default: break
-                }
-            }
-            .onAppear { listFocused = true }
+            .focusEffectDisabledIfAvailable()
         }
     }
 
@@ -117,10 +92,11 @@ struct ExecutionListView: View {
         ForEach(tasks, id: \.executionIdentity) { task in
             ExecutionRowView(task: task,
                              status: task.monitorStatus,
-                             selected: store.selectedRef == task.taskRef && store.selectedExecutionRef == task.executionRef,
+                             selected: store.isSelectedThread(task),
+                             displayTitle: store.threadTitle(for: task),
+                             turnCount: store.conversationTurns(for: task).count,
                              onSelect: {
                 store.beginSelection(task.taskRef, executionRef: task.executionRef)
-                listFocused = true
             }, onArchive: { store.archiveLocally(task) })
         }
     }
@@ -192,91 +168,73 @@ struct ExecutionRowView: View {
     let task: ObservedTask
     let status: MonitorStatus
     let selected: Bool
+    var displayTitle: String? = nil
+    var turnCount: Int = 1
     let onSelect: () -> Void
     let onArchive: () -> Void
 
     @State private var hovering = false
 
+    private var resolvedTitle: String { displayTitle ?? task.titleText }
+
     var body: some View {
         // Status and selection are value inputs from the same parent snapshot.
         // A refresh must invalidate the lazy row even when task bytes did not change.
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    StatusGlyphView(glyph: status.glyph, color: status.color, size: 12)
-                        .frame(width: 12)
-                        .help(statusExplanation)
-                    Text(task.titleText)
-                        .font(DS.Font.rowTitle)
-                        .foregroundStyle(DS.Palette.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(task.titleText)
-                    Spacer(minLength: 6)
-                    Text(task.durationText)
-                        .font(DS.Font.meta)
-                        .monospacedDigit()
+            HStack(spacing: 8) {
+                StatusGlyphView(glyph: status.glyph, color: status.color, size: 12)
+                    .frame(width: 12)
+                    .help(statusExplanation)
+                Text(resolvedTitle)
+                    .font(DS.Font.rowTitle)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help("\(resolvedTitle)\n\(task.workspaceName) · \(task.hostText) · \(task.providerDisplayName)")
+                if turnCount > 1 {
+                    Text("\(turnCount)轮")
+                        .font(DS.Font.micro)
                         .foregroundStyle(DS.Palette.textTertiary)
-                        .frame(width: 58, alignment: .trailing)
-                        .opacity(hovering && status.canArchiveLocally ? 0 : 1)
-                }
-                HStack(spacing: 6) {
-                    Text("\(task.workspaceName) · \(task.hostText) · \(task.providerDisplayName)")
-                        .font(DS.Font.meta)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(0.5)
-                        .help("\(task.projectText) · \(task.hostText) · \(task.providerDisplayName)")
-
-                    StageBadge(stage: task.displayStage, tone: StageBadge.Tone.forStatus(status))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
                         .fixedSize()
-                        .layoutPriority(1)
-                    if task.isExternalSession {
-                        ExternalSessionBadge()
-                            .fixedSize()
-                            .layoutPriority(1)
-                    }
-
-                    Spacer(minLength: 4)
-                    Text(task.nativeUpdateNotice == nil ? task.rowTail(status: status) : "显示上次状态")
-                        .help(task.nativeUpdateNotice ?? task.statusLabel)
-                        .font(DS.Font.rowTrailing)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(tailColor(status))
                 }
-                .padding(.leading, 20)
+                Spacer(minLength: 6)
+                Text(task.durationText)
+                    .font(DS.Font.meta)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .frame(width: 56, alignment: .trailing)
+                    .opacity(hovering && status.canArchiveLocally ? 0 : 1)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: DS.Metric.rowHeight)
             .background(selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : .clear))
-            // No status accent strip: the row reads its state from the status glyph, the
-            // stage chip and the trailing label, never from a 2pt edge.
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
+        .focusable(false)
+        .overlay(alignment: .trailing) {
             if hovering && status.canArchiveLocally {
                 Button(action: onArchive) {
                     Image(systemName: "archivebox")
                         .interfaceFont(size: 12)
                         .foregroundStyle(DS.Palette.textTertiary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Archive on this Mac. Restore from the archive button above the list.")
-                .accessibilityLabel("Archive \(task.titleText) on this Mac")
-                .padding(.trailing, 16)
-                .padding(.top, 4)
+                .focusable(false)
+                .help("Archive on this Mac. Restore from the archive button in the top bar.")
+                .accessibilityLabel("Archive \(resolvedTitle) on this Mac")
+                .padding(.trailing, 12)
             }
         }
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Copy title") { copy(task.titleText) }
+            Button("Copy title") { copy(resolvedTitle) }
             Button("Copy execution ID") { copy(task.executionText) }
             Button("Copy workspace path") { copy(task.projectText) }
             Button("Copy summary") { copy(summaryText(task: task, status: status)) }
@@ -293,7 +251,7 @@ struct ExecutionRowView: View {
             Text("Read-only — no execution actions")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(statusExplanation), \(task.titleText), \(task.projectText) on \(task.hostText)")
+        .accessibilityLabel("\(statusExplanation), \(resolvedTitle), \(task.projectText) on \(task.hostText)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -307,7 +265,7 @@ struct ExecutionRowView: View {
     }
 
     private func summaryText(task: ObservedTask, status: MonitorStatus) -> String {
-        var lines = ["\(status.label) · \(task.titleText)",
+        var lines = ["\(status.label) · \(resolvedTitle)",
                      "\(task.projectText) · \(task.hostText) · \(task.executionText)",
                      "stage \(task.displayStage) · last progress \(task.lastProgressText)"]
         if let blocker = task.blocker { lines.append("\(blocker.code): \(blocker.message)") }
@@ -334,7 +292,8 @@ struct FilterPopover: View {
                 Button("Reset") {
                     store.projectFilter = nil
                     store.hostFilter = nil
-                    store.timeWindow = .day
+                    store.view = .recent
+                    store.timeWindow = .all
                     store.executionOrder = .activity
                 }
                 .buttonStyle(.plain)
@@ -356,9 +315,9 @@ struct FilterPopover: View {
                         Button(option.name) { store.hostFilter = option.name }
                     }
                 }
-                option("State", icon: "circle.dotted", value: store.view.label) {
+                option("State", icon: "circle.dotted", value: store.view.navigationTitle) {
                     ForEach(MonitorView.allCases) { view in
-                        Button(view.label) { store.view = view }
+                        Button(view.navigationTitle) { store.view = view }
                     }
                 }
             }
@@ -385,9 +344,10 @@ struct FilterPopover: View {
 
     private func timeLabel(_ window: TimeWindow) -> String {
         switch window {
-        case .hour: return "Past hour"
-        case .day: return "Past 24 hours"
-        case .week: return "Past 7 days"
+        case .all: return "全部时间"
+        case .hour: return "最近 1 小时"
+        case .day: return "最近 24 小时"
+        case .week: return "最近 7 天"
         }
     }
 
@@ -485,7 +445,19 @@ struct ToolbarIconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusable(false)
         .onHover { hovering = $0 }
         .help(help ?? "")
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func focusEffectDisabledIfAvailable() -> some View {
+        if #available(macOS 14.0, *) {
+            self.focusEffectDisabled()
+        } else {
+            self
+        }
     }
 }
