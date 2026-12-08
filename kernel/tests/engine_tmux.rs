@@ -1387,3 +1387,170 @@ fn agy_followup_falls_back_to_upstream_context_without_resume_support() {
     let respawns = respawn_lines(&fixture);
     assert!(!respawns[1].contains("--resume"), "{}", respawns[1]);
 }
+
+fn question_fixture(session: &str) -> String {
+    let record = json!({
+        "type": "assistant",
+        "sessionId": session,
+        "message": {
+            "model": "fixture",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_ask",
+                "name": "AskUserQuestion",
+                "input": {
+                    "questions": [{
+                        "question": "Approve the deploy?",
+                        "header": "Deploy",
+                        "multiSelect": false,
+                        "options": [
+                            {"label": "Yes", "description": "ship it"},
+                            {"label": "No", "description": "hold"}
+                        ]
+                    }]
+                }
+            }],
+            "stop_reason": "tool_use"
+        }
+    });
+    format!("{record}\n")
+}
+
+#[test]
+fn tmux_runner_parks_on_ask_user_question_without_stalling() {
+    let fixture = Fixture::new("normal", Some(&question_fixture("__SESSION_ID__")), 1, 0);
+    let task = fixture.submit("claude", None, Some("question"));
+    fixture.store.claim(&task.task_ref, "exe_question").unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    let store = fixture.store.clone();
+    let config = fixture.config.clone();
+    let handle =
+        std::thread::spawn(move || runner::run(&store, &config, &snapshot, "exe_question"));
+
+    wait_until(
+        || {
+            fixture
+                .store
+                .get_task(&task.task_ref)
+                .unwrap()
+                .unwrap()
+                .stage
+                == model::STAGE_WAITING_INPUT
+        },
+        Duration::from_secs(10),
+        "WAITING_INPUT projection",
+    );
+    let waiting = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(waiting.state, "RUNNING");
+    let question = waiting.pending_question.as_deref().expect("question");
+    assert!(question.contains("Approve the deploy?"), "{question}");
+    assert!(question.contains("toolu_ask"), "{question}");
+    let events = fixture.store.recent_events(&task.task_ref, 5).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "provider.engine.waiting_input")
+    );
+
+    // The configured idle timeout is 1 second; a parked question must not be
+    // converted into PROVIDER_STALLED.
+    std::thread::sleep(Duration::from_millis(1_500));
+    let still = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(still.state, "RUNNING");
+    assert_eq!(still.stage, model::STAGE_WAITING_INPUT);
+    assert!(still.error_code.is_none());
+
+    fixture.store.request_cancel(&task.task_ref).unwrap();
+    assert!(handle.join().unwrap().is_ok());
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_CANCELLED);
+}
+
+#[test]
+fn surface_send_input_injects_text_and_clears_the_question() {
+    let fixture = Fixture::new("normal", None, 0, 0);
+    let runtime = tmux::Runtime::from_config(&fixture.config);
+    let surface = Surface::with_tmux(fixture.store.clone(), runtime);
+    let workspace = fixture.workspace().to_string_lossy().into_owned();
+    let submitted = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({"provider": "claude", "workspace": workspace, "prompt": "ask", "tmux_tag": "input"}),
+        )
+        .unwrap();
+    let task_ref = submitted["task_ref"].as_str().unwrap().to_owned();
+    fixture.store.claim(&task_ref, "exe_input").unwrap();
+    fixture
+        .store
+        .set_waiting_input(
+            &task_ref,
+            &json!({"tool_use_id": "toolu_ask", "question": "Approve?"}),
+        )
+        .unwrap();
+
+    let sent = surface
+        .invoke(
+            "loop_send_input",
+            &json!({"task_ref": task_ref, "input": "Yes, use P620", "approved": true}),
+        )
+        .unwrap();
+    assert_eq!(sent["waiting_input_cleared"], true);
+    assert_eq!(sent["stage"], "RUNNING");
+    assert!(sent["bytes"].as_u64().unwrap() > 0);
+    assert!(sent["sha256"].as_str().unwrap().len() == 64);
+
+    assert!(
+        fixture
+            .session_file("loop-input", "injected")
+            .contains("Yes, use P620")
+    );
+    assert!(fixture.session_file("loop-input", "keys").contains("Enter"));
+    let row = fixture.store.get_task(&task_ref).unwrap().unwrap();
+    assert_eq!(row.stage, "RUNNING");
+    assert!(row.pending_question.is_none());
+    let events = fixture.store.recent_events(&task_ref, 5).unwrap();
+    let audit = events
+        .iter()
+        .find(|event| event.kind == "provider.tmux.input_injected")
+        .expect("audit event");
+    assert!(audit.payload.contains("sha256"), "{}", audit.payload);
+    assert!(
+        !audit.payload.contains("Yes, use P620"),
+        "raw operator input must not be persisted"
+    );
+}
+
+#[test]
+fn surface_peek_pane_captures_the_tail_and_redacts_secrets() {
+    let fixture = Fixture::new("normal", None, 0, 0);
+    let runtime = tmux::Runtime::from_config(&fixture.config);
+    let surface = Surface::with_tmux(fixture.store.clone(), runtime);
+    let workspace = fixture.workspace().to_string_lossy().into_owned();
+    let submitted = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({"provider": "claude", "workspace": workspace, "prompt": "peek", "tmux_tag": "peek"}),
+        )
+        .unwrap();
+    std::fs::write(
+        fixture.session_dir("loop-peek").join("screen"),
+        "assistant: using Bearer abcdefghijklmnop\n> token sk-abcdefghijklmnop\n",
+    )
+    .unwrap();
+
+    let peeked = surface
+        .invoke(
+            "loop_peek_pane",
+            &json!({"task_ref": submitted["task_ref"], "lines": 20}),
+        )
+        .unwrap();
+    assert_eq!(peeked["available"], true);
+    assert_eq!(peeked["alive"], true);
+    assert_eq!(peeked["current_command"], "zsh");
+    assert_eq!(peeked["lines"], 20);
+    let text = peeked["text"].as_str().unwrap();
+    assert!(text.contains("[REDACTED]"), "{text}");
+    assert!(!text.contains("abcdefghijklmnop"), "{text}");
+    assert_eq!(peeked["redaction"], "CREDENTIAL_PATTERNS");
+}

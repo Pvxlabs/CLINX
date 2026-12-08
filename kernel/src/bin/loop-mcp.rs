@@ -4,7 +4,7 @@
 //! reads task/event state directly from the engine SQLite store.
 #![forbid(unsafe_code)]
 use loop_decision_kernel::engine::{
-    Result, config::EngineConfig, mcp_surface::serve_stdio_with, store::Store, tmux,
+    Result, config::EngineConfig, mcp_surface::serve_stdio_with_config, store::Store, tmux,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -26,9 +26,9 @@ fn run() -> Result<()> {
     }
     let config = EngineConfig::from_env()?;
     let runtime = tmux::Runtime::from_config(&config);
-    let path = database.unwrap_or(config.db_path);
+    let path = database.unwrap_or_else(|| config.db_path.clone());
     let store = Arc::new(Store::open(&path)?.with_host(config.host.clone()));
-    serve_stdio_with(store, runtime)
+    serve_stdio_with_config(store, runtime, &config)
 }
 
 fn main() {

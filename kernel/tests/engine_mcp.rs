@@ -18,11 +18,10 @@ fn setup() -> (tempfile::TempDir, Arc<Store>, Surface) {
 }
 
 #[test]
-fn registry_exposes_exactly_six_tools() {
+fn registry_exposes_nine_tools_with_wait_and_event_defaults() {
     let registry = loop_decision_kernel::engine::mcp_surface::registry();
-    let names = registry["tools"]
-        .as_array()
-        .unwrap()
+    let tools = registry["tools"].as_array().unwrap();
+    let names = tools
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect::<Vec<_>>();
@@ -34,50 +33,62 @@ fn registry_exposes_exactly_six_tools() {
             "loop_get_task",
             "loop_get_events",
             "loop_wait_task",
-            "loop_cancel_task"
+            "loop_cancel_task",
+            "loop_send_input",
+            "loop_peek_pane",
+            "loop_engine_status"
         ]
     );
-    let submit = registry["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == "loop_submit_task")
-        .unwrap();
+    let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
     assert_eq!(
-        submit["inputSchema"]["properties"]["continue_session"]["type"],
-        "boolean"
-    );
-    assert_eq!(
-        submit["inputSchema"]["properties"]["continue_session"]["default"],
+        tool("loop_submit_task")["inputSchema"]["properties"]["continue_session"]["default"],
         false
     );
-    let wait = registry["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tool| tool["name"] == "loop_wait_task")
-        .unwrap();
+
+    let wait = tool("loop_wait_task");
     assert_eq!(wait["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         wait["inputSchema"]["properties"]["timeout_s"]["default"],
-        300
+        20
     );
     assert_eq!(wait["inputSchema"]["properties"]["timeout_s"]["minimum"], 1);
     assert_eq!(
         wait["inputSchema"]["properties"]["timeout_s"]["maximum"],
-        600
+        300
+    );
+    assert_eq!(
+        wait["inputSchema"]["properties"]["wake_on_waiting_input"]["default"],
+        true
     );
     assert_eq!(
         wait["inputSchema"]["properties"]["poll_ms"]["default"],
         1500
     );
-    assert_eq!(wait["inputSchema"]["properties"]["poll_ms"]["minimum"], 250);
-    assert_eq!(
-        wait["inputSchema"]["properties"]["poll_ms"]["maximum"],
-        5000
-    );
     assert_eq!(wait["annotations"]["readOnlyHint"], true);
-    assert_eq!(wait["annotations"]["destructiveHint"], false);
+
+    let events = tool("loop_get_events");
+    assert_eq!(events["inputSchema"]["properties"]["tail"]["maximum"], 200);
+    assert_eq!(
+        events["inputSchema"]["properties"]["compact"]["default"],
+        false
+    );
+
+    let send = tool("loop_send_input");
+    assert_eq!(
+        send["inputSchema"]["required"],
+        json!(["task_ref", "input", "approved"])
+    );
+    assert_eq!(send["inputSchema"]["properties"]["approved"]["const"], true);
+    assert_eq!(send["annotations"]["readOnlyHint"], false);
+
+    let peek = tool("loop_peek_pane");
+    assert_eq!(peek["inputSchema"]["properties"]["lines"]["default"], 60);
+    assert_eq!(peek["inputSchema"]["properties"]["lines"]["maximum"], 200);
+    assert_eq!(peek["annotations"]["readOnlyHint"], true);
+
+    let status = tool("loop_engine_status");
+    assert_eq!(status["inputSchema"]["additionalProperties"], false);
+    assert_eq!(status["annotations"]["readOnlyHint"], true);
 }
 
 #[test]
@@ -494,6 +505,308 @@ fn wait_task_times_out_with_current_state() {
     assert_eq!(waited["result_text"], serde_json::Value::Null);
     assert_eq!(waited["timed_out"], true);
     assert!(waited["waited_ms"].as_u64().unwrap() >= 900);
+}
+
+fn question_payload() -> serde_json::Value {
+    json!({
+        "tool_use_id": "toolu_1",
+        "question": "Which branch?",
+        "header": "Branch",
+        "options": [{"label": "main", "description": "release"}, {"label": "dev", "description": null}],
+        "multi_select": false,
+        "questions": [{
+            "question": "Which branch?",
+            "header": "Branch",
+            "options": [{"label": "main", "description": "release"}, {"label": "dev", "description": null}],
+            "multi_select": false
+        }]
+    })
+}
+
+#[test]
+fn wait_task_wakes_on_waiting_input_with_last_activity() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+    assert!(store.claim(&task_ref, "exe_wait").unwrap());
+    assert!(
+        store
+            .set_waiting_input(&task_ref, &question_payload())
+            .unwrap()
+    );
+
+    let waited = surface
+        .invoke(
+            "loop_wait_task",
+            &json!({"task_ref": task_ref, "timeout_s": 5}),
+        )
+        .unwrap();
+    assert_eq!(waited["state"], "RUNNING");
+    assert_eq!(waited["stage"], "WAITING_INPUT");
+    assert_eq!(waited["pending_question"]["question"], "Which branch?");
+    assert_eq!(waited["pending_question"]["options"][1]["label"], "dev");
+    assert_eq!(waited["timed_out"], false);
+    assert_eq!(waited["wake_reason"], "WAITING_INPUT");
+    assert_eq!(waited["last_event_kind"], "provider.engine.waiting_input");
+    assert!(
+        waited["last_activity_summary"]
+            .as_str()
+            .unwrap()
+            .contains("Waiting")
+    );
+    assert!(waited["waited_ms"].as_u64().unwrap() < 1_000);
+}
+
+#[test]
+fn wait_task_can_ignore_waiting_input_until_terminal() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+    assert!(store.claim(&task_ref, "exe_wait").unwrap());
+    assert!(
+        store
+            .set_waiting_input(&task_ref, &question_payload())
+            .unwrap()
+    );
+
+    let waited = surface
+        .invoke(
+            "loop_wait_task",
+            &json!({
+                "task_ref": task_ref,
+                "timeout_s": 1,
+                "poll_ms": 250,
+                "wake_on_waiting_input": false
+            }),
+        )
+        .unwrap();
+    assert_eq!(waited["stage"], "WAITING_INPUT");
+    assert_eq!(waited["timed_out"], true);
+    assert_eq!(waited["wake_reason"], "TIMEOUT");
+}
+
+#[test]
+fn events_tail_and_compact_reduce_orchestrator_payloads() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+    store
+        .append_event(
+            &task_ref,
+            None,
+            "provider.assistant.thinking",
+            "exact",
+            None,
+            &json!({"thinking": "internal monologue that must not be repeated"}),
+        )
+        .unwrap();
+    let body = "tool output line\n".repeat(200);
+    store
+        .append_event(
+            &task_ref,
+            None,
+            "provider.user.tool_result",
+            "exact",
+            None,
+            &json!({"tool_use_id": "tu_1", "content": body}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            &task_ref,
+            None,
+            "provider.assistant.message",
+            "exact",
+            None,
+            &json!({"text": "the answer"}),
+        )
+        .unwrap();
+
+    let tail = surface
+        .invoke("loop_get_events", &json!({"task_ref": task_ref, "tail": 2}))
+        .unwrap();
+    let items = tail["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["kind"], "provider.user.tool_result");
+    assert_eq!(items[1]["kind"], "provider.assistant.message");
+    assert_eq!(tail["has_more"], false);
+
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_get_events",
+                &json!({"task_ref": task_ref, "tail": 2, "after": "x_1"}),
+            )
+            .unwrap_err(),
+        "TAIL_AFTER_EXCLUSIVE"
+    );
+    assert_eq!(
+        surface
+            .invoke("loop_get_events", &json!({"task_ref": task_ref, "tail": 0}))
+            .unwrap_err(),
+        "TAIL_INVALID"
+    );
+
+    let compact = surface
+        .invoke(
+            "loop_get_events",
+            &json!({"task_ref": task_ref, "tail": 3, "compact": true}),
+        )
+        .unwrap();
+    let items = compact["items"].as_array().unwrap();
+    assert_eq!(compact["compact"], true);
+    assert_eq!(items[0]["payload"]["omitted"], true);
+    assert_eq!(items[0]["payload"]["reason"], "COMPACT_THINKING");
+    assert_eq!(items[1]["payload"]["truncated"], true);
+    assert_eq!(items[1]["payload"]["tool_use_id"], "tu_1");
+    assert!(items[1]["payload"]["original_bytes"].as_u64().unwrap() > 500);
+    assert!(
+        items[1]["payload"]["preview"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            <= 500
+    );
+    assert_eq!(items[2]["payload"]["text"], "the answer");
+}
+
+#[test]
+fn send_input_requires_approval_and_a_live_pane() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let task_ref = submit_queued(&store, &workspace);
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_send_input",
+                &json!({"task_ref": task_ref, "input": "yes"}),
+            )
+            .unwrap_err(),
+        "APPROVAL_REQUIRED"
+    );
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_send_input",
+                &json!({"task_ref": task_ref, "input": "yes", "approved": true}),
+            )
+            .unwrap_err(),
+        "TASK_NOT_RUNNING"
+    );
+    assert!(store.claim(&task_ref, "exe_stdio").unwrap());
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_send_input",
+                &json!({"task_ref": task_ref, "input": "yes", "approved": true}),
+            )
+            .unwrap_err(),
+        "TMUX_SESSION_MISSING"
+    );
+    let tmux_task = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({"provider": "claude", "workspace": workspace, "prompt": "ask me"}),
+        )
+        .unwrap();
+    let tmux_ref = tmux_task["task_ref"].as_str().unwrap().to_owned();
+    // A QUEUED task still owns the placeholder shell; input must not reach it.
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_send_input",
+                &json!({"task_ref": tmux_ref, "input": "yes", "approved": true}),
+            )
+            .unwrap_err(),
+        "TASK_NOT_RUNNING"
+    );
+    assert!(store.claim(&tmux_ref, "exe_tmux").unwrap());
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_send_input",
+                &json!({"task_ref": tmux_ref, "input": "yes", "approved": true}),
+            )
+            .unwrap_err(),
+        "TMUX_SESSION_NOT_ALIVE"
+    );
+    store
+        .finish(
+            &task_ref,
+            "exe_done",
+            Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: None,
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_send_input",
+                &json!({"task_ref": task_ref, "input": "yes", "approved": true}),
+            )
+            .unwrap_err(),
+        "TASK_TERMINAL"
+    );
+}
+
+#[test]
+fn engine_status_reports_queue_concurrency_and_workspaces() {
+    let (dir, store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let running = submit_queued(&store, &workspace);
+    assert!(store.claim(&running, "exe_running").unwrap());
+    let _queued = submit_queued(&store, &workspace);
+
+    let status = surface.invoke("loop_engine_status", &json!({})).unwrap();
+    assert_eq!(status["host"], "p620");
+    assert_eq!(status["max_concurrent"], 4);
+    assert_eq!(status["active_count"], 1);
+    assert_eq!(status["queued_count"], 1);
+    assert!(status["sqlite_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(status["providers"][0]["provider"], "claude");
+    assert_eq!(status["providers"][1]["provider"], "agy");
+    assert!(status["providers"][0]["available"].is_null());
+    assert_eq!(status["active_workspaces"][0], workspace);
+}
+
+#[test]
+fn peek_pane_without_a_session_is_a_structured_read_only_result() {
+    let (dir, _store, surface) = setup();
+    let workspace = dir.path().to_string_lossy().into_owned();
+    let submitted = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({
+                "provider": "claude",
+                "workspace": workspace,
+                "prompt": "stdio",
+                "execution_mode": "stdio"
+            }),
+        )
+        .unwrap();
+    let peeked = surface
+        .invoke(
+            "loop_peek_pane",
+            &json!({"task_ref": submitted["task_ref"]}),
+        )
+        .unwrap();
+    assert_eq!(peeked["available"], false);
+    assert_eq!(peeked["error"], "TMUX_SESSION_MISSING");
+    assert_eq!(
+        surface
+            .invoke(
+                "loop_peek_pane",
+                &json!({"task_ref": submitted["task_ref"], "lines": 201}),
+            )
+            .unwrap_err(),
+        "LINES_INVALID"
+    );
 }
 
 #[test]

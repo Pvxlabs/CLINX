@@ -3,7 +3,7 @@
   "discover_protocol": "2026-07-28",
   "server_name": "loop-engine",
   "server_version": "0.1.0",
-  "instructions": "LOOP engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (native claude CLI, falling back to the claude-go wrapper) or agy (Antigravity CLI). Both providers use a native interactive tmux PTY by default; claude is followed through its JSONL transcript and agy through SessionStart/Stop hooks. Pass execution_mode=stdio to use the legacy headless adapter as a rollback path. Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header; add continue_session=true to follow up inside the terminal parent's native session instead (the upstream header is then only injected when a fresh conversation is unavoidable). Poll loop_get_task or loop_get_events for progress, or call loop_wait_task to block until the task reaches a terminal state without spending tokens on polling. Cancellation requires approved=true. This server is read-only apart from enqueue and cancel; it never returns provider credentials or raw tool output.",
+  "instructions": "LOOP engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (native claude CLI, falling back to the claude-go wrapper) or agy (Antigravity CLI). Both providers use a native interactive tmux PTY by default; claude is followed through its JSONL transcript and agy through SessionStart/Stop hooks. Pass execution_mode=stdio to use the legacy headless adapter as a rollback path. Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header; add continue_session=true to follow up inside the terminal parent's native session instead (the upstream header is then only injected when a fresh conversation is unavoidable). A claude AskUserQuestion parks the task at stage=WAITING_INPUT and loop_get_task returns the structured pending_question; loop_wait_task wakes immediately on that stage by default (wake_on_waiting_input=true), and loop_send_input (approved=true) pastes the operator's answer into the live pane. loop_peek_pane is a read-only redacted view of the pane tail, loop_engine_status summarises concurrency, queue depth and provider availability, and loop_get_events supports tail=N plus compact=true to cut orchestrator token cost. Poll loop_get_task or loop_get_events for progress, or call loop_wait_task to block until the task reaches a terminal state or a pending question without spending tokens on polling. Cancellation requires approved=true. This server never returns provider credentials or raw tool output.",
   "tools": [
     {
       "name": "loop_submit_task",
@@ -66,7 +66,7 @@
     },
     {
       "name": "loop_get_task",
-      "description": "Read one task with its current execution, result text and parent task identity.",
+      "description": "Read one task with its current execution, result text, parent task identity and pending_question when stage=WAITING_INPUT.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -79,12 +79,23 @@
     },
     {
       "name": "loop_get_events",
-      "description": "Page task events after an opaque cursor. Events carry kind, correlation and recorded time; oversized provider payloads are stored as a digest.",
+      "description": "Page task events after an opaque cursor, or return the newest N events with tail. compact=true omits provider.assistant.thinking bodies and truncates tool_result payloads above 500 bytes to a preview plus byte count.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
           "after": { "type": "string", "maxLength": 64 },
+          "tail": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Return the newest N events instead of a cursor page. Mutually exclusive with after."
+          },
+          "compact": {
+            "type": "boolean",
+            "default": false,
+            "description": "Omit thinking bodies and truncate oversized tool results."
+          },
           "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
         },
         "required": ["task_ref"],
@@ -94,7 +105,7 @@
     },
     {
       "name": "loop_wait_task",
-      "description": "Block until one task reaches a terminal state (COMPLETED/FAILED/CANCELLED) or the timeout expires. Returns the same payload as loop_get_task plus timed_out and waited_ms.",
+      "description": "Block until one task reaches a terminal state (COMPLETED/FAILED/CANCELLED), parks at stage=WAITING_INPUT, or the timeout expires. Returns the same payload as loop_get_task plus timed_out, waited_ms, wake_reason, last_event_kind and last_activity_summary.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -102,9 +113,9 @@
           "timeout_s": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 600,
-            "default": 300,
-            "description": "Maximum seconds to wait for a terminal state."
+            "maximum": 300,
+            "default": 20,
+            "description": "Maximum seconds to wait for a terminal state or WAITING_INPUT."
           },
           "poll_ms": {
             "type": "integer",
@@ -112,6 +123,11 @@
             "maximum": 5000,
             "default": 1500,
             "description": "Read-only re-check interval in milliseconds."
+          },
+          "wake_on_waiting_input": {
+            "type": "boolean",
+            "default": true,
+            "description": "Return immediately when the task enters WAITING_INPUT; set false to wait only for a terminal state."
           }
         },
         "required": ["task_ref"],
@@ -132,6 +148,56 @@
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_send_input",
+      "description": "Answer a running task parked at WAITING_INPUT by pasting the operator's response into its live tmux pane and submitting it. Requires approved=true and a RUNNING task. The input is written to a 0600 file only for the paste and removed afterwards; the audit event records only its size and SHA-256.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "input": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "Response text pasted into the pane (a newline is submitted after it)."
+          },
+          "approved": { "type": "boolean", "const": true }
+        },
+        "required": ["task_ref", "input", "approved"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_peek_pane",
+      "description": "Read-only view of the tail of a task's tmux pane: captured screen text, pane_current_command and liveness. Credential and token patterns are redacted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 60,
+            "description": "Scrollback rows requested from tmux capture-pane."
+          }
+        },
+        "required": ["task_ref"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_engine_status",
+      "description": "Read-only engine summary: host, max_concurrent, active_count, queued_count, SQLite size, provider availability and the most recently active workspaces.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
     }
   ]
 }

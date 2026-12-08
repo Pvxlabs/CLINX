@@ -449,6 +449,11 @@ fn run_claude(
     let mut trust_handled = false;
     let mut ready_since: Option<Instant> = None;
     let ready_deadline = Instant::now() + READY_DEADLINE;
+    // Tool-use id of the interactive question currently parked in the store.
+    // A question whose row was already cleared by `loop_send_input` is not
+    // re-parked until a *different* question id appears.
+    let mut question_seen: Option<String> = None;
+    let mut question_dismissed = false;
 
     let terminal = loop {
         if !injected {
@@ -579,6 +584,39 @@ fn run_claude(
             }
         }
 
+        // An `AskUserQuestion` tool call parks the task on a human. The turn has
+        // not ended, so the transcript stops growing; keep the stage truthful
+        // and never let the idle watchdog turn a pending question into a
+        // PROVIDER_STALLED failure.
+        let mut awaiting_input = false;
+        if let Some(question) = tailer.pending_question().cloned() {
+            let id = question["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if question_seen.as_deref() != Some(id.as_str()) {
+                store.set_waiting_input(&task.task_ref, &question)?;
+                question_seen = Some(id);
+                question_dismissed = false;
+                awaiting_input = true;
+            } else if store.pending_question(&task.task_ref)?.is_none() {
+                // `loop_send_input` cleared the row: the answer is in the pane.
+                // Give the provider a fresh idle window while it processes it,
+                // then let the watchdog apply again if the turn truly hangs.
+                if !question_dismissed {
+                    last_activity = Instant::now();
+                    question_dismissed = true;
+                }
+            } else {
+                awaiting_input = true;
+            }
+        } else if question_seen.is_some() {
+            store.clear_waiting_input(&task.task_ref, "transcript")?;
+            question_seen = None;
+            question_dismissed = false;
+            last_activity = Instant::now();
+        }
+
         if batch.end_turn {
             let mut source = "transcript";
             let mut text = batch.end_turn_text.clone();
@@ -599,7 +637,8 @@ fn run_claude(
             break early_exit(store, config, task, execution_ref, session);
         }
 
-        if config.tmux_idle_timeout_s > 0
+        if !awaiting_input
+            && config.tmux_idle_timeout_s > 0
             && last_activity.elapsed() >= Duration::from_secs(config.tmux_idle_timeout_s)
         {
             store.append_event(

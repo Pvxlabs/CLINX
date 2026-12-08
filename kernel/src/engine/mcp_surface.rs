@@ -5,16 +5,26 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    Result, Store, model, projection,
+    EngineConfig, MAX_CONCURRENT, Result, Store, model, projection,
     store::{CancelOutcome, SubmitRequest},
     tmux,
 };
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+
+/// Largest `loop_send_input` payload accepted, in bytes. An interactive answer
+/// is a sentence or two; anything larger is a prompt and belongs in
+/// `loop_submit_task`.
+const MAX_INPUT_BYTES: usize = 16 * 1024;
+/// `loop_peek_pane` returns at most this much redacted screen text.
+const PEEK_MAX_BYTES: usize = 32 * 1024;
+/// `loop_get_events` compact mode keeps tool results at or below this size.
+const COMPACT_TOOL_RESULT_BYTES: usize = 500;
 
 pub fn registry() -> Value {
     serde_json::from_str(include_str!("../../../loop/mcp/engine-registry.json"))
@@ -26,9 +36,18 @@ pub fn tool_result(v: Value, error: bool) -> Value {
     json!({"resultType":"complete","content":[{"type":"text","text":serde_json::to_string(&v).unwrap()}],"structuredContent":v,"isError":error})
 }
 
+#[derive(Clone, Debug)]
+struct ProviderStatus {
+    provider: &'static str,
+    binary: Option<String>,
+    available: Option<bool>,
+}
+
 pub struct Surface {
     store: Arc<Store>,
     tmux: tmux::Runtime,
+    max_concurrent: usize,
+    providers: Vec<ProviderStatus>,
 }
 
 impl Surface {
@@ -38,11 +57,31 @@ impl Surface {
         Self {
             store,
             tmux: tmux::Runtime::disabled(),
+            max_concurrent: MAX_CONCURRENT,
+            providers: unknown_providers(),
         }
     }
 
     pub fn with_tmux(store: Arc<Store>, tmux: tmux::Runtime) -> Self {
-        Self { store, tmux }
+        Self {
+            store,
+            tmux,
+            max_concurrent: MAX_CONCURRENT,
+            providers: unknown_providers(),
+        }
+    }
+
+    /// Attach the runtime facts `loop_engine_status` reports: the configured
+    /// concurrency limit and which provider executables are resolvable. The
+    /// checks are read-only and never launch a provider.
+    pub fn with_config(mut self, config: &EngineConfig) -> Self {
+        self.max_concurrent = config.max_concurrent;
+        let path = config.child_path();
+        self.providers = vec![
+            provider_status("claude", &config.claude_bin, &path),
+            provider_status("agy", &config.agy_bin, &path),
+        ];
+        self
     }
 
     pub fn invoke(&self, name: &str, arguments: &Value) -> Result<Value> {
@@ -56,6 +95,9 @@ impl Surface {
             "loop_get_events" => self.events(arguments),
             "loop_wait_task" => self.wait(arguments),
             "loop_cancel_task" => self.cancel(arguments),
+            "loop_send_input" => self.send_input(arguments),
+            "loop_peek_pane" => self.peek_pane(arguments),
+            "loop_engine_status" => self.engine_status(),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
     }
@@ -228,9 +270,14 @@ impl Surface {
         self.task_view(required_str(arguments, "task_ref")?)
     }
 
-    /// Block until the task reaches a terminal state or the timeout expires.
-    /// Polling is a read-only `store.get_task`; the response is `loop_get_task`
-    /// plus `timed_out` and `waited_ms`.
+    /// Block until the task reaches a terminal state, parks on an interactive
+    /// question, or the timeout expires. Polling is a read-only
+    /// `store.get_task`; the response is `loop_get_task` plus `timed_out`,
+    /// `waited_ms`, `wake_reason`, `last_event_kind` and
+    /// `last_activity_summary`.
+    ///
+    /// The 20-second default keeps a short-timeout client (an orchestrator with
+    /// a ~30 s tool budget) inside its own deadline; longer waits are opt-in.
     fn wait(&self, arguments: &Value) -> Result<Value> {
         let task_ref = required_str(arguments, "task_ref")?;
         // Existence is validated before anything else, so an unknown reference
@@ -238,33 +285,57 @@ impl Surface {
         if self.store.get_task(task_ref)?.is_none() {
             return Err("TASK_NOT_FOUND".into());
         }
-        let timeout_s = optional_usize(arguments, "timeout_s")?.unwrap_or(300);
-        if !(1..=600).contains(&timeout_s) {
+        let timeout_s = optional_usize(arguments, "timeout_s")?.unwrap_or(20);
+        if !(1..=300).contains(&timeout_s) {
             return Err("TIMEOUT_S_INVALID".into());
         }
         let poll_ms = optional_usize(arguments, "poll_ms")?.unwrap_or(1500);
         if !(250..=5000).contains(&poll_ms) {
             return Err("POLL_MS_INVALID".into());
         }
+        let wake_on_waiting_input =
+            optional_bool(arguments, "wake_on_waiting_input")?.unwrap_or(true);
         let started = Instant::now();
         let deadline = started + Duration::from_secs(timeout_s as u64);
         let mut view = self.task_view(task_ref)?;
         loop {
             let terminal = view["state"].as_str().is_some_and(model::terminal);
-            if terminal || Instant::now() >= deadline {
+            let waiting = view["stage"].as_str() == Some(model::STAGE_WAITING_INPUT);
+            if terminal || (wake_on_waiting_input && waiting) || Instant::now() >= deadline {
                 break;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             std::thread::sleep(remaining.min(Duration::from_millis(poll_ms as u64)));
             view = self.task_view(task_ref)?;
         }
-        let timed_out = !view["state"].as_str().is_some_and(model::terminal);
+        let terminal = view["state"].as_str().is_some_and(model::terminal);
+        let waiting = view["stage"].as_str() == Some(model::STAGE_WAITING_INPUT);
+        let woke_on_input = wake_on_waiting_input && waiting;
+        let timed_out = !terminal && !woke_on_input;
+        let wake_reason = if terminal {
+            "TERMINAL"
+        } else if woke_on_input {
+            "WAITING_INPUT"
+        } else {
+            "TIMEOUT"
+        };
+        let last = self.store.recent_events(task_ref, 1)?.pop();
+        let (last_event_kind, last_activity_summary) = match last {
+            Some(event) => (
+                Some(event.kind.clone()),
+                Some(projection::event_label(&event.kind)),
+            ),
+            None => (None, None),
+        };
         if let Some(object) = view.as_object_mut() {
             object.insert("timed_out".into(), json!(timed_out));
             object.insert(
                 "waited_ms".into(),
                 json!(started.elapsed().as_millis() as u64),
             );
+            object.insert("wake_reason".into(), json!(wake_reason));
+            object.insert("last_event_kind".into(), json!(last_event_kind));
+            object.insert("last_activity_summary".into(), json!(last_activity_summary));
         }
         Ok(view)
     }
@@ -311,6 +382,10 @@ impl Surface {
             "title": task.title,
             "state": task.state,
             "stage": task.stage,
+            "pending_question": task
+                .pending_question
+                .as_deref()
+                .and_then(|payload| serde_json::from_str::<Value>(payload).ok()),
             "queue_reason": task.queue_reason,
             "retry_required": task.retry_required,
             "created_at": task.created_at,
@@ -339,17 +414,39 @@ impl Surface {
             .store
             .get_task(task_ref)?
             .ok_or_else(|| "TASK_NOT_FOUND".to_owned())?;
-        let after = match optional_str(arguments, "after")? {
-            Some(cursor) => projection::parse_cursor(&task.task_ref, &cursor)?,
-            None => 0,
-        };
+        let after = optional_str(arguments, "after")?;
+        let tail = optional_usize(arguments, "tail")?;
+        if after.is_some() && tail.is_some() {
+            return Err("TAIL_AFTER_EXCLUSIVE".into());
+        }
+        let compact = optional_bool(arguments, "compact")?.unwrap_or(false);
         let limit = optional_usize(arguments, "limit")?
             .unwrap_or(100)
             .clamp(1, 200);
-        let (rows, has_more) = self.store.events_after(&task.task_ref, after, limit)?;
+        let (rows, has_more) = match tail {
+            Some(tail) => {
+                if !(1..=200).contains(&tail) {
+                    return Err("TAIL_INVALID".into());
+                }
+                (self.store.recent_events(&task.task_ref, tail)?, false)
+            }
+            None => {
+                let after = match after {
+                    Some(cursor) => projection::parse_cursor(&task.task_ref, &cursor)?,
+                    None => 0,
+                };
+                self.store.events_after(&task.task_ref, after, limit)?
+            }
+        };
         let items = rows
             .iter()
             .map(|event| {
+                let payload = serde_json::from_str::<Value>(&event.payload).unwrap_or(Value::Null);
+                let payload = if compact {
+                    compact_payload(&event.kind, payload)
+                } else {
+                    payload
+                };
                 json!({
                     "seq": event.seq,
                     "cursor": projection::cursor_for(&task.task_ref, event.seq),
@@ -359,7 +456,7 @@ impl Surface {
                     "occurred_at": event.occurred_at,
                     "recorded_at": event.recorded_at,
                     "payload_bytes": event.payload_bytes,
-                    "payload": serde_json::from_str::<Value>(&event.payload).unwrap_or(Value::Null),
+                    "payload": payload,
                 })
             })
             .collect::<Vec<_>>();
@@ -372,8 +469,159 @@ impl Surface {
             "items": items,
             "next_cursor": next_cursor,
             "has_more": has_more,
+            "compact": compact,
             "coverage": "PARTIAL",
         }))
+    }
+
+    /// `loop_send_input`: answer a parked question by pasting operator text
+    /// into the live pane. This is the only engine tool that writes into a
+    /// running provider turn, so it requires `approved=true`, a live pane and
+    /// a non-terminal task.
+    fn send_input(&self, arguments: &Value) -> Result<Value> {
+        let task_ref = required_str(arguments, "task_ref")?;
+        if arguments["approved"] != true {
+            return Err("APPROVAL_REQUIRED".into());
+        }
+        let input = required_str(arguments, "input")?;
+        if input.len() > MAX_INPUT_BYTES {
+            return Err("INPUT_TOO_LARGE".into());
+        }
+        if input
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        {
+            return Err("INPUT_INVALID".into());
+        }
+        let task = self
+            .store
+            .get_task(task_ref)?
+            .ok_or_else(|| "TASK_NOT_FOUND".to_owned())?;
+        if model::terminal(&task.state) {
+            return Err("TASK_TERMINAL".into());
+        }
+        // A QUEUED task still owns the placeholder shell, not the provider.
+        // Pasting there would execute the text as a shell command.
+        if task.state != model::TASK_RUNNING {
+            return Err("TASK_NOT_RUNNING".into());
+        }
+        let session = task
+            .tmux_session
+            .clone()
+            .ok_or_else(|| "TMUX_SESSION_MISSING".to_owned())?;
+        let inspection = self.tmux.inspect(&session);
+        if inspection["alive"] != true || inspection["pane_dead"] == true {
+            return Err("TMUX_SESSION_NOT_ALIVE".into());
+        }
+        let waiting_input = task.stage == model::STAGE_WAITING_INPUT;
+        let bytes = self
+            .tmux
+            .inject_text(&task.task_ref, &session, &self.input_dir(), input)?;
+        let digest = model::sha(input.as_bytes());
+        let cleared = self
+            .store
+            .record_input_injected(&task.task_ref, &session, bytes, &digest)?;
+        let current = self.store.get_task(&task.task_ref)?;
+        Ok(json!({
+            "task_ref": task.task_ref,
+            "tmux_session": session,
+            "attach_command": attach_command(&session),
+            "bytes": bytes,
+            "sha256": digest,
+            "approved": true,
+            "waiting_input_before": waiting_input,
+            "waiting_input_cleared": cleared,
+            "state": current.as_ref().map(|row| row.state.clone()),
+            "stage": current.as_ref().map(|row| row.stage.clone()),
+        }))
+    }
+
+    /// `loop_peek_pane`: a read-only, redacted view of the pane tail. It never
+    /// sends keys and never writes the store.
+    fn peek_pane(&self, arguments: &Value) -> Result<Value> {
+        let task_ref = required_str(arguments, "task_ref")?;
+        let lines = optional_usize(arguments, "lines")?.unwrap_or(60);
+        if !(1..=200).contains(&lines) {
+            return Err("LINES_INVALID".into());
+        }
+        let task = self
+            .store
+            .get_task(task_ref)?
+            .ok_or_else(|| "TASK_NOT_FOUND".to_owned())?;
+        let Some(session) = task.tmux_session.as_deref() else {
+            return Ok(json!({
+                "task_ref": task.task_ref,
+                "available": false,
+                "error": "TMUX_SESSION_MISSING",
+                "observed_at": model::now(),
+            }));
+        };
+        let (text, state) = match self.tmux.capture_pane(session, lines) {
+            Ok(value) => value,
+            Err(error) => {
+                return Ok(json!({
+                    "task_ref": task.task_ref,
+                    "tmux_session": session,
+                    "available": false,
+                    "error": error,
+                    "observed_at": model::now(),
+                }));
+            }
+        };
+        let redacted = projection::redact(&text);
+        let (text, truncated) = clip_bytes(&redacted, PEEK_MAX_BYTES);
+        Ok(json!({
+            "task_ref": task.task_ref,
+            "tmux_session": session,
+            "available": true,
+            "alive": true,
+            "pane_dead": state.pane_dead,
+            "pane_dead_status": state.pane_dead_status,
+            "current_command": state.current_command,
+            "lines": lines,
+            "text": text,
+            "truncated": truncated,
+            "redaction": "CREDENTIAL_PATTERNS",
+            "observed_at": model::now(),
+        }))
+    }
+
+    /// `loop_engine_status`: the small read-only summary an orchestrator needs
+    /// to choose between "submit", "wait" and "ask the operator".
+    fn engine_status(&self) -> Result<Value> {
+        let sqlite_bytes = std::fs::metadata(self.store.path())
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let providers = self
+            .providers
+            .iter()
+            .map(|provider| {
+                json!({
+                    "provider": provider.provider,
+                    "binary": provider.binary,
+                    "available": provider.available,
+                    "execution_mode": model::MODE_TMUX,
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "observed_at": model::now(),
+            "host": self.store.host(),
+            "max_concurrent": self.max_concurrent,
+            "active_count": self.store.count_running()?,
+            "queued_count": self.store.count_queued()?,
+            "sqlite_bytes": sqlite_bytes,
+            "providers": providers,
+            "active_workspaces": self.store.recent_workspaces(10)?,
+        }))
+    }
+
+    fn input_dir(&self) -> PathBuf {
+        self.store
+            .path()
+            .parent()
+            .map(|parent| parent.join("inputs"))
+            .unwrap_or_else(|| PathBuf::from("loop-inputs"))
     }
 
     fn cancel(&self, arguments: &Value) -> Result<Value> {
@@ -411,6 +659,100 @@ impl Surface {
 
 fn attach_command(session: &str) -> String {
     format!("tmux attach -t {session}")
+}
+
+fn unknown_providers() -> Vec<ProviderStatus> {
+    ["claude", "agy"]
+        .into_iter()
+        .map(|provider| ProviderStatus {
+            provider,
+            binary: None,
+            available: None,
+        })
+        .collect()
+}
+
+/// Resolve a provider binary the way the engine's child `PATH` would, without
+/// executing it. `available: null` means the surface was built without a
+/// runtime config (embedded/unit use).
+fn provider_status(provider: &'static str, binary: &str, path: &str) -> ProviderStatus {
+    ProviderStatus {
+        provider,
+        binary: Some(binary.to_owned()),
+        available: Some(executable(binary, path)),
+    }
+}
+
+fn executable(binary: &str, path: &str) -> bool {
+    if binary.is_empty() {
+        return false;
+    }
+    if binary.contains('/') {
+        return is_executable(Path::new(binary));
+    }
+    path.split(':')
+        .filter(|dir| !dir.is_empty())
+        .any(|dir| is_executable(&Path::new(dir).join(binary)))
+}
+
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        })
+        .unwrap_or(false)
+}
+
+/// Compact projection for `loop_get_events`. Thinking bodies are internal
+/// monologue; a tool result above the threshold collapses to a short text
+/// preview plus its original byte count. Everything else is unchanged.
+fn compact_payload(kind: &str, payload: Value) -> Value {
+    match kind {
+        "provider.assistant.thinking" => {
+            json!({"omitted": true, "reason": "COMPACT_THINKING"})
+        }
+        "provider.user.tool_result" => {
+            let encoded = serde_json::to_string(&payload).unwrap_or_default();
+            if encoded.len() <= COMPACT_TOOL_RESULT_BYTES {
+                return payload;
+            }
+            let block = payload.get("block").unwrap_or(&payload);
+            let body = ["content", "output", "text", "result"]
+                .iter()
+                .find_map(|key| block.get(*key))
+                .map(projection::content_text)
+                .unwrap_or_default();
+            let mut compact = json!({
+                "truncated": true,
+                "preview": projection::clip_chars(&body, COMPACT_TOOL_RESULT_BYTES),
+                "original_bytes": encoded.len(),
+            });
+            if let Some(id) = block
+                .get("tool_use_id")
+                .or_else(|| payload.get("tool_use_id"))
+            {
+                compact["tool_use_id"] = id.clone();
+            }
+            if let Some(error) = block.get("is_error").or_else(|| payload.get("is_error")) {
+                compact["is_error"] = error.clone();
+            }
+            compact
+        }
+        _ => payload,
+    }
+}
+
+fn clip_bytes(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), false);
+    }
+    let suffix = "\n…[truncated]";
+    let mut end = max_bytes.saturating_sub(suffix.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{}{}", &text[..end], suffix), true)
 }
 
 fn attach_new_command(session: &str) -> String {
@@ -461,7 +803,20 @@ pub fn serve_stdio(store: Arc<Store>) -> Result<()> {
 }
 
 pub fn serve_stdio_with(store: Arc<Store>, tmux: tmux::Runtime) -> Result<()> {
-    let surface = Surface::with_tmux(store, tmux);
+    serve(&Surface::with_tmux(store, tmux))
+}
+
+/// Production entry: the surface also reports the configured concurrency and
+/// provider availability through `loop_engine_status`.
+pub fn serve_stdio_with_config(
+    store: Arc<Store>,
+    tmux: tmux::Runtime,
+    config: &EngineConfig,
+) -> Result<()> {
+    serve(&Surface::with_tmux(store, tmux).with_config(config))
+}
+
+fn serve(surface: &Surface) -> Result<()> {
     let registry = registry();
     let stdin = std::io::stdin();
     let mut input = BufReader::new(stdin.lock());
@@ -491,7 +846,7 @@ pub fn serve_stdio_with(store: Arc<Store>, tmux: tmux::Runtime) -> Result<()> {
                 continue;
             }
         };
-        if let Some(response) = handle(&surface, &registry, request) {
+        if let Some(response) = handle(surface, &registry, request) {
             write_line(&mut output, &response)?;
         }
     }

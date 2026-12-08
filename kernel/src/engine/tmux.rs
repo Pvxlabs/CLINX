@@ -290,6 +290,13 @@ pub fn pane_state(bin: &str, name: &str) -> Result<PaneState> {
 }
 
 pub fn capture(bin: &str, name: &str) -> Result<String> {
+    capture_lines(bin, name, 80)
+}
+
+/// Capture the pane scrollback starting `lines` rows before the visible top.
+/// `lines` is clamped by the caller; the argument is always formatted as an
+/// integer so a task ref can never become a tmux format string.
+pub fn capture_lines(bin: &str, name: &str, lines: usize) -> Result<String> {
     let output = checked(
         bin,
         &[
@@ -298,7 +305,7 @@ pub fn capture(bin: &str, name: &str) -> Result<String> {
             "-t".into(),
             target(name),
             "-S".into(),
-            "-80".into(),
+            format!("-{}", lines.clamp(1, 200)),
         ],
     )?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -411,9 +418,20 @@ pub fn paste_buffer(bin: &str, buffer: &str, name: &str) -> Result<()> {
 
 /// Write the initial prompt 0600 inside a 0700 directory.
 pub fn write_prompt(dir: &Path, task_ref: &str, prompt: &str) -> Result<PathBuf> {
+    write_secure_text(dir, &format!("{task_ref}.prompt"), prompt)
+}
+
+/// Write an operator response for `loop_send_input` next to the prompt files,
+/// 0600 inside a 0700 directory. It uses a distinct suffix so the submitted
+/// prompt evidence is never overwritten.
+pub fn write_input(dir: &Path, task_ref: &str, input: &str) -> Result<PathBuf> {
+    write_secure_text(dir, &format!("{task_ref}.input"), input)
+}
+
+fn write_secure_text(dir: &Path, name: &str, text: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).map_err(|_| "PROMPT_FILE_UNAVAILABLE")?;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    let path = dir.join(format!("{task_ref}.prompt"));
+    let path = dir.join(name);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -421,7 +439,7 @@ pub fn write_prompt(dir: &Path, task_ref: &str, prompt: &str) -> Result<PathBuf>
         .mode(0o600)
         .open(&path)
         .map_err(|_| "PROMPT_FILE_UNAVAILABLE")?;
-    file.write_all(prompt.as_bytes())
+    file.write_all(text.as_bytes())
         .map_err(|_| "PROMPT_FILE_UNAVAILABLE")?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     Ok(path)
@@ -651,6 +669,42 @@ impl Runtime {
         if self.enabled {
             let _ = kill_session(&self.bin, session);
         }
+    }
+
+    /// Read-only pane view for `loop_peek_pane`: the tail of the captured
+    /// screen plus the pane command. A dead pane keeps its final screen because
+    /// every `loop-*` session sets `remain-on-exit`.
+    pub fn capture_pane(&self, session: &str, lines: usize) -> Result<(String, PaneState)> {
+        if !self.enabled {
+            return Err("TMUX_UNAVAILABLE".into());
+        }
+        let text = capture_lines(&self.bin, session, lines)?;
+        let state = pane_state(&self.bin, session).unwrap_or_default();
+        Ok((text, state))
+    }
+
+    /// Paste an operator response into a live pane through a 0600 file, then
+    /// submit it. Returns the injected byte count. No shell is involved, so
+    /// arbitrary text cannot be interpreted as a command.
+    pub fn inject_text(
+        &self,
+        task_ref: &str,
+        session: &str,
+        dir: &Path,
+        text: &str,
+    ) -> Result<usize> {
+        if !self.enabled {
+            return Err("TMUX_UNAVAILABLE".into());
+        }
+        let path = write_input(dir, task_ref, text)?;
+        let digest = model::sha(task_ref.as_bytes());
+        let buffer = format!("loop-input-{}", &digest[..12]);
+        load_buffer(&self.bin, &buffer, &path)?;
+        paste_buffer(&self.bin, &buffer, session)?;
+        send_enter(&self.bin, session)?;
+        // tmux owns the text now; keep only the audit digest in the store.
+        let _ = std::fs::remove_file(&path);
+        Ok(text.len())
     }
 }
 

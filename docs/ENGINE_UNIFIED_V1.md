@@ -24,7 +24,7 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
 | 表 | 作用 |
 | --- | --- |
 | `meta` | `schema_version = engine-2` |
-| `tasks` | 任务、父任务、原始/生效 prompt、状态、队列原因、结果 |
+| `tasks` | 任务、父任务、原始/生效 prompt、状态、stage、队列原因、结果、`pending_question` |
 | `executions` | 每次尝试的 provider、opaque handle、代际、起止 |
 | `events` | 自增 `seq` 游标、kind、correlation、有界 payload（>64 KiB 存摘要） |
 
@@ -86,6 +86,27 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
 - 所有 tmux 目标使用 `=<name>:` 精确匹配；reaper 只扫描 `loop-*`，尊重
   `@loop_keep=1`，绝不触碰其他会话。
 
+## 3.6 交互式等待与输入注入
+
+- `claude` transcript 中出现的 `AskUserQuestion`（以及
+  `mcp__<server>__ask_user_question` 等同类确认工具）会被归一化为结构化
+  `pending_question`：`tool_use_id`、首个 `question`/`header`/`options`/
+  `multi_select`，以及完整 `questions` 数组。tool 输入在落库前按字段裁剪
+  （问题 2000 字符、header 200、每个选项描述 1000）。
+- 任务此时 `state=RUNNING`、`stage=WAITING_INPUT`：仍占用并发槽与 workspace，
+  可取消，但 idle watchdog 不把它判成 `PROVIDER_STALLED`。`pending_question`
+  持久化在 `tasks.pending_question`（JSON），并写入
+  `provider.engine.waiting_input` 审计事件。
+- 回答有两条路径：操作员直接在 pane 中输入，transcript 的 `tool_result`
+  到达后 runner 把 stage 恢复 `RUNNING` 并写
+  `provider.engine.input_received`；或用 MCP `loop_send_input`
+  （`approved=true`，仅限 `state=RUNNING`）把答复文本经 0600 文件 paste 到
+  存活 pane 并回车，用后删除该文件，写 `provider.tmux.input_injected`
+  （只记录字节数与 SHA-256，不落原文）。`QUEUED` 任务仍是占位 shell，注入会
+  被执行成 shell 命令，因此返回 `TASK_NOT_RUNNING`。
+- `loop_wait_task` 默认在 `WAITING_INPUT` 立即返回（`wake_on_waiting_input`
+  默认 `true`），`loop_get_task` / HTTP 投影同时返回 `pending_question`。
+
 ## 4. 上游上下文（任务接力）
 
 `loop_submit_task` 可带 `parent_task_id`。提交时注入父任务当时的 `result_text`；
@@ -109,10 +130,13 @@ result:
 | --- | --- |
 | `loop_submit_task` | `provider`(claude\|agy)、`workspace`、`prompt`、可选 `title/project/model/parent_task_id` |
 | `loop_list_tasks` | `state`(active\|recent\|all)、`limit`、`offset` |
-| `loop_get_task` | 任务、execution、result、父任务 |
-| `loop_get_events` | 按 `after` 游标分页，返回 kind/correlation/payload |
-| `loop_wait_task` | 阻塞等待终态；`timeout_s`(1..600，默认 300)、`poll_ms`(250..5000，默认 1500)，额外返回 `timed_out`/`waited_ms` |
+| `loop_get_task` | 任务、execution、result、父任务；`WAITING_INPUT` 时含 `pending_question` |
+| `loop_get_events` | 按 `after` 游标分页；`tail=N`(1..200，与 `after` 互斥) 取最新 N 条；`compact=true` 省略 thinking 正文、将 >500 B 的 tool_result 截断为预览+字节数 |
+| `loop_wait_task` | 阻塞等待终态或 `WAITING_INPUT`；`timeout_s`(1..300，默认 20)、`poll_ms`(250..5000，默认 1500)、`wake_on_waiting_input`(默认 true)，额外返回 `timed_out`/`waited_ms`/`wake_reason`/`last_event_kind`/`last_activity_summary` |
 | `loop_cancel_task` | `approved=true` |
+| `loop_send_input` | `task_ref`、`input`(≤16 KiB)、`approved=true`；仅限 RUNNING 任务，向存活 pane 注入答复并清除 `pending_question`，记录字节数与 SHA-256 审计 |
+| `loop_peek_pane` | 只读；`lines`(1..200，默认 60)，返回 pane 尾部文本、`pane_current_command`、存活状态，凭据/token 脱敏 |
+| `loop_engine_status` | 只读；`host`、`max_concurrent`、`active_count`、`queued_count`、`sqlite_bytes`、`providers`、`active_workspaces` |
 
 注册到 Claude Code：
 
@@ -234,7 +258,8 @@ App → Settings → Connection → `https://<host>.<tailnet>.ts.net:18789`。
 | `GET /v2/observations` | 合法空页（MonitorApp 每次刷新都会读取） |
 
 投影兼容点：`QUEUED` 在线上映射为 `DISPATCHING`（Active 视图可见），`stage` 保留真实状态；
-`mutation_boundary` 恒为只读，`allowed_actions=[]`。
+`stage=WAITING_INPUT` 时 `current_activity.label="Waiting for input"`，任务仍是 RUNNING
+（Active 视图），并携带 `pending_question`。`mutation_boundary` 恒为只读，`allowed_actions=[]`。
 
 ## 8. 测试
 
@@ -244,8 +269,12 @@ cargo test --locked --manifest-path kernel/Cargo.toml \
   --test engine_tmux
 ```
 
-- `engine_store`：迁移、入队、父任务注入、原子认领、游标。
-- `engine_mcp`：6 个工具、参数校验、取消、父任务回读、阻塞等待终态。
+- `engine_store`：迁移、入队、父任务注入、原子认领、游标、`WAITING_INPUT`
+  往返与状态计数。
+- `engine_mcp`：9 个工具、参数校验、取消、父任务回读、阻塞等待终态与
+  `WAITING_INPUT`、events `tail`/`compact`、`engine_status`。
+- `engine_tmux`：`AskUserQuestion` 投影、`loop_send_input` 注入与审计、
+  `loop_peek_pane` 脱敏抓取。
 - `engine_http`：Bearer/方法限制、`/v1` 字段与游标形状、`/v2` 空页。
 - `engine_scheduler`：跨 workspace 并行、同 workspace 串行、事件落库（fixture 驱动，无真实额度）。
 

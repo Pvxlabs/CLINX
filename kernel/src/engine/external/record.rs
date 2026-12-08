@@ -60,6 +60,7 @@ pub fn task_row(session: &ExternalSessionRow) -> TaskRow {
         execution_mode: model::MODE_EXTERNAL.into(),
         continue_session: false,
         parent_session_id: Some(session.session_identity.clone()),
+        pending_question: None,
     }
 }
 

@@ -55,6 +55,9 @@ pub struct Tailer {
     /// Tool calls still waiting for their `tool_result`. A turn cannot be idle
     /// while a tool call is outstanding.
     pending_tools: HashSet<String>,
+    /// Structured `AskUserQuestion` payload whose `tool_result` has not been
+    /// observed yet. Cleared by the answer, a new typed prompt or `end_turn`.
+    pending_question: Option<Value>,
     /// Transcript `mtime`. The observer evaluates it on every scan so a turn
     /// whose final record was not `end_turn` still goes idle after silence.
     last_modified_unix: Option<u64>,
@@ -70,6 +73,7 @@ impl Tailer {
             last_text: None,
             last_end_turn: false,
             pending_tools: HashSet::new(),
+            pending_question: None,
             last_modified_unix: None,
         }
     }
@@ -108,6 +112,11 @@ impl Tailer {
     /// An assistant `tool_use` is still awaiting its `tool_result`.
     pub fn pending_tool_use(&self) -> bool {
         !self.pending_tools.is_empty()
+    }
+
+    /// The current interactive question the provider is blocked on, if any.
+    pub fn pending_question(&self) -> Option<&Value> {
+        self.pending_question.as_ref()
     }
 
     /// Transcript `mtime` in whole seconds since the Unix epoch.
@@ -269,6 +278,11 @@ impl Tailer {
                                 if let Some(id) = block["id"].as_str() {
                                     self.pending_tools.insert(id.to_owned());
                                 }
+                                if is_question_tool(block["name"].as_str().unwrap_or(""))
+                                    && let Some(question) = question_payload(block)
+                                {
+                                    self.pending_question = Some(question);
+                                }
                                 let event = self.event(
                                     "assistant.tool_use",
                                     json!({
@@ -299,6 +313,7 @@ impl Tailer {
                     batch.end_turn = true;
                     self.last_end_turn = true;
                     batch.last_end_turn = true;
+                    self.pending_question = None;
                     batch.end_turn_text = turn_text.join("\n");
                     if let Some(event) = batch.events.iter_mut().last() {
                         event.terminal_observed = true;
@@ -316,6 +331,7 @@ impl Tailer {
                         // A typed prompt starts a new turn; tool calls from the
                         // previous one can no longer be outstanding.
                         self.pending_tools.clear();
+                        self.pending_question = None;
                         let event = self.event(
                             "user.message",
                             json!({"source": SOURCE, "type": "text", "text": text}),
@@ -328,6 +344,14 @@ impl Tailer {
                                 "tool_result" => {
                                     if let Some(id) = block["tool_use_id"].as_str() {
                                         self.pending_tools.remove(id);
+                                        if self
+                                            .pending_question
+                                            .as_ref()
+                                            .and_then(|question| question["tool_use_id"].as_str())
+                                            == Some(id)
+                                        {
+                                            self.pending_question = None;
+                                        }
                                     }
                                     let event = self.event(
                                         "user.tool_result",
@@ -372,6 +396,147 @@ impl Tailer {
             _ => {}
         }
     }
+}
+
+/// Tool names that block the turn on an operator answer. Claude uses
+/// `AskUserQuestion`; the other spellings cover the same tool exposed through
+/// an MCP server (`mcp__<server>__ask_user_question`) and compatible CLIs.
+fn is_question_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let leaf = lower.rsplit(['.', ':']).next().unwrap_or(lower.as_str());
+    let leaf = leaf.rsplit("__").next().unwrap_or(leaf);
+    matches!(
+        leaf,
+        "askuserquestion"
+            | "ask_user_question"
+            | "askfollowupquestion"
+            | "ask_followup_question"
+            | "request_user_input"
+            | "requestuserinput"
+    )
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out = text.chars().take(max_chars - 1).collect::<String>();
+    out.push('…');
+    out
+}
+
+/// Bound the question payload stored in `tasks.pending_question`. A provider
+/// can emit many questions with long descriptions; the row must stay small.
+const MAX_PENDING_QUESTION_BYTES: usize = 32 * 1024;
+const MAX_QUESTIONS: usize = 10;
+const MAX_OPTIONS: usize = 10;
+
+fn question_options(value: &Value) -> Vec<Value> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(MAX_OPTIONS)
+        .filter_map(|item| match item {
+            Value::String(label) => Some(json!({
+                "label": clip(label, 500),
+                "description": Value::Null,
+            })),
+            Value::Object(map) => {
+                let label = map.get("label").and_then(Value::as_str).unwrap_or("");
+                let description = map.get("description").and_then(Value::as_str).unwrap_or("");
+                (!label.is_empty()).then(|| {
+                    json!({
+                        "label": clip(label, 500),
+                        "description": if description.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(clip(description, 500))
+                        },
+                    })
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn question_entry(item: &Value) -> Option<Value> {
+    let text = item
+        .get("question")
+        .and_then(Value::as_str)
+        .or_else(|| item.get("prompt").and_then(Value::as_str))
+        .unwrap_or("");
+    let header = item.get("header").and_then(Value::as_str).unwrap_or("");
+    let options = question_options(item.get("options").unwrap_or(&Value::Null));
+    if text.is_empty() && options.is_empty() {
+        return None;
+    }
+    let multi = item
+        .get("multiSelect")
+        .or_else(|| item.get("multi_select"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(json!({
+        "question": clip(text, 1_000),
+        "header": if header.is_empty() { Value::Null } else { json!(clip(header, 200)) },
+        "options": options,
+        "multi_select": multi,
+    }))
+}
+
+/// Normalize an `AskUserQuestion` tool input into the structured payload the
+/// engine returns from `loop_get_task`. Both the batched `questions` shape and
+/// a single `question`/`options` shape are accepted; the first question is
+/// duplicated at the top level so a short client does not have to index.
+fn question_payload(block: &Value) -> Option<Value> {
+    let input = block.get("input").unwrap_or(&Value::Null);
+    let mut questions = Vec::new();
+    if let Some(items) = input.get("questions").and_then(Value::as_array) {
+        for item in items.iter().take(MAX_QUESTIONS) {
+            if let Some(entry) = question_entry(item) {
+                questions.push(entry);
+            }
+        }
+    }
+    if questions.is_empty()
+        && let Some(entry) = question_entry(input)
+    {
+        questions.push(entry);
+    }
+    let first = questions.first()?.clone();
+    let tool_use_id = block
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let payload = json!({
+        "tool_use_id": tool_use_id,
+        "question": first["question"].clone(),
+        "header": first["header"].clone(),
+        "options": first["options"].clone(),
+        "multi_select": first["multi_select"].clone(),
+        "questions": questions,
+    });
+    let encoded = serde_json::to_string(&payload).ok()?;
+    if encoded.len() <= MAX_PENDING_QUESTION_BYTES {
+        return Some(payload);
+    }
+    // Keep the first question and drop the rest rather than storing an
+    // unbounded provider payload in the task row.
+    Some(json!({
+        "tool_use_id": tool_use_id,
+        "question": first["question"].clone(),
+        "header": first["header"].clone(),
+        "options": first["options"].clone(),
+        "multi_select": first["multi_select"].clone(),
+        "questions": [first],
+        "truncated": true,
+        "original_bytes": encoded.len(),
+    }))
 }
 
 /// Find `<uuid>.jsonl` under any project directory. The project slug is a
@@ -450,6 +615,89 @@ mod tests {
 
         let empty = fresh.poll(dir.path()).unwrap();
         assert!(!empty.grew);
+    }
+
+    #[test]
+    fn ask_user_question_is_projected_and_cleared_by_its_result() {
+        let dir = root();
+        let session = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+        let path = dir.path().join("proj").join(format!("{session}.jsonl"));
+        append(
+            &path,
+            &[json!({
+                "type": "assistant",
+                "sessionId": session,
+                "message": {
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "toolu_question",
+                        "name": "AskUserQuestion",
+                        "input": {
+                            "questions": [{
+                                "question": "Which workspace should I use?",
+                                "header": "Workspace",
+                                "multiSelect": false,
+                                "options": [
+                                    {"label": "P620", "description": "local"},
+                                    {"label": "iMac", "description": "remote"}
+                                ]
+                            }]
+                        }
+                    }],
+                    "stop_reason": "tool_use"
+                }
+            })],
+        )
+        .unwrap();
+        let mut tailer = Tailer::new(session);
+        let batch = tailer.poll(dir.path()).unwrap();
+        assert!(!batch.end_turn);
+        assert!(tailer.pending_tool_use());
+        let question = tailer.pending_question().expect("question is pending");
+        assert_eq!(question["tool_use_id"], "toolu_question");
+        assert_eq!(question["question"], "Which workspace should I use?");
+        assert_eq!(question["header"], "Workspace");
+        assert_eq!(question["options"][1]["label"], "iMac");
+        assert_eq!(question["questions"].as_array().unwrap().len(), 1);
+
+        append(
+            &path,
+            &[json!({
+                "type": "user",
+                "sessionId": session,
+                "message": {
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_question",
+                        "content": "P620"
+                    }]
+                }
+            })],
+        )
+        .unwrap();
+        tailer.poll(dir.path()).unwrap();
+        assert!(tailer.pending_question().is_none());
+        assert!(!tailer.pending_tool_use());
+    }
+
+    #[test]
+    fn ask_user_question_accepts_the_single_question_shape() {
+        let block = json!({
+            "id": "toolu_single",
+            "name": "mcp__loop__ask_user_question",
+            "input": {
+                "question": "Proceed with the release?",
+                "options": ["Yes", {"label": "No", "description": "stop"}]
+            }
+        });
+        let question = question_payload(&block).unwrap();
+        assert_eq!(question["question"], "Proceed with the release?");
+        assert_eq!(question["options"][0]["label"], "Yes");
+        assert_eq!(question["options"][1]["label"], "No");
+        assert_eq!(question["questions"].as_array().unwrap().len(), 1);
+        assert!(is_question_tool("AskUserQuestion"));
+        assert!(is_question_tool("mcp__loop__ask_user_question"));
+        assert!(!is_question_tool("Read"));
     }
 
     #[test]

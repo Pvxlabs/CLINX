@@ -423,3 +423,87 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
     );
     assert_eq!(from_event.tmux_session.as_deref(), Some("loop-tmux-parent"));
 }
+
+#[test]
+fn waiting_input_round_trip_is_idempotent_and_audited() {
+    let dir = workspace();
+    let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+    let task = submit(&store, dir.path(), "ask the operator", None);
+    assert!(store.claim(&task.task_ref, "exe_wait").unwrap());
+    let question = serde_json::json!({
+        "tool_use_id": "toolu_1",
+        "question": "Pick one",
+        "options": [{"label": "A", "description": null}],
+    });
+
+    assert!(store.set_waiting_input(&task.task_ref, &question).unwrap());
+    // Re-observing the same question rewrites nothing and emits no event.
+    assert!(!store.set_waiting_input(&task.task_ref, &question).unwrap());
+    let row = store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(row.stage, model::STAGE_WAITING_INPUT);
+    let stored = row.pending_question.clone().expect("question persisted");
+    assert!(stored.contains("Pick one"));
+    assert_eq!(
+        store.pending_question(&task.task_ref).unwrap(),
+        Some(stored)
+    );
+    let events = store.recent_events(&task.task_ref, 5).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "provider.engine.waiting_input")
+            .count(),
+        1
+    );
+
+    assert!(
+        store
+            .clear_waiting_input(&task.task_ref, "transcript")
+            .unwrap()
+    );
+    assert!(
+        !store
+            .clear_waiting_input(&task.task_ref, "transcript")
+            .unwrap()
+    );
+    let row = store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(row.stage, "RUNNING");
+    assert!(row.pending_question.is_none());
+    assert!(store.pending_question(&task.task_ref).unwrap().is_none());
+    let events = store.recent_events(&task.task_ref, 5).unwrap();
+    let resumed = events
+        .iter()
+        .find(|event| event.kind == "provider.engine.input_received")
+        .expect("input_received event");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&resumed.payload).unwrap()["source"],
+        "transcript"
+    );
+}
+
+#[test]
+fn status_counts_and_recent_workspaces_follow_queue_state() {
+    let first = workspace();
+    let second = workspace();
+    let store = Store::open(&first.path().join("engine.sqlite3")).unwrap();
+    let running = submit(&store, first.path(), "run me", None);
+    let _queued = submit(&store, second.path(), "queue me", None);
+    assert_eq!(store.count_queued().unwrap(), 2);
+    assert_eq!(store.count_running().unwrap(), 0);
+
+    assert!(store.claim(&running.task_ref, "exe_running").unwrap());
+    assert_eq!(store.count_running().unwrap(), 1);
+    assert_eq!(store.count_queued().unwrap(), 1);
+
+    let workspaces = store.recent_workspaces(10).unwrap();
+    for dir in [&first, &second] {
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        assert!(
+            workspaces
+                .iter()
+                .any(|workspace| workspace.as_str() == canonical.to_string_lossy()),
+            "recent workspaces must contain {}",
+            canonical.display()
+        );
+    }
+}

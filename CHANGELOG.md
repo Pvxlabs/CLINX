@@ -3,6 +3,24 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-12-08（引擎交互输入与只读自省）
+
+- `claude` transcript 的 `AskUserQuestion`（及 `mcp__*__ask_user_question`
+  等同类确认工具）归一化为 `tasks.pending_question` JSON，任务
+  `stage=WAITING_INPUT`、`state` 仍为 `RUNNING`；idle watchdog 不再把等待
+  人工的 turn 判为 `PROVIDER_STALLED`。SQLite 增量迁移新增
+  `tasks.pending_question` 列（`ALTER TABLE`，不破坏既有库）。
+- 新增 MCP `loop_send_input`（`task_ref`、`input`≤16 KiB、`approved=true`）：
+  经 0600 文件 paste 进存活 pane 并回车，清除 `pending_question`，审计事件
+  `provider.tmux.input_injected` 只记录字节数与 SHA-256。
+- 新增只读 `loop_peek_pane`（`lines` 1..200，默认 60）：`capture-pane -p -S`
+  抓取尾部、返回 `pane_current_command`，复用 Bearer/sk/赋值型 token 脱敏。
+- 新增只读 `loop_engine_status`：host、并发上限、运行/排队计数、SQLite 文件
+  大小、provider 可用性与最近活跃 workspace。
+- `loop_get_events` 新增 `tail`（与 `after` 互斥）与 `compact`；`loop_wait_task`
+  默认 `timeout_s=20`（上限 300）、新增 `wake_on_waiting_input`（默认 true）
+  并返回 `wake_reason`/`last_event_kind`/`last_activity_summary`。
+
 ## 未发布 — 2026-12-06（方案 B 第二期：agy 原生 tmux）
 
 - 新增只读 MCP 工具 `clinx_wait_task`：按 `poll_ms`（250..5000，默认 1500）

@@ -18,6 +18,11 @@ pub const TASK_COMPLETED: &str = "COMPLETED";
 pub const TASK_FAILED: &str = "FAILED";
 pub const TASK_CANCELLED: &str = "CANCELLED";
 
+/// Stage for a managed task whose provider is blocked on a structured
+/// `AskUserQuestion`-style prompt. `state` stays `RUNNING`: the process is
+/// alive, the turn has not ended, but only operator input can move it forward.
+pub const STAGE_WAITING_INPUT: &str = "WAITING_INPUT";
+
 pub const EXEC_STARTING: &str = "STARTING";
 pub const EXEC_RUNNING: &str = "RUNNING";
 
@@ -25,7 +30,7 @@ pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provi
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
      updated_at, started_at, last_progress_at, completed_at, cancel_requested_at, error_code, \
      error_message, result_status, result_text, parent_task_id, tmux_session, tmux_tag, \
-     execution_mode, continue_session, parent_session_id";
+     execution_mode, continue_session, parent_session_id, pending_question";
 
 pub const EXEC_COLUMNS: &str = "execution_ref, task_ref, attempt, provider, provider_handle, \
      connection_generation, state, pid, started_at, completed_at, exit_code, cancel_requested, \
@@ -68,6 +73,10 @@ pub struct TaskRow {
     /// Native provider session id snapshotted when the follow-up was
     /// submitted (claude session UUID or agy conversation id).
     pub parent_session_id: Option<String>,
+    /// Structured `AskUserQuestion` payload while `stage = WAITING_INPUT`.
+    /// Stored as JSON so `loop_get_task` can return it without re-reading the
+    /// transcript; `None` in every other stage.
+    pub pending_question: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +144,7 @@ pub fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         execution_mode: row.get(27)?,
         continue_session: row.get::<_, i64>(28)? != 0,
         parent_session_id: row.get(29)?,
+        pending_question: row.get(30)?,
     })
 }
 
@@ -452,6 +462,7 @@ mod tests {
             execution_mode: "stdio".into(),
             continue_session: false,
             parent_session_id: None,
+            pending_question: None,
         };
         let composed = compose_prompt("do work", Some(&parent));
         assert!(composed.starts_with("[Upstream Task Context: tsk_parent]"));

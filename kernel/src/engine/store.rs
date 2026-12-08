@@ -204,12 +204,13 @@ pub const EXTERNAL_LIST_LIMIT: usize = 50;
 const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'execution.%' \
     OR kind LIKE 'engine.%' OR kind IN ('provider.result','provider.tmux.launch',\
     'provider.tmux.resume','provider.tmux.started','provider.tmux.pane_dead',\
-    'provider.hook.session_start','provider.hook.stop'))";
+    'provider.tmux.input_injected','provider.engine.waiting_input',\
+    'provider.engine.input_received','provider.hook.session_start','provider.hook.stop'))";
 
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
-const ADDED_COLUMNS: [(&str, &str, &str); 8] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 9] = [
     ("tasks", "tmux_session", "TEXT"),
     ("tasks", "tmux_tag", "TEXT"),
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
@@ -222,6 +223,7 @@ const ADDED_COLUMNS: [(&str, &str, &str); 8] = [
     ),
     ("executions", "tmux_session", "TEXT"),
     ("executions", "tmux_pane", "TEXT"),
+    ("tasks", "pending_question", "TEXT"),
 ];
 
 /// A follow-up task may share the parent's live tmux session, so the session
@@ -432,7 +434,7 @@ pub struct ExternalSessionRow {
 const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, provider, \
      NULL, '', '', state, stage, NULL, 0, 0, created_at, updated_at, started_at, \
      last_progress_at, completed_at, NULL, error_code, NULL, result_status, result_text, \
-     NULL, tmux_session, NULL, 'external', 0, session_identity";
+     NULL, tmux_session, NULL, 'external', 0, session_identity, NULL";
 
 /// The recent page files an alive-but-idle session under `COMPLETED` so the
 /// client shows it in Recent. `stage` stays `IDLE` and `result_status` /
@@ -441,7 +443,7 @@ const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, pro
 const EXTERNAL_RECENT_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, provider, \
      NULL, '', '', CASE WHEN stage = 'IDLE' THEN 'COMPLETED' ELSE state END, stage, NULL, 0, 0, \
      created_at, updated_at, started_at, last_progress_at, completed_at, NULL, error_code, NULL, \
-     result_status, result_text, NULL, tmux_session, NULL, 'external', 0, session_identity";
+     result_status, result_text, NULL, tmux_session, NULL, 'external', 0, session_identity, NULL";
 
 const EXTERNAL_SESSION_COLUMNS: &str = "task_ref, execution_ref, provider, session_identity, \
      project, workspace, title, tmux_session, tty, pid, pid_start_ticks, boot_id, \
@@ -647,7 +649,7 @@ impl Store {
             &format!(
                 "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1,?2,?3,?4,?16,?5,?6,?7,?8,'QUEUED',\
                  'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10,?11,?12,?13,\
-                 ?14,?15)"
+                 ?14,?15,NULL)"
             ),
             params![
                 task_ref,
@@ -1444,6 +1446,34 @@ impl Store {
         Ok(workspaces)
     }
 
+    pub fn count_queued(&self) -> Result<usize> {
+        let connection = self.lock()?;
+        let count: i64 = db(connection.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE state = 'QUEUED'",
+            [],
+            |row| row.get(0),
+        ))?;
+        Ok(count as usize)
+    }
+
+    /// Workspaces ordered by their newest task update. Used by the read-only
+    /// engine status tool so an orchestrator can pick a free workspace without
+    /// listing every task.
+    pub fn recent_workspaces(&self, limit: usize) -> Result<Vec<String>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT workspace FROM tasks GROUP BY workspace \
+             ORDER BY MAX(updated_at) DESC LIMIT ?1",
+        ))?;
+        let rows = db(
+            statement.query_map(params![limit.clamp(1, 50) as i64], |row| {
+                row.get::<_, String>(0)
+            }),
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
     /// Atomically move one QUEUED task to RUNNING and create its execution.
     pub fn claim(&self, task_ref: &str, execution_ref: &str) -> Result<bool> {
         let now = model::now();
@@ -1719,6 +1749,118 @@ impl Store {
             params![now, task_ref],
         ))?;
         Ok(())
+    }
+
+    /// Park a running task on a structured interactive question.
+    ///
+    /// Only `stage` and `pending_question` change; `state` stays `RUNNING` so
+    /// admission, workspace exclusion and cancellation keep working. Returns
+    /// `true` only for the transition that writes the audit event, so a
+    /// repeated poll of the same question is idempotent.
+    pub fn set_waiting_input(&self, task_ref: &str, question: &Value) -> Result<bool> {
+        let encoded =
+            serde_json::to_string(question).map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET stage = 'WAITING_INPUT', pending_question = ?1, \
+             updated_at = ?2, last_progress_at = ?2 WHERE task_ref = ?3 AND state = 'RUNNING' \
+             AND (stage <> 'WAITING_INPUT' OR pending_question IS NULL OR pending_question <> ?1)",
+            params![encoded, now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "provider.engine.waiting_input",
+                "exact",
+                Some(&now),
+                question,
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
+    }
+
+    /// Clear a previously parked question and return the task to `RUNNING`.
+    /// `source` is recorded on the audit event (`transcript` when the provider
+    /// observed the answer, `operator` when `loop_send_input` was used).
+    pub fn clear_waiting_input(&self, task_ref: &str, source: &str) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET stage = 'RUNNING', pending_question = NULL, \
+             updated_at = ?1, last_progress_at = ?1 \
+             WHERE task_ref = ?2 AND state = 'RUNNING' AND stage = 'WAITING_INPUT'",
+            params![now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "provider.engine.input_received",
+                "exact",
+                Some(&now),
+                &json!({"source": source}),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
+    }
+
+    /// Structured question currently persisted for a task, if any. The runner
+    /// uses this to tell "still waiting on the same question" from "the
+    /// operator already answered through `loop_send_input`".
+    pub fn pending_question(&self, task_ref: &str) -> Result<Option<String>> {
+        let connection = self.lock()?;
+        let value: Option<Option<String>> = db(connection
+            .query_row(
+                "SELECT pending_question FROM tasks WHERE task_ref = ?1",
+                params![task_ref],
+                |row| row.get(0),
+            )
+            .optional())?;
+        Ok(value.flatten())
+    }
+
+    /// Record an operator injection and release the parked question.
+    pub fn record_input_injected(
+        &self,
+        task_ref: &str,
+        session: &str,
+        bytes: usize,
+        sha256: &str,
+    ) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let cleared = db(transaction.execute(
+            "UPDATE tasks SET stage = 'RUNNING', pending_question = NULL, \
+             updated_at = ?1, last_progress_at = ?1 \
+             WHERE task_ref = ?2 AND state = 'RUNNING' AND stage = 'WAITING_INPUT'",
+            params![now, task_ref],
+        ))?;
+        insert_event(
+            &transaction,
+            task_ref,
+            None,
+            "provider.tmux.input_injected",
+            "exact",
+            Some(&now),
+            &json!({
+                "source": "operator",
+                "approved": true,
+                "tmux_session": session,
+                "bytes": bytes,
+                "sha256": sha256,
+            }),
+        )?;
+        db(transaction.commit())?;
+        Ok(cleared > 0)
     }
 
     pub fn finish(&self, task_ref: &str, execution_ref: &str, finish: Finish) -> Result<()> {

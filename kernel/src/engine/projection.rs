@@ -170,6 +170,10 @@ pub fn task_json(
         "host": task.host,
         "state": state,
         "stage": task.stage,
+        "pending_question": task
+            .pending_question
+            .as_deref()
+            .and_then(|payload| serde_json::from_str::<Value>(payload).ok()),
         "execution_state": execution_state,
         "execution_stage": task.stage,
         "execution_mode": task.execution_mode,
@@ -235,6 +239,9 @@ fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
     // External CLI sessions are alive but waiting for the next prompt when the
     // last transcript turn ended. The JSON contract is unchanged; only the
     // human label translates the IDLE stage.
+    if task.stage == "WAITING_INPUT" {
+        return "Waiting for input".into();
+    }
     if task.stage == "IDLE" {
         return "Idle".into();
     }
@@ -263,10 +270,13 @@ fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
         .unwrap_or_else(|| task.stage.clone())
 }
 
-fn event_label(kind: &str) -> String {
+pub(crate) fn event_label(kind: &str) -> String {
     match kind {
         "task.queued" => "Queued",
         "task.started" => "Starting",
+        "task.completed" => "Completed",
+        "task.failed" => "Failed",
+        "task.cancelled" => "Cancelled",
         "execution.started" => "Execution started",
         "provider.session.init" => "Session ready",
         "provider.assistant.message" => "Assistant message",
@@ -286,6 +296,9 @@ fn event_label(kind: &str) -> String {
         "provider.tmux.resume" => "Provider session resumed",
         "provider.resume.fallback" => "Fresh session with upstream context",
         "provider.tmux.prompt_injected" => "Prompt injected",
+        "provider.tmux.input_injected" => "Input injected",
+        "provider.engine.waiting_input" => "Waiting for input",
+        "provider.engine.input_received" => "Input received",
         "provider.tmux.cancel_requested" => "Cancel sent to tmux",
         "provider.tmux.pane_dead" => "Pane exited",
         "provider.tmux.unavailable" => "tmux unavailable",
@@ -1162,7 +1175,7 @@ fn size_label(bytes: usize) -> String {
     }
 }
 
-fn content_text(value: &Value) -> String {
+pub(crate) fn content_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Array(items) => items
@@ -1300,7 +1313,7 @@ fn bounded(text: &str, max_bytes: usize) -> (String, bool) {
 }
 
 /// Truncate to exactly `max_chars` or fewer, including the ellipsis.
-fn clip_chars(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
@@ -1312,7 +1325,7 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     let text = BEARER_SECRET.replace_all(text, "Bearer [REDACTED]");
     let text = SK_SECRET.replace_all(&text, "sk-[REDACTED]");
     ASSIGNED_SECRET
@@ -1404,6 +1417,7 @@ mod tests {
             execution_mode: "tmux".into(),
             continue_session: false,
             parent_session_id: None,
+            pending_question: None,
         }
     }
 
