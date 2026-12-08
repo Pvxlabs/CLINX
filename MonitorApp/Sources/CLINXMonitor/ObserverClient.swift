@@ -654,7 +654,7 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
         // A node without a release (404) or an unreachable node is silent here;
         // the manager ignores errors and simply keeps no pending update.
         for index in order {
-            if let release = try? await clients[index].latestAppRelease(), let release {
+            if let release = try? await clients[index].latestAppRelease() {
                 releaseOwner = index
                 return release
             }
