@@ -29,6 +29,12 @@ pub fn callback(
         })),
         "observer_http.credential" => Ok(json!({"value": token})),
         "observer_http.audit" => Ok(json!({"value": Value::Null})),
+        // Server-owned release root for `/v1/app/latest` and `/v1/app/download`.
+        // The client never supplies a path; routes join fixed filenames to it.
+        "observer_http.app_root" => Ok(json!({
+            "value": crate::observer_http::releases_dir()
+                .map(|path| path.to_string_lossy().into_owned())
+        })),
         "observer_http.read" => Ok(read(&store, &heartbeat, &arguments)),
         // The unified engine is the only server that accepts archive writes;
         // every other target stays on the read-only projection below.

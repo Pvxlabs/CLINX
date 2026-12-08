@@ -9,6 +9,7 @@ import SwiftUI
 /// tool buttons all sit on that one level; there is no separate macOS toolbar or search row.
 struct MonitorRootView: View {
     @ObservedObject var store: MonitorStore
+    @StateObject private var updateManager: AppUpdateManager
     @State private var windowWidth: CGFloat = 1440
     @State private var listExpanded = true
     @State private var historyOpen = false
@@ -28,6 +29,13 @@ struct MonitorRootView: View {
     private var inspectorWidth: CGFloat { max(0, windowWidth - sidebarWidth - (listExpanded ? listWidth : 0) - 8) }
     private var inspectorStacked: Bool { inspectorWidth < DS.Metric.inspectorStackThreshold }
     private var borderWidth: CGFloat { 1 / max(displayScale, 1) }
+
+    init(store: MonitorStore) {
+        _store = ObservedObject(wrappedValue: store)
+        _updateManager = StateObject(wrappedValue: AppUpdateManager(serviceProvider: { [weak store] in
+            store?.appUpdateService
+        }))
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -166,7 +174,10 @@ struct MonitorRootView: View {
                     .padding(.bottom, DS.Metric.runtimeStatusBottomInset)
                     .padding(.trailing, DS.Metric.runtimeStatusTrailingInset)
             }
-            .onAppear { windowWidth = proxy.size.width }
+            .onAppear {
+                windowWidth = proxy.size.width
+                updateManager.start()
+            }
             .onChange(of: proxy.size.width) { windowWidth = $0 }
             .onChange(of: listPopover) { if $0 != nil { historyOpen = false } }
             .onChange(of: historyOpen) { if $0 { listPopover = nil } }
@@ -234,6 +245,9 @@ struct MonitorRootView: View {
             WindowDragRegion()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 10) {
+                if updateManager.availableRelease != nil || updateManager.phase != .idle {
+                    AppUpdatePill(manager: updateManager)
+                }
                 ToolbarIconButton(system: "arrow.clockwise", help: "Refresh  ⌘R") {
                     Task { await store.refresh() }
                 }
@@ -248,6 +262,96 @@ struct MonitorRootView: View {
         .frame(height: DS.Metric.contentHeaderHeight)
         .captureGeometry("header")
         .background(DS.Palette.canvas)
+    }
+}
+
+// MARK: - App update pill
+
+/// Compact header affordance: only shown while a newer release exists or an
+/// install is in flight/failed. Quiet by default, never a modal interruption.
+private struct AppUpdatePill: View {
+    @ObservedObject var manager: AppUpdateManager
+    @State private var hovering = false
+
+    private var isBusy: Bool {
+        switch manager.phase {
+        case .downloading, .verifying, .installing: return true
+        case .idle, .failed: return false
+        }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = manager.phase { return true }
+        return false
+    }
+
+    private var label: String {
+        switch manager.phase {
+        case .idle: return "有新版本 · 点击一键更新"
+        case .downloading: return "下载中…"
+        case .verifying: return "校验中…"
+        case .installing: return "正在安装重启…"
+        case .failed: return "更新失败，点击重试"
+        }
+    }
+
+    private var foreground: Color {
+        if isFailed { return DS.Palette.error }
+        if isBusy { return DS.Palette.textSecondary }
+        return DS.Palette.accent
+    }
+
+    private var background: Color {
+        if isFailed { return DS.Palette.error.opacity(hovering ? 0.20 : 0.12) }
+        if isBusy { return DS.Palette.surfaceSecondary }
+        return DS.Palette.accent.opacity(hovering ? 0.20 : 0.12)
+    }
+
+    private var helpText: String {
+        let version = manager.availableRelease.map { "CLINX \($0.version) (build \($0.build))" }
+        switch manager.phase {
+        case .idle, .downloading, .verifying, .installing:
+            guard let release = manager.availableRelease else { return "CLINX 更新" }
+            let title = version ?? release.version
+            let notes = release.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return notes.isEmpty ? title : "\(title)\n\(notes)"
+        case .failed(let message):
+            return version.map { "\($0)\n\(message)" } ?? message
+        }
+    }
+
+    var body: some View {
+        Button(action: { manager.installUpdate() }) {
+            HStack(spacing: 6) {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                        .frame(width: 12, height: 12)
+                } else {
+                    Image(systemName: isFailed ? "exclamationmark.triangle.fill"
+                                               : "arrow.down.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                Text(label)
+                    .interfaceFont(size: 11.5, weight: .semibold)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(background)
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(foreground.opacity(isBusy ? 0.10 : 0.18),
+                                            lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isBusy)
+        .onHover { hovering = $0 }
+        .help(helpText)
+        .accessibilityLabel(label)
+        .accessibilityHint(helpText)
     }
 }
 

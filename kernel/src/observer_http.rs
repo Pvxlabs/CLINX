@@ -22,6 +22,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -35,6 +36,27 @@ const CLIENT_LIMIT: usize = 16;
 /// Archive POST bodies are small JSON documents; everything else stays bodyless.
 const BODY_LIMIT: usize = 64 * 1024;
 const ARCHIVE_BATCH_LIMIT: usize = 500;
+/// `latest.json` is a small server-published manifest.
+const APP_LATEST_LIMIT: u64 = 1024 * 1024;
+/// App bundles stay well below this; larger uploads are rejected with 413.
+const APP_DOWNLOAD_LIMIT: u64 = 100 * 1024 * 1024;
+const APP_ZIP: &str = "CLINX-Monitor.zip";
+const APP_LATEST: &str = "latest.json";
+const APP_DISPOSITION: &str = "attachment; filename=\"CLINX-Monitor.zip\"";
+
+/// Server-controlled release directory. No client input ever selects a path:
+/// routes always resolve the two fixed filenames above inside this directory.
+pub fn releases_dir() -> Option<PathBuf> {
+    let path = std::env::var_os("CLINX_RELEASES_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share/clinx/releases"))
+        })?;
+    path.is_absolute().then_some(path)
+}
 static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
 static COLLECTOR: LazyLock<Regex> = LazyLock::new(|| {
@@ -103,8 +125,19 @@ impl Failure {
         }
     }
 }
-type Response = std::result::Result<Value, Failure>;
-fn callback(call: &Callback, op: &str, a: Value) -> Response {
+/// A routed response body. JSON keeps the existing projection wire format;
+/// binary serves the published app bundle without ever passing it through UTF-8.
+enum RouteBody {
+    Json(Value),
+    Binary {
+        content_type: &'static str,
+        bytes: Vec<u8>,
+        disposition: Option<&'static str>,
+    },
+}
+type Response = std::result::Result<RouteBody, Failure>;
+type CallbackResult = std::result::Result<Value, Failure>;
+fn callback(call: &Callback, op: &str, a: Value) -> CallbackResult {
     let v = call(op, a).map_err(|_| Failure::other())?;
     if let Some(f) = v.get("fault") {
         return Err(Failure {
@@ -215,6 +248,7 @@ fn read(call: &Callback, target: &str, method: &str, args: Value) -> Response {
         "observer_http.read",
         json!({"target":target,"method":method,"arguments":args}),
     )
+    .map(RouteBody::Json)
 }
 fn write(call: &Callback, target: &str, method: &str, args: Value) -> Response {
     callback(
@@ -222,6 +256,7 @@ fn write(call: &Callback, target: &str, method: &str, args: Value) -> Response {
         "observer_http.write",
         json!({"target":target,"method":method,"arguments":args}),
     )
+    .map(RouteBody::Json)
 }
 fn archive_task_ref(value: &Value) -> std::result::Result<&str, Failure> {
     let value = text(value);
@@ -322,6 +357,83 @@ fn archives(
         _ => Err(Failure::api(405, "READ_ONLY")),
     }
 }
+fn release_root(call: &Callback) -> std::result::Result<Option<PathBuf>, Failure> {
+    match callback(call, "observer_http.app_root", json!({}))? {
+        Value::Null => Ok(None),
+        Value::String(path) => {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                Ok(Some(path))
+            } else {
+                Err(Failure::other())
+            }
+        }
+        _ => Err(Failure::other()),
+    }
+}
+fn release_file(root: &Path, name: &str, limit: u64) -> std::result::Result<Vec<u8>, Failure> {
+    let path = root.join(name);
+    let metadata = std::fs::metadata(&path).map_err(|_| Failure::api(404, "NO_RELEASE"))?;
+    if !metadata.is_file() {
+        return Err(Failure::api(404, "NO_RELEASE"));
+    }
+    if metadata.len() > limit {
+        return Err(Failure::api(413, "PAYLOAD_TOO_LARGE"));
+    }
+    std::fs::read(&path).map_err(|_| Failure::other())
+}
+/// The published manifest is returned byte-for-byte after a JSON validity check.
+fn app_latest(call: &Callback) -> Response {
+    let Some(root) = release_root(call)? else {
+        return Err(Failure::api(404, "NO_RELEASE"));
+    };
+    let bytes =
+        release_file(&root, APP_LATEST, APP_LATEST_LIMIT).map_err(|failure| {
+            match failure.code.as_str() {
+                "NO_RELEASE" => Failure::api(404, "NO_RELEASE"),
+                _ => failure,
+            }
+        })?;
+    let manifest: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::other())?;
+    let object = manifest.as_object().ok_or_else(Failure::other)?;
+    let required = [
+        "schema_version",
+        "version",
+        "build",
+        "commit",
+        "sha256",
+        "size_bytes",
+        "published_at",
+        "notes",
+    ];
+    if manifest["schema_version"] != "1"
+        || !required.iter().all(|key| object.contains_key(*key))
+    {
+        return Err(Failure::other());
+    }
+    Ok(RouteBody::Binary {
+        content_type: "application/json; charset=utf-8",
+        bytes,
+        disposition: None,
+    })
+}
+fn app_download(call: &Callback) -> Response {
+    let Some(root) = release_root(call)? else {
+        return Err(Failure::api(404, "NOT_FOUND"));
+    };
+    let bytes =
+        release_file(&root, APP_ZIP, APP_DOWNLOAD_LIMIT).map_err(|failure| {
+            match failure.code.as_str() {
+                "NO_RELEASE" => Failure::api(404, "NOT_FOUND"),
+                _ => failure,
+            }
+        })?;
+    Ok(RouteBody::Binary {
+        content_type: "application/zip",
+        bytes,
+        disposition: Some(APP_DISPOSITION),
+    })
+}
 fn request(a: &Value, call: &Callback) -> Response {
     let context = callback(call, "observer_http.context", json!({}))?;
     let token = &context["credential"];
@@ -346,6 +458,16 @@ fn request(a: &Value, call: &Callback) -> Response {
     }
     if method != "GET" {
         return Err(Failure::api(405, "READ_ONLY"));
+    }
+    if path == "/v1/app/latest" || path == "/v1/app/download" {
+        if !query.is_empty() {
+            return Err(Failure::api(400, "INVALID_QUERY"));
+        }
+        return if path == "/v1/app/latest" {
+            app_latest(call)
+        } else {
+            app_download(call)
+        };
     }
     let collector = &COLLECTOR;
     if let Some(c) = collector.captures(&path) {
@@ -509,9 +631,29 @@ fn ascii_json(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
-fn response(result: Response, token: &Value) -> (u16, Vec<u8>) {
+struct HttpResponse {
+    status: u16,
+    content_type: &'static str,
+    disposition: Option<&'static str>,
+    body: Vec<u8>,
+}
+fn response(result: Response, token: &Value) -> HttpResponse {
+    if let Ok(RouteBody::Binary {
+        content_type,
+        bytes,
+        disposition,
+    }) = result
+    {
+        return HttpResponse {
+            status: 200,
+            content_type,
+            disposition,
+            body: bytes,
+        };
+    }
     let (mut status, payload) = match result {
-        Ok(v) => (200, v),
+        Ok(RouteBody::Json(v)) => (200, v),
+        Ok(RouteBody::Binary { .. }) => unreachable!(),
         Err(e) => {
             let (status, code) = match e.kind.as_str() {
                 "api" => (e.status, e.code),
@@ -529,7 +671,12 @@ fn response(result: Response, token: &Value) -> (u16, Vec<u8>) {
         status = 503;
         body = "{\"schema_version\":\"1\",\"error\":\"RESPONSE_BOUND_EXCEEDED\"}".into();
     }
-    (status, body.into_bytes())
+    HttpResponse {
+        status,
+        content_type: "application/json; charset=utf-8",
+        disposition: None,
+        body: body.into_bytes(),
+    }
 }
 struct HttpRequest {
     method: String,
@@ -687,7 +834,8 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
     let Ok(token) = callback(&call, "observer_http.credential", json!({})) else {
         return;
     };
-    let (status, body) = response(result, &token);
+    let response = response(result, &token);
+    let status = response.status;
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -695,6 +843,7 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        413 => "Payload Too Large",
         414 => "Request-URI Too Long",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
@@ -704,9 +853,14 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
     // `clock` is disabled for this crate, so build UTC from the system clock.
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
     let date = now.format("%a, %d %b %Y %H:%M:%S GMT");
+    let disposition = response
+        .disposition
+        .map(|value| format!("Content-Disposition: {value}\r\n"))
+        .unwrap_or_default();
     let headers = format!(
-        "HTTP/1.0 {status} {reason}\r\nServer: CLINXObserver/1 \r\nDate: {date}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",
-        body.len(),
+        "HTTP/1.0 {status} {reason}\r\nServer: CLINXObserver/1 \r\nDate: {date}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{disposition}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",
+        response.content_type,
+        response.body.len(),
         match status {
             401 => "WWW-Authenticate: Bearer\r\n",
             405 => "Allow: GET\r\n",
@@ -732,7 +886,7 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
         );
     }
     if method != "HEAD" {
-        let _ = socket.write_all(&body);
+        let _ = socket.write_all(&response.body);
     }
 }
 struct Server {
@@ -774,13 +928,14 @@ impl Runtime {
         match op {
             "observer_http.request" => {
                 return Ok(match request(a, &call) {
-                    Ok(v) => json!({"value":v}),
+                    Ok(RouteBody::Json(value)) => json!({"value":value}),
+                    Ok(RouteBody::Binary { .. }) => json!({"fault":Failure::other().wire()}),
                     Err(e) => json!({"fault":e.wire()}),
                 });
             }
             "observer_http.response" => {
                 let result = if a["fault"].is_null() {
-                    Ok(a["value"].clone())
+                    Ok(RouteBody::Json(a["value"].clone()))
                 } else {
                     Err(Failure {
                         kind: text(&a["fault"]["kind"]).into(),
@@ -788,8 +943,11 @@ impl Runtime {
                         status: a["fault"]["status"].as_u64().unwrap_or(503) as u16,
                     })
                 };
-                let (status, body) = response(result, &a["credential"]);
-                return Ok(json!({"status":status,"body":String::from_utf8(body).unwrap()}));
+                let response = response(result, &a["credential"]);
+                return Ok(json!({
+                    "status":response.status,
+                    "body":String::from_utf8(response.body).unwrap_or_default(),
+                }));
             }
             "observer_http.bind" => {
                 let port = a["port"]
@@ -1148,5 +1306,125 @@ mod tests {
             assert!(parse(&mut reader).is_err());
             writer.join().unwrap();
         }
+    }
+
+    fn release_callback(root: Option<&Path>) -> Callback {
+        let root = root.map(|path| path.to_string_lossy().into_owned());
+        Arc::new(move |op, _| {
+            Ok(match op {
+                "observer_http.context" => {
+                    json!({"value":{"credential":TOKEN,"network_configured":true}})
+                }
+                "observer_http.credential" => json!({"value":TOKEN}),
+                "observer_http.audit" => json!({"value":null}),
+                "observer_http.app_root" => json!({"value": root}),
+                _ => return Err("OBSERVER_HTTP_CALLBACK_INVALID".into()),
+            })
+        })
+    }
+
+    fn binary_body(result: Response) -> (u16, &'static str, Vec<u8>, Option<&'static str>) {
+        match result {
+            Ok(RouteBody::Binary {
+                content_type,
+                bytes,
+                disposition,
+            }) => (200, content_type, bytes, disposition),
+            Ok(RouteBody::Json(_)) => panic!("expected binary body"),
+            Err(failure) => (failure.status, "", Vec::new(), None),
+        }
+    }
+
+    #[test]
+    fn app_latest_serves_published_manifest_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = concat!(
+            r#"{"schema_version":"1","version":"2026.12.08-abc1234","#,
+            r#""build":202612080530,"commit":"abc1234","sha256":"deadbeef","#,
+            r#""size_bytes":4096,"published_at":"2026-12-08T05:30:00Z","#,
+            r#""notes":"一键更新测试"}"#
+        );
+        std::fs::write(dir.path().join(APP_LATEST), manifest).unwrap();
+        let call = release_callback(Some(dir.path()));
+
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/app/latest", None, "")),
+            (401, "UNAUTHORIZED".into())
+        );
+        let (code, content_type, bytes, disposition) =
+            binary_body(dispatch(&call, "GET", "/v1/app/latest", Some(TOKEN), ""));
+        assert_eq!(code, 200);
+        assert_eq!(content_type, "application/json; charset=utf-8");
+        assert_eq!(bytes, manifest.as_bytes());
+        assert_eq!(disposition, None);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["schema_version"],
+            "1"
+        );
+
+        std::fs::write(dir.path().join(APP_LATEST), r#"{"schema_version":"1"}"#).unwrap();
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/app/latest", Some(TOKEN), "")),
+            (503, "PROJECTION_UNAVAILABLE".into())
+        );
+
+        std::fs::remove_file(dir.path().join(APP_LATEST)).unwrap();
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/app/latest", Some(TOKEN), "")),
+            (404, "NO_RELEASE".into())
+        );
+    }
+
+    #[test]
+    fn app_download_serves_exact_binary_and_rejects_missing_or_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = (0u8..=255).cycle().take(4096).collect::<Vec<_>>();
+        std::fs::write(dir.path().join(APP_ZIP), &zip).unwrap();
+        let call = release_callback(Some(dir.path()));
+
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/app/download", None, "")),
+            (401, "UNAUTHORIZED".into())
+        );
+        let (code, content_type, bytes, disposition) =
+            binary_body(dispatch(&call, "GET", "/v1/app/download", Some(TOKEN), ""));
+        assert_eq!(code, 200);
+        assert_eq!(content_type, "application/zip");
+        assert_eq!(bytes, zip);
+        assert_eq!(disposition, Some(APP_DISPOSITION));
+
+        std::fs::remove_file(dir.path().join(APP_ZIP)).unwrap();
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/app/download", Some(TOKEN), "")),
+            (404, "NOT_FOUND".into())
+        );
+
+        // Sparse oversized bundle: metadata alone must trigger 413, never a read.
+        let oversized = std::fs::File::create(dir.path().join(APP_ZIP)).unwrap();
+        oversized.set_len(APP_DOWNLOAD_LIMIT + 1).unwrap();
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/app/download", Some(TOKEN), "")),
+            (413, "PAYLOAD_TOO_LARGE".into())
+        );
+    }
+
+    #[test]
+    fn app_routes_reject_query_and_non_get() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = release_callback(Some(dir.path()));
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "GET",
+                "/v1/app/latest?path=../../etc/passwd",
+                Some(TOKEN),
+                ""
+            )),
+            (400, "INVALID_QUERY".into())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "POST", "/v1/app/download", Some(TOKEN), "")),
+            (405, "READ_ONLY".into())
+        );
     }
 }

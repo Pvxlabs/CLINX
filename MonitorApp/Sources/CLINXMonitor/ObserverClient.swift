@@ -62,6 +62,14 @@ public protocol ArchiveSyncServing: Sendable {
     func unarchiveTask(_ taskRef: String) async throws -> ArchiveListPage
 }
 
+/// Server-published desktop app releases. `latestAppRelease` answers `nil` when
+/// the Observer has no release (HTTP 404); download streams the signed zip to
+/// disk so it is not constrained by the 16 MiB JSON response bound.
+public protocol AppUpdateServing: Sendable {
+    func latestAppRelease() async throws -> AppReleaseInfo?
+    func downloadLatestApp(to destinationURL: URL) async throws
+}
+
 public enum ObserverKeychain {
     private static let service = "com.pvxlabs.clinx.monitor.observer"
     private static func query(account: String) -> [String: Any] {
@@ -122,7 +130,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Se
 }
 
 public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServing,
-                            NetworkObservationServing {
+                            NetworkObservationServing, AppUpdateServing {
     private let baseURL: URL
     private let session: URLSession
     private let credential: @Sendable () throws -> String
@@ -153,6 +161,20 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         configuration.timeoutIntervalForResource = 15
         configuration.waitsForConnectivity = false
         configuration.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }
+    /// App bundles are up to 100 MiB; the JSON session's 15 s resource cap is
+    /// intentionally not applied to the streaming download.
+    private static func makeDownloadSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [:]
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 15 * 60
+        configuration.waitsForConnectivity = false
+        configuration.httpMaximumConnectionsPerHost = 1
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
     private func get<T: Decodable & Sendable>(_ path: String,
@@ -306,6 +328,45 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         return page
     }
 
+    // MARK: - App updates
+
+    public func latestAppRelease() async throws -> AppReleaseInfo? {
+        do {
+            let value: AppReleaseInfo = try await get("v1/app/latest")
+            guard value.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+            return value
+        } catch MonitorError.server(404) {
+            return nil
+        }
+    }
+
+    public func downloadLatestApp(to destinationURL: URL) async throws {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        else { throw MonitorError.invalidEndpoint }
+        components.path = "/v1/app/download"
+        components.queryItems = nil
+        guard let url = components.url else { throw MonitorError.invalidEndpoint }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer " + (try credential()), forHTTPHeaderField: "Authorization")
+        request.setValue("application/zip", forHTTPHeaderField: "Accept")
+        let downloadSession = Self.makeDownloadSession()
+        defer { downloadSession.finishTasksAndInvalidate() }
+        let (temporary, response) = try await downloadSession.download(for: request)
+        guard let http = response as? HTTPURLResponse else { throw MonitorError.invalidResponse }
+        guard http.statusCode == 200 else { throw MonitorError.server(http.statusCode) }
+        if let mime = http.mimeType, mime != "application/zip" {
+            throw MonitorError.invalidResponse
+        }
+        let manager = FileManager.default
+        try manager.createDirectory(at: destinationURL.deletingLastPathComponent(),
+                                    withIntermediateDirectories: true)
+        if manager.fileExists(atPath: destinationURL.path) {
+            try manager.removeItem(at: destinationURL)
+        }
+        try manager.moveItem(at: temporary, to: destinationURL)
+    }
+
 }
 
 /// A manually configured read-only Observer host (for example `imac` alongside `p620`).
@@ -320,11 +381,13 @@ struct ManualObserverNode: Codable, Identifiable, Equatable, Sendable {
 /// Aggregates multiple independent unified-engine Observers (for example P620 + iMac)
 /// behind the existing single-observer protocols without altering the read-only contract.
 actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
-                         NetworkObservationServing {
+                         NetworkObservationServing, AppUpdateServing {
     private let clients: [ObserverClient]
     private var taskOwners: [String: Int] = [:]
     private var cachedPages: [String: TaskPage] = [:]
     private var cachedArchives: [Int: [RemoteArchiveEntry]] = [:]
+    /// Node that most recently answered `/v1/app/latest`; downloads prefer it.
+    private var releaseOwner: Int?
 
     init(clients: [ObserverClient]) {
         self.clients = clients
@@ -578,5 +641,42 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
             return try await first.observationActivity(id, cursor: cursor)
         }
         throw MonitorError.incompatibleSchema
+    }
+
+    // MARK: - App updates
+
+    func latestAppRelease() async throws -> AppReleaseInfo? {
+        var order = Array(clients.indices)
+        if let owner = releaseOwner, owner < clients.count {
+            order.removeAll { $0 == owner }
+            order.insert(owner, at: 0)
+        }
+        // A node without a release (404) or an unreachable node is silent here;
+        // the manager ignores errors and simply keeps no pending update.
+        for index in order {
+            if let release = try? await clients[index].latestAppRelease(), let release {
+                releaseOwner = index
+                return release
+            }
+        }
+        return nil
+    }
+
+    func downloadLatestApp(to destinationURL: URL) async throws {
+        var order = Array(clients.indices)
+        if let owner = releaseOwner, owner < clients.count {
+            order.removeAll { $0 == owner }
+            order.insert(owner, at: 0)
+        }
+        var firstError: Error?
+        for index in order {
+            do {
+                try await clients[index].downloadLatestApp(to: destinationURL)
+                return
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? MonitorError.invalidEndpoint
     }
 }

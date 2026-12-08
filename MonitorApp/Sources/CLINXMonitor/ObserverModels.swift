@@ -221,3 +221,28 @@ public struct ArchiveListPage: Codable, Sendable {
 struct ArchiveWriteRequest: Encodable, Sendable {
     let items: [RemoteArchiveEntry]
 }
+
+/// `GET /v1/app/latest` — the server-published app release manifest.
+/// `build` is the monotonic `CFBundleVersion` used by the client updater.
+public struct AppReleaseInfo: Codable, Sendable, Equatable {
+    public let schemaVersion: String
+    public let version: String
+    public let build: Int64
+    public let commit: String
+    public let sha256: String
+    public let sizeBytes: Int64
+    public let publishedAt: String
+    public let notes: String?
+
+    public init(schemaVersion: String, version: String, build: Int64, commit: String,
+                sha256: String, sizeBytes: Int64, publishedAt: String, notes: String?) {
+        self.schemaVersion = schemaVersion
+        self.version = version
+        self.build = build
+        self.commit = commit
+        self.sha256 = sha256
+        self.sizeBytes = sizeBytes
+        self.publishedAt = publishedAt
+        self.notes = notes
+    }
+}

@@ -313,6 +313,11 @@ impl Observer {
                 json!({"credential":self.config["credential"],"network_configured":truth(&self.config["mcp"])||self.directory.is_some()}),
             ),
             "observer_http.credential" => Ok(self.config["credential"].clone()),
+            // Read-only app release routes share the same server-owned directory.
+            // The outer wrapper below supplies the `{"value": ...}` envelope.
+            "observer_http.app_root" => Ok(observer_http::releases_dir()
+                .map(|path| json!(path.to_string_lossy()))
+                .unwrap_or(Value::Null)),
             "observer_http.audit" => {
                 let _ = writeln!(std::io::stdout().lock(), "{a}");
                 Ok(Value::Null)

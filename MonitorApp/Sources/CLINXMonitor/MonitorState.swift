@@ -140,6 +140,8 @@ final class MonitorStore: ObservableObject {
 
     var activityService: (any ActivityServing)? { service as? any ActivityServing }
     var observationService: (any NetworkObservationServing)? { networkService }
+    /// Current endpoint's app-release channel; `nil` for synthetic sources.
+    var appUpdateService: (any AppUpdateServing)? { service as? any AppUpdateServing }
     var activitySource: String { archiveSource }
 
     private var service: (any ObserverServing)?
