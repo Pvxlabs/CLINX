@@ -1,5 +1,6 @@
-//! Loopback Observer HTTP lifecycle, authentication and route policy. Read-only
-//! callbacks use existing Rust projections; no task writer or Provider start.
+//! Loopback Observer HTTP lifecycle, authentication and route policy. Read
+//! callbacks use existing Rust projections; the only writable surface is the
+//! server-side `/v1/archives` preference (never task or Provider state).
 pub type Result<T> = std::result::Result<T, String>;
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -31,6 +32,9 @@ use std::{
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 const LINE_LIMIT: usize = 65536;
 const CLIENT_LIMIT: usize = 16;
+/// Archive POST bodies are small JSON documents; everything else stays bodyless.
+const BODY_LIMIT: usize = 64 * 1024;
+const ARCHIVE_BATCH_LIMIT: usize = 500;
 static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
 static COLLECTOR: LazyLock<Regex> = LazyLock::new(|| {
@@ -212,6 +216,112 @@ fn read(call: &Callback, target: &str, method: &str, args: Value) -> Response {
         json!({"target":target,"method":method,"arguments":args}),
     )
 }
+fn write(call: &Callback, target: &str, method: &str, args: Value) -> Response {
+    callback(
+        call,
+        "observer_http.write",
+        json!({"target":target,"method":method,"arguments":args}),
+    )
+}
+fn archive_task_ref(value: &Value) -> std::result::Result<&str, Failure> {
+    let value = text(value);
+    if IDENTIFIER.is_match(value) {
+        Ok(value)
+    } else {
+        Err(Failure::api(400, "INVALID_QUERY"))
+    }
+}
+fn archive_identifier(value: &Value) -> std::result::Result<Value, Failure> {
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::String(value) if IDENTIFIER.is_match(value) => Ok(json!(value)),
+        _ => Err(Failure::api(400, "INVALID_QUERY")),
+    }
+}
+fn archive_item(value: &Value) -> std::result::Result<Value, Failure> {
+    let task_ref = archive_task_ref(&value["task_ref"])?;
+    let title = text(&value["title"]);
+    if title.is_empty() || title.len() > 512 || title.chars().any(char::is_control) {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    let archived_at = match &value["archived_at"] {
+        Value::Null => Value::Null,
+        Value::String(value) if !value.is_empty() && value.len() <= 64 => {
+            if value.chars().any(char::is_control) {
+                return Err(Failure::api(400, "INVALID_QUERY"));
+            }
+            json!(value)
+        }
+        _ => return Err(Failure::api(400, "INVALID_QUERY")),
+    };
+    Ok(json!({
+        "task_ref": task_ref,
+        "execution_ref": archive_identifier(&value["execution_ref"])?,
+        "title": title,
+        "archived_at": archived_at,
+    }))
+}
+fn archive_body(body: &Value) -> std::result::Result<Vec<Value>, Failure> {
+    let raw = body.as_str().unwrap_or("");
+    if raw.is_empty() || raw.len() > BODY_LIMIT {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|_| Failure::api(400, "INVALID_QUERY"))?;
+    let items = match parsed {
+        Value::Array(items) => items,
+        Value::Object(mut object) => match object.remove("items") {
+            Some(Value::Array(items)) => items,
+            Some(_) => return Err(Failure::api(400, "INVALID_QUERY")),
+            None => vec![Value::Object(object)],
+        },
+        _ => return Err(Failure::api(400, "INVALID_QUERY")),
+    };
+    if items.is_empty() || items.len() > ARCHIVE_BATCH_LIMIT {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    items.iter().map(archive_item).collect()
+}
+/// The only writable routes: a server-side archive preference shared by every
+/// macOS client. All other routes keep the strict GET-only boundary.
+fn archives(
+    call: &Callback,
+    method: &str,
+    path: &str,
+    query: &BTreeMap<String, Value>,
+    body: &Value,
+) -> Response {
+    if !query.is_empty() {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    match (method, path) {
+        ("GET", "/v1/archives") => read(call, "store", "list_archives", json!({})),
+        ("POST", "/v1/archives") => {
+            let items = archive_body(body)?;
+            write(call, "store", "archive_tasks", json!({"items": items}))
+        }
+        ("POST", "/v1/archives/restore") => {
+            let raw = body.as_str().unwrap_or("");
+            if raw.is_empty() || raw.len() > BODY_LIMIT {
+                return Err(Failure::api(400, "INVALID_QUERY"));
+            }
+            let parsed: Value =
+                serde_json::from_str(raw).map_err(|_| Failure::api(400, "INVALID_QUERY"))?;
+            let task_ref = archive_task_ref(&parsed["task_ref"])?;
+            write(call, "store", "unarchive_task", json!({"task_ref": task_ref}))
+        }
+        ("DELETE", _) => {
+            let Some(task_ref) = path.strip_prefix("/v1/archives/") else {
+                return Err(Failure::api(404, "NOT_FOUND"));
+            };
+            if !IDENTIFIER.is_match(task_ref) {
+                return Err(Failure::api(400, "INVALID_QUERY"));
+            }
+            write(call, "store", "unarchive_task", json!({"task_ref": task_ref}))
+        }
+        _ => Err(Failure::api(405, "READ_ONLY")),
+    }
+}
 fn request(a: &Value, call: &Callback) -> Response {
     let context = callback(call, "observer_http.context", json!({}))?;
     let token = &context["credential"];
@@ -229,10 +339,14 @@ fn request(a: &Value, call: &Callback) -> Response {
     {
         return Err(Failure::api(401, "UNAUTHORIZED"));
     }
-    if a["method"] != "GET" {
+    let method = text(&a["method"]);
+    let (path, mut query) = target(text(&a["target"]))?;
+    if path == "/v1/archives" || path.starts_with("/v1/archives/") {
+        return archives(call, method, &path, &query, &a["body"]);
+    }
+    if method != "GET" {
         return Err(Failure::api(405, "READ_ONLY"));
     }
-    let (path, mut query) = target(text(&a["target"]))?;
     let collector = &COLLECTOR;
     if let Some(c) = collector.captures(&path) {
         return read(
@@ -421,6 +535,7 @@ struct HttpRequest {
     method: String,
     target: String,
     headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 fn line(reader: &mut BufReader<TcpStream>) -> std::io::Result<Vec<u8>> {
     let mut line = Vec::new();
@@ -490,6 +605,35 @@ fn parse(reader: &mut BufReader<TcpStream>) -> std::result::Result<Option<HttpRe
             value.trim_start_matches([' ', '\t']).into(),
         ));
     }
+    let mut lengths = headers
+        .iter()
+        .filter(|(key, _)| key == "content-length")
+        .map(|(_, value)| value.as_str());
+    let declared = lengths.next();
+    if lengths.next().is_some() {
+        return Err(Failure::api(400, "INVALID_REQUEST"));
+    }
+    let length = match declared {
+        None => 0,
+        Some(value) if value.is_empty() => 0,
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| Failure::api(400, "INVALID_REQUEST"))?,
+    };
+    if length > BODY_LIMIT {
+        return Err(Failure::api(400, "INVALID_REQUEST"));
+    }
+    let mut body = Vec::new();
+    if length > 0 {
+        // Only archive POSTs carry a body; every other method stays bodyless.
+        if fields[0] != "POST" {
+            return Err(Failure::api(400, "BODY_NOT_ALLOWED"));
+        }
+        body.resize(length, 0);
+        reader
+            .read_exact(&mut body)
+            .map_err(|_| Failure::other())?;
+    }
     let target = if fields[1].starts_with("//") {
         format!("/{}", fields[1].trim_start_matches('/'))
     } else {
@@ -499,6 +643,7 @@ fn parse(reader: &mut BufReader<TcpStream>) -> std::result::Result<Option<HttpRe
         method: fields[0].into(),
         target,
         headers,
+        body,
     }))
 }
 fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
@@ -524,17 +669,16 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
                 .iter()
                 .find(|(k, _)| k == "transfer-encoding")
                 .is_some_and(|(_, v)| !v.is_empty())
-                || r.headers
-                    .iter()
-                    .find(|(k, _)| k == "content-length")
-                    .is_some_and(|(_, v)| v != "0")
             {
                 Err(Failure::api(400, "BODY_NOT_ALLOWED"))
             } else {
-                request(
-                    &json!({"method":r.method,"target":r.target,"authorization":auth[0]}),
-                    &call,
-                )
+                match String::from_utf8(r.body) {
+                    Ok(body) => request(
+                        &json!({"method":r.method,"target":r.target,"authorization":auth[0],"body":body}),
+                        &call,
+                    ),
+                    Err(_) => Err(Failure::api(400, "INVALID_REQUEST")),
+                }
             }
         }
         Err(e) if e.kind == "other" => return,
@@ -803,6 +947,206 @@ impl Runtime {
                 Ok(Value::Null)
             }
             _ => Err("OBSERVER_HTTP_OPERATION_UNKNOWN".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const TOKEN: &str = "archive_qualification_xxxxxxxxxxxxxxxx";
+
+    fn callback(log: Arc<Mutex<Vec<(String, Value)>>>) -> Callback {
+        Arc::new(move |op, a| {
+            log.lock().unwrap().push((op.to_string(), a.clone()));
+            Ok(match op {
+                "observer_http.context" => {
+                    json!({"value":{"credential":TOKEN,"network_configured":true}})
+                }
+                "observer_http.credential" => json!({"value":TOKEN}),
+                "observer_http.audit" => json!({"value":null}),
+                "observer_http.read" => json!({
+                    "value": {"schema_version":"1","items":[
+                        {"task_ref":"tsk_a","execution_ref":null,"title":"A","archived_at":"2026-01-01T00:00:00Z"}
+                    ]}
+                }),
+                "observer_http.write" => json!({
+                    "value": {"schema_version":"1","items":[
+                        {"task_ref":"tsk_b","execution_ref":null,"title":"B","archived_at":"2026-01-02T00:00:00Z"}
+                    ]}
+                }),
+                _ => return Err("OBSERVER_HTTP_CALLBACK_INVALID".into()),
+            })
+        })
+    }
+
+    fn dispatch(
+        call: &Callback,
+        method: &str,
+        target: &str,
+        authorization: Option<&str>,
+        body: &str,
+    ) -> Response {
+        request(
+            &json!({
+                "method": method,
+                "target": target,
+                "authorization": authorization.map(|token| format!("Bearer {token}")),
+                "body": body,
+            }),
+            call,
+        )
+    }
+
+    fn status(result: &Response) -> (u16, String) {
+        match result {
+            Ok(_) => (200, String::new()),
+            Err(failure) => (failure.status, failure.code.clone()),
+        }
+    }
+
+    #[test]
+    fn archives_require_bearer_and_keep_reads_get_only() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let call = callback(log.clone());
+
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/archives", None, "")),
+            (401, "UNAUTHORIZED".into())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/archives", Some("wrong"), "")),
+            (401, "UNAUTHORIZED".into())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/archives", Some(TOKEN), "")),
+            (200, String::new())
+        );
+        let logged = log.lock().unwrap();
+        let read = logged
+            .iter()
+            .find(|(op, _)| op == "observer_http.read")
+            .expect("GET /v1/archives must use the read callback");
+        assert_eq!(read.1["method"], "list_archives");
+        drop(logged);
+
+        // Every other route remains GET-only.
+        assert_eq!(
+            status(&dispatch(&call, "POST", "/v1/health", Some(TOKEN), "")),
+            (405, "READ_ONLY".into())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "PUT", "/v1/archives", Some(TOKEN), "")),
+            (405, "READ_ONLY".into())
+        );
+    }
+
+    #[test]
+    fn archive_writes_accept_batch_single_and_delete() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let call = callback(log.clone());
+
+        let batch = r#"{"items":[{"task_ref":"tsk_a","title":"A"},{"task_ref":"tsk_b","execution_ref":"exe_b","title":"B"}]}"#;
+        assert_eq!(
+            status(&dispatch(&call, "POST", "/v1/archives", Some(TOKEN), batch)),
+            (200, String::new())
+        );
+        let single = r#"{"task_ref":"tsk_c","title":"C"}"#;
+        assert_eq!(
+            status(&dispatch(&call, "POST", "/v1/archives", Some(TOKEN), single)),
+            (200, String::new())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "POST",
+                "/v1/archives/restore",
+                Some(TOKEN),
+                r#"{"task_ref":"tsk_a"}"#
+            )),
+            (200, String::new())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "DELETE",
+                "/v1/archives/tsk_a",
+                Some(TOKEN),
+                ""
+            )),
+            (200, String::new())
+        );
+        // Invalid refs and bodies never reach the engine callback.
+        assert_eq!(
+            status(&dispatch(&call, "DELETE", "/v1/archives/bad%ref", Some(TOKEN), "")),
+            (400, "INVALID_REQUEST".into())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "POST", "/v1/archives", Some(TOKEN), "{}")),
+            (400, "INVALID_QUERY".into())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "POST",
+                "/v1/archives",
+                Some(TOKEN),
+                r#"{"task_ref":"tsk_a"}"#
+            )),
+            (400, "INVALID_QUERY".into())
+        );
+
+        let logged = log.lock().unwrap();
+        let writes = logged
+            .iter()
+            .filter(|(op, _)| op == "observer_http.write")
+            .map(|(_, value)| value.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(writes.len(), 4);
+        assert_eq!(writes[0]["method"], "archive_tasks");
+        assert_eq!(writes[0]["arguments"]["items"][1]["task_ref"], "tsk_b");
+        assert_eq!(writes[1]["arguments"]["items"][0]["task_ref"], "tsk_c");
+        assert_eq!(writes[2]["method"], "unarchive_task");
+        assert_eq!(writes[2]["arguments"]["task_ref"], "tsk_a");
+        assert_eq!(writes[3]["method"], "unarchive_task");
+    }
+
+    #[test]
+    fn parse_reads_a_bounded_post_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let wire = b"POST /v1/archives HTTP/1.1\r\nAuthorization: Bearer x\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+        let writer = thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            client.write_all(&wire).unwrap();
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let mut reader = BufReader::new(stream);
+        let parsed = parse(&mut reader).unwrap().unwrap();
+        writer.join().unwrap();
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.target, "/v1/archives");
+        assert_eq!(parsed.body, b"{}");
+    }
+
+    #[test]
+    fn parse_rejects_oversized_and_get_bodies() {
+        for wire in [
+            b"POST /v1/archives HTTP/1.1\r\nContent-Length: 70000\r\n\r\n".to_vec(),
+            b"GET /v1/archives HTTP/1.1\r\nContent-Length: 1\r\n\r\nx".to_vec(),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let writer = thread::spawn(move || {
+                let (mut client, _) = listener.accept().unwrap();
+                let _ = client.write_all(&wire);
+            });
+            let stream = TcpStream::connect(address).unwrap();
+            let mut reader = BufReader::new(stream);
+            assert!(parse(&mut reader).is_err());
+            writer.join().unwrap();
         }
     }
 }

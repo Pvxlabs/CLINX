@@ -318,6 +318,9 @@ impl Observer {
                 Ok(Value::Null)
             }
             "observer_http.read" => self.read(&a),
+            // Archive writes live only in the unified engine; the legacy
+            // observer keeps its read-only boundary.
+            "observer_http.write" => Err("READ_ONLY".into()),
             _ => Err("OBSERVER_HTTP_CALLBACK_INVALID".into()),
         };
         Ok(match result {
@@ -340,6 +343,7 @@ fn fault(target: &str, code: &str) -> Value {
         match code {
             "TASK_NOT_FOUND" | "RUST_TASKS_USE_OBSERVATIONS_V2" => ("api", 404),
             "INVALID_CURSOR" => ("api", 400),
+            "READ_ONLY" => ("api", 405),
             "CURSOR_RESET_REQUIRED"
             | "ACTIVITY_EXECUTION_CHANGED"
             | "ACTIVITY_CURSOR_RESET_REQUIRED" => ("api", 409),

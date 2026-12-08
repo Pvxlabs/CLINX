@@ -7,7 +7,8 @@ struct LocalArchiveView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "archivebox").foregroundStyle(DS.Palette.textSecondary)
-                Text("Archived on this Mac").font(DS.Font.bodyEmphasis)
+                Text(store.archiveSyncActive ? "Archived (Synced)" : "Archived on this Mac")
+                    .font(DS.Font.bodyEmphasis)
                 Spacer()
                 Text("\(store.currentArchives.count)")
                     .font(DS.Font.meta).monospacedDigit()
@@ -32,7 +33,9 @@ struct LocalArchiveView: View {
                 .frame(height: min(CGFloat(store.currentArchives.count) * 46 + 16, 292))
             }
             Divider().overlay(DS.Palette.divider)
-            Text("Hidden on this Mac. Restore to show in the list.")
+            Text(store.archiveSyncActive
+                 ? "Synced with the Observer. Restore to show in the list."
+                 : "Hidden on this Mac. Restore to show in the list.")
                 .font(DS.Font.meta)
                 .foregroundStyle(DS.Palette.textTertiary)
                 .padding(16)

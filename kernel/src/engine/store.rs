@@ -98,6 +98,16 @@ CREATE INDEX IF NOT EXISTS tasks_created        ON tasks(created_at DESC);
 CREATE INDEX IF NOT EXISTS executions_task      ON executions(task_ref, attempt);
 CREATE INDEX IF NOT EXISTS events_task_seq      ON events(task_ref, seq);
 CREATE INDEX IF NOT EXISTS events_execution_seq ON events(execution_ref, seq);
+
+CREATE TABLE IF NOT EXISTS archived_tasks (
+  task_ref      TEXT PRIMARY KEY,
+  execution_ref TEXT,
+  title         TEXT NOT NULL,
+  archived_at   TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS archived_tasks_archived_at
+  ON archived_tasks(archived_at DESC);
 "#;
 
 /// Read-only observation tables for externally discovered CLI sessions.
@@ -322,6 +332,26 @@ pub struct Finish {
     pub result_text: Option<String>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+}
+
+/// One server-side archived task. `archived_at` is an ISO-8601 UTC timestamp;
+/// the table is a presentation preference only and never changes task state.
+#[derive(Clone, Debug)]
+pub struct ArchivedTaskRow {
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub title: String,
+    pub archived_at: String,
+}
+
+/// A client-supplied archive write. `archived_at` defaults to the store clock
+/// so a single-item POST needs only `task_ref` and `title`.
+#[derive(Clone, Debug)]
+pub struct ArchiveWrite {
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub title: String,
+    pub archived_at: Option<String>,
 }
 
 /// One externally observed CLI session. Identity is the provider session UUID;
@@ -1006,6 +1036,63 @@ impl Store {
                 .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?,
         );
         Ok(tasks)
+    }
+
+    /// Every server-side archive, newest first. The table is independent of the
+    /// task state machine so a restored client never mutates task/executions.
+    pub fn list_archived_tasks(&self) -> Result<Vec<ArchivedTaskRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT task_ref, execution_ref, title, archived_at FROM archived_tasks \
+             ORDER BY archived_at DESC, task_ref ASC",
+        ))?;
+        let rows = db(statement.query_map([], |row| {
+            Ok(ArchivedTaskRow {
+                task_ref: row.get(0)?,
+                execution_ref: row.get(1)?,
+                title: row.get(2)?,
+                archived_at: row.get(3)?,
+            })
+        }))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Idempotent archive upsert for one or many entries. `INSERT OR REPLACE`
+    /// keeps `task_ref` the primary identity so repeated client syncs converge.
+    pub fn archive_tasks(&self, entries: &[ArchiveWrite]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction =
+            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        for entry in entries {
+            db(transaction.execute(
+                "INSERT OR REPLACE INTO archived_tasks \
+                 (task_ref, execution_ref, title, archived_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    entry.task_ref,
+                    entry.execution_ref,
+                    entry.title,
+                    entry.archived_at.clone().unwrap_or_else(|| now.clone()),
+                ],
+            ))?;
+        }
+        db(transaction.commit())?;
+        Ok(())
+    }
+
+    /// Remove one archive. Returns whether a row existed; a repeated delete is
+    /// idempotent and still reports success at the HTTP layer.
+    pub fn unarchive_task(&self, task_ref: &str) -> Result<bool> {
+        let connection = self.lock()?;
+        let removed = db(connection.execute(
+            "DELETE FROM archived_tasks WHERE task_ref = ?1",
+            params![task_ref],
+        ))?;
+        Ok(removed > 0)
     }
 
     fn list_external_tasks(&self, kind: &str, limit: usize) -> Result<Vec<TaskRow>> {
@@ -1976,4 +2063,66 @@ fn insert_event(
         ],
     ))?;
     Ok(connection.last_insert_rowid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(task_ref: &str, title: &str, archived_at: &str) -> ArchiveWrite {
+        ArchiveWrite {
+            task_ref: task_ref.into(),
+            execution_ref: Some(format!("exe_{task_ref}")),
+            title: title.into(),
+            archived_at: Some(archived_at.into()),
+        }
+    }
+
+    #[test]
+    fn archived_tasks_are_idempotent_and_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("archive.sqlite3")).unwrap();
+        store
+            .archive_tasks(&[
+                entry("tsk_b", "Second", "2026-01-01T00:00:00Z"),
+                entry("tsk_a", "First", "2026-01-02T00:00:00Z"),
+            ])
+            .unwrap();
+
+        let rows = store.list_archived_tasks().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].task_ref, "tsk_a");
+        assert_eq!(rows[1].task_ref, "tsk_b");
+
+        // Re-archiving the same task_ref replaces rather than duplicates.
+        store
+            .archive_tasks(&[entry("tsk_b", "Second revised", "2026-01-03T00:00:00Z")])
+            .unwrap();
+        let rows = store.list_archived_tasks().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].task_ref, "tsk_b");
+        assert_eq!(rows[0].title, "Second revised");
+        assert_eq!(rows[0].execution_ref.as_deref(), Some("exe_tsk_b"));
+    }
+
+    #[test]
+    fn archive_defaults_timestamp_and_unarchive_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("archive.sqlite3")).unwrap();
+        store
+            .archive_tasks(&[ArchiveWrite {
+                task_ref: "tsk_one".into(),
+                execution_ref: None,
+                title: "One".into(),
+                archived_at: None,
+            }])
+            .unwrap();
+        let rows = store.list_archived_tasks().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].archived_at.is_empty());
+
+        assert!(store.unarchive_task("tsk_one").unwrap());
+        assert!(!store.unarchive_task("tsk_one").unwrap());
+        assert!(store.list_archived_tasks().unwrap().is_empty());
+    }
 }

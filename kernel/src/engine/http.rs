@@ -1,10 +1,15 @@
-//! Read-only Observer HTTP projection for the macOS client.
+//! Observer HTTP projection for the macOS client.
 //!
-//! Reuses the hardened `observer_http` loopback server (bearer auth,
-//! GET-only, bounded responses) and supplies the engine store as the read
-//! source. Routes are unchanged from the existing MonitorApp contract.
+//! Reuses the hardened `observer_http` loopback server (bearer auth, bounded
+//! responses) and supplies the engine store as the source. Task/health reads
+//! stay GET-only; `/v1/archives` is the single writable surface so every client
+//! shares one server-side archive preference.
 
-use crate::engine::{Result, Store, model, projection};
+use crate::engine::{
+    Result, Store,
+    model, projection,
+    store::{ArchiveWrite, ArchivedTaskRow},
+};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -25,7 +30,137 @@ pub fn callback(
         "observer_http.credential" => Ok(json!({"value": token})),
         "observer_http.audit" => Ok(json!({"value": Value::Null})),
         "observer_http.read" => Ok(read(&store, &heartbeat, &arguments)),
+        // The unified engine is the only server that accepts archive writes;
+        // every other target stays on the read-only projection below.
+        "observer_http.write" => Ok(write(&store, &arguments)),
         _ => Err("OBSERVER_HTTP_OPERATION_UNKNOWN".into()),
+    }
+}
+
+fn write(store: &Store, args: &Value) -> Value {
+    let target = args["target"].as_str().unwrap_or("");
+    let method = args["method"].as_str().unwrap_or("");
+    let arguments = &args["arguments"];
+    let outcome: std::result::Result<Value, (u16, &'static str)> = match (target, method) {
+        ("store", "list_archives") => list_archives(store),
+        ("store", "archive_tasks") => archive_tasks(store, arguments),
+        ("store", "unarchive_task") => unarchive_task(store, arguments),
+        _ => Err((404, "NOT_FOUND")),
+    };
+    match outcome {
+        Ok(value) => json!({"value": value}),
+        Err((status, code)) => json!({"fault": {"kind": "api", "code": code, "status": status}}),
+    }
+}
+
+fn archive_page(rows: &[ArchivedTaskRow]) -> Value {
+    json!({
+        "schema_version": "1",
+        "items": rows.iter().map(|row| json!({
+            "task_ref": row.task_ref,
+            "execution_ref": row.execution_ref,
+            "title": row.title,
+            "archived_at": row.archived_at,
+        })).collect::<Vec<_>>()
+    })
+}
+
+fn list_archives(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
+    let rows = store
+        .list_archived_tasks()
+        .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+    Ok(archive_page(&rows))
+}
+
+fn archive_tasks(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let items = arguments["items"]
+        .as_array()
+        .ok_or((400, "INVALID_QUERY"))?;
+    if items.len() > 500 {
+        return Err((400, "INVALID_QUERY"));
+    }
+    let mut writes = Vec::with_capacity(items.len());
+    for item in items {
+        writes.push(ArchiveWrite {
+            task_ref: archive_task_ref(&item["task_ref"])?.to_owned(),
+            execution_ref: archive_identifier(&item["execution_ref"])?,
+            title: archive_title(&item["title"])?.to_owned(),
+            archived_at: archive_timestamp(&item["archived_at"])?,
+        });
+    }
+    store
+        .archive_tasks(&writes)
+        .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+    list_archives(store)
+}
+
+fn unarchive_task(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let task_ref = archive_task_ref(&arguments["task_ref"])?;
+    store
+        .unarchive_task(task_ref)
+        .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+    list_archives(store)
+}
+
+fn archive_task_ref(value: &Value) -> std::result::Result<&str, (u16, &'static str)> {
+    let value = value.as_str().unwrap_or("");
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err((400, "INVALID_QUERY"));
+    }
+    Ok(value)
+}
+
+fn archive_identifier(
+    value: &Value,
+) -> std::result::Result<Option<String>, (u16, &'static str)> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(value) if !value.is_empty() && value.len() <= 128 => {
+            if value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            {
+                Ok(Some(value.clone()))
+            } else {
+                Err((400, "INVALID_QUERY"))
+            }
+        }
+        _ => Err((400, "INVALID_QUERY")),
+    }
+}
+
+fn archive_title(value: &Value) -> std::result::Result<&str, (u16, &'static str)> {
+    let value = value.as_str().unwrap_or("");
+    if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
+        return Err((400, "INVALID_QUERY"));
+    }
+    Ok(value)
+}
+
+fn archive_timestamp(
+    value: &Value,
+) -> std::result::Result<Option<String>, (u16, &'static str)> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(value) if !value.is_empty() && value.len() <= 64 => {
+            if value.chars().any(char::is_control) {
+                Err((400, "INVALID_QUERY"))
+            } else {
+                Ok(Some(value.clone()))
+            }
+        }
+        _ => Err((400, "INVALID_QUERY")),
     }
 }
 
@@ -41,6 +176,7 @@ fn read(store: &Store, heartbeat: &AtomicU64, args: &Value) -> Value {
         ("store", "task") => task(store, arguments, &now),
         ("store", "task_events") => events(store, arguments, &now),
         ("store", "task_activity") => activity(store, arguments, &now),
+        ("store", "list_archives") => list_archives(store),
         ("network", "list") => Ok(projection::observation_page()),
         ("network", _) => Err((404, "OBSERVATION_NOT_FOUND")),
         _ => Err((503, "PROJECTION_UNAVAILABLE")),
@@ -220,4 +356,88 @@ fn task_ref(arguments: &Value) -> std::result::Result<String, (u16, &'static str
         return Err((400, "INVALID_QUERY"));
     }
     Ok(value.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        path::Path,
+        sync::{Arc, atomic::AtomicU64},
+    };
+
+    fn engine_callback(dir: &Path) -> impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static {
+        let store = Arc::new(Store::open(&dir.join("archive.sqlite3")).unwrap());
+        engine_callback_with(store)
+    }
+
+    fn engine_callback_with(
+        store: Arc<Store>,
+    ) -> impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static {
+        callback(store, "archive_token_xxxxxxxxxxxxxxxx".into(), Arc::new(AtomicU64::new(1)))
+    }
+
+    fn write_call(call: &impl Fn(&str, Value) -> Result<Value>, method: &str, args: Value) -> Value {
+        call(
+            "observer_http.write",
+            json!({"target":"store","method":method,"arguments":args}),
+        )
+        .unwrap()
+    }
+
+    fn read_call(call: &impl Fn(&str, Value) -> Result<Value>, method: &str) -> Value {
+        call(
+            "observer_http.read",
+            json!({"target":"store","method":method,"arguments":{}}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn archive_routes_write_read_and_restore_through_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = engine_callback(dir.path());
+
+        let page = write_call(
+            &call,
+            "archive_tasks",
+            json!({"items":[
+                {"task_ref":"tsk_a","execution_ref":"exe_a","title":"Alpha","archived_at":"2026-01-02T00:00:00Z"},
+                {"task_ref":"tsk_b","title":"Beta","archived_at":"2026-01-01T00:00:00Z"}
+            ]}),
+        );
+        let page = &page["value"];
+        assert_eq!(page["schema_version"], "1");
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        assert_eq!(page["items"][0]["task_ref"], "tsk_a");
+        assert_eq!(page["items"][0]["execution_ref"], "exe_a");
+
+        // Re-archiving is idempotent and updates the display title.
+        let page = write_call(
+            &call,
+            "archive_tasks",
+            json!({"items":[{"task_ref":"tsk_a","title":"Alpha revised"}]}),
+        );
+        let page = &page["value"];
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        let revised = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["task_ref"] == "tsk_a")
+            .unwrap();
+        assert_eq!(revised["title"], "Alpha revised");
+
+        let listed = &read_call(&call, "list_archives")["value"];
+        assert_eq!(listed, page);
+
+        let restored = &write_call(&call, "unarchive_task", json!({"task_ref":"tsk_a"}))["value"];
+        assert_eq!(restored["items"].as_array().unwrap().len(), 1);
+        assert_eq!(restored["items"][0]["task_ref"], "tsk_b");
+
+        // Invalid refs are rejected before touching SQLite.
+        let fault = write_call(&call, "unarchive_task", json!({"task_ref":"bad/ref"}));
+        assert_eq!(fault["fault"]["status"], 400);
+        assert_eq!(fault["fault"]["code"], "INVALID_QUERY");
+    }
 }

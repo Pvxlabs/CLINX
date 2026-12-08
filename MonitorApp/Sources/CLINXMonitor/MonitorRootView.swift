@@ -201,7 +201,9 @@ struct MonitorRootView: View {
                 }
                 .accessibilityLabel("Recently viewed")
                 ToolbarIconButton(system: "archivebox", size: 13.5,
-                                  help: "已归档对话 (\(store.currentArchives.count))",
+                                  help: store.archiveSyncActive
+                                    ? "已归档对话 · 已同步 (\(store.currentArchives.count))"
+                                    : "已归档对话 (\(store.currentArchives.count))",
                                   active: listPopover == .archive) {
                     listPopover = listPopover == .archive ? nil : .archive
                 }

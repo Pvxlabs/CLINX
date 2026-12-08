@@ -188,3 +188,36 @@ public struct ObserverError: Codable, Sendable {
     public let schemaVersion: String
     public let error: String
 }
+
+/// Server-side archive entry. The archive is a presentation preference owned by
+/// the Observer; it never mutates task or execution state.
+public struct RemoteArchiveEntry: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { taskRef }
+    public let taskRef: String
+    public let executionRef: String?
+    public let title: String
+    public let archivedAt: String
+
+    public init(taskRef: String, executionRef: String?, title: String, archivedAt: String) {
+        self.taskRef = taskRef
+        self.executionRef = executionRef
+        self.title = title
+        self.archivedAt = archivedAt
+    }
+}
+
+/// `GET|POST /v1/archives` envelope.
+public struct ArchiveListPage: Codable, Sendable {
+    public let schemaVersion: String
+    public let items: [RemoteArchiveEntry]
+
+    public init(schemaVersion: String, items: [RemoteArchiveEntry]) {
+        self.schemaVersion = schemaVersion
+        self.items = items
+    }
+}
+
+/// `POST /v1/archives` request body.
+struct ArchiveWriteRequest: Encodable, Sendable {
+    let items: [RemoteArchiveEntry]
+}

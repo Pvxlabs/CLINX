@@ -124,6 +124,10 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var selectedExecutionRef: String?
     @Published private(set) var selectedDetailIncomplete = false
     @Published private(set) var localArchives: [LocalArchiveEntry]
+    /// Server-side archive snapshot; empty until a newer Observer answers.
+    @Published private(set) var remoteArchives: [RemoteArchiveEntry] = []
+    /// True when the connected Observer persists archives (`/v1/archives`).
+    @Published private(set) var archiveSyncActive = false
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
 
@@ -131,6 +135,7 @@ final class MonitorStore: ObservableObject {
     private let lowPowerMode: () -> Bool
     private let defaults: UserDefaults
     private static let archiveKey = "monitor.localArchives.v1"
+    private static let archiveMigrationKey = "monitor.archives.migrated.v1."
     private static let additionalNodesKey = "monitor.additionalNodes.v1"
 
     var activityService: (any ActivityServing)? { service as? any ActivityServing }
@@ -197,7 +202,15 @@ final class MonitorStore: ObservableObject {
     var currentArchives: [LocalArchiveEntry] { localArchives.filter { $0.source == archiveSource } }
 
     func isLocallyArchived(_ task: ObservedTask) -> Bool {
-        localArchives.contains { $0.matches(task, source: archiveSource) }
+        // A live execution must never disappear into the archive: a remote
+        // archive recorded while the task was idle stops applying once it runs.
+        if status(of: task) == .running && task.stage != "IDLE" { return false }
+        if localArchives.contains(where: { $0.matches(task, source: archiveSource) }) {
+            return true
+        }
+        return archiveSyncActive && remoteArchives.contains {
+            $0.taskRef == task.taskRef && ($0.executionRef == nil || $0.executionRef == task.executionRef)
+        }
     }
 
     func archiveLocally(_ task: ObservedTask) {
@@ -205,14 +218,18 @@ final class MonitorStore: ObservableObject {
         let archivable = turns.filter { status(of: $0).canArchiveLocally && !isLocallyArchived($0) }
         guard !archivable.isEmpty else { return }
         let archivedSelection = isSelectedThread(task)
+        var created: [LocalArchiveEntry] = []
         for item in archivable {
-            localArchives.append(LocalArchiveEntry(
+            let entry = LocalArchiveEntry(
                 id: UUID(),
                 source: archiveSource,
                 taskRef: item.taskRef,
                 executionRef: item.executionRef,
-                title: threadTitle(for: task)
-            ))
+                title: threadTitle(for: task),
+                archivedAt: Self.isoNow(now())
+            )
+            localArchives.append(entry)
+            created.append(entry)
             removeHistory(for: item.taskRef)
         }
         persistArchives()
@@ -220,16 +237,149 @@ final class MonitorStore: ObservableObject {
             selectionToken += 1
             clearSelection()
         }
+        // Optimistic: the local list updates immediately; the P620 write runs
+        // in the background and is ignored by older read-only Observers.
+        uploadArchives(created)
     }
 
     func restoreLocalArchive(_ id: UUID) {
+        guard let entry = localArchives.first(where: { $0.id == id }) else { return }
         localArchives.removeAll { $0.id == id }
         persistArchives()
+        uploadRestore(entry)
     }
 
     private func persistArchives() {
         guard let data = try? JSONEncoder().encode(localArchives) else { return }
         defaults.set(data, forKey: Self.archiveKey)
+    }
+
+    // MARK: - Remote archive synchronisation
+
+    private func syncArchives(using service: any ObserverServing) async {
+        guard syntheticScenario == nil,
+              let sync = service as? any ArchiveSyncServing else {
+            // Synthetic snapshots and legacy servers keep the UserDefaults path.
+            return
+        }
+        do {
+            let page = try await sync.archives()
+            remoteArchives = page.items
+            archiveSyncActive = true
+            mergeRemoteArchives(page.items)
+            await migrateLocalArchivesIfNeeded(using: sync)
+        } catch MonitorError.server(404), MonitorError.server(405) {
+            archiveSyncActive = false
+            remoteArchives = []
+        } catch {
+            // Archive sync must never fail the task list refresh.
+        }
+    }
+
+    /// Rebuild the remote-origin half of `localArchives` from the server truth
+    /// while keeping entries this Mac created before the server answered.
+    private func mergeRemoteArchives(_ items: [RemoteArchiveEntry]) {
+        localArchives.removeAll { $0.remote == true }
+        for item in items {
+            guard !localArchives.contains(where: {
+                $0.source == archiveSource && $0.taskRef == item.taskRef
+                    && $0.executionRef == item.executionRef
+            }) else { continue }
+            localArchives.append(LocalArchiveEntry(
+                id: Self.stableArchiveID(source: archiveSource, taskRef: item.taskRef),
+                source: archiveSource,
+                taskRef: item.taskRef,
+                executionRef: item.executionRef,
+                title: item.title,
+                archivedAt: item.archivedAt,
+                remote: true
+            ))
+        }
+        persistArchives()
+    }
+
+    private func migrateLocalArchivesIfNeeded(using sync: any ArchiveSyncServing) async {
+        let key = Self.archiveMigrationKey + archiveSource
+        guard !defaults.bool(forKey: key) else { return }
+        let pending = localArchives.filter { $0.source == archiveSource && $0.remote != true }
+        guard remoteArchives.isEmpty, !pending.isEmpty else {
+            // A populated server is authoritative; never replay old local rows.
+            defaults.set(true, forKey: key)
+            return
+        }
+        let items = pending.map {
+            RemoteArchiveEntry(taskRef: $0.taskRef, executionRef: $0.executionRef,
+                               title: $0.title,
+                               archivedAt: $0.archivedAt ?? Self.isoNow(now()))
+        }
+        do {
+            let page = try await sync.archiveTasks(items)
+            defaults.set(true, forKey: key)
+            remoteArchives = page.items
+            mergeRemoteArchives(page.items)
+        } catch {
+            // Leave the marker unset so the next refresh retries the migration.
+        }
+    }
+
+    private func uploadArchives(_ entries: [LocalArchiveEntry]) {
+        guard syntheticScenario == nil, !entries.isEmpty,
+              let sync = service as? any ArchiveSyncServing else { return }
+        let items = entries.map {
+            RemoteArchiveEntry(taskRef: $0.taskRef, executionRef: $0.executionRef,
+                               title: $0.title,
+                               archivedAt: $0.archivedAt ?? Self.isoNow(now()))
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            guard let page = try? await sync.archiveTasks(items) else { return }
+            self.archiveSyncActive = true
+            self.remoteArchives = page.items
+            self.mergeRemoteArchives(page.items)
+        }
+    }
+
+    private func uploadRestore(_ entry: LocalArchiveEntry) {
+        guard syntheticScenario == nil,
+              let sync = service as? any ArchiveSyncServing else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            guard let page = try? await sync.unarchiveTask(entry.taskRef) else { return }
+            self.archiveSyncActive = true
+            self.remoteArchives = page.items
+            self.mergeRemoteArchives(page.items)
+        }
+    }
+
+    private static func isoNow(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    /// Deterministic UUID so a remote archive keeps the same SwiftUI identity
+    /// across refreshes (FNV-1a over source + task identity).
+    private static func stableArchiveID(source: String, taskRef: String) -> UUID {
+        var h1: UInt64 = 14695981039346656037
+        var h2: UInt64 = 1099511628211
+        for byte in Array((source + "\u{0}" + taskRef).utf8) {
+            h1 = (h1 ^ UInt64(byte)) &* 1099511628211
+            h2 = (h2 &+ UInt64(byte) &* 0x9E37_79B9_7F4A_7C15) ^ (h2 >> 29)
+        }
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for index in 0..<8 {
+            bytes[index] = UInt8((h1 >> (8 * UInt64(index))) & 0xff)
+            bytes[8 + index] = UInt8((h2 >> (8 * UInt64(index))) & 0xff)
+        }
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        let a = hex.startIndex
+        func part(_ start: Int, _ end: Int) -> String {
+            String(hex[hex.index(a, offsetBy: start)..<hex.index(a, offsetBy: end)])
+        }
+        return UUID(uuidString: "\(part(0, 8))-\(part(8, 12))-\(part(12, 16))-\(part(16, 20))-\(part(20, 32))")
+            ?? UUID()
     }
 
     // MARK: - Continuous Conversation Thread Grouping (Gemini Desktop model)
@@ -928,6 +1078,8 @@ final class MonitorStore: ObservableObject {
         navigationIndex = nil
         active = []
         recent = []
+        remoteArchives = []
+        archiveSyncActive = false
         networkObservations = []
         observationRows = []
         selected = nil
@@ -1025,6 +1177,8 @@ final class MonitorStore: ObservableObject {
                 lastSuccessfulFetch = now()
                 failed = false; authFailed = false; failureCount = 0; errorCategory = nil
             }
+            await syncArchives(using: service)
+            guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
             if syntheticScenario == nil && !endpointText.isEmpty {
                 ConversationTurnStore.shared.clearPendingFollowUpIfAppeared(in: allTasks)
                 ConversationTurnStore.shared.backfillTurnsIfNeeded(allTasks)

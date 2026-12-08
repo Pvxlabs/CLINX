@@ -54,6 +54,14 @@ public protocol ObserverServing: Sendable {
     func events(_ ref: String, after: String?) async throws -> EventPage
 }
 
+/// Server-side archive persistence. Older Observers do not expose these routes
+/// and answer 404/405; callers fall back to the local `UserDefaults` archive.
+public protocol ArchiveSyncServing: Sendable {
+    func archives() async throws -> ArchiveListPage
+    func archiveTasks(_ items: [RemoteArchiveEntry]) async throws -> ArchiveListPage
+    func unarchiveTask(_ taskRef: String) async throws -> ArchiveListPage
+}
+
 public enum ObserverKeychain {
     private static let service = "com.pvxlabs.clinx.monitor.observer"
     private static func query(account: String) -> [String: Any] {
@@ -113,7 +121,8 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Se
     }
 }
 
-public actor ObserverClient: ObserverServing, ActivityServing, NetworkObservationServing {
+public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServing,
+                            NetworkObservationServing {
     private let baseURL: URL
     private let session: URLSession
     private let credential: @Sendable () throws -> String
@@ -148,15 +157,25 @@ public actor ObserverClient: ObserverServing, ActivityServing, NetworkObservatio
     }
     private func get<T: Decodable & Sendable>(_ path: String,
                                               query: [URLQueryItem] = []) async throws -> T {
+        try await send("GET", path, query: query)
+    }
+    private func send<T: Decodable & Sendable>(_ method: String,
+                                               _ path: String,
+                                               query: [URLQueryItem] = [],
+                                               body: Data? = nil) async throws -> T {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
         else { throw MonitorError.invalidEndpoint }
         components.path = "/" + path
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw MonitorError.invalidEndpoint }
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        request.httpMethod = method
         request.setValue("Bearer " + (try credential()), forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         // Stream a bounded response; data(for:) could allocate an unbounded hostile response.
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw MonitorError.invalidResponse }
@@ -228,6 +247,30 @@ public actor ObserverClient: ObserverServing, ActivityServing, NetworkObservatio
         return page
     }
 
+    // MARK: - Server-side archives
+
+    public func archives() async throws -> ArchiveListPage {
+        let page: ArchiveListPage = try await get("v1/archives")
+        guard page.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return page
+    }
+
+    public func archiveTasks(_ items: [RemoteArchiveEntry]) async throws -> ArchiveListPage {
+        guard items.count <= 500 else { throw MonitorError.invalidEndpoint }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(ArchiveWriteRequest(items: items))
+        let page: ArchiveListPage = try await send("POST", "v1/archives", body: body)
+        guard page.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return page
+    }
+
+    public func unarchiveTask(_ taskRef: String) async throws -> ArchiveListPage {
+        let page: ArchiveListPage = try await send("DELETE", "v1/archives/" + checkedRef(taskRef))
+        guard page.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return page
+    }
+
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
         var query = filters.query
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -276,10 +319,12 @@ struct ManualObserverNode: Codable, Identifiable, Equatable, Sendable {
 
 /// Aggregates multiple independent unified-engine Observers (for example P620 + iMac)
 /// behind the existing single-observer protocols without altering the read-only contract.
-actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationServing {
+actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
+                         NetworkObservationServing {
     private let clients: [ObserverClient]
     private var taskOwners: [String: Int] = [:]
     private var cachedPages: [String: TaskPage] = [:]
+    private var cachedArchives: [Int: [RemoteArchiveEntry]] = [:]
 
     init(clients: [ObserverClient]) {
         self.clients = clients
@@ -412,6 +457,99 @@ actor MultiNodeObserver: ObserverServing, ActivityServing, NetworkObservationSer
             }
         }
         throw firstError ?? MonitorError.server(404)
+    }
+
+    // MARK: - Server-side archives
+
+    func archives() async throws -> ArchiveListPage {
+        var merged: [RemoteArchiveEntry] = []
+        var succeeded = 0
+        var unsupported = 0
+        var firstError: Error?
+        await withTaskGroup(of: (Int, Result<ArchiveListPage, Error>).self) { group in
+            for (index, client) in clients.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await client.archives())) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            for await (index, outcome) in group {
+                switch outcome {
+                case .success(let page):
+                    succeeded += 1
+                    cachedArchives[index] = page.items
+                    merged.append(contentsOf: page.items)
+                case .failure(let error):
+                    firstError = firstError ?? error
+                    if case MonitorError.server(404) = error { unsupported += 1 }
+                    if case MonitorError.server(405) = error { unsupported += 1 }
+                    if let cached = cachedArchives[index] { merged.append(contentsOf: cached) }
+                }
+            }
+        }
+        if succeeded == 0 {
+            // Every reachable node predates the archive routes.
+            if unsupported == clients.count { throw MonitorError.server(404) }
+            throw firstError ?? MonitorError.invalidResponse
+        }
+        var seen = Set<String>()
+        let items = merged
+            .filter { seen.insert($0.taskRef).inserted }
+            .sorted { $0.archivedAt > $1.archivedAt }
+        return ArchiveListPage(schemaVersion: "1", items: items)
+    }
+
+    func archiveTasks(_ items: [RemoteArchiveEntry]) async throws -> ArchiveListPage {
+        guard !items.isEmpty else { return try await archives() }
+        var grouped: [Int: [RemoteArchiveEntry]] = [:]
+        var unknown: [RemoteArchiveEntry] = []
+        for item in items {
+            if let owner = taskOwners[item.taskRef], owner < clients.count {
+                grouped[owner, default: []].append(item)
+            } else {
+                unknown.append(item)
+            }
+        }
+        var wrote = false
+        var firstError: Error?
+        for (index, entries) in grouped {
+            do {
+                _ = try await clients[index].archiveTasks(entries)
+                wrote = true
+            } catch { firstError = firstError ?? error }
+        }
+        if !unknown.isEmpty {
+            for client in clients {
+                do {
+                    _ = try await client.archiveTasks(unknown)
+                    wrote = true
+                    break
+                } catch { firstError = firstError ?? error }
+            }
+        }
+        guard wrote else { throw firstError ?? MonitorError.invalidEndpoint }
+        return try await archives()
+    }
+
+    func unarchiveTask(_ taskRef: String) async throws -> ArchiveListPage {
+        var wrote = false
+        var unsupported = 0
+        var firstError: Error?
+        for (_, client) in orderedClients(for: taskRef) {
+            do {
+                _ = try await client.unarchiveTask(taskRef)
+                wrote = true
+            } catch {
+                firstError = firstError ?? error
+                if case MonitorError.server(404) = error { unsupported += 1 }
+                if case MonitorError.server(405) = error { unsupported += 1 }
+            }
+        }
+        if !wrote {
+            if unsupported == clients.count { throw MonitorError.server(404) }
+            throw firstError ?? MonitorError.invalidEndpoint
+        }
+        return try await archives()
     }
 
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
