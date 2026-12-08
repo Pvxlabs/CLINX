@@ -183,6 +183,12 @@
   "MonitorApp/Sources/CLINXMonitor/WindowGeometryProbe.swift": {
    "role": "ui"
   },
+  "MonitorApp/Sources/CLINXMonitor/WorkspaceModels.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/CLINXMonitor/WorkspaceView.swift": {
+   "role": "ui"
+  },
   "MonitorApp/Tests/CLINXMonitorTests/ActivityLayoutTests.swift": {
    "role": "qualification"
   },

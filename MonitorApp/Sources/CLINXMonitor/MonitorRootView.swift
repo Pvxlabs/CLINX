@@ -1,37 +1,25 @@
 import AppKit
 import SwiftUI
 
-/// Three-pane desktop shell: Sidebar · List · Inspector, under one compact header.
+/// Linear-style desktop shell: one merged sidebar, a workspace tab strip in the window
+/// header, and a floating canvas that can host one conversation or two independent panes.
 ///
-/// Figma source of truth: the hand-tuned `MonitorWindow` renders in
-/// `CLINX Monitor UI/UX Redesign` (`OgzTpC5hnbctXciUVN6wri`), page `5:3841` (Live / Healthy).
-/// The header is a single 38pt bar — native traffic lights and the
-/// tool buttons all sit on that one level; there is no separate macOS toolbar or search row.
+/// The window header remains a single 38pt bar directly under the native traffic lights.
+/// The old 52pt icon rail, the separate task list column and the 40pt bottom band are gone;
+/// width is spent on the conversation instead.
 struct MonitorRootView: View {
     @ObservedObject var store: MonitorStore
     @StateObject private var updateManager: AppUpdateManager
-    @State private var windowWidth: CGFloat = 1440
-    @State private var listExpanded = true
+    @StateObject private var workspace: WorkspaceStore
     @State private var historyOpen = false
     @State private var listPopover: ListPopover?
-    @State private var preferredListWidth: CGFloat?
-    @State private var listResizeStartWidth: CGFloat?
     @Environment(\.displayScale) private var displayScale
 
-    private var sidebarWidth: CGFloat { DS.Metric.sidebarRailWidth }
-    private var listWidth: CGFloat {
-        let defaultWidth = windowWidth < 1000 ? DS.Metric.listWidthNarrow
-            : (windowWidth < 1280 ? DS.Metric.listWidthMedium : DS.Metric.listWidthWide)
-        let maximum = max(DS.Metric.listWidthNarrow,
-                          windowWidth - sidebarWidth - 8 - DS.Metric.inspectorMinWidth)
-        return min(max(preferredListWidth ?? defaultWidth, DS.Metric.listWidthNarrow), maximum)
-    }
-    private var inspectorWidth: CGFloat { max(0, windowWidth - sidebarWidth - (listExpanded ? listWidth : 0) - 8) }
-    private var inspectorStacked: Bool { inspectorWidth < DS.Metric.inspectorStackThreshold }
     private var borderWidth: CGFloat { 1 / max(displayScale, 1) }
 
     init(store: MonitorStore) {
         _store = ObservedObject(wrappedValue: store)
+        _workspace = StateObject(wrappedValue: WorkspaceStore())
         _updateManager = StateObject(wrappedValue: AppUpdateManager(serviceProvider: { [weak store] in
             store?.appUpdateService
         }))
@@ -41,144 +29,51 @@ struct MonitorRootView: View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
-                    header
+                    topBar
+
                     HStack(spacing: 0) {
-                        SidebarView(store: store, rail: true) {
-                            if !listExpanded { listExpanded = true }
+                        if workspace.sidebarVisible && !workspace.usesOverlaySidebar {
+                            SidebarView(store: store, workspace: workspace)
+                                .frame(width: DS.Metric.workspaceSidebarWidth)
+                                .transition(.move(edge: .leading).combined(with: .opacity))
                         }
-                            .frame(width: sidebarWidth)
-                            .captureGeometry("sidebar")
-                            .background(DS.Palette.canvas)
 
-                        HStack(spacing: 0) {
-                            if listExpanded {
-                                ExecutionListView(store: store, popover: $listPopover)
-                                    .frame(width: listWidth)
-                                    .captureGeometry("list")
-                                    // Draw the shared boundary once, inside the list's existing bounds.
-                                    .overlay(alignment: .trailing) {
-                                        Rectangle().fill(DS.Palette.border)
-                                            .frame(width: borderWidth)
-                                            .allowsHitTesting(false)
-                                    }
-                                    .overlay(alignment: .trailing) {
-                                        Color.clear
-                                            .frame(width: 10)
-                                            .contentShape(Rectangle())
-                                            .offset(x: 5)
-                                            .onHover { hovering in
-                                                if hovering { NSCursor.resizeLeftRight.set() }
-                                                else { NSCursor.arrow.set() }
-                                            }
-                                            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                                                .onChanged { value in
-                                                    let start = listResizeStartWidth ?? listWidth
-                                                    listResizeStartWidth = start
-                                                    preferredListWidth = start + value.translation.width
-                                                }
-                                                .onEnded { _ in
-                                                    preferredListWidth = listWidth
-                                                    listResizeStartWidth = nil
-                                                })
-                                            .accessibilityLabel("Resize task list")
-                                            .accessibilityValue("\(Int(listWidth)) points")
-                                    }
-                            }
-
-                            InspectorView(store: store, stacked: inspectorStacked)
-                                .frame(maxWidth: .infinity)
-                                .captureGeometry("inspector")
-                        }
-                        .clipShape(PanelShape(radius: DS.Metric.panelRadius,
-                                             corners: [.topLeft, .bottomLeft, .topRight, .bottomRight]))
-                        .overlay {
-                            PanelShape(radius: DS.Metric.panelRadius,
-                                       corners: [.topLeft, .bottomLeft, .topRight, .bottomRight])
-                                .strokeBorder(DS.Palette.border, lineWidth: borderWidth)
-                                .allowsHitTesting(false)
-                        }
-                        // One outer border and one shared separator, each one backing pixel.
-                        // The panels stop 40pt above the window bottom in every layout.
-                        .padding(.bottom, DS.Metric.contentBottomInset)
-                        .padding(.trailing, 8)
-                        .frame(maxHeight: .infinity)
-                        .background(DS.Palette.canvas)
+                        WorkspaceCanvasView(store: store, workspace: workspace)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.Palette.canvas)
 
-                // Synthetic-mode edge anchored to the window's absolute top (y=0), drawn as a
-                // ZStack sibling so it is not pushed by the safe-area inset that `.overlay` sees.
+                // Synthetic-mode edge anchored to the window's absolute top (y=0).
                 if store.syntheticScenario != nil {
                     Rectangle().fill(DS.Palette.synthetic)
                         .frame(height: 2)
                         .frame(maxWidth: .infinity)
                 }
+
+                if workspace.usesOverlaySidebar {
+                    overlaySidebar(proxy)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
-            .overlay(alignment: .topLeading) {
-                if historyOpen {
-                    ZStack(alignment: .topLeading) {
-                        Color.clear.contentShape(Rectangle())
-                            .onTapGesture { historyOpen = false }
-                        NavigationHistoryView(store: store) { historyOpen = false }
-                            .frame(width: min(520, max(280, proxy.size.width - 140)))
-                            .background(DS.Palette.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12)
-                                .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
-                            .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
-                            .padding(.top, DS.Metric.contentHeaderHeight)
-                            .padding(.leading, 124)
-                    }
-                    .ignoresSafeArea()
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if let popover = listPopover {
-                    ZStack(alignment: .topLeading) {
-                        Color.clear.contentShape(Rectangle())
-                            .onTapGesture { listPopover = nil }
-                        Group {
-                            switch popover {
-                            case .archive: LocalArchiveView(store: store)
-                            case .options: FilterPopover(store: store)
-                            }
-                        }
-                        .background(DS.Palette.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
-                        .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
-                        .padding(.leading, popover == .archive ? 154 : 188)
-                        .padding(.top, DS.Metric.contentHeaderHeight)
-                    }
-                    .ignoresSafeArea()
-                    .background {
-                        Button("Close list options", action: { listPopover = nil })
-                            .keyboardShortcut(.cancelAction)
-                            .hidden()
-                            .accessibilityHidden(true)
-                    }
-                }
-            }
-            // Environment + connection live here now: one transparent, read-only label in the
-            // window's bottom-right corner rather than a capsule in the toolbar.
+            .overlay(alignment: .topLeading) { historyOverlay(proxy) }
+            .overlay(alignment: .topLeading) { popoverOverlay }
             .overlay(alignment: .bottomTrailing) {
                 RuntimeStatus(state: store.runtimeStatus, environment: store.runtimeEnvironment)
                     .help([store.connectivityNote, store.connectivityDetail, store.connectivityTail]
                         .compactMap { $0 }.joined(separator: " · "))
-                    .padding(.bottom, DS.Metric.runtimeStatusBottomInset)
-                    .padding(.trailing, DS.Metric.runtimeStatusTrailingInset)
+                    .padding(.bottom, DS.Metric.workspaceCanvasInset + 8)
+                    .padding(.trailing, DS.Metric.workspaceCanvasInset + 10)
             }
             .onAppear {
-                windowWidth = proxy.size.width
+                workspace.updateWindowWidth(proxy.size.width)
                 updateManager.start()
             }
-            .onChange(of: proxy.size.width) { windowWidth = $0 }
+            .onChange(of: proxy.size.width) { workspace.updateWindowWidth($0) }
+            .onChange(of: store.selectedRef) { _ in workspace.followSelection(store: store) }
             .onChange(of: listPopover) { if $0 != nil { historyOpen = false } }
             .onChange(of: historyOpen) { if $0 { listPopover = nil } }
         }
@@ -194,23 +89,28 @@ struct MonitorRootView: View {
         }
     }
 
-    // MARK: header
+    // MARK: - Header
 
-    /// One compact header with navigation following the native traffic lights.
-    private var header: some View {
+    private var topBar: some View {
         HStack(spacing: 0) {
-            WindowDragRegion().frame(width: 90)
-            HStack(spacing: 6) {
+            WindowDragRegion().frame(width: 76)
+
+            HStack(spacing: 4) {
                 ToolbarIconButton(system: "sidebar.left", size: 14,
-                                  help: listExpanded ? "Collapse task list" : "Expand task list") {
-                    historyOpen = false
-                    listExpanded.toggle()
+                                  help: workspace.sidebarVisible ? "收起侧边栏  ⌘\\" : "展开侧边栏  ⌘\\",
+                                  active: workspace.sidebarVisible) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        workspace.toggleSidebar()
+                    }
                 }
-                .accessibilityLabel(listExpanded ? "Collapse task list" : "Expand task list")
+                .keyboardShortcut("\\", modifiers: .command)
+                .accessibilityLabel(workspace.sidebarVisible ? "收起侧边栏" : "展开侧边栏")
+
                 ToolbarIconButton(system: "clock", size: 14, help: "Recently viewed", active: historyOpen) {
                     historyOpen.toggle()
                 }
                 .accessibilityLabel("Recently viewed")
+
                 ToolbarIconButton(system: "archivebox", size: 13.5,
                                   help: store.archiveSyncActive
                                     ? "已归档对话 · 已同步 (\(store.currentArchives.count))"
@@ -219,6 +119,7 @@ struct MonitorRootView: View {
                     listPopover = listPopover == .archive ? nil : .archive
                 }
                 .accessibilityLabel("Archived conversations")
+
                 ToolbarIconButton(system: "line.3.horizontal.decrease", size: 13.5,
                                   help: "筛选与排序",
                                   active: listPopover == .options
@@ -230,28 +131,51 @@ struct MonitorRootView: View {
                     listPopover = listPopover == .options ? nil : .options
                 }
                 .accessibilityLabel("Filter and sort")
-                ToolbarIconButton(system: "chevron.left", help: "Back  ⌘[") { store.goBack() }
-                    .disabled(!store.canGoBack)
-                    .opacity(store.canGoBack ? 1 : 0.35)
-                    .accessibilityLabel("Back")
-                    .keyboardShortcut("[", modifiers: .command)
-                ToolbarIconButton(system: "chevron.right", help: "Forward  ⌘]") { store.goForward() }
-                    .disabled(!store.canGoForward)
-                    .opacity(store.canGoForward ? 1 : 0.35)
-                    .accessibilityLabel("Forward")
-                    .keyboardShortcut("]", modifiers: .command)
+
+                ToolbarIconButton(system: "chevron.left", help: "Back  ⌘[") {
+                    store.goBack()
+                }
+                .disabled(!store.canGoBack)
+                .opacity(store.canGoBack ? 1 : 0.35)
+                .accessibilityLabel("Back")
+                .keyboardShortcut("[", modifiers: .command)
+
+                ToolbarIconButton(system: "chevron.right", help: "Forward  ⌘]") {
+                    store.goForward()
+                }
+                .disabled(!store.canGoForward)
+                .opacity(store.canGoForward ? 1 : 0.35)
+                .accessibilityLabel("Forward")
+                .keyboardShortcut("]", modifiers: .command)
             }
             .padding(.trailing, 8)
+
+            WorkspaceTabStrip(store: store, workspace: workspace)
+                .padding(.leading, 4)
+                .layoutPriority(1)
+
             WindowDragRegion()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 10) {
+
+            HStack(spacing: 8) {
                 if updateManager.availableRelease != nil || updateManager.phase != .idle {
                     AppUpdatePill(manager: updateManager)
                 }
+                ToolbarIconButton(system: "rectangle.split.2x1", size: 12.5,
+                                  help: workspace.activeTabHasSplit ? "关闭左右分屏  ⌘D" : "左右分屏  ⌘D",
+                                  active: workspace.activeTabHasSplit) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        workspace.toggleSplit()
+                    }
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                .accessibilityLabel("切换左右分屏")
+
                 ToolbarIconButton(system: "arrow.clockwise", help: "Refresh  ⌘R") {
                     Task { await store.refresh() }
                 }
                 .captureGeometry("refresh")
+
                 ToolbarIconButton(system: "gearshape", help: "Settings  ⌘,") {
                     SettingsOpener.open()
                 }
@@ -262,6 +186,85 @@ struct MonitorRootView: View {
         .frame(height: DS.Metric.contentHeaderHeight)
         .captureGeometry("header")
         .background(DS.Palette.canvas)
+    }
+
+    // MARK: - Overlays
+
+    /// Narrow window + split: the sidebar floats above the canvas as a drawer instead of
+    /// squeezing both panes. The dimmed backdrop dismisses it.
+    private func overlaySidebar(_ proxy: GeometryProxy) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.16)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        workspace.dismissOverlaySidebar()
+                    }
+                }
+                .padding(.top, DS.Metric.contentHeaderHeight)
+
+            SidebarView(store: store, workspace: workspace)
+                .frame(width: DS.Metric.workspaceSidebarWidth,
+                       height: max(0, proxy.size.height - DS.Metric.contentHeaderHeight - 12))
+                .background(RoundedRectangle(cornerRadius: 10).fill(DS.Palette.canvas))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
+                .shadow(color: .black.opacity(0.18), radius: 18, x: 6, y: 4)
+                .padding(.top, DS.Metric.contentHeaderHeight + 6)
+                .padding(.leading, 6)
+        }
+        .ignoresSafeArea()
+    }
+
+    @ViewBuilder
+    private func historyOverlay(_ proxy: GeometryProxy) -> some View {
+        if historyOpen {
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { historyOpen = false }
+                NavigationHistoryView(store: store) { historyOpen = false }
+                    .frame(width: min(520, max(280, proxy.size.width - 140)))
+                    .background(DS.Palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+                    .padding(.top, DS.Metric.contentHeaderHeight)
+                    .padding(.leading, 124)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder
+    private var popoverOverlay: some View {
+        if let popover = listPopover {
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { listPopover = nil }
+                Group {
+                    switch popover {
+                    case .archive: LocalArchiveView(store: store)
+                    case .options: FilterPopover(store: store)
+                    }
+                }
+                .background(DS.Palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+                .padding(.leading, popover == .archive ? 154 : 188)
+                .padding(.top, DS.Metric.contentHeaderHeight)
+            }
+            .ignoresSafeArea()
+            .background {
+                Button("Close list options", action: { listPopover = nil })
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 

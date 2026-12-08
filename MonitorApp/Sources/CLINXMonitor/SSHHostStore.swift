@@ -1025,12 +1025,18 @@ final class DispatchStore: ObservableObject {
     }
 
     func submitNewTask(prompt: String, monitor: MonitorStore) async -> Bool {
+        await submitNewTaskReference(prompt: prompt, monitor: monitor) != nil
+    }
+
+    /// Same submission path as `submitNewTask`, returning the accepted task reference so
+    /// a workspace pane can follow the freshly created turn.
+    func submitNewTaskReference(prompt: String, monitor: MonitorStore) async -> String? {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPrompt.isEmpty else { return false }
+        guard !trimmedPrompt.isEmpty else { return nil }
         let workspace = selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !workspace.isEmpty else {
             submitError = "请先选择一个项目目录"
-            return false
+            return nil
         }
 
         isSubmitting = true
@@ -1076,10 +1082,10 @@ final class DispatchStore: ObservableObject {
                     }
                 }
             }
-            return true
+            return taskRef
         } catch {
             submitError = error.localizedDescription
-            return false
+            return nil
         }
     }
 
@@ -1089,8 +1095,23 @@ final class DispatchStore: ObservableObject {
         prompt: String,
         monitor: MonitorStore
     ) async -> Bool {
+        await submitFollowUpReference(
+            task: task,
+            threadIdentity: threadIdentity,
+            prompt: prompt,
+            monitor: monitor
+        ) != nil
+    }
+
+    /// Same follow-up path, returning the created turn reference.
+    func submitFollowUpReference(
+        task: ObservedTask,
+        threadIdentity: String? = nil,
+        prompt: String,
+        monitor: MonitorStore
+    ) async -> String? {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPrompt.isEmpty else { return false }
+        guard !trimmedPrompt.isEmpty else { return nil }
 
         let resolvedThreadID = threadIdentity ?? monitor.threadIdentity(for: task)
         let target = targetForTask(task)
@@ -1182,13 +1203,13 @@ final class DispatchStore: ObservableObject {
                     }
                 }
             }
-            return true
+            return taskRef
         } catch {
             if ConversationTurnStore.shared.pendingFollowUp?.id == pendingID {
                 ConversationTurnStore.shared.pendingFollowUp = nil
             }
             submitError = error.localizedDescription
-            return false
+            return nil
         }
     }
 

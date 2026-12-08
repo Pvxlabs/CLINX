@@ -81,6 +81,14 @@ struct FilterOption: Identifiable, Hashable {
     var id: String { name }
 }
 
+/// One conversation thread row for the merged sidebar. `id` is the stable thread identity
+/// (tmux session, task root, or external execution), never a single execution.
+struct SidebarThreadSnapshot {
+    let id: String
+    let title: String
+    let task: ObservedTask
+}
+
 private struct ConversationThreadRecord {
     let id: String
     /// Chronological turns from oldest (`Turn 1`) to newest (`Turn N`).
@@ -539,6 +547,18 @@ final class MonitorStore: ObservableObject {
 
     func threadTitle(for task: ObservedTask) -> String {
         conversationTurns(for: task).first?.titleText ?? task.titleText
+    }
+
+    /// Linear-style sidebar snapshot: one row per unarchived conversation thread.
+    /// Computed in a single pass so the sidebar does not re-thread the list per row.
+    var sidebarSnapshot: [SidebarThreadSnapshot] {
+        threadIndexSnapshot.threads.compactMap { record -> SidebarThreadSnapshot? in
+            let representative = record.latestTurn
+            guard !isLocallyArchived(representative) else { return nil }
+            return SidebarThreadSnapshot(id: record.id,
+                                         title: record.turns.first?.titleText ?? representative.titleText,
+                                         task: representative)
+        }
     }
 
     /// Advances selection to a newly submitted follow-up turn inside the active thread

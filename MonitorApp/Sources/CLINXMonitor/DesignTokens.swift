@@ -89,6 +89,24 @@ enum DS {
         /// User correction: halve the former 76pt header + connection band to 38pt.
         static let contentHeaderHeight: CGFloat = 38
 
+        // MARK: Workspace shell (Linear-style sidebar + tabs + split panes)
+
+        /// One merged Linear-style sidebar replaces the former 52pt rail + 208pt list.
+        static let workspaceSidebarWidth: CGFloat = 232
+        /// Sidebar top bar (node status, search, new chat) directly under the window header.
+        static let sidebarHeaderHeight: CGFloat = 36
+        static let sidebarRowHeight: CGFloat = 32
+        /// Per-pane compact header.
+        static let paneHeaderHeight: CGFloat = 36
+        /// Floating workspace card.
+        static let workspaceCanvasRadius: CGFloat = 10
+        static let workspaceCanvasInset: CGFloat = 6
+        /// At or above this window width a split keeps all three columns visible.
+        static let splitAutoCollapseWidth: CGFloat = 1160
+        static let splitHandleHitWidth: CGFloat = 8
+        static let splitFractionMin: CGFloat = 0.28
+        static let splitFractionMax: CGFloat = 0.72
+
         /// Figma `Text:align`: the sidebar count's right edge sits 18pt inside the
         /// SidebarItem's right edge, identically for every view and every state.
         static let sidebarCountTrailingInset: CGFloat = 18

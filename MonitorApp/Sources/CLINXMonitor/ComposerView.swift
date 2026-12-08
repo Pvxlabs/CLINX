@@ -89,6 +89,15 @@ struct TaskComposerCard: View {
     @ObservedObject var store: MonitorStore
     @EnvironmentObject var dispatch: DispatchStore
     let mode: Mode
+    /// Reports the accepted task reference so the hosting workspace pane can switch to
+    /// the newly created turn. Nil keeps the original in-place behaviour.
+    var onTaskCreated: ((String) -> Void)? = nil
+
+    init(store: MonitorStore, mode: Mode, onTaskCreated: ((String) -> Void)? = nil) {
+        _store = ObservedObject(wrappedValue: store)
+        self.mode = mode
+        self.onTaskCreated = onTaskCreated
+    }
 
     @State private var text = ""
     @State private var editorHeight: CGFloat = 28
@@ -477,19 +486,21 @@ struct TaskComposerCard: View {
         let draft = text
         text = ""
         Task {
-            let ok: Bool
+            let created: String?
             switch mode {
             case .newTask:
-                ok = await dispatch.submitNewTask(prompt: content, monitor: store)
+                created = await dispatch.submitNewTaskReference(prompt: content, monitor: store)
             case .followUp(let task, let threadID):
-                ok = await dispatch.submitFollowUp(
+                created = await dispatch.submitFollowUpReference(
                     task: task,
                     threadIdentity: threadID,
                     prompt: content,
                     monitor: store
                 )
             }
-            if !ok {
+            if let created {
+                onTaskCreated?(created)
+            } else {
                 text = draft
             }
         }
@@ -507,6 +518,190 @@ struct TaskComposerCard: View {
         UserDefaults.standard.set("SSH", forKey: "monitor.settingsTab")
         SettingsOpener.open()
         NotificationCenter.default.post(name: .clinxOpenSSHSettings, object: nil)
+    }
+}
+
+// MARK: - Pane composer (explicit per-pane target)
+
+/// Bottom composer bound to exactly one pane's conversation.
+///
+/// The target is passed explicitly and the created reference is reported back; two split
+/// panes never share `MonitorStore.selected`, so a follow-up sent on the right can never
+/// leak into the left conversation.
+struct PaneComposerView: View {
+    @ObservedObject var store: MonitorStore
+    @EnvironmentObject var dispatch: DispatchStore
+
+    let targetTask: ObservedTask?
+    var onTaskCreated: (String) -> Void = { _ in }
+    var onFocus: () -> Void = {}
+
+    @State private var text = ""
+    @State private var editorHeight: CGFloat = 28
+    @State private var isEditorFocused = false
+
+    init(store: MonitorStore,
+         targetTask: ObservedTask?,
+         onTaskCreated: @escaping (String) -> Void = { _ in },
+         onFocus: @escaping () -> Void = {}) {
+        _store = ObservedObject(wrappedValue: store)
+        self.targetTask = targetTask
+        self.onTaskCreated = onTaskCreated
+        self.onFocus = onFocus
+    }
+
+    private var isFollowUpTurnBusy: Bool {
+        guard let task = targetTask else { return false }
+        let terminalStates = ["COMPLETED", "FAILED", "CANCELLED", "STOPPED"]
+        if task.timestamps.completedAt != nil ||
+            terminalStates.contains(task.state) ||
+            terminalStates.contains(task.executionState) {
+            return false
+        }
+        return task.monitorStatus == .running ||
+            ["QUEUED", "DISPATCHING", "RUNNING"].contains(task.state)
+    }
+
+    private var placeholder: String {
+        guard let task = targetTask else { return "输入新指令…" }
+        return "回复 \(task.providerDisplayName)…"
+    }
+
+    private var hasNonEmptyText: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canSend: Bool {
+        hasNonEmptyText && !dispatch.isSubmitting && !isFollowUpTurnBusy
+    }
+
+    private var isSendHighlighted: Bool {
+        canSend || isEditorFocused || hasNonEmptyText
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let error = dispatch.submitError {
+                Text(error)
+                    .font(DS.Font.micro)
+                    .foregroundStyle(DS.Palette.error)
+                    .lineLimit(2)
+                    .padding(.horizontal, 12)
+            }
+
+            if let task = targetTask, task.isExternalSession {
+                externalNote(task)
+            } else {
+                composerRow
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(DS.Palette.surface)
+        .onChange(of: isEditorFocused) { focused in
+            if focused { onFocus() }
+        }
+    }
+
+    private var composerRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            EnterToSendTextEditor(
+                text: $text,
+                dynamicHeight: $editorHeight,
+                isFocused: $isEditorFocused,
+                placeholder: placeholder,
+                minHeight: 28,
+                maxHeight: 140,
+                verticalInset: 5,
+                onSubmit: { submit() }
+            )
+            .frame(height: editorHeight)
+
+            sendButton
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(DS.Palette.surfaceSecondary))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private func externalNote(_ task: ObservedTask) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "eye")
+                .font(.system(size: 10))
+                .foregroundStyle(DS.Palette.textTertiary)
+            Text("外部终端会话（只读）— 请在终端或 tmux 中继续交互")
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if task.tmuxAttachCommand != nil {
+                OpenTmuxButton(task: task)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(RoundedRectangle(cornerRadius: 17).fill(DS.Palette.surfaceSecondary))
+        .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private var sendButton: some View {
+        Button {
+            submit()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(isSendHighlighted
+                          ? DS.Palette.accent.opacity(canSend ? 1.0 : 0.88)
+                          : DS.Palette.surface)
+                    .frame(width: 26, height: 26)
+                if dispatch.isSubmitting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.6)
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isSendHighlighted ? Color.white : DS.Palette.textTertiary)
+                }
+            }
+            .animation(.easeOut(duration: 0.14), value: isSendHighlighted)
+            .animation(.easeOut(duration: 0.14), value: canSend)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .disabled(!canSend)
+        .help(isFollowUpTurnBusy ? "等待当前轮次回复完成后发送" : "发送（Enter · Shift+Enter 换行）")
+    }
+
+    private func submit() {
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty, canSend else { return }
+        let draft = text
+        let task = targetTask
+        text = ""
+        Task {
+            let created: String?
+            if let task {
+                created = await dispatch.submitFollowUpReference(
+                    task: task,
+                    threadIdentity: store.threadIdentity(for: task),
+                    prompt: content,
+                    monitor: store
+                )
+            } else {
+                created = await dispatch.submitNewTaskReference(prompt: content, monitor: store)
+            }
+            if let created {
+                onTaskCreated(created)
+            } else {
+                text = draft
+            }
+        }
     }
 }
 
