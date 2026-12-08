@@ -6,7 +6,7 @@
 状态：**PARTIAL，未达到整体生命周期验收标准，未部署。**
 基线：`790b568369fe156fe56cd240ff4e05145729c928`。
 分支：`codex/unified-task-lifecycle-v1-20261018`。
-本轮 P620 证据目录：`/data/artifacts/clinx-lifecycle-closure-20261018T210514Z`。
+本轮 P620 证据目录：`/data/artifacts/loop-lifecycle-closure-20261018T210514Z`。
 
 ## 根因与变更
 
@@ -23,7 +23,7 @@ first observation provenance。事务只在既有 tasks/native_task_bindings 中
 identity，不导入 policy、lease、execution 或权限，也不推进观察 freshness。
 managed 请求保留旧幂等摘要，避免升级使历史请求重放冲突。
 
-原生取消复用 `clinx_cancel_execution`：
+原生取消复用 `loop_cancel_execution`：
 
 ```json
 {"task_ref":"task_...","native_turn_id":"exact-observed-turn","approved":true}
@@ -37,7 +37,7 @@ ack 仅表示 CANCELLATION_PENDING；只有真实 turn/completed/后续 observat
 受管活跃执行继续使用原 managed cancel contract。
 
 继续原生任务沿用 approved prepare/start、活跃 owner 拒绝、sealed preparation、
-现有 lease/fencing。新 turn 成为真实 CLINX_MANAGED execution；过去 native turn
+现有 lease/fencing。新 turn 成为真实 LOOP_MANAGED execution；过去 native turn
 保留 CODEX_NATIVE 和 execution_ref=null，不追补伪造执行记录。
 
 ## Thread namespace 与迁移
@@ -71,7 +71,7 @@ conversation_bindings/adoptions/lineage 的全局 UUID UNIQUE 改为按既有 ta
 | Air/iMac Mac 构建 | PASS：两台实际 Mac 上 swift test --filter 'NetworkObservation\|TaskPresentation'，各 8 tests；未安装/替换正式 App |
 | 上阶段 Air 可见性代码回归 | PASS（API/单测）：threadSource=user、真实 originator、官方 name/set publication 保留；见 tests/test_thread_source.py |
 | 本轮 GUI open | 未验证：Air 旧测试 Thread 的深链只读 AX 检查在 12 秒内未读到预期正文；不能推导 Thread 消失或 UI 成功 |
-| 新能力三设备 GUI 闭环 | 未验证：provider 用私有 CODEX_HOME，新线程不在安装版 Desktop 默认 store；没有新 binary 的 live CLINX UI 验收 |
+| 新能力三设备 GUI 闭环 | 未验证：provider 用私有 CODEX_HOME，新线程不在安装版 Desktop 默认 store；没有新 binary 的 live LOOP UI 验收 |
 | daemon 离线通知补偿 | 未实现：既有新线程 metadata publication 失败仅记录 UNAVAILABLE，无 durable retry/outbox |
 | 正式环境 | NOT_DEPLOYED：未写正式 Task/授权库，未重启正式服务，旧节点继续拒绝未资格 handoff |
 
@@ -83,9 +83,9 @@ managed 请求摘要兼容修复和说明文字，补测见 compatibility-final.
 
 ## 剩余入口
 
-1. 官方 AppServer 的 turn/start 没有公开 compare-and-start 前置条件；CLINX lease
+1. 官方 AppServer 的 turn/start 没有公开 compare-and-start 前置条件；LOOP lease
    不能约束同 daemon 内 Desktop 客户端。现有 busy guard、幂等、官方跨 daemon
-   writer lock 均有证据，但同 daemon Desktop/CLINX 同时启动的 TOCTOU 未完全资格。
+   writer lock 均有证据，但同 daemon Desktop/LOOP 同时启动的 TOCTOU 未完全资格。
    在证明该边界前，不宣称绝对单执行 Owner 的所有竞态已 PASS。
 2. daemon 通知补偿需要在授权创建路径记录 bounded metadata-only retry，并在
    disposable daemon 离线/重连上证明；不能把重试挂到只读 observer，也不能重派发 turn。

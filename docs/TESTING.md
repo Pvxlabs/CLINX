@@ -27,15 +27,15 @@ adoption 撤销回归位于 `native_routing` 与 `mcp_retirement_qualification`�
 
 需要 Rust 1.98+、Git、C linker、OpenSSL CLI。先创建属于本任务的目录，P620 构建放 `/lab`，
 状态和临时资格仓库放 `/data/artifacts`；Unix socket 路径应短。以下路径为占位值，替换后执行。
-保留原工具链/cache 的显式 `CARGO_HOME`、`RUSTUP_HOME`；不要继承生产 CLINX 环境变量。
+保留原工具链/cache 的显式 `CARGO_HOME`、`RUSTUP_HOME`；不要继承生产 LOOP 环境变量。
 
 ```sh
 export CARGO_TARGET_DIR=/lab/runtime-worktrees/p620/your-task/target
 # 创建自己的 0700 HOME/XDG/TMPDIR 后，给测试子进程传入私有环境。
 cargo build --locked --manifest-path kernel/Cargo.toml --bins --examples
-"$CARGO_TARGET_DIR/debug/clinx-source-audit" --check-structure
-"$CARGO_TARGET_DIR/debug/clinx-source-audit" --check-project
-"$CARGO_TARGET_DIR/debug/clinx-source-audit"
+"$CARGO_TARGET_DIR/debug/loop-source-audit" --check-structure
+"$CARGO_TARGET_DIR/debug/loop-source-audit" --check-project
+"$CARGO_TARGET_DIR/debug/loop-source-audit"
 env HOME=/data/artifacts/your-task/home XDG_CONFIG_HOME=/data/artifacts/your-task/config \
   XDG_STATE_HOME=/data/artifacts/your-task/state XDG_DATA_HOME=/data/artifacts/your-task/data \
   XDG_RUNTIME_DIR=/data/artifacts/your-task/run TMPDIR=/data/artifacts/your-task/tmp \
@@ -90,8 +90,8 @@ macOS `NetworkObservationTests` 验证采集证明过期不改变 Codex 运行�
 ```sh
 cargo test --locked --manifest-path kernel/Cargo.toml --test source_structure --test project_policy
 cargo test --locked --manifest-path kernel/Cargo.toml --test build_release_qualification --test monitor_build --test mcp_relay_retirement
-"$CARGO_TARGET_DIR/release/clinx-source-audit" --check-project
-"$CARGO_TARGET_DIR/release/clinx-source-audit" --check-artifact /absolute/private/staged-release
+"$CARGO_TARGET_DIR/release/loop-source-audit" --check-project
+"$CARGO_TARGET_DIR/release/loop-source-audit" --check-artifact /absolute/private/staged-release
 ```
 
 `--check-project` 组合原结构检查、全部 Markdown 链接/锚点与索引覆盖、当前文档元信息、

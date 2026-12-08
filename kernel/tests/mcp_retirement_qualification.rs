@@ -1,7 +1,7 @@
 //! Coverage for ignored legacy qualification files affected by facade retirement.
 //! Public Rust requests are the contract. Prompt-only Python Git routing was
 //! already absent in main 29f72a6 and is explicitly NOT claimed as equivalent.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     mcp::{self, NoObservations, Server},
     mcp_api::{self, Api, Config, Reads},
     native_transport::Authority,
@@ -110,14 +110,14 @@ fn pending_adoption_cancellation_uses_exact_authority_request_without_provider_i
     let (mut server, state) = fixture();
     let reference = format!("adopt_{}", "a".repeat(64));
     let args = json!({"adoption_ref":reference,"approved":true});
-    let result = success(call(&mut server, "clinx_cancel_adoption", args.clone()));
+    let result = success(call(&mut server, "loop_cancel_adoption", args.clone()));
     assert_eq!(result["adoption_ref"], reference);
     assert_eq!(result["adoption_status"], "CANCELLED");
     assert_eq!(state.borrow().calls, vec![("cancel_adoption".into(), args)]);
     assert!(state.borrow().reads.is_empty());
     let denied = call(
         &mut server,
-        "clinx_cancel_adoption",
+        "loop_cancel_adoption",
         json!({"adoption_ref":reference,"approved":true,"execution_ref":"unrelated"}),
     );
     assert_eq!(denied["isError"], true);
@@ -132,7 +132,7 @@ fn host() -> Value {
 #[test]
 fn cwd_only_catalog_and_public_receipts_preserve_explicit_contract() {
     let registry = mcp::registry();
-    for name in ["clinx_prepare_execution", "clinx_adopt_conversation"] {
+    for name in ["loop_prepare_execution", "loop_adopt_conversation"] {
         let t = registry["tools"]
             .as_array()
             .unwrap()
@@ -146,7 +146,7 @@ fn cwd_only_catalog_and_public_receipts_preserve_explicit_contract() {
         for k in ["cwd", "branch", "head"] {
             assert!(keys.contains_key(k));
         }
-        if name == "clinx_prepare_execution" {
+        if name == "loop_prepare_execution" {
             assert_eq!(
                 t["outputSchema"]["properties"]["workspace_contract"]["required"],
                 json!(["cwd"])
@@ -166,7 +166,7 @@ fn cwd_only_catalog_and_public_receipts_preserve_explicit_contract() {
         let (mut server, s) = fixture();
         let mut a = create();
         a["workspace_contract"] = route.clone();
-        let r = success(call(&mut server, "clinx_prepare_execution", a));
+        let r = success(call(&mut server, "loop_prepare_execution", a));
         assert_eq!(s.borrow().calls[0].0, "prepare");
         assert_eq!(s.borrow().calls[0].1["workspace_contract"], route);
         assert_eq!(s.borrow().calls[0].1["prompt"], "Unchanged user input");
@@ -179,7 +179,7 @@ fn continuation_start_selector_and_adoption_use_exact_live_cwd() {
         let (mut server, s) = fixture();
         let r = success(call(
             &mut server,
-            "clinx_prepare_execution",
+            "loop_prepare_execution",
             json!({"approved":true,"task_ref":"task_existing","task_action":action,"prompt":"Continue exactly","workspace_contract":{"cwd":"/wrong/request"}}),
         ));
         let state = s.borrow();
@@ -194,22 +194,19 @@ fn continuation_start_selector_and_adoption_use_exact_live_cwd() {
     let (mut server, s) = fixture();
     s.borrow_mut().cwd = "/moved/within-repository".into();
     let a = json!({"prepared_execution_ref":"prepared_existing","approved":true});
-    let first = success(call(&mut server, "clinx_start_execution", a.clone()));
+    let first = success(call(&mut server, "loop_start_execution", a.clone()));
     assert_eq!(
         s.borrow().calls.last().unwrap().1["native_cwd"],
         "/moved/within-repository"
     );
     s.borrow_mut().unreadable = true;
     let reads = s.borrow().reads.len();
-    assert_eq!(
-        success(call(&mut server, "clinx_start_execution", a)),
-        first
-    );
+    assert_eq!(success(call(&mut server, "loop_start_execution", a)), first);
     assert_eq!(s.borrow().reads.len(), reads);
     let (mut server, s) = fixture();
     success(call(
         &mut server,
-        "clinx_prepare_execution",
+        "loop_prepare_execution",
         json!({"approved":true,"codex_uri":format!("codex://threads/{THREAD}"),"prompt":"Exact input"}),
     ));
     assert_eq!(
@@ -224,7 +221,7 @@ fn continuation_start_selector_and_adoption_use_exact_live_cwd() {
     s.borrow_mut().cwd = "/actual/adopted/worktree".into();
     success(call(
         &mut server,
-        "clinx_adopt_conversation",
+        "loop_adopt_conversation",
         json!({"codex_uri":format!("codex://threads/{THREAD}"),"project":"orion","workspace_contract":{"cwd":"/old/registration"}}),
     ));
     assert_eq!(s.borrow().calls.last().unwrap().0, "adopt");
@@ -239,11 +236,11 @@ fn unreadable_cwd_never_prepares_or_starts() {
     s.borrow_mut().unreadable = true;
     for (name, a) in [
         (
-            "clinx_prepare_execution",
+            "loop_prepare_execution",
             json!({"approved":true,"task_ref":"task_existing","prompt":"Exact input"}),
         ),
         (
-            "clinx_start_execution",
+            "loop_start_execution",
             json!({"approved":true,"prepared_execution_ref":"prepared_existing"}),
         ),
     ] {
@@ -320,7 +317,7 @@ fn explicit_native_context_never_grants_host_policy_all_fourteen_cases() {
                 .unwrap()
                 .extend(context.as_object().unwrap().clone());
             let prompt = a["prompt"].clone();
-            let r = success(call(&mut server, "clinx_prepare_execution", a));
+            let r = success(call(&mut server, "loop_prepare_execution", a));
             let state = s.borrow();
             let p = &state.calls.last().unwrap().1;
             assert!(p["execution_policy"].is_null());
@@ -351,7 +348,7 @@ fn unbound_uri_keeps_exact_host_thread_without_start() {
     a.as_object_mut()
         .unwrap()
         .extend(host().as_object().unwrap().clone());
-    let r = success(call(&mut server, "clinx_prepare_execution", a));
+    let r = success(call(&mut server, "loop_prepare_execution", a));
     let state = s.borrow();
     assert_eq!(state.reads, vec![THREAD]);
     assert_eq!(
@@ -382,7 +379,7 @@ fn host_scope_validation_deprecated_network_and_lifecycle_filters() {
         a.as_object_mut()
             .unwrap()
             .extend(host().as_object().unwrap().clone());
-        success(call(&mut server, "clinx_prepare_execution", a.clone()));
+        success(call(&mut server, "loop_prepare_execution", a.clone()));
         assert_eq!(
             s.borrow().calls.last().unwrap().1["execution_policy"],
             json!({"execution_surface":"HOST_EXECUTOR","operation_scopes":host()["requested_operations"]})
@@ -390,7 +387,7 @@ fn host_scope_validation_deprecated_network_and_lifecycle_filters() {
         s.borrow_mut().calls.clear();
         a["operation_classes"] = json!(["READ_ONLY_HOST"]);
         assert_eq!(
-            call(&mut server, "clinx_prepare_execution", a)["structuredContent"]["error_code"],
+            call(&mut server, "loop_prepare_execution", a)["structuredContent"]["error_code"],
             "INVALID_HOST_POLICY"
         );
         assert!(s.borrow().calls.is_empty());
@@ -399,7 +396,7 @@ fn host_scope_validation_deprecated_network_and_lifecycle_filters() {
         let (mut server, s) = fixture();
         let mut a = create();
         a["network_access"] = json!(network);
-        success(call(&mut server, "clinx_prepare_execution", a));
+        success(call(&mut server, "loop_prepare_execution", a));
         assert!(s.borrow().calls.last().unwrap().1["execution_policy"].is_null());
         assert_eq!(
             s.borrow().calls.last().unwrap().1["workspace_contract"]["cwd"],
@@ -410,7 +407,7 @@ fn host_scope_validation_deprecated_network_and_lifecycle_filters() {
     s.borrow_mut().tasks.push(json!({"task_id":"task_two","title":"Position audit","project":"orion","host":"other","lifecycle":"OPEN"}));
     let r = success(call(
         &mut server,
-        "clinx_find_task",
+        "loop_find_task",
         json!({"query":"Position","project":"orion","host":"p620","status":"ACTIVE"}),
     ));
     assert_eq!(r["tasks"].as_array().unwrap().len(), 1);
@@ -420,14 +417,14 @@ fn host_scope_validation_deprecated_network_and_lifecycle_filters() {
         json!({"query":"Position","host":"missing"}),
     ] {
         assert_eq!(
-            success(call(&mut server, "clinx_find_task", a))["tasks"],
+            success(call(&mut server, "loop_find_task", a))["tasks"],
             json!([])
         );
     }
 }
 #[test]
 fn host_failure_projection_preserves_authority_state_and_scrubs_private_fields() {
-    let turn = json!({"items":[{"type":"dynamicToolCall","namespace":"clinx","tool":"clinx_host_operation","id":"call-one","success":false,"contentItems":[{"text":json!({"reconciliation_required":true,"error":"ROOT_CONTROLLED_WORKER_LAUNCHER_REQUIRED","private":"hidden"}).to_string()}]}]});
+    let turn = json!({"items":[{"type":"dynamicToolCall","namespace":"loop","tool":"loop_host_operation","id":"call-one","success":false,"contentItems":[{"text":json!({"reconciliation_required":true,"error":"ROOT_CONTROLLED_WORKER_LAUNCHER_REQUIRED","private":"hidden"}).to_string()}]}]});
     let r = mcp_api::host_readback(
         json!({"execution_ref":"exec_one","status":"RUNNING"}),
         &turn,
@@ -454,7 +451,7 @@ fn exact_historical_receipt_keeps_native_cwd_and_original_task_projection() {
     let (mut server, _) = fixture();
     let r = success(call(
         &mut server,
-        "clinx_get_context",
+        "loop_get_context",
         json!({"execution_ref":"exec_old"}),
     ));
     assert_eq!(r["execution_turn_ref"], "historical-turn");
@@ -496,7 +493,7 @@ fn prompt_prose_cannot_override_explicit_workspace_current_rust_contract() {
         let (mut server, s) = fixture();
         let mut a = create();
         a["prompt"] = json!(prompt);
-        success(call(&mut server, "clinx_prepare_execution", a));
+        success(call(&mut server, "loop_prepare_execution", a));
         let state = s.borrow();
         assert_eq!(state.calls.len(), 1);
         assert_eq!(state.calls[0].0, "prepare");
@@ -509,18 +506,22 @@ fn prompt_prose_cannot_override_explicit_workspace_current_rust_contract() {
     }
 }
 #[test]
-fn missing_config_is_stderr_only_failclosed_for_native_entrypoint() {
+fn unusable_config_is_stderr_only_failclosed_for_native_entrypoint() {
     let t = tempfile::tempdir().unwrap();
-    let r = Command::new(env!("CARGO_BIN_EXE_clinx-mcp"))
-        .args(["--stdio", "--config"])
-        .arg(t.path().join("missing.json"))
+    // A regular file cannot serve as the engine data directory: startup must
+    // fail closed on stderr without emitting a single stdout protocol frame.
+    let blocker = t.path().join("not-a-directory");
+    std::fs::write(&blocker, b"blocked").unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_loop-mcp"))
+        .args(["--stdio", "--db"])
+        .arg(blocker.join("engine.sqlite3"))
         .output()
         .unwrap();
     assert!(!r.status.success());
     assert!(r.stdout.is_empty());
     let error = String::from_utf8(r.stderr).unwrap();
     assert!(error.contains("MCP_SERVER=BLOCKED"));
-    assert!(error.contains("MCP_CONFIG_REQUIRED"));
+    assert!(error.contains("ENGINE_DATA_DIR_UNAVAILABLE"));
 }
 
 #[path = "support/provider.rs"]

@@ -1,7 +1,7 @@
 //! Observer HTTP contract: the JSON decoded by MonitorApp must satisfy its
 //! schema checks (bearer auth, read-only boundary, cursor shape).
 
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     engine::{
         EngineConfig, Store, http, model,
         store::{Finish, SubmitRequest},
@@ -152,7 +152,7 @@ fn observer_http_matches_monitor_contract() {
 
     let (status, body) = request(port, "GET", "/v2/observations", Some(TOKEN));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body_json(&body)["schema_version"], "clinx-observation-v1");
+    assert_eq!(body_json(&body)["schema_version"], "loop-observation-v1");
 
     runtime
         .invoke("observer_http.close", &bound, make())
@@ -205,7 +205,7 @@ fn activity_projects_running_events_and_paginates() {
             "provider.assistant.tool_use",
             "exact",
             None,
-            &json!({"name": "Read", "input": {"file_path": "/work/dev/clinx/README.md"}}),
+            &json!({"name": "Read", "input": {"file_path": "/work/dev/loop/README.md"}}),
         )
         .unwrap();
     let _tool_result = store

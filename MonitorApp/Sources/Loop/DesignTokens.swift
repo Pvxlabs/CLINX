@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Central design-token layer.
 ///
-/// Values are read from the Figma source of truth: `CLINX Monitor UI/UX Redesign`
+/// Values are read from the Figma source of truth: `LOOP Monitor UI/UX Redesign`
 /// (Figma Make, file `gjtQIi4778Yoh5cvRv5gwS`) — `src/index.css` (`:root` / `[data-theme='dark']`)
 /// and the "Design Tokens" page of that file. Nothing here is a per-view magic number.
 ///

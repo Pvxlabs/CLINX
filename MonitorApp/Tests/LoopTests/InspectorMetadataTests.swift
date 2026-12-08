@@ -48,13 +48,13 @@ final class InspectorMetadataTests: XCTestCase {
     func testTaskDecodesTmuxAttachMetadataAndExternalMode() throws {
         let task = try fixture([
             "execution_mode": "tmux",
-            "tmux_session": "clx-demo",
-            "attach_command": "tmux attach -t clx-demo",
-            "attach_new_command": "tmux new -As clx-demo"
+            "tmux_session": "loop-demo",
+            "attach_command": "tmux attach -t loop-demo",
+            "attach_new_command": "tmux new -As loop-demo"
         ])
         XCTAssertEqual(task.executionMode, "tmux")
-        XCTAssertEqual(task.tmuxSession, "clx-demo")
-        XCTAssertEqual(task.tmuxAttachCommand, "tmux new -As clx-demo")
+        XCTAssertEqual(task.tmuxSession, "loop-demo")
+        XCTAssertEqual(task.tmuxAttachCommand, "tmux new -As loop-demo")
         XCTAssertFalse(task.isExternalSession)
 
         let external = try fixture(["execution_mode": "external"])
@@ -81,13 +81,13 @@ final class InspectorMetadataTests: XCTestCase {
     func testTmuxOpenCommandUsesTheConfiguredTemplateAndShellQuotes() throws {
         let task = try fixture([
             "execution_mode": "tmux",
-            "tmux_session": "clx-demo",
-            "attach_new_command": "tmux new -As clx-demo"
+            "tmux_session": "loop-demo",
+            "attach_new_command": "tmux new -As loop-demo"
         ])
         XCTAssertEqual(TmuxSessionAccess.command(for: task, template: TmuxSessionAccess.defaultTemplate),
-                       "ssh 'p620' -t 'tmux new -As clx-demo'")
+                       "ssh 'p620' -t 'tmux new -As loop-demo'")
         XCTAssertEqual(TmuxSessionAccess.command(for: task, template: "ssh jump -t {command}"),
-                       "ssh jump -t 'tmux new -As clx-demo'")
+                       "ssh jump -t 'tmux new -As loop-demo'")
         XCTAssertEqual(TmuxSessionAccess.shellQuoted("a'b"), "'a'\\''b'")
         XCTAssertEqual(TmuxSessionAccess.appleScriptLiteral(#"say "hi""#), #""say \"hi\"""#)
     }
@@ -190,7 +190,7 @@ final class InspectorMetadataTests: XCTestCase {
 
     @MainActor
     private func savePreview<V: View>(_ host: NSHostingView<V>, name: String) throws {
-        guard let path = ProcessInfo.processInfo.environment["CLINX_UI_TEST_ARTIFACT_DIR"] else { return }
+        guard let path = ProcessInfo.processInfo.environment["LOOP_UI_TEST_ARTIFACT_DIR"] else { return }
         let directory = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))

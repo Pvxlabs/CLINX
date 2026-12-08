@@ -225,7 +225,7 @@ struct SidebarView: View {
         }
         SettingsOpener.open()
         if tab == "SSH" {
-            NotificationCenter.default.post(name: .clinxOpenSSHSettings, object: nil)
+            NotificationCenter.default.post(name: .loopOpenSSHSettings, object: nil)
         }
     }
 

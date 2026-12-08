@@ -421,7 +421,7 @@ fn event(
     let eid = format!("{object}:{id}:{}", version + 1);
     let at = utc();
     Ok(
-        json!({"event_id":eid,"family":"CLINX_EXECUTION_CORE_V1","contract_version":"1.0.0","schema_version":1,"aggregate_type":object,"aggregate_id":id,"sequence":version+1,"aggregate_version":version+1,"actor":actor,"causation_id":e["execution_ref"],"correlation_id":e["execution_ref"],"transaction_id":e["execution_ref"],"idempotency_scope":e["execution_ref"],"idempotency_key":eid,"payload_hash":core::digest(&r),"payload":r,"occurred_at":at,"recorded_at":at}),
+        json!({"event_id":eid,"family":"LOOP_EXECUTION_CORE_V1","contract_version":"1.0.0","schema_version":1,"aggregate_type":object,"aggregate_id":id,"sequence":version+1,"aggregate_version":version+1,"actor":actor,"causation_id":e["execution_ref"],"correlation_id":e["execution_ref"],"transaction_id":e["execution_ref"],"idempotency_scope":e["execution_ref"],"idempotency_key":eid,"payload_hash":core::digest(&r),"payload":r,"occurred_at":at,"recorded_at":at}),
     )
 }
 fn append(
@@ -2064,7 +2064,7 @@ fn close_before_send(
     {
         return Err("SEND_MAY_HAVE_OCCURRED".into());
     }
-    let payload = json!({"contract":"CLINX_PRE_SEND_CLOSURE_V1","execution_id":e["execution_ref"],
+    let payload = json!({"contract":"LOOP_PRE_SEND_CLOSURE_V1","execution_id":e["execution_ref"],
         "attempt_id":e["attempt_id"],"allocation_id":e["allocation_id"],"outcome":outcome,
         "reason":reason,"authority_id":authority,"command_id":id,"cancel_requested":e["cancel_requested"]});
     let cmd = json!({"protocol_version":PROTOCOL,"request_id":id,"operation":"finalize_before_send","payload":payload});
@@ -2086,7 +2086,7 @@ fn close_before_send(
     }
     e["ticket"] = Value::Null;
     e["dispatch_state"] = json!("NOT_DISPATCHED");
-    e["execution_result"] = json!({"outcome":outcome,"reason":reason,"response_text":"","result_ref":core::digest(&payload),"contract":"CLINX_PRE_SEND_CLOSURE_V1"});
+    e["execution_result"] = json!({"outcome":outcome,"reason":reason,"response_text":"","result_ref":core::digest(&payload),"contract":"LOOP_PRE_SEND_CLOSURE_V1"});
     let task_id = string(e, "task_ref")?;
     let mut task = row(c, "task", task_id)?;
     if task["active_execution"] != e["execution_ref"] {
@@ -2104,7 +2104,7 @@ pub fn native_client_id(thread: &str, execution: &str) -> String {
     ];
     let mut hash = Sha1::new();
     hash.update(namespace);
-    hash.update(format!("clinx-native-input:{thread}:{execution}"));
+    hash.update(format!("loop-native-input:{thread}:{execution}"));
     let mut bytes = hash.finalize();
     bytes[6] = (bytes[6] & 0x0f) | 0x50;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -2459,8 +2459,8 @@ fn host_command(
         if params["threadId"] != e["thread_id"]
             || params["turnId"] != e["turn_id"]
             || params["callId"] != call_id
-            || params["namespace"] != "clinx"
-            || params["tool"] != "clinx_host_operation"
+            || params["namespace"] != "loop"
+            || params["tool"] != "loop_host_operation"
             || p["identity"]["thread_id"] != e["thread_id"]
             || p["identity"]["turn_id"] != e["turn_id"]
             || p["identity"]["provider_endpoint"]["path"] != e["endpoint"]
@@ -2648,8 +2648,8 @@ fn host_command(
             // This named guard throws while evaluating spawn_argv, before
             // Popen. Generic command/transport failures prove no such fact.
             if item["type"] != "dynamicToolCall"
-                || item["namespace"] != "clinx"
-                || item["tool"] != "clinx_host_operation"
+                || item["namespace"] != "loop"
+                || item["tool"] != "loop_host_operation"
                 || item["success"] != false
                 || !proved
             {
@@ -2681,8 +2681,8 @@ fn host_command(
                 || params["threadId"] != e["thread_id"]
                 || params["turnId"] != e["turn_id"]
                 || item["id"] != call_id
-                || item["namespace"] != "clinx"
-                || item["tool"] != "clinx_host_operation"
+                || item["namespace"] != "loop"
+                || item["tool"] != "loop_host_operation"
                 || !matches!(
                     item["type"].as_str(),
                     Some("dynamicToolCall" | "DynamicToolCall")

@@ -10,7 +10,7 @@
 
 ## Decision
 
-CLINX has an internal, provider-neutral observation boundary in
+LOOP has an internal, provider-neutral observation boundary in
 `provider_adapters/`. It isolates provider protocol identities from the
 existing Task, Execution, Attempt, lease, and Finalizer authorities. The first
 implementation is `CodexProviderAdapter`, which uses the existing
@@ -30,7 +30,7 @@ The contract is expressed by `ProviderAdapter` and the serializable values in
 | Value | Required identity/semantics |
 | --- | --- |
 | `Capabilities` | Each named capability is `supported`, `unsupported`, or `unknown`, with evidence source, provider version, and bounded details. Missing capability lookup returns `unknown`; it never silently falls back. |
-| `ProviderSessionRef` | Stable CLINX session id, provider id, opaque provider handle, and connection generation. The provider handle is continuity data, not an authorization credential. |
+| `ProviderSessionRef` | Stable LOOP session id, provider id, opaque provider handle, and connection generation. The provider handle is continuity data, not an authorization credential. |
 | `OperationContext` | Exact `execution_id`, `attempt_id`, session id, operation id, connection generation, and optional already-validated assignment id. Latest task result, timestamps, and transcript text are not correlation mechanisms. |
 | `NormalizedEvent` | Adapter receipt id, provider source, generation, event kind/type, exact/unknown/mismatch/stale correlation, local sequence or provider cursor, terminal observation, cancellation observation, bounded error/evidence fields, duplicate marker, and bounded JSON payload. |
 | `Outcome` / adapter errors | `accepted`, `observed`, `unsupported`, `protocol_error`, `transport_loss`, `timeout`, `cancel_requested`, `cancel_confirmed`, `correlation_failure`, `side_effect_outcome_unknown`, and `unknown_outcome` remain distinct. |
@@ -44,7 +44,7 @@ runtime-control ownership, or update Linear.
 | Existing caller or side effect | Existing method | Adapter operation | State owner and compatibility evidence |
 | --- | --- | --- | --- |
 | V1 bridge initialization | `CodexAppServerClient.initialize` | Adapter connection initialization | Codex client/transport; `tests/test_bridge.py` and adapter scripted trace |
-| New durable provider thread | `thread_start` | `create_session` | ProviderSessionRef only; no CLINX execution mutation |
+| New durable provider thread | `thread_start` | `create_session` | ProviderSessionRef only; no LOOP execution mutation |
 | Existing thread attachment | `thread_resume` | `resume_session` | Exact opaque handle and session generation; bridge migration/resume tests remain unchanged |
 | Managed prompt | `turn_start` | `start_turn` / `continue_turn` | Attempt/Execution owner remains the caller; adapter returns accepted provider reference |
 | Dynamic host tool | `configure_dynamic_tool`, `attach_dynamic_tool_turn`, server `item/tool/call` | `configure_dynamic_tool`; normalized `tool_request` | Existing Codex client validates namespace/thread/turn and preserves request id |
@@ -104,14 +104,14 @@ This remediation was performed under an explicit operator instruction:
 ```text
 AUTHORITY_SOURCE=USER_DIRECT_OPERATOR_INSTRUCTION
 EXECUTION_SCOPE=ISOLATED_DEVELOPMENT_COPY
-CLINX_MANAGED_EXECUTION_AUTHORITY=NOT_CLAIMED
+LOOP_MANAGED_EXECUTION_AUTHORITY=NOT_CLAIMED
 HISTORICAL_TASK_MUTATION=NOT_PERFORMED
 ```
 
-The authorized copy is `/home/pvxlabs/dev/clinx-pvx1807-remediation`, created
+The authorized copy is `/home/pvxlabs/dev/loop-pvx1807-remediation`, created
 from fixed BASE `a85677228dea28e20339b25ee22d5ea9f3b04cfe` on branch
-`pvx-1807-remediation`. The original `/home/pvxlabs/dev/clinx` checkout was
-kept read-only for this task. No CLINX managed execution grant, canonical
+`pvx-1807-remediation`. The original `/home/pvxlabs/dev/loop` checkout was
+kept read-only for this task. No LOOP managed execution grant, canonical
 registration, runtime lease, or physical worktree takeover was inferred or
 created. Historical PVX-1800 task `task_322fd95b8e8a480387460c24e763d0a7`
 and its lease were not read, changed, cancelled, recovered, or released.
@@ -142,12 +142,12 @@ proves the abstraction only; it is not a second provider integration.
 
 The residual PA-02 through PA-05 work was performed under the user's direct
 operator instruction for the same isolated development copy. This is not a
-canonical CLINX runtime grant:
+canonical LOOP runtime grant:
 
 ```text
 AUTHORITY_SOURCE=USER_DIRECT_OPERATOR_INSTRUCTION
 EXECUTION_SCOPE=ISOLATED_DEVELOPMENT_COPY
-CLINX_MANAGED_EXECUTION_AUTHORITY=NOT_CLAIMED
+LOOP_MANAGED_EXECUTION_AUTHORITY=NOT_CLAIMED
 HISTORICAL_TASK_MUTATION=NOT_PERFORMED
 ```
 
@@ -175,7 +175,7 @@ qualification.
 
 This follow-up closes the two PA-04 boundaries found by the 44effc05 review.
 It was performed under the same direct operator instruction and isolated
-development scope; it is not a canonical CLINX runtime grant and it did not
+development scope; it is not a canonical LOOP runtime grant and it did not
 read or mutate the historical PVX-1800 task or lease.
 
 `CodexProviderAdapter` constructs `CodexAppServerClient` with strict dynamic

@@ -11,7 +11,7 @@ Authority 把启动策略封存在 `business_config`，仅改 JSON 会触发
 必须继续由 Rust Store 的排他 writer 负责持久化，禁止使用 SQL 脚本、Python fallback
 或重建数据库来新增设备。
 
-复用 `clinx-maintenance extend-business-policy` 作为显式离线工具。由既有 Authority
+复用 `loop-maintenance extend-business-policy` 作为显式离线工具。由既有 Authority
 用户运行，先取得原 writer lock、校验 Authority identity、旧策略哈希及完整业务链。
 要求没有活动执行或 ACTIVE lease；只追加项目、endpoint 和显式 Provider route。
 已有项目、路由、workspace、Host 操作权限、lease 参数和派生 Git 范围不能变更。

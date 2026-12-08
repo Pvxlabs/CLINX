@@ -5,7 +5,7 @@ mod protocol;
 #[path = "support/provider.rs"]
 mod provider;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use clinx_decision_kernel::{discovery_identity as identity, node_registry::Registry, node_tls};
+use loop_decision_kernel::{discovery_identity as identity, node_registry::Registry, node_tls};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -93,7 +93,7 @@ impl Drop for Process {
     }
 }
 fn cli(root: &Path, node: &str, args: &[&str], input: Option<&str>) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"))
         .arg("--state")
         .arg(root)
         .args(["--node-id", node])
@@ -234,7 +234,7 @@ impl Fixture {
         let centre = root.path().join("centre");
         let public = cli(&centre, "centre", &["bootstrap"], None);
         let node = cli(&air, "air", &["bootstrap"], None);
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"));
         cmd.arg("--state")
             .arg(&centre)
             .args([
@@ -294,16 +294,16 @@ impl Fixture {
         let cfg = root.path().join("config.toml");
         fs::write(&cfg,format!("[linear]\nteam_id='team'\ntrigger_label='label'\ntodo_state='Todo'\nrunning_state='Running'\nreview_state='Review'\n[projects.fixture]\ncwd='/fixture'\nbranch='main'\n[runtime]\nruntime_host='air'\n[app_server]\nlocal_socket={}\n",json!(root.path().join("provider.sock")))).unwrap();
         let registry_path = root.path().join("nodes.sqlite3");
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"));
         cmd.arg("--state")
             .arg(&centre)
             .args(["--node-id", "centre", "serve", "--registry"])
             .arg(&registry_path)
             .args(["--bind", "127.0.0.1", "--port", "0"])
-            .env("CLINX_AUTHORITY", "rust")
-            .env("CLINX_RUST_SOCKET", &authority.path)
+            .env("LOOP_AUTHORITY", "rust")
+            .env("LOOP_RUST_SOCKET", &authority.path)
             .env(
-                "CLINX_RUST_UID",
+                "LOOP_RUST_UID",
                 rustix::process::getuid().as_raw().to_string(),
             )
             .stdin(Stdio::null());
@@ -346,25 +346,22 @@ impl Fixture {
             centre_endpoint,
             public: node,
             cfg,
-            helper_binary: env!("CARGO_BIN_EXE_clinx-node-daemon").into(),
+            helper_binary: env!("CARGO_BIN_EXE_loop-node-daemon").into(),
         }
     }
     fn helper(&self) -> Process {
         let mut c = Command::new(&self.helper_binary);
-        if self.helper_binary.file_name().unwrap() != "CLINXNodeService" {
+        if self.helper_binary.file_name().unwrap() != "LoopNodeService" {
             c.arg("helper");
         }
         c.env_clear()
             .env("HOME", self.root.path())
             .env("PATH", "/usr/bin:/bin")
-            .env("CLINX_NODE_STATE", &self.air)
-            .env("CLINX_NODE_HEALTH_STATE", self.root.path().join("health"))
-            .env("CLINX_NATIVE_HOME", self.root.path().join("native"))
-            .env("CLINX_NODE_BINARY", env!("CARGO_BIN_EXE_clinx-node"))
-            .env(
-                "CLINX_PROVIDER_BINARY",
-                env!("CARGO_BIN_EXE_clinx-provider"),
-            )
+            .env("LOOP_NODE_STATE", &self.air)
+            .env("LOOP_NODE_HEALTH_STATE", self.root.path().join("health"))
+            .env("LOOP_NATIVE_HOME", self.root.path().join("native"))
+            .env("LOOP_NODE_BINARY", env!("CARGO_BIN_EXE_loop-node"))
+            .env("LOOP_PROVIDER_BINARY", env!("CARGO_BIN_EXE_loop-provider"))
             .stdin(Stdio::null());
         let mut child = Process::spawn(c, self.root.path().join("helper.log"));
         assert_eq!(child.line()["runtime"], "RUST_NODE_DAEMON_V1");
@@ -513,13 +510,13 @@ fn standalone_provider_evidence_has_exact_identity_and_single_submission() {
     )
     .unwrap();
     let context = json!({"host":"air","user_scope":"alice","cwd":"/fixture","thread_id":"exact","mode":"read"});
-    let mut req = json!({"operation":"provider.upload","protocol_version":"clinx-node-v1","node_id":"air","request_id":"a".repeat(32),"context":context,"index":0,"count":1,"digest":format!("{:x}",Sha256::digest(&body)),"data":STANDARD.encode(&body)});
+    let mut req = json!({"operation":"provider.upload","protocol_version":"loop-node-v1","node_id":"air","request_id":"a".repeat(32),"context":context,"index":0,"count":1,"digest":format!("{:x}",Sha256::digest(&body)),"data":STANDARD.encode(&body)});
     assert_eq!(f.call(req.clone())["accepted"], true);
     assert_eq!(
         f.call(req.clone())["error_code"],
         "PROVIDER_REQUEST_IDENTITY_CONFLICT"
     );
-    let r=f.call(json!({"operation":"provider.read","protocol_version":"clinx-node-v1","node_id":"air","request_id":"a".repeat(32),"context":context,"index":0}));
+    let r=f.call(json!({"operation":"provider.read","protocol_version":"loop-node-v1","node_id":"air","request_id":"a".repeat(32),"context":context,"index":0}));
     let decoded = STANDARD.decode(r["data"].as_str().unwrap()).unwrap();
     assert_eq!(format!("{:x}", Sha256::digest(&decoded)), r["digest"]);
     assert_eq!(
@@ -612,7 +609,7 @@ fn actual_native_monitor_package_registers_reads_and_restarts_without_business_c
     let mut f = Fixture::new();
     let resources = f.root.path().join("App/Contents/Resources");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_clinx-build"))
+    let out = Command::new(env!("CARGO_BIN_EXE_loop-build"))
         .arg("native-monitor-resources")
         .arg(source)
         .arg(&resources)
@@ -630,21 +627,21 @@ fn actual_native_monitor_package_registers_reads_and_restarts_without_business_c
     let helpers = resources.parent().unwrap().join("Helpers");
     fs::create_dir(&helpers).unwrap();
     for (name, source) in [
-        ("clinx-node", env!("CARGO_BIN_EXE_clinx-node")),
-        ("clinx-node-daemon", env!("CARGO_BIN_EXE_clinx-node-daemon")),
-        ("clinx-provider", env!("CARGO_BIN_EXE_clinx-provider")),
+        ("loop-node", env!("CARGO_BIN_EXE_loop-node")),
+        ("loop-node-daemon", env!("CARGO_BIN_EXE_loop-node-daemon")),
+        ("loop-provider", env!("CARGO_BIN_EXE_loop-provider")),
     ] {
         fs::copy(source, helpers.join(name)).unwrap();
     }
-    let installed = helpers.join("clinx-node");
+    let installed = helpers.join("loop-node");
     assert_eq!(
         Sha256::digest(fs::read(&installed).unwrap()),
-        Sha256::digest(fs::read(env!("CARGO_BIN_EXE_clinx-node")).unwrap())
+        Sha256::digest(fs::read(env!("CARGO_BIN_EXE_loop-node")).unwrap())
     );
     for (args, request, expected) in [
         (
             vec![],
-            json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"api","operation":"clinx_get_capabilities","arguments":{},"config":{"runtime_host":"air","provider_endpoint":"/unconfigured-provider","provider_timeout_seconds":3,"host_aliases":{"air":["air"]},"codex_host_ids":{}}}),
+            json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"api","operation":"loop_get_capabilities","arguments":{},"config":{"runtime_host":"air","provider_endpoint":"/unconfigured-provider","provider_timeout_seconds":3,"host_aliases":{"air":["air"]},"codex_host_ids":{}}}),
             None,
         ),
         (
@@ -696,12 +693,8 @@ fn actual_native_monitor_package_registers_reads_and_restarts_without_business_c
             assert_eq!(response["result"]["host_tools"], true);
         }
     }
-    let launcher = resources.join("CLINXNodeService");
-    fs::copy(
-        source.join("MonitorApp/Scripts/CLINXNodeService"),
-        &launcher,
-    )
-    .unwrap();
+    let launcher = resources.join("LoopNodeService");
+    fs::copy(source.join("MonitorApp/Scripts/LoopNodeService"), &launcher).unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
     f.helper_binary = launcher;
     for (path, node, peer) in [(&f.air, "air", "centre"), (&f.centre, "centre", "air")] {
@@ -735,7 +728,7 @@ fn actual_native_monitor_package_registers_reads_and_restarts_without_business_c
 }
 
 fn reverse(f: &Fixture, id: &str) -> Value {
-    json!({"operation":"authority.request","protocol_version":"clinx-node-v1","node_id":"air","sharing_scope":f.registry.invoke("registry.scope",&json!({"node_id":"air","user_scope":"alice"})).unwrap(),"request_id":id,"command":"prepare","payload":{"prompt":"intent"}})
+    json!({"operation":"authority.request","protocol_version":"loop-node-v1","node_id":"air","sharing_scope":f.registry.invoke("registry.scope",&json!({"node_id":"air","user_scope":"alice"})).unwrap(),"request_id":id,"command":"prepare","payload":{"prompt":"intent"}})
 }
 #[test]
 fn reverse_gateway_uses_authenticated_identity_and_rechecks_user_and_revocation() {
@@ -1055,14 +1048,14 @@ fn cached_remote_request_rechecks_bilateral_scope_user_and_lost_ack_without_repl
 #[test]
 fn native_helper_prepare_preserves_exact_prompt_and_generated_identity_after_lost_ack() {
     let t = tempfile::tempdir().unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_clinx-node"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_loop-node"));
     command
         .stdin(Stdio::piped())
         .env_clear()
         .env("PATH", "/no-python");
     let mut p = Process::spawn(command, t.path().join("node.log"));
     let mut input = p.child.stdin.take().unwrap();
-    writeln!(input,"{}",json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"node","node":{"node_id":"air","projects":[]},"operation":"prepare","arguments":{"project":"project","task_action":"create","prompt":"Exact input"},"config":{"runtime_host":"air","provider_endpoint":"/unconfigured-provider","provider_timeout_seconds":3,"host_aliases":{"air":["air"]},"codex_host_ids":{}}})).unwrap();
+    writeln!(input,"{}",json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"node","node":{"node_id":"air","projects":[]},"operation":"prepare","arguments":{"project":"project","task_action":"create","prompt":"Exact input"},"config":{"runtime_host":"air","provider_endpoint":"/unconfigured-provider","provider_timeout_seconds":3,"host_aliases":{"air":["air"]},"codex_host_ids":{}}})).unwrap();
     input.flush().unwrap();
     let sent = p.line();
     assert_eq!(sent["kind"], "authority");

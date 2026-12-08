@@ -1,15 +1,15 @@
 > 文档分类：SUPERSEDED。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](../CONTRACTS.md)与[架构](../REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX V2 Architecture Review
+# LOOP V2 Architecture Review
 
 **Review date:** 2026-09-10  
-**Repository:** `/home/pvxlabs/dev/clinx`  
+**Repository:** `/home/pvxlabs/dev/loop`  
 **Scope:** architecture discovery only. No production code was changed.
 
 ## Executive Summary
 
-CLINX V1 is a local, standard-library Python control plane backed by SQLite. It already has a meaningful safety and audit model: durable task identity, exact provider thread/turn checks, immutable routing and policy snapshots, single-writer worktree leases, bounded host execution, strict result parsing, and a finalizer-owned terminal decision. Linear and MCP are deliberately downstream or bounded interfaces rather than execution authorities.
+LOOP V1 is a local, standard-library Python control plane backed by SQLite. It already has a meaningful safety and audit model: durable task identity, exact provider thread/turn checks, immutable routing and policy snapshots, single-writer worktree leases, bounded host execution, strict result parsing, and a finalizer-owned terminal decision. Linear and MCP are deliberately downstream or bounded interfaces rather than execution authorities.
 
 The central V2 constraint is structural rather than conceptual. V1 describes an execution as a bounded turn attached to a task, but the schema stores the active execution and current conversation as task-scoped singletons:
 
@@ -73,7 +73,7 @@ The runtime is synchronous at the dispatch boundary. A dispatcher claims a task 
 
 ### Durable schema shape
 
-The primary schema is defined in [`task_registry.py:489`](</home/pvxlabs/dev/clinx/task_registry.py:489>). The important V1 relationships are:
+The primary schema is defined in [`task_registry.py:489`](</home/pvxlabs/dev/loop/task_registry.py:489>). The important V1 relationships are:
 
 ```text
 tasks (one durable task projection)
@@ -102,7 +102,7 @@ SQLite uses WAL mode, foreign keys, a 30-second busy timeout, and `BEGIN IMMEDIA
 | **Thread / provider session / turn** | `conversation_bindings` stores one current `thread_id` and `session_id`; `tasks.turn_id` stores one current turn | Current provider is Codex app-server. Thread migration has explicit predecessor/successor lineage. Provider session is not a first-class entity and multiple sessions per execution are not modeled. |
 | **Provider** | `ProviderIdentity` and `CodexAppServerClient` | Semantic types are generic, implementation is Codex-specific. Provider methods, status names, result parsing, transport assumptions, and dynamic tool behavior are spread through dispatcher, registry, integration, and tests. |
 | **Host** | `WorkspaceRegistry`, routing identity, registered host targets, and `HostExecutor` | A host/workspace is a configured execution target. Host operations are bounded by policy, capability, project registration, route identity, and worktree lease. Host worker ownership is process-local. |
-| **Result** | Strict `CLINX_EXECUTION_RESULT` parser, `execution_results`, host evidence, and finalizer decision | `ExecutionFinalizer` combines provider outcome, exact result marker, and host evidence. Terminal states include `COMPLETED`, `BLOCKED`, `FAILED`, `CANCELLED`, and `RECOVERY_REQUIRED`. |
+| **Result** | Strict `LOOP_EXECUTION_RESULT` parser, `execution_results`, host evidence, and finalizer decision | `ExecutionFinalizer` combines provider outcome, exact result marker, and host evidence. Terminal states include `COMPLETED`, `BLOCKED`, `FAILED`, `CANCELLED`, and `RECOVERY_REQUIRED`. |
 | **Lease** | `worktree_leases` keyed by canonical host/cwd/repository origin | Claimed transactionally with an execution. Released by terminal reconciliation or context-manager cleanup. Reclaim is conservative and evidence-based. There is no epoch/fencing token or renewable owner lease. |
 | **Recovery** | Task flags, retained execution history, checkpoints, bounded provider reads, startup reconciliation, and status-triggered self-healing | Recovery is a procedural path rather than a durable workflow. It requires a caller to invoke reconciliation and has legacy null-reference compatibility paths. |
 
@@ -110,10 +110,10 @@ SQLite uses WAL mode, foreign keys, a 30-second busy timeout, and `BEGIN IMMEDIA
 
 #### Creation and admission
 
-1. `ClinxIntegration.prepare_execution` validates the request, resolves policy/model layers, and persists an integrity-sealed `prepared_executions` row. Preparation does not dispatch.
+1. `LoopIntegration.prepare_execution` validates the request, resolves policy/model layers, and persists an integrity-sealed `prepared_executions` row. Preparation does not dispatch.
 2. `start_execution` verifies the prepared reference and literal approval, marks it running, and calls the dispatcher.
 3. `TaskDispatcher.dispatch` creates a task for a new task action or loads an existing task for continuation.
-4. `TaskRegistry.execution(...)` claims the task-scoped active execution and canonical worktree lease in a `BEGIN IMMEDIATE` transaction. See [`task_registry.py:2901`](</home/pvxlabs/dev/clinx/task_registry.py:2901>).
+4. `TaskRegistry.execution(...)` claims the task-scoped active execution and canonical worktree lease in a `BEGIN IMMEDIATE` transaction. See [`task_registry.py:2901`](</home/pvxlabs/dev/loop/task_registry.py:2901>).
 
 The registry owns durable admission, but there is no separate scheduler or global capacity decision. A task and worktree are the main admission keys.
 
@@ -134,11 +134,11 @@ The registry also has explicit cancellation, terminal reconciliation, orphaned/n
 #### Status projection
 
 - `tasks` is the local coarse and execution-state projection.
-- `ClinxIntegration.get_status` exposes task state, exact execution state when available, result evidence, host evidence, route/policy projections, and Linear audit status.
+- `LoopIntegration.get_status` exposes task state, exact execution state when available, result evidence, host evidence, route/policy projections, and Linear audit status.
 - Status reads can trigger one bounded provider reconciliation and stale-lease reclamation.
 - `TaskContextReader` and `TopicStatusReader` provide bounded context and topic projections; they do not start provider turns.
 - `mcp_server.py` exposes a deliberately bounded public catalog. Private thread/session/turn/cwd/execution identity is scrubbed from public results.
-- Linear is an idempotent audit/notification projection and is not allowed to gate or overwrite CLINX terminal truth.
+- Linear is an idempotent audit/notification projection and is not allowed to gate or overwrite LOOP terminal truth.
 
 ### V1 lifecycle
 
@@ -175,7 +175,7 @@ This state machine is represented primarily by mutable columns in `tasks`, `exec
 
 V1 supports independent tasks on different worktrees, and tests prove that a second owner of the same worktree is rejected. It does not provide a scheduler with global capacity, fairness, priority, backpressure, quotas, or retry budgets. SQLite serializes selected claims on one database file, but that is not a distributed execution policy.
 
-The host executor also maintains active subprocesses in process memory. A second CLINX process can inspect persisted host rows, but cannot take ownership of a live in-memory process through a durable worker protocol.
+The host executor also maintains active subprocesses in process memory. A second LOOP process can inspect persisted host rows, but cannot take ownership of a live in-memory process through a durable worker protocol.
 
 ### 2. Multiple executions, attempts, and speculative work
 
@@ -202,7 +202,7 @@ The implementation distinguishes transport uncertainty, provider failure, cancel
 - provider thread/session/turn names are embedded in storage and public contracts;
 - `CodexAppServerClient` owns custom WebSocket-over-stdio framing and JSON-RPC details;
 - provider status normalization is implemented in dispatcher code;
-- result extraction assumes Codex message shapes and CLINX markers;
+- result extraction assumes Codex message shapes and LOOP markers;
 - dynamic host tool registration is attached to one client instance and one live turn;
 - there is no adapter contract for submit, observe, interrupt, resume, capability discovery, event cursor, or idempotency.
 
@@ -229,7 +229,7 @@ The finalizer imposes a good intended order, but crashes can still occur between
 
 The synchronous dispatcher/client model, one live provider connection per operation, SQLite single-file coordination, and external synchronous Linear calls are appropriate for local dogfood. They are not a natural foundation for horizontally scaled workers, high task volume, multi-region state, or long-running operations whose initiating process is disposable.
 
-## CLINX V2 Target Architecture
+## LOOP V2 Target Architecture
 
 ### Design goals
 
@@ -350,7 +350,7 @@ The worker owns the live attempt while holding a renewable assignment lease and 
 
 #### Provider adapter
 
-Each adapter implements a stable CLINX contract:
+Each adapter implements a stable LOOP contract:
 
 ```text
 discover_capabilities()
@@ -363,7 +363,7 @@ close_session(session_ref)
 normalize_event(provider_event)
 ```
 
-The adapter owns provider protocol identity and maps it to CLINX correlation fields. The core never assumes that every provider has a thread/session/turn shape.
+The adapter owns provider protocol identity and maps it to LOOP correlation fields. The core never assumes that every provider has a thread/session/turn shape.
 
 #### Finalizer
 
@@ -544,4 +544,4 @@ Only after replay, fencing, recovery, and provider qualification:
 
 ## Conclusion
 
-CLINX V1 is a disciplined single-node dispatcher with unusually strong identity and evidence safeguards. Its safety boundaries are worth carrying forward. The architectural work for V2 is to move those safeguards from procedural, task-scoped state into durable aggregate ownership, event ordering, worker fencing, and rebuildable projections. The migration can be incremental, but the singleton assumptions in `executions`, `conversation_bindings`, and `tasks.turn_id` should be treated as the primary blockers to the AI Engineering Control Plane described in the objective.
+LOOP V1 is a disciplined single-node dispatcher with unusually strong identity and evidence safeguards. Its safety boundaries are worth carrying forward. The architectural work for V2 is to move those safeguards from procedural, task-scoped state into durable aggregate ownership, event ordering, worker fencing, and rebuildable projections. The migration can be incremental, but the singleton assumptions in `executions`, `conversation_bindings`, and `tasks.turn_id` should be treated as the primary blockers to the AI Engineering Control Plane described in the objective.

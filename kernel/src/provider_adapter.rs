@@ -101,11 +101,11 @@ impl Capabilities {
     }
 }
 
-/// Stable CLINX session identity plus the opaque provider handle. The handle
+/// Stable LOOP session identity plus the opaque provider handle. The handle
 /// is continuity data, not an authorization credential.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderSessionRef {
-    pub clinx_session_id: String,
+    pub loop_session_id: String,
     pub provider_id: String,
     pub provider_handle: String,
     pub connection_generation: u64,
@@ -187,13 +187,13 @@ pub trait ProviderAdapter {
     /// the opaque provider handle and current generation.
     fn create_session(
         &mut self,
-        clinx_session_id: &str,
+        loop_session_id: &str,
         cwd: &str,
         model: Option<&str>,
     ) -> Result<ProviderSessionRef>;
 
     /// Resume an exact opaque provider handle under a new connection
-    /// generation. Must not mint a new CLINX session identity.
+    /// generation. Must not mint a new LOOP session identity.
     fn resume_session(&mut self, session: &ProviderSessionRef) -> Result<ProviderSessionRef>;
 
     /// Deliver one bounded input to the session. `accepted` means the request

@@ -75,15 +75,15 @@
   },
   "detailed_assertion_evidence": {
     "observation": {
-      "path": "/data/artifacts/clinx-qualification-runtime-20261025/observation-test-map.json",
+      "path": "/data/artifacts/loop-qualification-runtime-20261025/observation-test-map.json",
       "sha256": "eeff42f82e55c0207ca235759dcd3e4bf84a58b4c310100b7a08a6944b072773"
     },
     "observer": {
-      "path": "/data/artifacts/clinx-qualification-runtime-20261025/observer-test-map.json",
+      "path": "/data/artifacts/loop-qualification-runtime-20261025/observer-test-map.json",
       "sha256": "f023ab8253d10c92e9cbe66f290fee3d03c4b4e78d957d840f93b2cd81253ec9"
     },
     "contracts": {
-      "path": "/data/artifacts/clinx-qualification-runtime-20261025/contracts-test-map.json",
+      "path": "/data/artifacts/loop-qualification-runtime-20261025/contracts-test-map.json",
       "sha256": "af47745256ea528765510d6bd0c9b6582bcd379c79a3aeafb3d7264cfa9bd685"
     }
   },

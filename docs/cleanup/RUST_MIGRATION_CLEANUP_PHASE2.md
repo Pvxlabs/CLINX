@@ -7,7 +7,7 @@
 > 并补做干净 Rust 和 macOS 构建；当前结果见[第三轮记录](RUST_MIGRATION_CLEANUP_PHASE3.md)。
 
 基准 `94f1ef96495b3b20547a41d1000582705a52344f`，canonical 仓库
-`/home/pvxlabs/dev/clinx`，分支 `main`。开始时受控工作区干净。本轮在第一轮发布边界
+`/home/pvxlabs/dev/loop`，分支 `main`。开始时受控工作区干净。本轮在第一轮发布边界
 清理之上，实际删除 Python Authority、allocator、事务叠加层及 prototype Provider。
 未部署、未重启现役服务、未修改设备配置、未操作现役任务或写入生产数据库。
 原有忽略的 `tests/` 129 个文件全部保持原字节，没有强制纳入 Git。
@@ -36,7 +36,7 @@ Registry、liveness、M9 finalizer 和结果摄取只删除实验借用事务分
 
 | 组件 | 只读核对结果 |
 | --- | --- |
-| P620 Rust Authority | active，PID `1023787`，`rust-73ad2dc733578a1e8947/clinx-runtime`，`NRestarts=0` |
+| P620 Rust Authority | active，PID `1023787`，`rust-73ad2dc733578a1e8947/loop-runtime`，`NRestarts=0` |
 | P620 Dispatcher | active，PID `1024186`，`rust-c09215686ef963f9067f/control/rust_transport.py` |
 | P620 Centre | active，PID `1024191`，`rust-6c0ba78d0ba4d7960131/control/node_centre_entrypoint.py --rust-projection` |
 | P620 Observer / Tunnel | active，PID `775202` / `3901220`；与第一轮结束时一致 |
@@ -50,7 +50,7 @@ Dispatcher/Centre 本来已有 `NRestarts=1`，本轮未增加，也不声称历
 
 两台 Mac 的配置分别指向 `native-execution.toml` / `air-node-execution.toml`。
 其任务数据库只以 SQLite `mode=ro`、`query_only=ON` 查询 schema 名称，均没有
-`authority_%`、`runtime_%` 表或 `clinx_fence_%` schema。实际 iMac 本地配置经
+`authority_%`、`runtime_%` 表或 `loop_fence_%` schema。实际 iMac 本地配置经
 `CanonicalNodeExecutionAdapter.from_config` 创建普通 Registry/Dispatcher/Integration，
 因此不能整包删除 `bridge.py` / `task_registry.py` / `m9_integration.py`。
 本机 helper 的普通 Python 执行契约仍须兼容；不能把 P620 Rust 切换等同于所有设备已切换。
@@ -133,11 +133,11 @@ Rust release 继续只包含 Rust adapter 集合，未重新引入 Python 业务
 整包移除剩余 Python 业务实现仍为 **BLOCKED**：iMac 配置仍启用本地 Python 执行，
 不能在本次不变更任务语义、不部署的约束下直接退役。Rust `runtime_lab::State` 仍被
 `authority_state.rs` 导入；`lib.rs` 的协议/解析也被现役实现使用。Rust client/eval/bench
-为兼容和资格入口，生产构建显式选择 `--bin clinx-runtime`，没有猜测性删除。
+为兼容和资格入口，生产构建显式选择 `--bin loop-runtime`，没有猜测性删除。
 
 ## 证据与恢复
 
-本轮证据位于 `/lab/runtime-worktrees/p620/clinx-cleanup2-20261024T1130Z/`，包含 tracked
+本轮证据位于 `/lab/runtime-worktrees/p620/loop-cleanup2-20261024T1130Z/`，包含 tracked
 前后 SHA/规模、129 个测试文件 hash、引用生成脚本、前后回归 XML/log、全量收集输出、
 临时发布 fixture、两台 Mac 只读配置/schema/进程核对和源码 smoke 回执、systemd/release
 身份、Git 提交/推送回执。首次 Mac smoke 的 `/var` 符号链接判断属于测试脚本路径错误，

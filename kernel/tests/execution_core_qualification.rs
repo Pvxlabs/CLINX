@@ -1,6 +1,6 @@
 #[path = "../examples/check_execution_core_contract.rs"]
 mod checker;
-use clinx_decision_kernel::execution_core as core;
+use loop_decision_kernel::execution_core as core;
 use serde_json::json;
 
 #[test]

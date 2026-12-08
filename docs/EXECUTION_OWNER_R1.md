@@ -61,7 +61,7 @@ lease 保留；第 3 步后 ACK 丢失，重试只读回同一结果。并发恢
 失败、状态、时间和 liveness；不含业务 prompt、标题、凭据或完整 DB。测试
 重建隔离身份、路径和 prepared seal，再关联同结构的历史 turn。
 
-本次事件 profile 测试通过 CLINX_R1_LEGACY_SOURCE 使用任务目录内的真实旧
+本次事件 profile 测试通过 LOOP_R1_LEGACY_SOURCE 使用任务目录内的真实旧
 源码副本，校验硬编码的四个 SHA-256，没有替换生产信任根。常规可移植测试
 会显式注入测试信任根；其结果不冒充真实制品验证。
 
@@ -71,7 +71,7 @@ CANCELLATION_PENDING、错误 interrupt、ACK 丢失、身份冲突、证明过�
 重复、提交前/后实际进程退出、终态已提交而 lease 未释放、外来 lease 和
 Owner 排空条件；CLI 预检也验证不初始化/迁移/全局 reclaim，不创建 Dispatcher。
 
-协议测试使用真实 CLINX AppServer 客户端与隔离 Unix WebSocket fixture，包含
+协议测试使用真实 LOOP AppServer 客户端与隔离 Unix WebSocket fixture，包含
 已接收 turn/start 后关闭连接丢 ACK。它是协议故障注入，不是生产官方
 AppServer 或 GUI 验收。既有 loopback mTLS 回归使用任务目录编译的 OPAQUE
 后端，未接触实际节点授权。Ruff 新文件无诊断；既有文件 29 项基线诊断无新增；
@@ -104,7 +104,7 @@ thread 01a15005-33d0-7490-a095-6ec136f21482。
    读取证据和快照，不直接信任预检输出。所有其他 recovery mode 互斥。
 
 ```text
-python -B <reviewed-R1-artifact>/bridge.py --config /home/pvxlabs/dev/clinx/bridge.toml \
+python -B <reviewed-R1-artifact>/bridge.py --config /home/pvxlabs/dev/loop/bridge.toml \
   recover-execution exec_4eeeec1558de42a0b067e198a077998f \
   --reconcile-model-failure --model-failure-identity-file <reviewed-identity.json> --check-only
 ```

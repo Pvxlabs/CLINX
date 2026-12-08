@@ -29,7 +29,7 @@ pub fn fixture_root(root: &Path) -> Result<PathBuf> {
             return Err("FIXTURE_SYMLINK_REFUSED".into());
         }
     }
-    let marker = root.join(".clinx-p1-fixture");
+    let marker = root.join(".loop-p1-fixture");
     if regular(&marker).is_err()
         || read(&marker)? != b"ISOLATED_CONFIG_ONLY\n"
         || fs::metadata(&root).map_err(|e| e.to_string())?.uid()
@@ -53,9 +53,9 @@ pub fn check(
     };
     let home = plan["home"].as_str().ok_or("CONFIG_ONLY_SCOPE_REQUIRED")?;
     let exact: BTreeSet<_> = [
-        "clinx-tunnel.service",
-        "clinx-tunnel-health.service",
-        "clinx-tunnel.service.d/99-p1-reliability.conf",
+        "loop-tunnel.service",
+        "loop-tunnel-health.service",
+        "loop-tunnel.service.d/99-p1-reliability.conf",
     ]
     .iter()
     .map(|n| format!("{home}/.config/systemd/user/{n}"))

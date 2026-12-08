@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_PYTHON_SOURCE_RETIREMENT_V1",
+  "schema": "LOOP_PYTHON_SOURCE_RETIREMENT_V1",
   "baseline_commit": "52f6ce9244baa1dcfb4a7b514f2ca9c569e67e12",
   "date_utc": "2026-10-25",
   "source_status": "PASS_PYTHON_SOURCE_ZERO",
@@ -60,7 +60,7 @@
     },
     "revision": "52f6ce9244baa1dcfb4a7b514f2ca9c569e67e12",
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
@@ -103,7 +103,7 @@
     "python_roles": {},
     "revision": null,
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": true
   },
@@ -117,229 +117,229 @@
   },
   "deleted_files": [
     {
-      "path": "clinx/__init__.py",
+      "path": "loop/__init__.py",
       "lines": 1,
       "bytes": 27,
       "sha256": "67c9be7c721a7018c7595120a319f7b9a2d18c40c1faea8625a7b46201b5d335"
     },
     {
-      "path": "clinx/authority/__init__.py",
+      "path": "loop/authority/__init__.py",
       "lines": 1,
       "bytes": 63,
       "sha256": "f965142f9f4ea715b90fe4217e63b3a5c3298467447410723fe7d64c7e7b9eba"
     },
     {
-      "path": "clinx/authority/request_pipe.py",
+      "path": "loop/authority/request_pipe.py",
       "lines": 141,
       "bytes": 6497,
       "sha256": "a01cd7e07ed4dd6ace31964a851a3c2f20110c3f7b19f614ce442a181ef66fc0"
     },
     {
-      "path": "clinx/authority/rust_authority.py",
+      "path": "loop/authority/rust_authority.py",
       "lines": 65,
       "bytes": 2332,
       "sha256": "ab7981e8ff122a1ed7c2704de7c4759d97922ae66039630c49eb2b09c0981298"
     },
     {
-      "path": "clinx/authority/rust_worker_identity.py",
+      "path": "loop/authority/rust_worker_identity.py",
       "lines": 21,
       "bytes": 966,
       "sha256": "f6bfbb7188f439c30f9b05229b173031b78185fb81252e41c259d7fde74367b5"
     },
     {
-      "path": "clinx/contracts/__init__.py",
+      "path": "loop/contracts/__init__.py",
       "lines": 1,
       "bytes": 63,
       "sha256": "fc1c832ea4c07c7df1e054e8e4de75dfcb599cd0ea1de32d1b24d975ba26b632"
     },
     {
-      "path": "clinx/contracts/dispatch_errors.py",
+      "path": "loop/contracts/dispatch_errors.py",
       "lines": 83,
       "bytes": 5438,
       "sha256": "146432b67bb2d3053a76cb042644994ce5a3ad35a27a9164ada2cdc08b2235ec"
     },
     {
-      "path": "clinx/contracts/execution_policy.py",
+      "path": "loop/contracts/execution_policy.py",
       "lines": 211,
       "bytes": 7014,
       "sha256": "83767152df150225ec4f45fdeb03cca0b20677611469ffde3d8ccbd0334d765c"
     },
     {
-      "path": "clinx/contracts/execution_semantics.py",
+      "path": "loop/contracts/execution_semantics.py",
       "lines": 265,
       "bytes": 8249,
       "sha256": "8cd29bb086509f70014040ba35f568e084af36879466a2d9f1615051fdbcb97a"
     },
     {
-      "path": "clinx/contracts/host_config.py",
+      "path": "loop/contracts/host_config.py",
       "lines": 32,
       "bytes": 983,
       "sha256": "465b55e366ffdd169386e47668c1f3cb23a90fcac4fbb34d368a7e6ff30404e7"
     },
     {
-      "path": "clinx/contracts/runtime_config.py",
+      "path": "loop/contracts/runtime_config.py",
       "lines": 245,
       "bytes": 8957,
       "sha256": "98ad91013a1ba564f1c6cca875f40d45b74857a0fb5323c4749ef4a3307ed8ab"
     },
     {
-      "path": "clinx/contracts/runtime_contracts.py",
+      "path": "loop/contracts/runtime_contracts.py",
       "lines": 44,
       "bytes": 932,
       "sha256": "ca9d65b0b6fca2da60fca719c0947338ed581324123e33dc9e495e0229bab1d2"
     },
     {
-      "path": "clinx/contracts/thread_identity.py",
+      "path": "loop/contracts/thread_identity.py",
       "lines": 176,
       "bytes": 7927,
       "sha256": "a19dc54a8db386ec6f74dc807fdbb37a8b23855226ae1017e25f7047e4b5fdb5"
     },
     {
-      "path": "clinx/discovery/__init__.py",
+      "path": "loop/discovery/__init__.py",
       "lines": 6,
       "bytes": 266,
       "sha256": "15f14c863835e00638e6d309c0dbf22052f629f73b2e22e754bd6bdaa53a0be9"
     },
     {
-      "path": "clinx/discovery/cli.py",
+      "path": "loop/discovery/cli.py",
       "lines": 66,
       "bytes": 2516,
       "sha256": "03b28276e0711a4bb23d8841922b61d10132cc2f15f0eb807f1081b584c8a381"
     },
     {
-      "path": "clinx/discovery/discovery.py",
+      "path": "loop/discovery/discovery.py",
       "lines": 253,
       "bytes": 8488,
       "sha256": "899ccca398a10a5a675916a5cf443846b1a69fba309e673e0ebc6008d8d27417"
     },
     {
-      "path": "clinx/discovery/identity.py",
+      "path": "loop/discovery/identity.py",
       "lines": 222,
       "bytes": 8664,
       "sha256": "e7021d8c5ef648ab9f24e548693079533578a2fb962052a69a47e3bfd5221552"
     },
     {
-      "path": "clinx/discovery/observer_bootstrap.py",
+      "path": "loop/discovery/observer_bootstrap.py",
       "lines": 20,
       "bytes": 650,
       "sha256": "9ab188a2557163e3a3ae410b4227e7cc76edc2c0f2069b75b0ade07a1e6080d2"
     },
     {
-      "path": "clinx/discovery/pairing.py",
+      "path": "loop/discovery/pairing.py",
       "lines": 229,
       "bytes": 7817,
       "sha256": "629521624132c70d27214abeed20508544f52c77b9ea2e888cf52fd1f981ef6f"
     },
     {
-      "path": "clinx/discovery/transport.py",
+      "path": "loop/discovery/transport.py",
       "lines": 221,
       "bytes": 8210,
       "sha256": "1327d46bdb0f035cd95d32406e98ff7be703b7b56b836688adb81e6e0cbfd75e"
     },
     {
-      "path": "clinx/host/__init__.py",
+      "path": "loop/host/__init__.py",
       "lines": 1,
       "bytes": 58,
       "sha256": "f355d95540653367a3dc0089ecfbb2a1033eb4c6ab4329512de262139e0652b3"
     },
     {
-      "path": "clinx/host/host_contract.py",
+      "path": "loop/host/host_contract.py",
       "lines": 158,
       "bytes": 10915,
       "sha256": "759505c6e2d5f74affec5f4f526f65f1fd5e565f7e57dd3ad02825698ca3fdd5"
     },
     {
-      "path": "clinx/host/production_workflows.py",
+      "path": "loop/host/production_workflows.py",
       "lines": 44,
       "bytes": 1442,
       "sha256": "36623879f3d40b5088c91b28a83147dccc262f6379bd27a8dd9c3087a3865fa2"
     },
     {
-      "path": "clinx/mcp/__init__.py",
+      "path": "loop/mcp/__init__.py",
       "lines": 1,
       "bytes": 57,
       "sha256": "4a370372ae1e0fdbc6434ceedbb0e65f2d5e1ad9273b39ba77fff9574134ff16"
     },
     {
-      "path": "clinx/nodes/__init__.py",
+      "path": "loop/nodes/__init__.py",
       "lines": 1,
       "bytes": 59,
       "sha256": "4db173bc54caaac2ac23b62cd836caf9e9be9ad4910c36a68c13c1ab7b82852f"
     },
     {
-      "path": "clinx/nodes/network_worker.py",
+      "path": "loop/nodes/network_worker.py",
       "lines": 160,
       "bytes": 6297,
       "sha256": "e2632d49c17d9b86dee23a973ba11b3180a473e797cee17569b1d2badc97edce"
     },
     {
-      "path": "clinx/nodes/node_centre_entrypoint.py",
+      "path": "loop/nodes/node_centre_entrypoint.py",
       "lines": 33,
       "bytes": 1144,
       "sha256": "7775afb875e34d6f1cd1e550d003aae402ddde622a525c8078057b195e4ec251"
     },
     {
-      "path": "clinx/nodes/node_protocol.py",
+      "path": "loop/nodes/node_protocol.py",
       "lines": 734,
       "bytes": 34428,
       "sha256": "627f1b22f14b6a3630c9d33bbcee3da185fe2d82b647ef68b6f0a7a2ab5117a7"
     },
     {
-      "path": "clinx/nodes/node_runtime.py",
+      "path": "loop/nodes/node_runtime.py",
       "lines": 273,
       "bytes": 13510,
       "sha256": "eaa4e6b1d033321277e4ffb657800860ff594092a6e5b8b26a3aa2d04874d570"
     },
     {
-      "path": "clinx/nodes/provider_relay.py",
+      "path": "loop/nodes/provider_relay.py",
       "lines": 154,
       "bytes": 6305,
       "sha256": "b5049265d71d9fc3af496c59a0ed6326b8cdbfab397a40e291a1a01999d957f9"
     },
     {
-      "path": "clinx/nodes/rust_node_adapter.py",
+      "path": "loop/nodes/rust_node_adapter.py",
       "lines": 64,
       "bytes": 3755,
       "sha256": "652155647e10b78496ec1a5fffe01366e869ec9e9fb1f309a4d87033387a8c7c"
     },
     {
-      "path": "clinx/provider/__init__.py",
+      "path": "loop/provider/__init__.py",
       "lines": 1,
       "bytes": 62,
       "sha256": "52844fd282905937b2289ea6535a370d6275e7b8d16a131d7d59c933c07d7bd1"
     },
     {
-      "path": "clinx/provider/app_server.py",
+      "path": "loop/provider/app_server.py",
       "lines": 795,
       "bytes": 33337,
       "sha256": "ed7351403820a64ab67862ca4293e98e0797c042dc9f0ec66759fb3b86d5a041"
     },
     {
-      "path": "clinx/provider/native_history.py",
+      "path": "loop/provider/native_history.py",
       "lines": 101,
       "bytes": 3142,
       "sha256": "ff00f0f9429d9398e3f10d2d107c75b98d6419cc0fbc492f45b24666583095b1"
     },
     {
-      "path": "clinx/provider/native_provider.py",
+      "path": "loop/provider/native_provider.py",
       "lines": 149,
       "bytes": 6297,
       "sha256": "43ace5f4fd84f718ebed4c7ccc844b4f4dd2df5ff65bf80c7ca536857fae08a9"
     },
     {
-      "path": "clinx/provider/native_writer_probe.py",
+      "path": "loop/provider/native_writer_probe.py",
       "lines": 121,
       "bytes": 4109,
       "sha256": "e44d66ba2bf1adb918b7b56b543dd7c0ebb1ba70038bf3ffdcc16eafcf7dc6e4"
     },
     {
-      "path": "clinx/transport/__init__.py",
+      "path": "loop/transport/__init__.py",
       "lines": 1,
       "bytes": 63,
       "sha256": "39d79a556b6f247cbb756999aa0c336f01efa58703820677313372d23f3cd3d2"
     },
     {
-      "path": "clinx/transport/tunnel_reliability.py",
+      "path": "loop/transport/tunnel_reliability.py",
       "lines": 200,
       "bytes": 8552,
       "sha256": "42cc0bf0f09acb14ca66cd3f3d801a79fab6793ccc81ee937f301954dcccdf42"
@@ -721,7 +721,7 @@
   "python_runtime_sources": [],
   "python_runtime_dependencies": [],
   "required_non_python_data": [
-    "clinx/mcp/registry.json"
+    "loop/mcp/registry.json"
   ],
   "assertion_maps": [
     "fixtures/provider_retirement_assertions_v1.json",
@@ -767,7 +767,7 @@
     "release_build": "PASS_ALL_18_BINARIES_AND_EXAMPLES",
     "release_binary_hashes": [
       {
-        "binary": "clinx-build",
+        "binary": "loop-build",
         "sha256": "7b4367d189475e0ba601f0660f7eff78dc07df9203d6d7301d31937591252a25",
         "bytes": 1646560,
         "ldd_exit": 0,
@@ -775,7 +775,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-device",
+        "binary": "loop-device",
         "sha256": "eee7da58ce93f9c4941adb5ae8f6344b439175409c2bd84da31f09fe6325534d",
         "bytes": 7751728,
         "ldd_exit": 0,
@@ -783,7 +783,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-diagnostics",
+        "binary": "loop-diagnostics",
         "sha256": "285bdaeeaf7c04428c3b0f84d651ee6727177f6bbd09d58f1dcc92e5b591ab6f",
         "bytes": 4254280,
         "ldd_exit": 0,
@@ -791,7 +791,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-install",
+        "binary": "loop-install",
         "sha256": "8eb9d644bc11238ca933ace3223aa714b2d931cf18302661d8b785e228c98b25",
         "bytes": 1367216,
         "ldd_exit": 0,
@@ -799,7 +799,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-kernel-bench",
+        "binary": "loop-kernel-bench",
         "sha256": "167fe567481751a09dde057cc6cc3e0c0ade137eb590e3a717f00305cea72a18",
         "bytes": 1582296,
         "ldd_exit": 0,
@@ -807,7 +807,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-kernel-eval",
+        "binary": "loop-kernel-eval",
         "sha256": "708649f207d719cc7baee5cc2d6170469dace392af054b03823c676333730253",
         "bytes": 1823096,
         "ldd_exit": 0,
@@ -815,7 +815,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-maintenance",
+        "binary": "loop-maintenance",
         "sha256": "c4c4ae704f6f135a9afd373e44befb3be72771d3150913d3f897a57d51b9a4b0",
         "bytes": 2089200,
         "ldd_exit": 0,
@@ -823,7 +823,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-mcp-relay",
+        "binary": "loop-mcp-relay",
         "sha256": "c1872978aafd4e8b3d19d3fdfc0df3bdc296ad90c38bd003ab0e03020f7d3d96",
         "bytes": 1420224,
         "ldd_exit": 0,
@@ -831,7 +831,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-mcp",
+        "binary": "loop-mcp",
         "sha256": "46d881dc60001fde2241384bc8526b5718e20b26894f9c0410dc6e5cc3e533a5",
         "bytes": 10144792,
         "ldd_exit": 0,
@@ -839,7 +839,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-native-transport",
+        "binary": "loop-native-transport",
         "sha256": "61b43e4401702cbb6393787dde40452f69580902c00b5c1be131d436f510dc16",
         "bytes": 4913296,
         "ldd_exit": 0,
@@ -847,7 +847,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-node-daemon",
+        "binary": "loop-node-daemon",
         "sha256": "6dd75f139742c24795f75750d197593f90adeb4341f15f53b6e843420ae7d438",
         "bytes": 12901440,
         "ldd_exit": 0,
@@ -855,7 +855,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-node",
+        "binary": "loop-node",
         "sha256": "3ec26131badc82f113f0180725a809de0322af64e785d1e7428b92308a290d04",
         "bytes": 14322752,
         "ldd_exit": 0,
@@ -863,7 +863,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-observer",
+        "binary": "loop-observer",
         "sha256": "e357d32ffe043578272c92a2db809d69e2ed20954bcbc4d5c2818355ca0b9583",
         "bytes": 12138704,
         "ldd_exit": 0,
@@ -871,7 +871,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-owner-client",
+        "binary": "loop-owner-client",
         "sha256": "72849d5f4a4ba9c3957a0002994462cb1a3b52f14ab2fe7a34185db254ecf8a4",
         "bytes": 621544,
         "ldd_exit": 0,
@@ -879,7 +879,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-provider",
+        "binary": "loop-provider",
         "sha256": "b3544c54eb479f3023839fd21af3e9ec81745b779e7b1524f3d5518f08184fd8",
         "bytes": 2049776,
         "ldd_exit": 0,
@@ -887,7 +887,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-runtime",
+        "binary": "loop-runtime",
         "sha256": "aed34d6406a564dab1f0f0c50d7141c697d0909f1550524aa60df8a9fce70bf0",
         "bytes": 5041368,
         "ldd_exit": 0,
@@ -895,7 +895,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-source-audit",
+        "binary": "loop-source-audit",
         "sha256": "b8b6c57766fa44caca428dcb49e5a2754ce23cec4818f72a2aa01cb8086ba0fc",
         "bytes": 781160,
         "ldd_exit": 0,
@@ -903,7 +903,7 @@
         "libpython_linked": false
       },
       {
-        "binary": "clinx-tunnel",
+        "binary": "loop-tunnel",
         "sha256": "b4f141087db26a1d3ba2ef24a8c470f08362043d099d866d8c50e105a9b2d56f",
         "bytes": 4156424,
         "ldd_exit": 0,
@@ -913,9 +913,9 @@
     ],
     "structure": {
       "monitor_native_helpers": [
-        "clinx-provider",
-        "clinx-node",
-        "clinx-node-daemon"
+        "loop-provider",
+        "loop-node",
+        "loop-node-daemon"
       ],
       "python_modules": 0,
       "retired_python_records": 161,
@@ -933,13 +933,13 @@
       "new_warnings": [],
       "format_baseline_identical": true,
       "format_existing_files": [
-        "/home/pvxlabs/dev/clinx/kernel/src/authority_store.rs",
-        "/home/pvxlabs/dev/clinx/kernel/src/bin/clinx-owner-client.rs",
-        "/home/pvxlabs/dev/clinx/kernel/src/node_network.rs",
-        "/home/pvxlabs/dev/clinx/kernel/src/remote_provider.rs",
-        "/home/pvxlabs/dev/clinx/kernel/src/request_pipe.rs",
-        "/home/pvxlabs/dev/clinx/kernel/src/runtime_config.rs",
-        "/home/pvxlabs/dev/clinx/kernel/tests/native_routing.rs"
+        "/home/pvxlabs/dev/loop/kernel/src/authority_store.rs",
+        "/home/pvxlabs/dev/loop/kernel/src/bin/loop-owner-client.rs",
+        "/home/pvxlabs/dev/loop/kernel/src/node_network.rs",
+        "/home/pvxlabs/dev/loop/kernel/src/remote_provider.rs",
+        "/home/pvxlabs/dev/loop/kernel/src/request_pipe.rs",
+        "/home/pvxlabs/dev/loop/kernel/src/runtime_config.rs",
+        "/home/pvxlabs/dev/loop/kernel/tests/native_routing.rs"
       ]
     },
     "original_ignored_local_files": {
@@ -967,12 +967,12 @@
       "original_failure_log": "transport-real-rust-network/dependencies.stderr.log"
     },
     "native_tunnel_package": {
-      "schema": "CLINX_ACTUAL_NATIVE_TUNNEL_PACKAGE_V1",
+      "schema": "LOOP_ACTUAL_NATIVE_TUNNEL_PACKAGE_V1",
       "status": "PASS_NOT_DEPLOYED",
-      "source_supervisor": "current Release/clinx-tunnel",
-      "source_builder": "current Release/clinx-build",
+      "source_supervisor": "current Release/loop-tunnel",
+      "source_builder": "current Release/loop-build",
       "transport_source": "existing immutable pinned candidate-v2, not claimed as rebuilt this round",
-      "transport_candidate_manifest": "/data/artifacts/clinx-p1-transport-only-20261022T005407Z/candidate-v2/manifest.json",
+      "transport_candidate_manifest": "/data/artifacts/loop-p1-transport-only-20261022T005407Z/candidate-v2/manifest.json",
       "transport_candidate_manifest_sha256": "8603803cef8a35dd98bf92ea430d8e8c58edfbbd324ba87d1fb00756228bfc3c",
       "release_manifest_sha256": "6687e5d0563154169932438ab989afa8291d8920c4cb5f7fe396621d206d9583",
       "archives_byte_equal_across_output_directories": true,
@@ -981,7 +981,7 @@
         "rollback-capsule.tar.gz": "67a60b2e1f6e9001137ef28c4dc9021b11b8ac4cefab8aed2060c912a2bc4fb4"
       },
       "runtime_files": {
-        "clinx-tunnel": {
+        "loop-tunnel": {
           "mode": 493,
           "sha256": "b4f141087db26a1d3ba2ef24a8c470f08362043d099d866d8c50e105a9b2d56f"
         },
@@ -1005,11 +1005,11 @@
           "mode": 420,
           "sha256": "c1fa088d6f6ba9c4113c735d691bab64b6baf79ba6ef0930347e92504e79c640"
         },
-        "units/clinx-tunnel-health.service": {
+        "units/loop-tunnel-health.service": {
           "mode": 420,
           "sha256": "6e955ba607dac7a145c533cb5976709f83ce11b109bacd39a96ef7e1c0e5e454"
         },
-        "units/clinx-tunnel.service": {
+        "units/loop-tunnel.service": {
           "mode": 420,
           "sha256": "f8d2e872bc1f2bdee5ed8f0f0b3bb1c19017e9e95401fe93416dc775a1b3c637"
         }
@@ -1065,7 +1065,7 @@
       "skipped": 2
     },
     "new_failures_among_common_cases": 0,
-    "prior_round_baseline_difference": "Two old native_writer_probe tests require /usr/bin/python3 -I; the same baseline with native probe binary invokes clinx-node --native-writer-probe. Original assertions preserved.",
+    "prior_round_baseline_difference": "Two old native_writer_probe tests require /usr/bin/python3 -I; the same baseline with native probe binary invokes loop-node --native-writer-probe. Original assertions preserved.",
     "before_log": "historical-before/pytest.log",
     "before_junit": "historical-before/result.xml",
     "after_log": "historical-after/pytest.log",
@@ -1098,9 +1098,9 @@
     "Installed immutable releases and rollback dependencies",
     "Production databases, credentials and runtime data"
   ],
-  "evidence_root": "/data/artifacts/clinx-python-final-20261025",
-  "integration_receipt": "/data/artifacts/clinx-python-final-20261025/integration-receipt.json",
-  "temporary_cleanup_receipt": "/data/artifacts/clinx-python-final-20261025/cleanup-receipt.json",
+  "evidence_root": "/data/artifacts/loop-python-final-20261025",
+  "integration_receipt": "/data/artifacts/loop-python-final-20261025/integration-receipt.json",
+  "temporary_cleanup_receipt": "/data/artifacts/loop-python-final-20261025/cleanup-receipt.json",
   "evidence": [
     {
       "path": "source-before.bundle",

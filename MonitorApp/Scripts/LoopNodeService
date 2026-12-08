@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+resource_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export LOOP_PROVIDER_BINARY="$resource_dir/../Helpers/loop-provider"
+test -x "$LOOP_PROVIDER_BINARY"
+export LOOP_NODE_BINARY="$resource_dir/../Helpers/loop-node"
+test -x "$LOOP_NODE_BINARY"
+export LOOP_NODE_DAEMON_BINARY="$resource_dir/../Helpers/loop-node-daemon"
+test -x "$LOOP_NODE_DAEMON_BINARY"
+exec "$LOOP_NODE_DAEMON_BINARY" helper "$@"

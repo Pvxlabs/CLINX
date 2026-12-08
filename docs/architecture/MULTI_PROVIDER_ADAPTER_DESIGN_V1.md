@@ -6,13 +6,13 @@
 
 ## 1. 背景与目标
 
-当前 CLINX 的 Provider 边界只覆盖 Codex：`kernel/src/provider.rs` 的 `trait Provider`
+当前 LOOP 的 Provider 边界只覆盖 Codex：`kernel/src/provider.rs` 的 `trait Provider`
 直接暴露 Codex app-server 的 JSON-RPC 方法（`thread/read`、`turn/start`、
 `thread/turns/list`、`model/list` 等），通过既有 Unix socket 连接。
 `provider_adapters/` 目录存在但为空；ADR-004 时代的 Python 实现已退役。
 
 目标：在不改变 Task/Execution/Attempt/lease/Finalizer 权威边界的前提下，引入
-provider-neutral 的 Provider Adapter 层，使 CLINX 可以把任务路由给多个 Agent 产品，
+provider-neutral 的 Provider Adapter 层，使 LOOP 可以把任务路由给多个 Agent 产品，
 并保持身份、幂等、回执、取消和恢复语义不变。
 
 ### 1.1 本期范围（Linux CLI/headless）
@@ -45,7 +45,7 @@ JSON-RPC 2.0/NDJSON）是统一接入面。** 已在本机实测：
 会话连续性按协议区分：ACP 用 `session/load`；Claude stream-json 用
 spawn 参数 `--resume <session_id>`（实测 initialize 内 resume 字段
 不生效）；两者都映射为 opaque provider handle + 新 connection
-generation，不新建 CLINX 会话。
+generation，不新建 LOOP 会话。
 
 ### 1.2 明确不在本期
 
@@ -78,7 +78,7 @@ ProviderAdapter（新，provider-neutral trait，Rust）
 
 - `Capabilities`：每项能力为 `supported` / `unsupported` / `unknown`，
   带证据来源与 provider 版本；缺失查询返回 `unknown`，不静默回退。
-- `ProviderSessionRef`：CLINX session id + provider id + opaque provider
+- `ProviderSessionRef`：LOOP session id + provider id + opaque provider
   handle + connection generation。handle 是连续性数据，不是授权凭据。
 - `OperationContext`：精确 `execution_id` / `attempt_id` / session /
   operation id / generation；不以 latest result、时间戳或 transcript 推断归属。
@@ -111,7 +111,7 @@ Adapter 只产出证据，不能写 Task/Execution 终态、释放 lease、改 r
 - observe：stdout 的 `assistant`/`user`/`system/*`/`result` 消息流 →
   NormalizedEvent；`result` 为 turn 终态证据。
 - interrupt：stdin 写 control/interrupt 或 SIGTERM + 等 `result`
-  终态；`can_use_tool` 等 control_request 反向回调映射 CLINX 权限。
+  终态；`can_use_tool` 等 control_request 反向回调映射 LOOP 权限。
 - 模型/effort：initialize options 或 spawn env（`ANTHROPIC_MODEL` 等），
   按 init 返回的 model 字段做 exact 校验。
 
@@ -125,7 +125,7 @@ Adapter 只产出证据，不能写 Task/Execution 终态、释放 lease、改 r
   `session/new`→create、`session/load`→resume（新 generation + 同一
   opaque session id）、`session/prompt`→start_turn、`session/update`
   通知→observe、`session/cancel`→interrupt、`session/close`→close。
-- `session/request_permission` 反向请求映射到 CLINX 权限策略；
+- `session/request_permission` 反向请求映射到 LOOP 权限策略；
   `fs/read_text_file`/`fs/write_text_file`/`terminal/*` 按 client
   capabilities 声明支持或显式拒绝，不静默代理。
 - 模型选择走 ACP `session/set_model`（unstable 能力，按
@@ -173,7 +173,7 @@ kernel/src/provider_adapter/
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
-| P0 | ✅ 已完成（2026-11-25）：`kernel/src/provider_adapter.rs` trait + 契约类型、`provider_adapter/fixture.rs` scripted NDJSON fixture、`kernel/tests/provider_adapter.rs` 覆盖全部 Outcome | `cargo test --test provider_adapter` 11 项通过；`clinx-source-audit --check-project` PASS |
+| P0 | ✅ 已完成（2026-11-25）：`kernel/src/provider_adapter.rs` trait + 契约类型、`provider_adapter/fixture.rs` scripted NDJSON fixture、`kernel/tests/provider_adapter.rs` 覆盖全部 Outcome | `cargo test --test provider_adapter` 11 项通过；`loop-source-audit --check-project` PASS |
 | P1 | ✅ 已完成（2026-11-25）：`ClaudeCodeStreamJsonAdapter`（`provider_adapter/claude_stream.rs`）+ 通用 `NdjsonChild`（`provider_adapter/ndjson.rs`）；`claude-deepseek` live qualification 通过（create/turn/resume 上下文回忆/Exact 关联；cancel 为协议实现、live 未覆盖） | 真实 CLI qualification 证据 |
 | P2 | ✅ 已完成（2026-11-25）：`AcpAdapter`（devin/agy/gemini 共用）+ `DshSdkAdapter`（`dsh --profile sdk` stdio JSON-RPC，非 Web Host 方案）。agy 与 dsh live qualification 通过；devin 握手/session 成功但 prompt 被服务端 permission_denied（账号凭据，待 `devin auth login`）；gemini 未安装缺凭据 | 每产品同等 qualification 证据 |
 | P3 | Codex 迁移到 NativeProtocolAdapter（行为不变回归）；agy 放最后 | 现有 provider 测试全绿 |

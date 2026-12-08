@@ -11,9 +11,9 @@
 
 | 删除范围 | 原 Python 行数 | 替代及删除依据 |
 | --- | ---: | --- |
-| `clinx/monitor/` 全部六个源码、`authority/rust_reads.py`、`nodes/node_service_entrypoint.py` | 1,796 | 正常 Helper/Collector/Observer 已由 Rust 装配；资格改走原生 IPC、真实 Centre/Helper 和独立 SQL/HTTP oracle，不再构造 Python factory |
+| `loop/monitor/` 全部六个源码、`authority/rust_reads.py`、`nodes/node_service_entrypoint.py` | 1,796 | 正常 Helper/Collector/Observer 已由 Rust 装配；资格改走原生 IPC、真实 Centre/Helper 和独立 SQL/HTTP oracle，不再构造 Python factory |
 | `authority/rust_integration.py` | 149 | 最后维护调用者已迁 Rust；正常 Node/MCP 原生契约与先前迁入 Rust 的请求资格保留；同时删除 Rust 中无消费者的 `api_compat` read callback 后端 |
-| `scripts/transfer_rust_native_session.py` | 163 | 独立 Rust `clinx-maintenance transfer-native-session`，复用现有 Provider/Authority 契约及 OS 身份边界 |
+| `scripts/transfer_rust_native_session.py` | 163 | 独立 Rust `loop-maintenance transfer-native-session`，复用现有 Provider/Authority 契约及 OS 身份边界 |
 | `scripts/local_discovery_smoke.py` | 171 | Rust example 使用两个真实 Node 进程验证配对、重启及双向 mTLS；物理 LAN 模式需显式选择 |
 | `fixtures/test_rust_collector.py`、`test_rust_observer_http.py` | 261 | 10 个用例已有对应 Rust 资格；逐项原断言及替代测试记录在映射中，没有把取消断言或 skip 作为 PASS |
 
@@ -22,12 +22,12 @@
 
 新维护命令属于 DEVOPS，不进入 Rust runtime release 或 Monitor App。正常运行包继续采用
 显式原生二进制名单，继承旧 release 时只取允许的 `host-worker`；资格额外注入旧
-`clinx-build`、`clinx-maintenance` 并断言新包不携带它们。Monitor 只打包
-`clinx-provider`、`clinx-node`、`clinx-node-daemon` 三个 Helper，Python 源码和依赖清单均为空。
+`loop-build`、`loop-maintenance` 并断言新包不携带它们。Monitor 只打包
+`loop-provider`、`loop-node`、`loop-node-daemon` 三个 Helper，Python 源码和依赖清单均为空。
 
 ## 维护与协议语义
 
-`clinx-maintenance transfer-native-session --help` 在 root 检查和配置 IO 前返回。
+`loop-maintenance transfer-native-session --help` 在 root 检查和配置 IO 前返回。
 实际维护要求显式 `--destination-home`；目标 Provider endpoint 与 runtime host 使用
 已编译的 `mcp-runtime.json`，Authority UID 从既有账户解析，不沿用硬编码 UID 或猜测目录。
 
@@ -91,7 +91,7 @@ Monitor 迁移保留 **176 条原检查中的 172 条语义义务**，另 **4 �
 | Rust | 117 → 124 | 53,448 → 55,620 | 2,072,382 → 2,157,670 |
 | Swift | 62 → 62 | 11,353 → 11,353 | 525,288 → 525,288 |
 
-`clinx-source-audit` 返回 2，表示 **NOT_MET**，不是通过。根目录 Python 文件为零。
+`loop-source-audit` 返回 2，表示 **NOT_MET**，不是通过。根目录 Python 文件为零。
 
 ## 剩余 Python 的明确边界
 
@@ -115,7 +115,7 @@ Monitor 迁移保留 **176 条原检查中的 172 条语义义务**，另 **4 �
 - [机器回执](cleanup/RUST_MAINTENANCE_CONVERGENCE_RECEIPT.json)
 - [当前 Python 用途](PYTHON_RUNTIME_BOUNDARIES.md)
 - 本机原始日志、before/after JUnit、源码 bundle、文件 hash 与推送回执：
-  `/data/artifacts/clinx-maintenance-convergence-20261025/`。
+  `/data/artifacts/loop-maintenance-convergence-20261025/`。
 
 临时基准 checkout、任务 venv/target 和隔离测试运行目录在保存证据后移除；不删除源码恢复 bundle、
 原测试压缩包、已部署 release 或借用的 OPAQUE wheel。提交身份以 Git 及证据目录中的 integration receipt 为准。

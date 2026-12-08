@@ -1,7 +1,7 @@
 > 文档分类：REFERENCE。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX Host Execution Contract v2
+# LOOP Host Execution Contract v2
 
 当前命令构造、子进程和 Provider 工具会话已迁 Rust，见
 [Host 迁移验证](RUST_HOST_RUNTIME_MIGRATION.md)。下文保留 2026-10-01 的历史设计与验收证据；
@@ -10,7 +10,7 @@
 ## RCA before implementation — 2026-10-01
 
 Source baseline: `65979aa017974e39ef81f8d2464488a6fb642f36`.
-Isolated implementation checkout: `/home/pvxlabs/dev/clinx-host-contract-v2-20261001`.
+Isolated implementation checkout: `/home/pvxlabs/dev/loop-host-contract-v2-20261001`.
 Canonical runtime checkout contains unrelated uncommitted native-workspace work;
 that work is preserved. Existing Provider delivery qualification is the baseline.
 
@@ -36,7 +36,7 @@ and prevents replay, and Finalizer alone owns terminal result and lease release.
   windows must stay uncertain without positive pre-dispatch rejection evidence.
 - REGISTERED_TARGET_DISCOVERY_ROOT_CAUSE: partial top-level alias lists omitted
   operation/class/target associations and registered local-command identities.
-  Live service identity is clinx-observer.service; registration does not deploy it.
+  Live service identity is loop-observer.service; registration does not deploy it.
 
 ## Gate ownership
 
@@ -66,8 +66,8 @@ operation、允许的 operation classes、mutation/side-effect 语义、target k
 schema 和安全 target identities。它同时生成 capabilities discovery、Provider dynamic
 schema/description、managed prompt，并驱动 HostExecutor 的 argument/class 验证。
 
-`clinx_get_capabilities.execution_surfaces.HOST_EXECUTOR` 保留旧 probes，并新增
-`executable_contract.contract=CLINX_HOST_EXECUTION_CONTRACT_V2`。`capabilities` 中每个
+`loop_get_capabilities.execution_surfaces.HOST_EXECUTOR` 保留旧 probes，并新增
+`executable_contract.contract=LOOP_HOST_EXECUTION_CONTRACT_V2`。`capabilities` 中每个
 request capability 分别公开 `probe_key`、`probe` 和 `operations`。空 operations 代表
 没有对应 structured operation，即使本机 binary 的 probe 是 AVAILABLE。
 
@@ -101,8 +101,8 @@ ahead_behind → development_command(开发/测试) → push_current_branch → 
 `service_restart`，对应每项的 registered targets 和允许 classes。restart 仍需 mutation
 class；production mutation 仍需显式 intent。任意 service 和任意 SSH host 均拒绝。
 
-本轮不更改 `bridge.toml`，不部署 Observer。`clinx-observer.service` 注册留给 Observer
-continuation；验收仅使用已有 `clinx.service`。`orion-core`、`orion-data` 与 deployment
+本轮不更改 `bridge.toml`，不部署 Observer。`loop-observer.service` 注册留给 Observer
+continuation；验收仅使用已有 `loop.service`。`orion-core`、`orion-data` 与 deployment
 controller 的已注册 commands 保持原有 class 边界，没有执行生产操作。
 
 ## 错误、continuation 与 reconciliation
@@ -129,7 +129,7 @@ HostExecutor 的验证区间、bridge 的参数解析区间可提供明确的 no
 public failure response 与 ledger/status 公开 `failure_stage`、`host_dispatched`、
 `side_effect_certainty`、`delivery_state`、`continuation_state`、`retry_allowed` 等字段。
 正常完成的响应保留 `delivery_state=PENDING`，并声明 `delivery_state_scope=RESPONSE_SNAPSHOT`、
-`ack_tracking=CLINX_TRANSPORT_LEDGER`、`execution_can_continue=true`、
+`ack_tracking=LOOP_TRANSPORT_LEDGER`、`execution_can_continue=true`、
 `continuation_state=SAFE_TO_CONTINUE`。这只授权 Worker 继续任务，绝不提前声明 DELIVERED。
 下一调用的实际 dispatch 仍以持久化 ledger 为准：同 owner 的短暂 ACK 在途先排队，
 单 reader 继续接收事件，exact item/completed 更新 ledger 后依次准入，支持同一批次多个调用。
@@ -164,7 +164,7 @@ ledger 使用同一 `requires_reconciliation()`，历史 terminal result 保持�
 
 ## 验收与证据边界
 
-所有新真实验收均使用正式 `ClinxMCPServer` tools/call：prepare → start → 专用真实
+所有新真实验收均使用正式 `LoopMCPServer` tools/call：prepare → start → 专用真实
 P620 Codex Provider → dynamic tool → HostExecutor → Provider ACK → completion worker
 → ExecutionFinalizer → SQLite result → get_status 回读。使用独立 TaskRegistry、lease、
 临时 Git clone，防止测试污染共享任务；没有直接调用 HostExecutor 代替真实验收入口。
@@ -185,7 +185,7 @@ Provider connection 读取同一 thread；在新 listener 上通过 app-server a
 注入同 call、新 request ID、新 call ID 的 replay frames，证明 handler 从未再次进入。
 这些 replay frames 是确定性的对抗测试，不冒充第二个自主 worker turn。
 
-证据目录：`/data/artifacts/clinx-host-contract-v2-20261001`。其中保留所有失败与通过记录，
+证据目录：`/data/artifacts/loop-host-contract-v2-20261001`。其中保留所有失败与通过记录，
 包括初次 worktree 缺 Rust binary 的完整测试失败、验收脚本的 Linear projection/active
 execution 计数口径错误和 reconnect 初始化遗漏。此前真实 command 的 PASS/BLOCKED 事实
 未被改写，也没有重试原 fault mutation。最终机器可读 receipt 关联源码 SHA/tree、全部

@@ -1,7 +1,7 @@
 //! External discovery policy: de-duplication, the three exclusions and the
 //! PID-reuse guard. These tests never read or signal a live CLI session.
 
-use clinx_decision_kernel::engine::external::{
+use loop_decision_kernel::engine::external::{
     process,
     registry::{Candidate, CandidateSource, select},
     tmux,
@@ -35,7 +35,7 @@ fn infrastructure_engine_sessions_and_managed_pids_are_excluded() {
         "/home/x/.claude/remote/srv/abc/server".into(),
         "--serve".into(),
     ];
-    let engine = candidate("engine", 12, Some("clx-4bb746ce8de9"));
+    let engine = candidate("engine", 12, Some("loop-4bb746ce8de9"));
     let managed_pid = candidate("managed", 13, Some("dev"));
     let managed_tag = candidate("managed-tag", 14, Some("by-tag"));
     let external = candidate("external", 15, Some("Train"));

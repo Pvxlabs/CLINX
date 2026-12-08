@@ -1,6 +1,6 @@
 //! Literal qualification fixtures ported from test_rust_observation.py.
 #![allow(dead_code)]
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     native_history::{ContextLimits, History},
     node_registry::Registry,
     observation,
@@ -167,7 +167,7 @@ pub fn event(seq: u64, tid: &str, turn: &str, ordinal: u64) -> Value {
     json!({"seq":seq,"native_thread_id":tid,"provider":"codex_app_server","project":"/approved","title":"简短标题\nsecond line","source_generation":"generation-1","turn":{"turn_id":turn,"ordinal":ordinal,"native_state":"COMPLETED","summary":"公开结果"}})
 }
 pub fn record(node: &str) -> Value {
-    json!({"node_id":node,"user_scope":"alice","public_key_fingerprint":"","protocol_version":"clinx-node-v1","providers":["codex_app_server"],"capabilities":[],"route_ids":[],"display_name":"Air","endpoint":null,"state":"ONLINE","last_seen":clinx_decision_kernel::node_tls::now(),"stale_after_seconds":45,"trusted":true,"authorized":true,"version_compatible":true,"identity_generation":1})
+    json!({"node_id":node,"user_scope":"alice","public_key_fingerprint":"","protocol_version":"loop-node-v1","providers":["codex_app_server"],"capabilities":[],"route_ids":[],"display_name":"Air","endpoint":null,"state":"ONLINE","last_seen":loop_decision_kernel::node_tls::now(),"stale_after_seconds":45,"trusted":true,"authorized":true,"version_compatible":true,"identity_generation":1})
 }
 pub struct Directory {
     pub temp: tempfile::TempDir,
@@ -256,7 +256,7 @@ pub struct Worker {
 }
 impl Worker {
     pub fn new() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node"))
             .arg("--network-worker")
             .env_clear()
             .stdin(Stdio::piped())

@@ -71,7 +71,7 @@ public protocol AppUpdateServing: Sendable {
 }
 
 public enum ObserverKeychain {
-    private static let service = "com.pvxlabs.clinx.monitor.observer"
+    private static let service = "com.pvxlabs.loop.observer"
     private static func query(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service, kSecAttrAccount as String: account,
@@ -297,7 +297,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         var query = filters.query
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
         let page: ObservationPage = try await get("v2/observations", query: query)
-        guard page.schemaVersion == "clinx-observation-v1" else { throw MonitorError.incompatibleSchema }
+        guard page.schemaVersion == "loop-observation-v1" else { throw MonitorError.incompatibleSchema }
         return page
     }
     func observation(_ id: String, cursor: String?) async throws -> ObservationDetail {
@@ -305,7 +305,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         else { throw MonitorError.invalidResponse }
         let page: ObservationDetail = try await get("v2/observations/" + id,
             query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
-        guard page.schemaVersion == "clinx-observation-v1", page.item.id == id
+        guard page.schemaVersion == "loop-observation-v1", page.item.id == id
         else { throw MonitorError.incompatibleSchema }
         return page
     }
@@ -314,7 +314,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         else { throw MonitorError.invalidResponse }
         let page: ObservationContext = try await get("v2/observations/" + id + "/context",
             query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
-        guard page.schemaVersion == "clinx-observation-v1" else { throw MonitorError.incompatibleSchema }
+        guard page.schemaVersion == "loop-observation-v1" else { throw MonitorError.incompatibleSchema }
         return page
     }
 
@@ -323,7 +323,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         else { throw MonitorError.invalidResponse }
         let page: ObservationActivityPage = try await get("v2/observations/" + id + "/activity",
             query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
-        guard page.schemaVersion == "clinx-observation-v1", page.observationId == id
+        guard page.schemaVersion == "loop-observation-v1", page.observationId == id
         else { throw MonitorError.incompatibleSchema }
         return page
     }

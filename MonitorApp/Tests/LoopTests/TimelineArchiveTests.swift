@@ -4,7 +4,7 @@ import XCTest
 final class TimelineArchiveTests: XCTestCase {
     @MainActor
     func testSidebarCountsMatchEveryViewAfterFilteringArchivingAndRestoring() async throws {
-        let suite = "CLINXCountTests.\(UUID().uuidString)"
+        let suite = "LOOPCountTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MonitorStore(service: SyntheticObserverService(scenario: .blocked), defaults: defaults)
@@ -48,7 +48,7 @@ final class TimelineArchiveTests: XCTestCase {
 
     @MainActor
     func testLocalArchivePersistsAndRestoresWithoutChangingCanonicalTasks() async throws {
-        let suite = "CLINXArchiveTests.\(UUID().uuidString)"
+        let suite = "LOOPArchiveTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("https://p620.example.test", forKey: "monitor.endpoint")
@@ -78,7 +78,7 @@ final class TimelineArchiveTests: XCTestCase {
 
     @MainActor
     func testArchiveIsScopedToSourceAndExecutionAndRejectsRunning() async throws {
-        let suite = "CLINXArchiveTests.\(UUID().uuidString)"
+        let suite = "LOOPArchiveTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("https://p620.example.test", forKey: "monitor.endpoint")
@@ -104,7 +104,7 @@ final class TimelineArchiveTests: XCTestCase {
 
     @MainActor
     func testFinishedTasksArchiveAndRestoreAndStayHiddenAfterRefresh() async throws {
-        let suite = "CLINXFinishedArchiveTests.\(UUID().uuidString)"
+        let suite = "LOOPFinishedArchiveTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let service = SyntheticObserverService(scenario: .healthy)

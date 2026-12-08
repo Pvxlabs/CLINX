@@ -92,7 +92,7 @@ fn inspect(policy: &Policy, task: &Value, path: &str) -> Result<Value> {
         || remote_head == format!("refs/remotes/origin/{branch}")
         || config
             .lines()
-            .any(|l| l.strip_prefix("clinx.protectedbranch=") == Some(&branch))
+            .any(|l| l.strip_prefix("loop.protectedbranch=") == Some(&branch))
     {
         return Err("GIT_TARGET_PROTECTED_BRANCH".into());
     }

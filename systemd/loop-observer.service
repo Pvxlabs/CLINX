@@ -1,0 +1,42 @@
+[Unit]
+Description=LOOP read-only Monitor Observer
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/loop-observer/observer.env
+Environment=LOOP_OBSERVER_DB=%h/.local/state/loop/tasks.sqlite3
+Environment=LOOP_OBSERVER_PORT=8766
+Environment='LOOP_OBSERVER_CODEX_HOST_IDS={"p620":"remote-ssh-discovered:p620"}'
+Environment=LOOP_OBSERVER_AUDIT_METHODS=1
+ExecStart=%h/.local/lib/loop-observer/current/bin/loop-observer
+Restart=on-failure
+RestartSec=5
+UMask=0077
+PrivateUsers=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/.local/lib/loop-observer %h/.local/state/loop
+# Native display history only; optional WAL/SHM companions preserve live SQLite reads.
+# Install loop-observer-history-guard.timer to refresh these binds after replacement.
+BindReadOnlyPaths=-%h/.codex/state_5.sqlite -%h/.codex/state_5.sqlite-wal -%h/.codex/state_5.sqlite-shm
+BindReadOnlyPaths=-%h/.codex/thread_history_1.sqlite -%h/.codex/thread_history_1.sqlite-wal -%h/.codex/thread_history_1.sqlite-shm
+InaccessiblePaths=/run
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=128M
+TasksMax=32
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=loop-observer
+
+[Install]
+WantedBy=default.target

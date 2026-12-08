@@ -3,21 +3,21 @@
 #
 # The client polls GET /v1/app/latest and downloads GET /v1/app/download, so the
 # remote directory always contains two fixed files:
-#   CLINX-Monitor.zip (containing Loop.app)
+#   Loop.zip (containing Loop.app)
 #   latest.json
 #
 # Usage: ./MonitorApp/Scripts/publish-app.sh ["更新说明"]
-# Env:   LOOP_RELEASE_HOST / CLINX_RELEASE_HOST (default p620)
-#        LOOP_RELEASE_DIR / CLINX_RELEASE_DIR   (default ~/.local/share/clinx/releases)
-#        LOOP_SYNC_APPLICATIONS=1               sync /Applications/Loop.app & retire /Applications/CLINX.app
+# Env:   LOOP_RELEASE_HOST / LOOP_RELEASE_HOST (default p620)
+#        LOOP_RELEASE_DIR / LOOP_RELEASE_DIR   (default ~/.local/share/loop/releases)
+#        LOOP_SYNC_APPLICATIONS=1               sync /Applications/Loop.app
 #        LOOP_SKIP_APPLICATIONS_SYNC=1          never touch /Applications
 #        LOOP_SKIP_REMOTE_UPLOAD=1              build & optionally install locally without uploading
 set -euo pipefail
 
-RELEASE_HOST="${LOOP_RELEASE_HOST:-${CLINX_RELEASE_HOST:-p620}}"
-RELEASE_DIR="${LOOP_RELEASE_DIR:-${CLINX_RELEASE_DIR:-~/.local/share/clinx/releases}}"
+RELEASE_HOST="${LOOP_RELEASE_HOST:-${LOOP_RELEASE_HOST:-p620}}"
+RELEASE_DIR="${LOOP_RELEASE_DIR:-${LOOP_RELEASE_DIR:-~/.local/share/loop/releases}}"
 NOTES="${1:-}"
-SIGNING_IDENTITY="${CLINX_SIGNING_IDENTITY:-CLINX Monitor Local Development}"
+SIGNING_IDENTITY="${LOOP_SIGNING_IDENTITY:-Loop Local Development}"
 
 MONITOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$MONITOR_DIR/.." && pwd)"
@@ -45,7 +45,7 @@ if [ ! -x "$BINARY" ]; then
 fi
 
 APP="$MONITOR_DIR/.build/Loop.app"
-rm -rf "$APP" "$MONITOR_DIR/.build/CLINX.app"
+rm -rf "$APP"
 PLIST="$APP/Contents/Info.plist"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$MONITOR_DIR/Info.plist" "$PLIST"
@@ -58,7 +58,7 @@ set_plist() {
 }
 set_plist "CFBundleVersion" "$BUILD_NUM"
 set_plist "CFBundleShortVersionString" "$VERSION"
-set_plist "CLINXBuildCommit" "$SHORT_SHA"
+set_plist "LOOPBuildCommit" "$SHORT_SHA"
 
 cp "$BINARY" "$APP/Contents/MacOS/Loop"
 chmod 755 "$APP/Contents/MacOS/Loop"
@@ -79,14 +79,14 @@ else
 fi
 codesign --verify --strict "$APP"
 
-SYNC_APPS="${LOOP_SYNC_APPLICATIONS:-${CLINX_SYNC_APPLICATIONS:-0}}"
-SKIP_APPS="${LOOP_SKIP_APPLICATIONS_SYNC:-${CLINX_SKIP_APPLICATIONS_SYNC:-0}}"
+SYNC_APPS="${LOOP_SYNC_APPLICATIONS:-${LOOP_SYNC_APPLICATIONS:-0}}"
+SKIP_APPS="${LOOP_SKIP_APPLICATIONS_SYNC:-${LOOP_SKIP_APPLICATIONS_SYNC:-0}}"
 if [ "$SKIP_APPS" != "1" ]; then
     if [ "$SYNC_APPS" = "1" ]; then
-        echo "==> 同步更新 /Applications/Loop.app（并清理旧版 /Applications/CLINX.app）"
-        rm -rf /Applications/Loop.app /Applications/CLINX.app
+        echo "==> 同步更新 /Applications/Loop.app"
+        rm -rf /Applications/Loop.app
         ditto "$APP" /Applications/Loop.app
-    elif [ -d /Applications/Loop.app ] || [ -d /Applications/CLINX.app ]; then
+    elif [ -d /Applications/Loop.app ]; then
         echo "提示：/Applications 下已存在应用；如需同步覆盖，设置 LOOP_SYNC_APPLICATIONS=1 后重跑。"
     fi
 fi
@@ -98,7 +98,7 @@ fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/loop-publish.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
-TMP_ZIP="$TMP_DIR/CLINX-Monitor.zip"
+TMP_ZIP="$TMP_DIR/Loop.zip"
 LATEST="$TMP_DIR/latest.json"
 
 echo "==> 打包"
@@ -158,11 +158,11 @@ case "$REMOTE_DIR" in
         ;;
 esac
 
-REMOTE_ZIP="$REMOTE_DIR/.CLINX-Monitor.zip.$$"
+REMOTE_ZIP="$REMOTE_DIR/.Loop.zip.$$"
 REMOTE_LATEST="$REMOTE_DIR/.latest.json.$$"
 scp -q "$TMP_ZIP" "$RELEASE_HOST:$REMOTE_ZIP"
 scp -q "$LATEST" "$RELEASE_HOST:$REMOTE_LATEST"
-ssh "$RELEASE_HOST" "mv -f \"$REMOTE_ZIP\" \"$REMOTE_DIR/CLINX-Monitor.zip\" && mv -f \"$REMOTE_LATEST\" \"$REMOTE_DIR/latest.json\""
+ssh "$RELEASE_HOST" "mv -f \"$REMOTE_ZIP\" \"$REMOTE_DIR/Loop.zip\" && mv -f \"$REMOTE_LATEST\" \"$REMOTE_DIR/latest.json\""
 
 echo
 echo "已发布 Loop"

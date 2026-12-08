@@ -154,12 +154,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "clinx-decision-kernel"
+name = "loop-decision-kernel"
 version = "0.1.0"
 dependencies = [
  "base64",
  "chrono",
- "clinx-opaque",
+ "loop-opaque",
  "flate2",
  "hmac",
  "if-addrs",
@@ -189,7 +189,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "clinx-opaque"
+name = "loop-opaque"
 version = "0.1.0"
 dependencies = [
  "opaque-ke",

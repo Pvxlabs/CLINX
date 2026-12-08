@@ -1,5 +1,5 @@
 //! Provider process, API and wire cases migrated from test_rust_provider_api.py.
-use clinx_decision_kernel::provider_client::Runtime;
+use loop_decision_kernel::provider_client::Runtime;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -51,7 +51,7 @@ struct Node {
 impl Node {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node"))
             .arg("--network-worker")
             .env_clear()
             .env("HOME", home.path())
@@ -166,7 +166,7 @@ fn rust_process_exec_failure_is_synchronous() {
     let mut node = Node::new();
     let reply = node.call(
         "wire.process_connect",
-        json!({"command":["/missing-clinx-provider-contract-fixture"]}),
+        json!({"command":["/missing-loop-provider-contract-fixture"]}),
     );
     assert_eq!(reply["error"]["kind"], "transport");
     assert!(

@@ -1,8 +1,8 @@
-# CLINX 完整文档地图
+# LOOP 完整文档地图
 
 用途：逐份标明文档权威与历史角色。适用范围：全部受控 Markdown、架构清单和发布证据入口。
 状态：CURRENT。基线：2026-10-25（Asia/Shanghai），Git main `1340861e6e9956cdb21532031a542c0b86645178`。
-验证：`clinx-source-audit --check-project`，源码/命令人工复核；没有生产运行状态推断。
+验证：`loop-source-audit --check-project`，源码/命令人工复核；没有生产运行状态推断。
 
 ## 权威入口
 
@@ -24,14 +24,14 @@ REFERENCE 中的历史 implementation mapping 也不是当前路径定义，使�
 
 | 文档 | 分类 | 用途及处置 |
 | --- | --- | --- |
-| [AGENTS.md](../AGENTS.md) | CURRENT | P620 CLINX project workspace policy；现行入口；按用途维护 |
-| [CHANGELOG.md](../CHANGELOG.md) | CURRENT | CLINX 变更记录；现行入口；按用途维护 |
-| [CONTRIBUTING.md](../CONTRIBUTING.md) | CURRENT | CLINX 贡献与编码规范；现行入口；按用途维护 |
-| [MonitorApp/README.md](../MonitorApp/README.md) | CURRENT | CLINX macOS app；现行入口；按用途维护 |
-| [README.md](../README.md) | CURRENT | CLINX；现行入口；按用途维护 |
+| [AGENTS.md](../AGENTS.md) | CURRENT | P620 LOOP project workspace policy；现行入口；按用途维护 |
+| [CHANGELOG.md](../CHANGELOG.md) | CURRENT | LOOP 变更记录；现行入口；按用途维护 |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | CURRENT | LOOP 贡献与编码规范；现行入口；按用途维护 |
+| [MonitorApp/README.md](../MonitorApp/README.md) | CURRENT | LOOP macOS app；现行入口；按用途维护 |
+| [README.md](../README.md) | CURRENT | LOOP；现行入口；按用途维护 |
 | [docs/AUTHORITY_STORAGE.md](AUTHORITY_STORAGE.md) | CURRENT | Authority 与存储边界；现行入口；按用途维护 |
 | [docs/CHATGPT_CONSULTATIONS.md](CHATGPT_CONSULTATIONS.md) | SUPERSEDED | OP ChatGPT consultations；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/CLINX_MONITOR.md](CLINX_MONITOR.md) | REFERENCE | CLINX Monitor — Phase 0/1 specification and observer contract；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/LOOP_MONITOR.md](LOOP_MONITOR.md) | REFERENCE | LOOP Monitor — Phase 0/1 specification and observer contract；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/CONTRACTS.md](CONTRACTS.md) | CURRENT | 当前接口与执行契约；现行入口；按用途维护 |
 | [docs/CODEX_MODEL_SELECTION.md](CODEX_MODEL_SELECTION.md) | CURRENT | Codex 模型能力、参数映射与错误诊断；现行入口；按用途维护 |
 | [docs/DESKTOP_NATIVE_EXECUTION.md](DESKTOP_NATIVE_EXECUTION.md) | REFERENCE | Desktop 原生执行；专项语义/历史实现参考；现行实现以契约地图为准 |
@@ -39,22 +39,22 @@ REFERENCE 中的历史 implementation mapping 也不是当前路径定义，使�
 | [docs/ENGINE_UNIFIED_V1.md](ENGINE_UNIFIED_V1.md) | CURRENT | 统一单进程任务引擎 M0：存储、调度、MCP 工具与 MonitorApp 投影；现行入口；按用途维护 |
 | [docs/EXACT_NATIVE_READ_ROUTING.md](EXACT_NATIVE_READ_ROUTING.md) | REFERENCE | Exact native conversation reads；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/EXECUTION_AUTHORITY.md](EXECUTION_AUTHORITY.md) | SUPERSEDED | Canonical Task execution authority；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/EXECUTION_LIVENESS_V2.md](EXECUTION_LIVENESS_V2.md) | SUPERSEDED | CLINX Execution Liveness Reconciliation v2；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
+| [docs/EXECUTION_LIVENESS_V2.md](EXECUTION_LIVENESS_V2.md) | SUPERSEDED | LOOP Execution Liveness Reconciliation v2；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/EXECUTION_OWNER_R1.md](EXECUTION_OWNER_R1.md) | SUPERSEDED | Execution Owner R1：精确未派发恢复（DEV）；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/GO_TRANSPORT_REBUILD.md](GO_TRANSPORT_REBUILD.md) | HISTORICAL | 固定 Go Transport 依赖修复与全新重建；保留原基准、阶段结果和失败；不推导现状 |
-| [docs/HOST_EXECUTION_CONTRACT_V2.md](HOST_EXECUTION_CONTRACT_V2.md) | REFERENCE | CLINX Host Execution Contract v2；专项语义/历史实现参考；现行实现以契约地图为准 |
-| [docs/LOCAL_DISCOVERY_V1.md](LOCAL_DISCOVERY_V1.md) | HISTORICAL | CLINX Local Discovery v1：生产 PAKE 配对收口报告；保留原基准、阶段结果和失败；不推导现状 |
-| [docs/MULTI_DEVICE_NODE_PROTOCOL_V1.md](MULTI_DEVICE_NODE_PROTOCOL_V1.md) | REFERENCE | CLINX 多设备节点协议 v1；专项语义/历史实现参考；现行实现以契约地图为准 |
-| [docs/NATIVE_DESKTOP_DISCOVERY_20261011.md](NATIVE_DESKTOP_DISCOVERY_20261011.md) | HISTORICAL | CLINX 原生任务发现与打开修复；保留原基准、阶段结果和失败；不推导现状 |
+| [docs/HOST_EXECUTION_CONTRACT_V2.md](HOST_EXECUTION_CONTRACT_V2.md) | REFERENCE | LOOP Host Execution Contract v2；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/LOCAL_DISCOVERY_V1.md](LOCAL_DISCOVERY_V1.md) | HISTORICAL | LOOP Local Discovery v1：生产 PAKE 配对收口报告；保留原基准、阶段结果和失败；不推导现状 |
+| [docs/MULTI_DEVICE_NODE_PROTOCOL_V1.md](MULTI_DEVICE_NODE_PROTOCOL_V1.md) | REFERENCE | LOOP 多设备节点协议 v1；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/NATIVE_DESKTOP_DISCOVERY_20261011.md](NATIVE_DESKTOP_DISCOVERY_20261011.md) | HISTORICAL | LOOP 原生任务发现与打开修复；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/NATIVE_FULL_ACCESS.md](NATIVE_FULL_ACCESS.md) | CURRENT | Native full access；现行入口；按用途维护 |
 | [docs/NATIVE_TASK_FORWARDING.md](NATIVE_TASK_FORWARDING.md) | SUPERSEDED | 原生任务流通；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/NATIVE_WORKSPACE_EXECUTION.md](NATIVE_WORKSPACE_EXECUTION.md) | SUPERSEDED | 原生开发执行与受控发布边界；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/OPERATIONS.md](OPERATIONS.md) | CURRENT | 配置、使用、发布与运维；现行入口；按用途维护 |
-| [docs/PRODUCT_POSITIONING.md](PRODUCT_POSITIONING.md) | CURRENT | CLINX 产品定位与职责边界；现行入口；按用途维护 |
-| [docs/PROJECT_CONVERGENCE.md](PROJECT_CONVERGENCE.md) | REFERENCE | P620 CLINX 项目收敛；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/PRODUCT_POSITIONING.md](PRODUCT_POSITIONING.md) | CURRENT | LOOP 产品定位与职责边界；现行入口；按用途维护 |
+| [docs/PROJECT_CONVERGENCE.md](PROJECT_CONVERGENCE.md) | REFERENCE | P620 LOOP 项目收敛；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/PYTHON_RUNTIME_BOUNDARIES.md](PYTHON_RUNTIME_BOUNDARIES.md) | SUPERSEDED | Python 退役边界；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/README.md](README.md) | CURRENT | CLINX 完整文档地图；现行入口；按用途维护 |
-| [docs/REPOSITORY_ARCHITECTURE.md](REPOSITORY_ARCHITECTURE.md) | CURRENT | CLINX 架构与源码布局；现行入口；按用途维护 |
+| [docs/README.md](README.md) | CURRENT | LOOP 完整文档地图；现行入口；按用途维护 |
+| [docs/REPOSITORY_ARCHITECTURE.md](REPOSITORY_ARCHITECTURE.md) | CURRENT | LOOP 架构与源码布局；现行入口；按用途维护 |
 | [docs/RUST_AUTHORITY.md](RUST_AUTHORITY.md) | HISTORICAL | Native Rust business authority；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/RUST_CANONICAL_HANDOFF.md](RUST_CANONICAL_HANDOFF.md) | HISTORICAL | Rust canonical handoff：身份与 predecessor 事务；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/RUST_CLIENT_RUNTIME_MIGRATION.md](RUST_CLIENT_RUNTIME_MIGRATION.md) | HISTORICAL | Rust 客户端运行时收敛；保留原基准、阶段结果和失败；不推导现状 |
@@ -81,33 +81,33 @@ REFERENCE 中的历史 implementation mapping 也不是当前路径定义，使�
 | [docs/TESTING.md](TESTING.md) | CURRENT | 测试与质量验收；现行入口；按用途维护 |
 | [docs/THREAD_IDENTITY.md](THREAD_IDENTITY.md) | REFERENCE | Codex 原生对话互通；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/TRUSTED_WORKSPACE_PATHS.md](TRUSTED_WORKSPACE_PATHS.md) | REFERENCE | Host trusted workspace paths；专项语义/历史实现参考；现行实现以契约地图为准 |
-| [docs/TUNNEL_RELIABILITY_P1.md](TUNNEL_RELIABILITY_P1.md) | HISTORICAL | CLINX 分阶段可靠性改进：P1 Tunnel Reliability；保留原基准、阶段结果和失败；不推导现状 |
+| [docs/TUNNEL_RELIABILITY_P1.md](TUNNEL_RELIABILITY_P1.md) | HISTORICAL | LOOP 分阶段可靠性改进：P1 Tunnel Reliability；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/TUNNEL_RELIABILITY_P1_FORWARDING_RELEASE.md](TUNNEL_RELIABILITY_P1_FORWARDING_RELEASE.md) | HISTORICAL | P1：仅转发职责的正式候选；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/TUNNEL_RELIABILITY_P1_INSTALLER.md](TUNNEL_RELIABILITY_P1_INSTALLER.md) | HISTORICAL | P1 窄发布入口；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/TUNNEL_RELIABILITY_P1_RELEASE.md](TUNNEL_RELIABILITY_P1_RELEASE.md) | HISTORICAL | P1 最小发布与 CAS 回退准备；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/TUNNEL_RELIABILITY_P1_TRANSPORT_ONLY.md](TUNNEL_RELIABILITY_P1_TRANSPORT_ONLY.md) | HISTORICAL | P1 Tunnel：复用上游纯传输 runtime；保留原基准、阶段结果和失败；不推导现状 |
-| [docs/UNIFIED_TASK_LIFECYCLE_V1.md](UNIFIED_TASK_LIFECYCLE_V1.md) | SUPERSEDED | CLINX Unified Task Lifecycle v1 — DEV 实现与有界验收；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
+| [docs/UNIFIED_TASK_LIFECYCLE_V1.md](UNIFIED_TASK_LIFECYCLE_V1.md) | SUPERSEDED | LOOP Unified Task Lifecycle v1 — DEV 实现与有界验收；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/UNIFIED_TASK_LIFECYCLE_V1_CONTROL.md](UNIFIED_TASK_LIFECYCLE_V1_CONTROL.md) | SUPERSEDED | Unified Task Lifecycle v1：原生控制 DEV 增量；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/architecture/ADR-001-v2-architecture.md](architecture/ADR-001-v2-architecture.md) | SUPERSEDED | ADR-001: CLINX V2 Architecture Baseline；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/architecture/ADR-002-shadow-event-ledger.md](architecture/ADR-002-shadow-event-ledger.md) | SUPERSEDED | ADR-002: CLINX V2 Shadow Event Ledger；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
+| [docs/architecture/ADR-001-v2-architecture.md](architecture/ADR-001-v2-architecture.md) | SUPERSEDED | ADR-001: LOOP V2 Architecture Baseline；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
+| [docs/architecture/ADR-002-shadow-event-ledger.md](architecture/ADR-002-shadow-event-ledger.md) | SUPERSEDED | ADR-002: LOOP V2 Shadow Event Ledger；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/architecture/ADR-003-runtime-worker-ownership.md](architecture/ADR-003-runtime-worker-ownership.md) | SUPERSEDED | ADR-003: Durable RuntimeWorker Ownership and Fenced Assignment；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/architecture/ADR-004-provider-adapter-contract.md](architecture/ADR-004-provider-adapter-contract.md) | SUPERSEDED | ADR-004: Provider Adapter Contract and Codex Conformance；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/architecture/ADR-006-monitor-read-only-observer.md](architecture/ADR-006-monitor-read-only-observer.md) | REFERENCE | ADR-006: CLINX Monitor reads canonical persisted facts through a separate observer；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/architecture/ADR-006-monitor-read-only-observer.md](architecture/ADR-006-monitor-read-only-observer.md) | REFERENCE | ADR-006: LOOP Monitor reads canonical persisted facts through a separate observer；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/architecture/ADR-007-rust-source-policy.md](architecture/ADR-007-rust-source-policy.md) | CURRENT | ADR-007：Rust 后端唯一实现与文档权威；现行入口；按用途维护 |
 | [docs/architecture/ADR-008-additive-device-routes.md](architecture/ADR-008-additive-device-routes.md) | REFERENCE | 设备执行路由的离线增配；当前命令见运维指南，部署另行验收 |
 | [docs/architecture/EXECUTION_CORE_STATE_CONTRACT_V1.md](architecture/EXECUTION_CORE_STATE_CONTRACT_V1.md) | REFERENCE | 第二阶段：执行核心状态契约 v1；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/architecture/MULTI_PROVIDER_ADAPTER_DESIGN_V1.md](architecture/MULTI_PROVIDER_ADAPTER_DESIGN_V1.md) | REFERENCE | 多 Provider 适配设计提案 V1（PROPOSED，未批准）；评审通过前不改动契约与运行时 |
 | [docs/architecture/RUST_RUNTIME_PROTOTYPE_STAGE3.md](architecture/RUST_RUNTIME_PROTOTYPE_STAGE3.md) | SUPERSEDED | 第三阶段：隔离 Rust Runtime 原型；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
-| [docs/architecture/v2-review.md](architecture/v2-review.md) | SUPERSEDED | CLINX V2 Architecture Review；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
+| [docs/architecture/v2-review.md](architecture/v2-review.md) | SUPERSEDED | LOOP V2 Architecture Review；旧定义已被当前 Rust 入口替代；保留取证/决策背景 |
 | [docs/cleanup/REPOSITORY_CONVERGENCE_PHASE5.md](cleanup/REPOSITORY_CONVERGENCE_PHASE5.md) | HISTORICAL | 第五轮：按目标架构收敛源码、入口和发布边界；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/cleanup/RUST_MIGRATION_CLEANUP.md](cleanup/RUST_MIGRATION_CLEANUP.md) | HISTORICAL | Rust 迁移后清理记录（2026-10-24）；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/cleanup/RUST_MIGRATION_CLEANUP_PHASE2.md](cleanup/RUST_MIGRATION_CLEANUP_PHASE2.md) | HISTORICAL | Rust 迁移后第二轮源码清理（2026-10-24）；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/cleanup/RUST_MIGRATION_CLEANUP_PHASE3.md](cleanup/RUST_MIGRATION_CLEANUP_PHASE3.md) | HISTORICAL | Rust 迁移后第三轮清理（2026-10-24）；保留原基准、阶段结果和失败；不推导现状 |
 | [docs/cleanup/RUST_MIGRATION_CLEANUP_PHASE4.md](cleanup/RUST_MIGRATION_CLEANUP_PHASE4.md) | HISTORICAL | Rust 迁移清理第四轮：Python Owner 与 shadow 业务模型退役；保留原基准、阶段结果和失败；不推导现状 |
-| [docs/monitor/ACTIVITY_V1_SPEC.md](monitor/ACTIVITY_V1_SPEC.md) | REFERENCE | CLINX Monitor Activity v1；专项语义/历史实现参考；现行实现以契约地图为准 |
+| [docs/monitor/ACTIVITY_V1_SPEC.md](monitor/ACTIVITY_V1_SPEC.md) | REFERENCE | LOOP Monitor Activity v1；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/monitor/LAN_PAIRING_SPEC.md](monitor/LAN_PAIRING_SPEC.md) | REFERENCE | Monitor LAN Pairing v1；专项语义/历史实现参考；现行实现以契约地图为准 |
 | [docs/monitor/OBSERVER_DEPLOYMENT.md](monitor/OBSERVER_DEPLOYMENT.md) | REFERENCE | Observer private deployment contract；专项语义/历史实现参考；现行实现以契约地图为准 |
-| [kernel/README.md](../kernel/README.md) | CURRENT | CLINX Rust 内核、运行时与工具；现行入口；按用途维护 |
+| [kernel/README.md](../kernel/README.md) | CURRENT | LOOP Rust 内核、运行时与工具；现行入口；按用途维护 |
 | [scripts/README.md](../scripts/README.md) | CURRENT | 原生构建与维护入口；现行入口；按用途维护 |
 
 ## 机器清单与非 Markdown 证据
@@ -169,7 +169,7 @@ REFERENCE 中的历史 implementation mapping 也不是当前路径定义，使�
 ## 历史资料恢复
 
 [项目收敛](PROJECT_CONVERGENCE.md)保留旧工作区恢复位置。2026-10-22 整理记录的本机证据目录为
-`/data/artifacts/clinx-main-consolidation-20261022T131946Z/`，包括 `source-before.tar.gz`、
+`/data/artifacts/loop-main-consolidation-20261022T131946Z/`，包括 `source-before.tar.gz`、
 `dirty-before.patch`、`files-before.json`、`retired-files/docs/`、`historical-validation/`、
 `historical-validation.tar.gz` 和 `disposition-applied.json`。这些不是新 clone 自带文件，
 本次未重新验证其可达性；恢复前核对原基准和 hash，不覆盖当前仓库或运行数据。

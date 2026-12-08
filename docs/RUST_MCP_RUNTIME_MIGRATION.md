@@ -9,7 +9,7 @@
 
 ## 实际替代
 
-`kernel/src/bin/clinx-mcp.rs` 处理 stdio JSON-RPC；`mcp.rs` 处理初始化、发现、
+`kernel/src/bin/loop-mcp.rs` 处理 stdio JSON-RPC；`mcp.rs` 处理初始化、发现、
 工具列表、15 个业务工具分发、错误及公开字段投影；`mcp_api.rs` 实现：
 
 - prepare/start/adoption、策略准备/应用、派生 Git target、取消及 Authority 回执读取；
@@ -28,7 +28,7 @@ Authority IPC 使用原来的 socket/UID 边界。Rust MCP 不打开任务数据
 不再执行正常业务 Python server。其可注入 factory/codec 保留给显式维护、只读观察与原测试。
 `RustIntegration` 仍用于正常 Node Helper 路由，未伪装成开发工具。
 
-公开 schema 从原 HEAD 导出为唯一 `clinx/mcp/registry.json`，业务 15 项与观察 4 项
+公开 schema 从原 HEAD 导出为唯一 `loop/mcp/registry.json`，业务 15 项与观察 4 项
 逐字段保持原数据。Rust 编译时嵌入，Python 观察/维护 codec 读同一份数据。
 删除已无导入方的 `rust_mcp.py`（85 行）与 `consultation_schema.py`（26 行）。
 `mcp_server.py` 从 1,394 行减至 392 行；这部分缩减包含退役 schema 构造器，
@@ -38,15 +38,15 @@ Authority IPC 使用原来的 socket/UID 边界。Rust MCP 不打开任务数据
 
 | 位置 | 实际用途与不能删除的证据 |
 | --- | --- |
-| `clinx/authority/rust_integration.py` | 正常 Helper 的 `node_service_entrypoint.py` 仍构造 `RustIntegration + Commands(NodeAuthorityClient)`，承担业务请求映射与读取；Centre 也导入 Commands；显式维护仍使用 factory。新 Rust API 的 Authority trait 尚未绑定 Mac 上的配对反向请求通道，不能用 Linux Unix IPC 代替该认证链 |
-| `clinx/nodes/`、`clinx/discovery/` | 现有身份、OPAQUE/mTLS、授权交集、Node 注册/反向路由、Provider chunk/去重；Rust Provider exchange 不等于这些网络职责已迁移 |
-| `clinx/monitor/` | 当前观察目录、分享范围、缓存分页与读后权限重检；4 个观察工具仍需该运行时 |
-| `clinx/provider/native_history.py`、`app_server.py` 等 | Helper/Observer 的原生历史、writer 观测及未迁移调用方仍导入；本批只替代正常业务 MCP 的精确读取 |
-| `clinx/contracts/`、`clinx/host/` 配置 | Node/Discovery/维护仍读取现有配置、身份、策略；正常 MCP 配置改为安装时 JSON |
+| `loop/authority/rust_integration.py` | 正常 Helper 的 `node_service_entrypoint.py` 仍构造 `RustIntegration + Commands(NodeAuthorityClient)`，承担业务请求映射与读取；Centre 也导入 Commands；显式维护仍使用 factory。新 Rust API 的 Authority trait 尚未绑定 Mac 上的配对反向请求通道，不能用 Linux Unix IPC 代替该认证链 |
+| `loop/nodes/`、`loop/discovery/` | 现有身份、OPAQUE/mTLS、授权交集、Node 注册/反向路由、Provider chunk/去重；Rust Provider exchange 不等于这些网络职责已迁移 |
+| `loop/monitor/` | 当前观察目录、分享范围、缓存分页与读后权限重检；4 个观察工具仍需该运行时 |
+| `loop/provider/native_history.py`、`app_server.py` 等 | Helper/Observer 的原生历史、writer 观测及未迁移调用方仍导入；本批只替代正常业务 MCP 的精确读取 |
+| `loop/contracts/`、`loop/host/` 配置 | Node/Discovery/维护仍读取现有配置、身份、策略；正常 MCP 配置改为安装时 JSON |
 | `tools/`、`scripts/`、`fixtures/` | 开发、构建、资格验证与维护；没有改语言排除规则或删除测试来降低比例 |
 
 4 个观察工具使用同 API 身份的只读目录子进程，没有新增 listener、systemd 服务或任务执行步骤。
-本机 managed context 由它调用同 release `clinx-mcp --call clinx_get_context`，
+本机 managed context 由它调用同 release `loop-mcp --call loop_get_context`，
 保留目录的精确 task/execution/turn 检验及读后 scope 重检。
 不代理 `/v2/observations` 回读 MCP，因此没有 Observer→MCP→Observer 循环。
 远端观察上下文仍走原有认证 Node 路由；该部分是 Python 运行职责。
@@ -67,7 +67,7 @@ Authority IPC 使用原来的 socket/UID 边界。Rust MCP 不打开任务数据
 ## 验证回执
 
 完整机器可读回执：[RUST_MCP_RUNTIME_MIGRATION_RECEIPT.json](cleanup/RUST_MCP_RUNTIME_MIGRATION_RECEIPT.json)。
-私有证据目录：`/data/artifacts/clinx-mcp-rust-20261025`。
+私有证据目录：`/data/artifacts/loop-mcp-rust-20261025`。
 
 | 检查 | 结果 |
 | --- | --- |

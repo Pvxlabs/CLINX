@@ -5,7 +5,7 @@
 
 P620 declares its development roots once in
 `bridge.toml`, `[host_executor].trusted_workspace_roots`. Runtime validation,
-the dynamic tool contract and `clinx_get_capabilities` publish/use that same
+the dynamic tool contract and `loop_get_capabilities` publish/use that same
 configuration. Current roots are `/home/pvxlabs/dev` and `/data/artifacts`.
 
 `HOST_FILESYSTEM.path_read` and `development_command` accept absolute paths and

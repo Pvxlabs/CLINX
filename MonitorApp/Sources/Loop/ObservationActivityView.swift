@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native sessions have their own observation identity and may have no CLINX execution.
+/// Native sessions have their own observation identity and may have no LOOP execution.
 struct ObservationActivityView: View {
     let observationID: String
     @StateObject private var feed: NetworkObservationStore

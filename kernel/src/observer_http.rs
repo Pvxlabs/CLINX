@@ -40,20 +40,20 @@ const ARCHIVE_BATCH_LIMIT: usize = 500;
 const APP_LATEST_LIMIT: u64 = 1024 * 1024;
 /// App bundles stay well below this; larger uploads are rejected with 413.
 const APP_DOWNLOAD_LIMIT: u64 = 100 * 1024 * 1024;
-const APP_ZIP: &str = "CLINX-Monitor.zip";
+const APP_ZIP: &str = "Loop.zip";
 const APP_LATEST: &str = "latest.json";
-const APP_DISPOSITION: &str = "attachment; filename=\"CLINX-Monitor.zip\"";
+const APP_DISPOSITION: &str = "attachment; filename=\"Loop.zip\"";
 
 /// Server-controlled release directory. No client input ever selects a path:
 /// routes always resolve the two fixed filenames above inside this directory.
 pub fn releases_dir() -> Option<PathBuf> {
-    let path = std::env::var_os("CLINX_RELEASES_DIR")
+    let path = std::env::var_os("LOOP_RELEASES_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|value| !value.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/share/clinx/releases"))
+                .map(|home| PathBuf::from(home).join(".local/share/loop/releases"))
         })?;
     path.is_absolute().then_some(path)
 }
@@ -867,7 +867,7 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
         .map(|value| format!("Content-Disposition: {value}\r\n"))
         .unwrap_or_default();
     let headers = format!(
-        "HTTP/1.0 {status} {reason}\r\nServer: CLINXObserver/1 \r\nDate: {date}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{disposition}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",
+        "HTTP/1.0 {status} {reason}\r\nServer: LOOPObserver/1 \r\nDate: {date}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{disposition}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{}\r\n",
         response.content_type,
         response.body.len(),
         match status {

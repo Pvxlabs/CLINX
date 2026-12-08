@@ -1,0 +1,11 @@
+[Unit]
+Description=Check LOOP Observer history file identity
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=5s
+AccuracySec=1s
+Unit=loop-observer-history-guard.service
+
+[Install]
+WantedBy=timers.target

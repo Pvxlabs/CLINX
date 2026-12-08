@@ -64,27 +64,27 @@
   },
   "detailed_assertion_evidence": {
     "provider-test-map.json": {
-      "path": "/data/artifacts/clinx-native-qualification-20261025/provider-test-map.json",
+      "path": "/data/artifacts/loop-native-qualification-20261025/provider-test-map.json",
       "sha256": "e32bbb7add159cdff438ee16d4748afec7f7dbaaa77ccfbf24234afcd4c9c7d5"
     },
     "node-test-map.json": {
-      "path": "/data/artifacts/clinx-native-qualification-20261025/node-test-map.json",
+      "path": "/data/artifacts/loop-native-qualification-20261025/node-test-map.json",
       "sha256": "5f0e13d5b8a523abcc85bace1b39b093d82d69cbda5b7877d809d624bff14725"
     },
     "native-host-test-map.json": {
-      "path": "/data/artifacts/clinx-native-qualification-20261025/native-host-test-map.json",
+      "path": "/data/artifacts/loop-native-qualification-20261025/native-host-test-map.json",
       "sha256": "b21d3b7eed3d059648278b426faee29db5b78641f79b82f3544205e8f5ca65e1"
     },
     "core-contract-map.json": {
-      "path": "/data/artifacts/clinx-native-qualification-20261025/core-contract-map.json",
+      "path": "/data/artifacts/loop-native-qualification-20261025/core-contract-map.json",
       "sha256": "96fc98baa039eefcf4bbd7c1f6ea983a9e43e42bae7eb3c40fdce8c27fdf2472"
     },
     "host-independent-review.json": {
-      "path": "/data/artifacts/clinx-native-qualification-20261025/host-independent-review.json",
+      "path": "/data/artifacts/loop-native-qualification-20261025/host-independent-review.json",
       "sha256": "7d520a29a5af08d9b725dd148451071b7be3479a9eff8596373cf2bbe6e6c844"
     },
     "core-contract-independent-review.json": {
-      "path": "/data/artifacts/clinx-native-qualification-20261025/core-contract-independent-review.json",
+      "path": "/data/artifacts/loop-native-qualification-20261025/core-contract-independent-review.json",
       "sha256": "95ed030e42e006d635487c2708633650bc7356543bd6eac5e9bf5b4c2db79857"
     }
   },
@@ -766,7 +766,7 @@
         "kernel/tests/node_network_qualification.rs::release_node_identifies_its_network_contract"
       ],
       "status": "MIGRATED_RUST",
-      "intent": "Invoke real clinx-node executable and require exact stdout/no stderr."
+      "intent": "Invoke real loop-node executable and require exact stdout/no stderr."
     },
     {
       "source": "fixtures/test_rust_node_network.py::test_rust_listener_can_rebind_after_process_restart_without_replaying_requests",

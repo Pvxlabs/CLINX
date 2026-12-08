@@ -1,7 +1,7 @@
 > 文档分类：SUPERSEDED。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX Unified Task Lifecycle v1 — DEV 实现与有界验收
+# LOOP Unified Task Lifecycle v1 — DEV 实现与有界验收
 
 历史记录：2026-10-24 [第四轮清理](cleanup/RUST_MIGRATION_CLEANUP_PHASE4.md)已删除
 Python Centre 自动入库类和 `reconcile-native` 入口。Mac 节点的身份校验与 handoff
@@ -13,16 +13,16 @@ Python Centre 自动入库类和 `reconcile-native` 入口。Mac 节点的身份
 
 ## 权威和工作区
 
-2026-10-18 的 canonical 仓库为 `/home/pvxlabs/dev/clinx`；默认分支是 `main`，
+2026-10-18 的 canonical 仓库为 `/home/pvxlabs/dev/loop`；默认分支是 `main`，
 远端无 `master`。开发基线 `8e0077eb2b2b082d936994efcab58b02bcc707dd`。
 主工作区的未提交转发/原生完成修复不属于本分支，也没有复制或覆盖。
 复用本任务已存在的 `task_381aad17f3e141029acf4ee07f13f122` 工作区 lease；
-DEV worktree、日志和 fixture 位于 `/data/artifacts/clinx-unified-lifecycle-20261018/`，
+DEV worktree、日志和 fixture 位于 `/data/artifacts/loop-unified-lifecycle-20261018/`，
 推送后清理 disposable checkout 和可再生数据，保留 branch、bundle、patch 和验收 receipt。
 
-只读确认的入口：`clinx.service`、`clinx-execution-owner.service`、
-`clinx-node-centre.service`、`clinx-observer.service`、`clinx-provider.service` 和
-`clinx-tunnel.service`。实际服务混合使用 canonical cwd 和 `.local/lib/clinx-*` 发布制品；
+只读确认的入口：`loop.service`、`loop-execution-owner.service`、
+`loop-node-centre.service`、`loop-observer.service`、`loop-provider.service` 和
+`loop-tunnel.service`。实际服务混合使用 canonical cwd 和 `.local/lib/loop-*` 发布制品；
 本分支不是运行版本，没有服务 restart、配置激活、生产 registry/授权库写入或 ORION 控制。
 
 ## 实现链路和身份
@@ -73,8 +73,8 @@ user message 证据。`exec` 临时调用、subagent、guardian、未知/测试 
 
 ## 生命周期、历史与权限
 
-原生 turn 的 SOURCE 为 `CODEX_NATIVE`；只有真实 CLINX execution route/ref 才标
-`CLINX_MANAGED`。task origin 和每个 turn 的执行来源分别表示，不混用。
+原生 turn 的 SOURCE 为 `CODEX_NATIVE`；只有真实 LOOP execution route/ref 才标
+`LOOP_MANAGED`。task origin 和每个 turn 的执行来源分别表示，不混用。
 原生观察不创建 `execution_ref`、prepared execution、execution/history/result、lease、
 checkpoint、Linear 审计或执行批准。历史由既有 `turns/events` 服务，audit 返回
 node/stream/seq/digest；首次登记保留 observation_id、source_generation、fingerprint 和 digest。
@@ -119,13 +119,13 @@ Desktop 并发操作或三设备 GUI 整体闭环已通过。
 Codex 原生仍显示和执行原 Thread。实测 `codex-cli 0.160.0` 独立 app-server 的
 thread/start/read 返回真实 Thread ID；没有在本轮接入或验证可向 Desktop 扩展显示 Task ID
 的官方 metadata API（返回字段含 extra 也不等于可安全写入 UI 扩展）。不修改闭源 App。
-CLINX 的 Task→Thread 深链和按 Thread 反查 Canonical Task 可用；Codex 原生 UI 中
-显示 CLINX Task ID、按钮或额外双向导航没有验收。
+LOOP 的 Task→Thread 深链和按 Thread 反查 Canonical Task 可用；Codex 原生 UI 中
+显示 LOOP Task ID、按钮或额外双向导航没有验收。
 
 ## DEV 入口
 
 默认不启用自动写 canonical registry。DEV centre 的 `serve --canonical-lifecycle-config FILE`
-显式启用；Observer/MCP 配置 `CLINX_CANONICAL_TASK_DB` 指向同一隔离 registry。
+显式启用；Observer/MCP 配置 `LOOP_CANONICAL_TASK_DB` 指向同一隔离 registry。
 示例配置的所有路径必须换成任务专属 fixture，不能指向正式库：
 
 ```json

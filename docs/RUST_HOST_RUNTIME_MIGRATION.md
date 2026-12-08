@@ -31,29 +31,29 @@ Host 线程创建与 canonical predecessor→successor 交接复用既有 Rust A
 
 | 文件 | 删除行数 |
 | --- | ---: |
-| `clinx/host/host_executor.py` | 957 |
-| `clinx/host/rust_host.py` | 175 |
-| `clinx/host/tool_delivery.py` | 445 |
-| `clinx/transport/rust_transport.py` | 485 |
+| `loop/host/host_executor.py` | 957 |
+| `loop/host/rust_host.py` | 175 |
+| `loop/host/tool_delivery.py` | 445 |
+| `loop/transport/rust_transport.py` | 485 |
 
-另删除 `clinx/provider/app_server.py` 内旧 Host handler、投递/ACK 队列和后台 supervisor，
+另删除 `loop/provider/app_server.py` 内旧 Host handler、投递/ACK 队列和后台 supervisor，
 保留 Node relay 和观测仍使用的协议功能。只读 `exact_turn` 读取移入现有 Provider 读取模块，
-Host 配置 dataclass 提取至 `clinx/contracts/host_config.py`；这些类型不执行命令或持有业务状态。
+Host 配置 dataclass 提取至 `loop/contracts/host_config.py`；这些类型不执行命令或持有业务状态。
 
 ## 发布与入口
 
-服务模板直接启动 `clinx-native-transport --host-config ...`，不再启动 Python Dispatcher。
+服务模板直接启动 `loop-native-transport --host-config ...`，不再启动 Python Dispatcher。
 安装/构建工具将既有 TOML 配置编译为 Rust JSON，安装器要求 `host_transport=RUST_HOST_V1`。
 既有 native/远端 Provider 路由环境契约保留。
 
 Rust release 和 Monitor Helper 共用分类清单，删除文件及冻结的 Python Host catalog 参考均不进入包。
-旧 release 的 `deps/` 也不得继承第二份 `clinx` 包或退役的平铺 Python 模块/字节码。
+旧 release 的 `deps/` 也不得继承第二份 `loop` 包或退役的平铺 Python 模块/字节码。
 资格构建中已验证源码成员、内容哈希、增量清理和独立导入。
 未调用生产 release staging/安装器，未选择 release、部署、重启服务或访问生产业务数据库。
 
 ## 验证与失败对照
 
-证据目录：`/data/artifacts/clinx-host-rust-20261025`。所有数据库、Provider socket、
+证据目录：`/data/artifacts/loop-host-rust-20261025`。所有数据库、Provider socket、
 Host 子进程和 Git 仓库均为 fixture 所有，不操作真实业务任务。
 
 | 检查 | 结果 |
@@ -100,14 +100,14 @@ Python 净减少 **2,160 行、121,782 字节**，其中 ACTIVE_RUNTIME 从 17,2
 
 | 范围 | 当前实际职责 | 退役前必须完成 |
 | --- | --- | --- |
-| `clinx/mcp/`、`clinx/authority/`、公共 contracts | MCP framing/schema、公共参数/结果映射、IPC 客户端 | Rust MCP 完整工具/错误/请求身份等价，替换请求入口；stdio relay 本身不等于 MCP 实现 |
-| `clinx/nodes/`、`clinx/discovery/` | OPAQUE/mTLS 配对、Node/Centre 网络路由与注册、Helper bootstrap | Rust Node/Discovery listener/client、Keychain/身份存储兼容、设备发现和实机重连资格；不能用 Linux peer UID 代替跨 Mac 身份 |
-| `clinx/provider/` | Node Provider 网络桥、workspace 固定探针、历史读取、只读 writer 观察 | Rust 网络 relay/observer、精确分页/取消/读证据接线，真实跨设备资格后替换 |
-| `clinx/monitor/` | 监控投影、观察 API、历史 association | Rust 观察服务与 Swift 消费契约等价后删除 Python 服务 |
+| `loop/mcp/`、`loop/authority/`、公共 contracts | MCP framing/schema、公共参数/结果映射、IPC 客户端 | Rust MCP 完整工具/错误/请求身份等价，替换请求入口；stdio relay 本身不等于 MCP 实现 |
+| `loop/nodes/`、`loop/discovery/` | OPAQUE/mTLS 配对、Node/Centre 网络路由与注册、Helper bootstrap | Rust Node/Discovery listener/client、Keychain/身份存储兼容、设备发现和实机重连资格；不能用 Linux peer UID 代替跨 Mac 身份 |
+| `loop/provider/` | Node Provider 网络桥、workspace 固定探针、历史读取、只读 writer 观察 | Rust 网络 relay/observer、精确分页/取消/读证据接线，真实跨设备资格后替换 |
+| `loop/monitor/` | 监控投影、观察 API、历史 association | Rust 观察服务与 Swift 消费契约等价后删除 Python 服务 |
 | 公共配置、workflow/derived-target schema | 尚有 Python 配置和请求解析消费者 | 这些消费者迁 Rust 后删除对应配置解析；实际 Host 执行/目标校验已在 Rust |
 
 另有 27 个 QUALIFICATION、17 个 DEVOPS、2 个仅离线工具使用的 COMPAT 模块，均不进入运行包。
-`clinx/host/host_contract.py` 是 158 行冻结资格参考，不是备用 Host runner。
+`loop/host/host_contract.py` 是 158 行冻结资格参考，不是备用 Host runner。
 不能把上述 ACTIVE_RUNTIME 宣称为仅开发工具，或通过移动路径改变迁移完成度。
 
 源码与部署严格区分：本批只读观察到 Authority 与 Dispatcher 仍从原不可变 release 运行，

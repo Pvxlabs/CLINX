@@ -1,17 +1,17 @@
 > 文档分类：SUPERSEDED。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX Execution Liveness Reconciliation v2
+# LOOP Execution Liveness Reconciliation v2
 
 STATUS: PASS（本地修复及定向验收）；全仓回归存在已确认的 5 项 Monitor UI 基线失败。公共控制面未激活。
 
 ROOT_CAUSE: 旧 reconcile 在 transport exception 后复用 task.codex_running；部分 byte-channel 断连直接触发 terminal finalizer；endpoint 选择把 non-owner 的状态和读取失败混入 owner 判断；RECOVERY_REQUIRED 被多个 lease 清理入口视为 terminal。last_progress_at 同时承担不同活动含义，使停止推进的 execution 仍表现为运行中。
 
-WORKTREE: /home/pvxlabs/dev/CLINX-worktrees/execution-liveness-v2
+WORKTREE: /home/pvxlabs/dev/LOOP-worktrees/execution-liveness-v2
 
 BRANCH: codex/execution-liveness-v2
 
-HEAD: 本报告所在本地提交，以最终 CLINX_EXECUTION_RESULT 的 HEAD SHA 为准。基线为 canonical 已提交 HEAD 38631af027daf27f30af2a58204781d989a99aad；未纳入 canonical 的既有 dirty。
+HEAD: 本报告所在本地提交，以最终 LOOP_EXECUTION_RESULT 的 HEAD SHA 为准。基线为 canonical 已提交 HEAD 38631af027daf27f30af2a58204781d989a99aad；未纳入 canonical 的既有 dirty。
 
 IMPLEMENTATION: 新增 execution_liveness.py，集中状态分类、120 秒宽限期、exact execution 证据、独立时钟及只读投影。native_provider.observe_execution 对所有 configured endpoints 做只读观察，每 endpoint 最多五页、每页 20 turns；不 resume、不订阅、不启动 provider。bridge 的 reconcile 和 native cancellation 使用 exact turn 路由，并在 terminal finalizer 前再次检查所有 endpoints。TaskRegistry 不再允许状态名或调用方旧 boolean 单独设置 running。CompletionRuntime、get_status 及 MCP schema 同步支持这些语义。Local Discovery、PAKE、ORION、Monitor UI 产品代码均未修改。
 
@@ -54,9 +54,9 @@ python3 -m pytest -q --tb=short tests/test_execution_liveness.py tests/test_exec
 
 REAL_OBSERVATION: 2026-10-02 04:28:25 UTC，对 Local Discovery thread 01a0fab5-1096-7fb0-bce7-33fcfe617204 / turn 01a0fab5-134c-7162-8285-e1e2734031cb，只读查询 canonical DB 和两个 configured sockets。注册任务已 COMPLETED，两个 endpoint 都为 notLoaded/completed：该 thread 的历史 live/non-owner 分歧本轮 NOT_REPRODUCED，未修改或重启它以制造复现。
 
-2026-10-02 04:30:24 UTC，补充只读观察本次 execution exec_36780362f2e34f949fc52d6f3cd742c0 / thread 01a0fad0-8f53-76e0-ade9-71eca96bb4f7 / turn 01a0fad0-91df-77b3-bcd5-efaf73dd4fa7：/run/user/1001/clinx-provider.sock 返回 active/inProgress；/home/pvxlabs/.codex/app-server-control/app-server-control.sock 返回 notLoaded/interrupted。新 classify 实际判定 LIVE、HEALTHY、owner=managed socket、release_safe=false。此项证明当前真实配置下的新 owner precedence；未把新代码安装到公共 daemon。
+2026-10-02 04:30:24 UTC，补充只读观察本次 execution exec_36780362f2e34f949fc52d6f3cd742c0 / thread 01a0fad0-8f53-76e0-ade9-71eca96bb4f7 / turn 01a0fad0-91df-77b3-bcd5-efaf73dd4fa7：/run/user/1001/loop-provider.sock 返回 active/inProgress；/home/pvxlabs/.codex/app-server-control/app-server-control.sock 返回 notLoaded/interrupted。新 classify 实际判定 LIVE、HEALTHY、owner=managed socket、release_safe=false。此项证明当前真实配置下的新 owner precedence；未把新代码安装到公共 daemon。
 
-CANONICAL_WORKTREE_PRESERVED: PASS。/home/pvxlabs/dev/clinx 的 HEAD、git status porcelain 及 13 个既有 dirty 文件 SHA-256 全部与起始快照一致。未 reset/clean/stash/覆盖 dirty；代码、测试、commit 都在新 worktree。没有 push、merge、fast-forward 或 daemon restart。
+CANONICAL_WORKTREE_PRESERVED: PASS。/home/pvxlabs/dev/loop 的 HEAD、git status porcelain 及 13 个既有 dirty 文件 SHA-256 全部与起始快照一致。未 reset/clean/stash/覆盖 dirty；代码、测试、commit 都在新 worktree。没有 push、merge、fast-forward 或 daemon restart。
 
 LOCAL_DISCOVERY_PRESERVED: PASS。仅 mode=ro/query_only 的数据库查询和 read_only_observer 的 thread/read、thread/turns/list；没有 Local Discovery execution mutation，没有修改其 worktree、PAKE 或产品逻辑。
 

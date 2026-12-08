@@ -1,7 +1,7 @@
 //! Real Git, Provider Unix WebSocket, Authority and paired TLS qualifications.
 #[path = "support/provider.rs"]
 mod support;
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_client, discovery_enrollment, discovery_identity as identity, discovery_state,
     node_centre, node_gateway, node_owner, node_paired, node_provider, node_registry::Registry,
     node_relay::Relay, node_scope, node_tls,
@@ -23,7 +23,7 @@ use std::{
 };
 use support::Provider;
 fn binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_clinx-provider"))
+    PathBuf::from(env!("CARGO_BIN_EXE_loop-provider"))
 }
 fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
@@ -272,7 +272,7 @@ fn authority_workspace_contract_uses_rust_provider_without_python_probe() {
     fs::write(&policy,json!({"projects":[{"alias":"fixture","host":"air","cwd":p}],"endpoints":[provider.path],"lease_ms":120000}).to_string()).unwrap();
     let uid = rustix::process::getuid().as_raw();
     let mut process = Process(
-        command(Path::new(env!("CARGO_BIN_EXE_clinx-runtime")))
+        command(Path::new(env!("CARGO_BIN_EXE_loop-runtime")))
             .args([
                 "--qualification",
                 "--init",
@@ -476,7 +476,7 @@ fn remote_workspace_observer_reuses_paired_mtls_and_exact_host_route() {
             &json!({"state":croot,"certificate_hex":hex(&der),"request":request,"address":[address.ip().to_string(),address.port()],"stale_after":45}),
             |op, mut a| {
                 if op == "registry.register" {
-                    let mut defaults = json!({"protocol_version":"clinx-node-v1","providers":["codex_app_server"],"route_ids":[],"trusted":true,"authorized":true,"version_compatible":true,"identity_generation":1});
+                    let mut defaults = json!({"protocol_version":"loop-node-v1","providers":["codex_app_server"],"route_ids":[],"trusted":true,"authorized":true,"version_compatible":true,"identity_generation":1});
                     defaults
                         .as_object_mut()
                         .unwrap()
@@ -487,7 +487,7 @@ fn remote_workspace_observer_reuses_paired_mtls_and_exact_host_route() {
             },
         )
     });
-    let registered=node_tls::call(&nr,"centre",&format!("tls://{}",centre_server.address),5.0,&json!({"operation":"node.register","protocol_version":"clinx-node-v1","node_id":"air","sharing_scope":scope,"port":node.address.port(),"capabilities":[]})).unwrap();
+    let registered=node_tls::call(&nr,"centre",&format!("tls://{}",centre_server.address),5.0,&json!({"operation":"node.register","protocol_version":"loop-node-v1","node_id":"air","sharing_scope":scope,"port":node.address.port(),"capabilities":[]})).unwrap();
     assert_eq!(registered["registered"], true, "{registered}");
     let endpoint = tmp.path().join("g.sock");
     let (cr, reg) = (cr.clone(), registry.clone());
@@ -497,11 +497,11 @@ fn remote_workspace_observer_reuses_paired_mtls_and_exact_host_route() {
             command(&binary())
                 .args(["--observe", endpoint.to_str().unwrap(), &r.to_string()])
                 .env(
-                    "CLINX_RUST_PROVIDER_GATEWAYS",
+                    "LOOP_RUST_PROVIDER_GATEWAYS",
                     json!({"air":endpoint,"imac":tmp.path().join("wrong.sock")}).to_string(),
                 )
                 .env(
-                    "CLINX_RUST_PROVIDER_GATEWAY_UID",
+                    "LOOP_RUST_PROVIDER_GATEWAY_UID",
                     rustix::process::getuid().as_raw().to_string(),
                 ),
         )

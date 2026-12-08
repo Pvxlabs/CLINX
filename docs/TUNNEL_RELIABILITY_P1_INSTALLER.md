@@ -28,7 +28,7 @@ health oneshot 成功、timer 恢复原活动状态，Owner/Provider 的进程�
 Owner/Provider 或 supervisor 预算；不会重放任务。
 
 生产入口使用当前账户的 `systemctl --user`，没有 sudo、权限提升、审批平台或新服务。
-备份必须位于既有 `~/.local/state/clinx/maintenance`；归档、安装脚本及所需 helper
+备份必须位于既有 `~/.local/state/loop/maintenance`；归档、安装脚本及所需 helper
 均保存在该备份目录。显式回退命令：
 
 ```sh
@@ -48,5 +48,5 @@ Provider 666593 的 PID/启动时间未变。poll 推进、health 成功、timer
 长期恢复 SLO 和新发独立任务的完整派发/完成验收未据此宣称通过。
 
 运行备份：
-`/home/pvxlabs/.local/state/clinx/maintenance/forwarding-p1-activation-20261022T033040Z`。
-完整证据：`/data/artifacts/clinx-p1-activation-20261022T033040Z`。
+`/home/pvxlabs/.local/state/loop/maintenance/forwarding-p1-activation-20261022T033040Z`。
+完整证据：`/data/artifacts/loop-p1-activation-20261022T033040Z`。

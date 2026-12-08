@@ -67,7 +67,7 @@ workspace 的 git/repository/native-resolution 查询显式传递 host；product
 
 ## 验证与剩余阻塞
 
-证据目录：`/lab/runtime-worktrees/p620/clinx-node-routing7-20261024`。
+证据目录：`/lab/runtime-worktrees/p620/loop-node-routing7-20261024`。
 只使用临时身份、独立端口、资格 Authority 数据库和测试 Provider；没有部署或重启生产服务。
 
 | 范围 | 结果 |
@@ -112,4 +112,4 @@ workspace 的 git/repository/native-resolution 查询显式传递 host；product
 | Python | 125 / 39,249 | 126 / 39,410 |
 | Swift | 62 / 11,355 | 62 / 11,355 |
 
-`clinx/compat` 分类与 Monitor 打包依赖未虚改为 DEAD；根目录仍无 Python 模块。
+`loop/compat` 分类与 Monitor 打包依赖未虚改为 DEAD；根目录仍无 Python 模块。

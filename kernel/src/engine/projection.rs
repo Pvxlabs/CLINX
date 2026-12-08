@@ -1322,7 +1322,7 @@ fn redact(text: &str) -> String {
 
 pub fn observation_page() -> Value {
     json!({
-        "schema_version": "clinx-observation-v1",
+        "schema_version": "loop-observation-v1",
         "items": [],
         "next_cursor": Value::Null,
         "has_more": false,
@@ -1399,7 +1399,7 @@ mod tests {
             result_status: None,
             result_text: None,
             parent_task_id: None,
-            tmux_session: Some("clx-activity".into()),
+            tmux_session: Some("loop-activity".into()),
             tmux_tag: None,
             execution_mode: "tmux".into(),
             continue_session: false,
@@ -1608,9 +1608,9 @@ mod tests {
         let grep = tool_use_text(
             &json!({
                 "name": "Grep",
-                "input": {"pattern": "tool_use", "path": "/work/dev/clinx/kernel"}
+                "input": {"pattern": "tool_use", "path": "/work/dev/loop/kernel"}
             }),
-            Some("/work/dev/clinx"),
+            Some("/work/dev/loop"),
         );
         assert_eq!(grep, "**Searched** `tool_use` in `kernel`");
 
@@ -1833,12 +1833,12 @@ mod tests {
             &json!({
                 "name": "replace_file_content",
                 "input": {
-                    "TargetFile": "/work/dev/clinx/src/lib.rs",
+                    "TargetFile": "/work/dev/loop/src/lib.rs",
                     "TargetContent": "old1\nold2",
                     "ReplacementContent": "new1\nnew2\nnew3"
                 }
             }),
-            Some("/work/dev/clinx"),
+            Some("/work/dev/loop"),
         );
         assert_eq!(agy_edit, "**Edited** `src/lib.rs` · +3/-2 lines");
 

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-const ALIAS: &str = "/run/clinx-rust-provider/provider.sock";
+const ALIAS: &str = "/run/loop-rust-provider/provider.sock";
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 fn identity(path: &Path) -> Result<(u64, u64)> {
@@ -60,7 +60,7 @@ fn inspect_at(path: &Path, witness: &str, root: &Path, uid: u32) -> Result<Value
     let initialized = client.request(
         "initialize",
         json!({"clientInfo":{
-        "name":"clinx-desktop-socket", "title":"CLINX Desktop socket verification", "version":"1"},
+        "name":"loop-desktop-socket", "title":"LOOP Desktop socket verification", "version":"1"},
         "capabilities":{"experimentalApi":true}}),
     )?;
     if !initialized.is_object() {
@@ -134,7 +134,7 @@ fn publish_with(
     Ok(result)
 }
 fn grant(path: &Path) -> Result<()> {
-    let ids = ["clinx-api", "clinx-transport", "clinx-authority"]
+    let ids = ["loop-api", "loop-transport", "loop-authority"]
         .into_iter()
         .map(|name| {
             nix::unistd::User::from_name(name)
@@ -304,7 +304,7 @@ mod tests {
         let calls = child.join().unwrap();
         assert_eq!(
             calls[0]["params"],
-            json!({"clientInfo":{"name":"clinx-desktop-socket","title":"CLINX Desktop socket verification","version":"1"},"capabilities":{"experimentalApi":true}})
+            json!({"clientInfo":{"name":"loop-desktop-socket","title":"LOOP Desktop socket verification","version":"1"},"capabilities":{"experimentalApi":true}})
         );
         assert_eq!(calls[0]["method"], "initialize");
         assert_eq!(calls[1], json!({"method":"initialized"}));

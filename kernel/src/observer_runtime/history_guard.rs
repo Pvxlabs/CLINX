@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const UNIT: &str = "clinx-observer.service";
+const UNIT: &str = "loop-observer.service";
 const FILES: [&str; 6] = [
     "state_5.sqlite",
     "state_5.sqlite-wal",
@@ -307,7 +307,7 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let output =
             systemctl_command(&program, &["try-restart", UNIT], Duration::from_secs(1)).unwrap();
-        assert_eq!(output, "--user\ntry-restart\nclinx-observer.service\n");
+        assert_eq!(output, "--user\ntry-restart\nloop-observer.service\n");
         fs::write(&program, "#!/bin/sh\nexit 3\n").unwrap();
         assert_eq!(
             systemctl_command(&program, &[], Duration::from_secs(1)).unwrap_err(),

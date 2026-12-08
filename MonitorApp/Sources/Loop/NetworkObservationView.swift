@@ -128,7 +128,7 @@ private struct ObservationInspector: View {
                     Button("取消") {}.disabled(true)
                 }
                 Text(detail.item.control.enabled
-                     ? "流转入口已定位；继续与取消须通过正式 CLINX 授权及单写者检查"
+                     ? "流转入口已定位；继续与取消须通过正式 LOOP 授权及单写者检查"
                      : "当前仅观察；控制未授权或目标不可用（\(detail.item.control.reason)）")
                     .font(.caption).foregroundStyle(.secondary)
                 Divider()
@@ -148,7 +148,7 @@ private struct ObservationInspector: View {
                 ForEach(network.turns) { turn in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(turn.turnId ?? turn.executionRef ?? "会话元数据").font(.caption.monospaced())
-                        Text("SOURCE=\(turn.source ?? (turn.executionRef == nil ? "CODEX_NATIVE" : "CLINX_MANAGED"))").font(.caption)
+                        Text("SOURCE=\(turn.source ?? (turn.executionRef == nil ? "CODEX_NATIVE" : "LOOP_MANAGED"))").font(.caption)
                         Text("\(turn.nativeState) · \(turn.executionState ?? "未受管") · 业务结果 \(turn.businessResult ?? "未判定")")
                         if let progress = turn.progress, !turn.isTerminal { Text(progress).textSelection(.enabled) }
                         if let summary = turn.summary { Text(summary).textSelection(.enabled) }

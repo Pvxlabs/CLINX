@@ -2,7 +2,7 @@
 use crate::node_tls::{Result, now};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub const PROTOCOL: &str = "clinx-node-v1";
+pub const PROTOCOL: &str = "loop-node-v1";
 pub const PROVIDER: &str = "codex_app_server";
 fn providers() -> Vec<String> {
     vec![PROVIDER.into()]

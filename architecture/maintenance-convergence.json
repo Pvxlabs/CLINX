@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_MAINTENANCE_CONVERGENCE_V1",
+  "schema": "LOOP_MAINTENANCE_CONVERGENCE_V1",
   "baseline": "26af9ee3f5f76979e6b1f28a1ec2ea3ace512acf",
   "monitor": {
     "baseline": "26af9ee",
@@ -756,7 +756,7 @@
             "line": 95,
             "case": "test_standalone_four_tools_read_exact_private_history_without_python_or_state_writes",
             "kind": "assert",
-            "original": "assert names == {\"clinx_list_observations\", \"clinx_get_observation\", \"clinx_get_observation_context\", \"clinx_get_observation_activity\"}",
+            "original": "assert names == {\"loop_list_observations\", \"loop_get_observation\", \"loop_get_observation_context\", \"loop_get_observation_activity\"}",
             "targets": [
               {
                 "path": "fixtures/test_rust_observation_directory.py",
@@ -924,7 +924,7 @@
             "line": 123,
             "case": "test_read_scope_revocation_and_cursor_rebinding_are_checked_without_restart",
             "kind": "assert",
-            "original": "assert api.call(\"clinx_list_observations\")[\"structuredContent\"][\"items\"] == []",
+            "original": "assert api.call(\"loop_list_observations\")[\"structuredContent\"][\"items\"] == []",
             "targets": [
               {
                 "path": "fixtures/test_rust_observation_directory.py",
@@ -1064,7 +1064,7 @@
             "line": 267,
             "case": "test_normal_mcp_managed_context_reads_exact_authority_provider_without_recursion",
             "kind": "assert",
-            "original": "assert {\"clinx_get_context\", \"clinx_get_observation_context\"} <= tools",
+            "original": "assert {\"loop_get_context\", \"loop_get_observation_context\"} <= tools",
             "targets": [
               {
                 "path": "fixtures/test_rust_observation_directory.py",
@@ -1078,7 +1078,7 @@
             "line": 270,
             "case": "test_normal_mcp_managed_context_reads_exact_authority_provider_without_recursion",
             "kind": "assert",
-            "original": "assert api.call(\"clinx_get_observation\", dict(observation_id=observation))[\"structuredContent\"][\"item\"][\"task_ref\"] == \"task-exact\"",
+            "original": "assert api.call(\"loop_get_observation\", dict(observation_id=observation))[\"structuredContent\"][\"item\"][\"task_ref\"] == \"task-exact\"",
             "targets": [
               {
                 "path": "fixtures/test_rust_observation_directory.py",
@@ -1092,7 +1092,7 @@
             "line": 271,
             "case": "test_normal_mcp_managed_context_reads_exact_authority_provider_without_recursion",
             "kind": "assert",
-            "original": "assert api.call(\"clinx_get_observation_activity\", dict(observation_id=observation))[\"structuredContent\"][\"read_only\"]",
+            "original": "assert api.call(\"loop_get_observation_activity\", dict(observation_id=observation))[\"structuredContent\"][\"read_only\"]",
             "targets": [
               {
                 "path": "fixtures/test_rust_observation_directory.py",
@@ -1934,7 +1934,7 @@
             "case": "test_bad_configuration_never_initializes_source",
             "line": 151,
             "parameters": [
-              "pytest.mark.parametrize(\n    \"values,error\",\n    [\n        ({\"CLINX_OBSERVER_TOKEN\": \"bad\"}, \"CLINX_OBSERVER_TOKEN\"),\n        ({\"CLINX_OBSERVER_CODEX_HOST_IDS\": \"[]\"}, \"CLINX_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"CLINX_OBSERVER_CODEX_HOST_IDS\": '{\"p620\":\"host/name\"}'}, \"CLINX_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"CLINX_OBSERVER_PORT\": \"65536\"}, \"OBSERVER_HTTP_BIND_FAILED\"),\n    ],\n)"
+              "pytest.mark.parametrize(\n    \"values,error\",\n    [\n        ({\"LOOP_OBSERVER_TOKEN\": \"bad\"}, \"LOOP_OBSERVER_TOKEN\"),\n        ({\"LOOP_OBSERVER_CODEX_HOST_IDS\": \"[]\"}, \"LOOP_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"LOOP_OBSERVER_CODEX_HOST_IDS\": '{\"p620\":\"host/name\"}'}, \"LOOP_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"LOOP_OBSERVER_PORT\": \"65536\"}, \"OBSERVER_HTTP_BIND_FAILED\"),\n    ],\n)"
             ],
             "targets": [
               {
@@ -2677,7 +2677,7 @@
             "line": 290,
             "case": "test_rust_monitor_uses_existing_mcp_read_transport_and_no_legacy_database",
             "kind": "assert",
-            "original": "assert name in {\"clinx_get_capabilities\", \"clinx_list_observations\"}",
+            "original": "assert name in {\"loop_get_capabilities\", \"loop_list_observations\"}",
             "targets": [
               {
                 "path": "fixtures/test_rust_observer_runtime.py",
@@ -3035,7 +3035,7 @@
         "tests/test_native_lifecycle_process.py:186",
         "tests/test_network_observation_process.py:117"
       ],
-      "note": "These historical tests still name the retired MonitorApp/Scripts/node_service_entrypoint.py alias. Files are unchanged. Source launch moved to actual clinx-node-daemon helper in existing process qualification; do not call these old test identities PASS."
+      "note": "These historical tests still name the retired MonitorApp/Scripts/node_service_entrypoint.py alias. Files are unchanged. Source launch moved to actual loop-node-daemon helper in existing process qualification; do not call these old test identities PASS."
     },
     "summary": {
       "original_check_count": 176,
@@ -3051,13 +3051,13 @@
       "sha256": "f6f34f6a81b042315503a6e40b7579f96acc1159ef3d2596493e9fe0ad5e0386"
     },
     "replacement": {
-      "entrypoint": "clinx-maintenance transfer-native-session --source-receipt FILE --source-endpoint SOCKET --release DIR --output UNIQUE_RECEIPT --destination-home CURRENT_PROVIDER_HOME",
+      "entrypoint": "loop-maintenance transfer-native-session --source-receipt FILE --source-endpoint SOCKET --release DIR --output UNIQUE_RECEIPT --destination-home CURRENT_PROVIDER_HOME",
       "classification": "DEVOPS / explicit maintenance; exclude from normal Rust release and Monitor App",
       "source_default": "pvxlabs account home/.codex; source-home can explicitly override",
-      "destination_default": "NONE; required --destination-home replaces retired hardcoded /var/lib/clinx-rust/worker/codex160",
-      "runtime_config": "compiled /var/lib/clinx-rust/config/mcp-runtime.json selects actual destination Provider endpoint and runtime host",
-      "authority_peer": "resolved clinx-authority account UID replaces literal 993",
-      "identities": "same root orchestration; source runuser source_user; destination nsenter existing dispatcher mount then runuser clinx-transport; adoption runuser clinx-api",
+      "destination_default": "NONE; required --destination-home replaces retired hardcoded /var/lib/loop-rust/worker/codex160",
+      "runtime_config": "compiled /var/lib/loop-rust/config/mcp-runtime.json selects actual destination Provider endpoint and runtime host",
+      "authority_peer": "resolved loop-authority account UID replaces literal 993",
+      "identities": "same root orchestration; source runuser source_user; destination nsenter existing dispatcher mount then runuser loop-transport; adoption runuser loop-api",
       "protocol": "native Rust existing Provider JSON-RPC and UnixAuthority business.adopt; no Python or api_compat dependency",
       "git_snapshot": "retired script built branch/head then RustIntegration.adopt discarded it in favor of live cwd; replacement uses already verified destination cwd with existing Authority adoption contract"
     },
@@ -3098,7 +3098,7 @@
         "lines": 472
       },
       {
-        "path": "kernel/src/bin/clinx-maintenance.rs",
+        "path": "kernel/src/bin/loop-maintenance.rs",
         "sha256": "6b44589f99cbd271bb27050acba1009cdb0bc0dc9cc5325f983c06712392c418",
         "lines": 399
       },
@@ -3110,7 +3110,7 @@
     ]
   },
   "discovery": {
-    "schema": "CLINX_NATIVE_DISCOVERY_SMOKE_MIGRATION_V1",
+    "schema": "LOOP_NATIVE_DISCOVERY_SMOKE_MIGRATION_V1",
     "baseline": "26af9ee3f5f76979e6b1f28a1ec2ea3ace512acf",
     "observed_at": "2026-10-25T11:19:12.974656+00:00",
     "deleted": {
@@ -3121,7 +3121,7 @@
     },
     "replacement": {
       "entrypoint": "kernel/examples/local_discovery_smoke.rs",
-      "build": "cargo build --manifest-path kernel/Cargo.toml --example local_discovery_smoke --bin clinx-node",
+      "build": "cargo build --manifest-path kernel/Cargo.toml --example local_discovery_smoke --bin loop-node",
       "opt_in_lan": "TARGET/debug/examples/local_discovery_smoke --lan",
       "offline_qualification": "TARGET/debug/examples/local_discovery_smoke --loopback",
       "release_or_app_entrypoint": false
@@ -3223,13 +3223,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "2fabf10c2304115ffe5c1971df8f972e0b6ba82a83112dcacc4985127072d640"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_native_writer": "true"
@@ -3237,9 +3237,9 @@
         "rust_case": "ambiguous_native_writer_routes_fail_closed",
         "source_line": 221,
         "expected_reason": "Invalid native writer observation route",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3254,13 +3254,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "1962cb2cb3b13d6eada7e17ea9c28dd38adc974b5cf8ec06c97a95696ca9df33"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_native_writer": true,
@@ -3269,9 +3269,9 @@
         "rust_case": "ambiguous_native_writer_routes_fail_closed",
         "source_line": 221,
         "expected_reason": "Invalid native writer observation route",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3286,13 +3286,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "fc42ff0d1f612ee49633faacc2444dcadc0a2cca67f446819aad673dfa93d3f3"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_provider_config": " "
@@ -3300,9 +3300,9 @@
         "rust_case": "invalid_explicit_provider_routes_fail_closed",
         "source_line": 230,
         "expected_reason": "Invalid observation_provider_config",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3317,13 +3317,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "b43e9ef9e7e2cd53a398351fb78e0d4774f964b8f0b4264989774d0e1ae3ac0c"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_provider_config": 3
@@ -3331,9 +3331,9 @@
         "rust_case": "invalid_explicit_provider_routes_fail_closed",
         "source_line": 230,
         "expected_reason": "Invalid observation_provider_config",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3348,13 +3348,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "bddbf622a7df67747ad51dcd4ee3ba2979c663b3973c5a0ac6ea61507e09addb"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_provider_config": false
@@ -3362,9 +3362,9 @@
         "rust_case": "invalid_explicit_provider_routes_fail_closed",
         "source_line": 230,
         "expected_reason": "Invalid observation_provider_config",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3379,13 +3379,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "5b3933995018e58feb6c856c720b4ab25346198800cf1989821a858e597a6316"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_provider_config": ""
@@ -3393,9 +3393,9 @@
         "rust_case": "invalid_explicit_provider_routes_fail_closed",
         "source_line": 230,
         "expected_reason": "Invalid observation_provider_config",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3410,13 +3410,13 @@
       },
       "after": {
         "status": "failure",
-        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/clinx/nodes/node_service_entrypoint.py'",
+        "message": "FileNotFoundError: [Errno 2] No such file or directory: '/data/artifacts/mc25final_local/loop/nodes/node_service_entrypoint.py'",
         "trace_sha256": "53d2e0cb4fd79c2405537f39ab0c25645ac9d8adbfb7b6caa1a6530040e82c02"
       },
       "status_changed": true,
       "normalized_message_changed": true,
       "classification": "CURRENT_RETIREMENT_OLD_API_FAILURE",
-      "cause": "Python entrypoint loader raises FileNotFoundError for retired clinx/nodes/node_service_entrypoint.py before configured_observation_source executes.",
+      "cause": "Python entrypoint loader raises FileNotFoundError for retired loop/nodes/node_service_entrypoint.py before configured_observation_source executes.",
       "replacement_evidence": {
         "parameter": {
           "observation_provider_config": []
@@ -3424,9 +3424,9 @@
         "rust_case": "invalid_explicit_provider_routes_fail_closed",
         "source_line": 230,
         "expected_reason": "Invalid observation_provider_config",
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper child process; health blocked with exact reason and no observation outbox. Same invalid input parameter retained."
@@ -3449,11 +3449,11 @@
       "classification": "MASKED_RETIRED_API_EXPECTED_EXCEPTION",
       "qualification_limit": "pytest.raises(FileNotFoundError) now catches missing retired entrypoint before configured_observation_source executes. Reported PASS is retained in raw totals but does not prove original missing-provider/no-fallback semantics.",
       "replacement_evidence": {
-        "path": "/home/pvxlabs/dev/clinx/kernel/tests/helper_observation_config_qualification.rs",
+        "path": "/home/pvxlabs/dev/loop/kernel/tests/helper_observation_config_qualification.rs",
         "source_sha256": "b05a86136569d814f467a2e95e086659f7eb625081b7f78c4350499d3223f948",
         "source_line": 239,
         "rust_case": "missing_provider_config_never_falls_back_to_execution",
-        "log": "/data/artifacts/clinx-maintenance-convergence-20261025/helper-observation-config-final.log",
+        "log": "/data/artifacts/loop-maintenance-convergence-20261025/helper-observation-config-final.log",
         "log_sha256": "03a5f256c6ad2aa8dae7f7816b8d0b130bad40a7333c6aa3a97f6891835a1649",
         "result": "PASS",
         "boundary": "Actual Rust Helper reports CONFIG_READ_FAILED for missing explicit observation config while valid execution config exists; Provider listener has no connection, proving no fallback."
@@ -3462,7 +3462,7 @@
   ],
   "reviews": {
     "monitor-independent-review.json": {
-      "schema": "CLINX_MONITOR_RETIREMENT_INDEPENDENT_REVIEW_V1",
+      "schema": "LOOP_MONITOR_RETIREMENT_INDEPENDENT_REVIEW_V1",
       "observed_at": "2026-10-25T11:33:00.264330+00:00",
       "verdict": "NO_ACTIONABLE_RUNTIME_FINDING",
       "source_sha256": {
@@ -3519,12 +3519,12 @@
       "migration_map_sha256": "8d55c6a535d477b0987980b1bbcc19d99eaacc5e1091789a720fe95453fba0ad"
     },
     "maintenance-transfer-independent-review.json": {
-      "schema": "CLINX_MAINTENANCE_TRANSFER_INDEPENDENT_REVIEW_V1",
+      "schema": "LOOP_MAINTENANCE_TRANSFER_INDEPENDENT_REVIEW_V1",
       "observed_at": "2026-10-25T11:27:18.413909+00:00",
       "verdict": "NO_ACTIONABLE_FINDING",
       "source_sha256": {
         "kernel/src/maintenance_transfer.rs": "42be25c2141561f3f21db4f08284eec866ba70684ee36f8993d5902a534ed8d0",
-        "kernel/src/bin/clinx-maintenance.rs": "6b44589f99cbd271bb27050acba1009cdb0bc0dc9cc5325f983c06712392c418",
+        "kernel/src/bin/loop-maintenance.rs": "6b44589f99cbd271bb27050acba1009cdb0bc0dc9cc5325f983c06712392c418",
         "kernel/tests/maintenance_transfer.rs": "05d4cab1f6b154b66773d462a3de7d6e88f2c3dd9019333de519ed3a3213f605"
       },
       "checked": [

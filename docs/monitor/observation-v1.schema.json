@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CLINX observation v1",
+  "title": "LOOP observation v1",
   "type": "object",
   "required": [
     "schema_version",
@@ -15,7 +15,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "clinx-observation-v1"
+      "const": "loop-observation-v1"
     },
     "observation_id": {
       "type": "string",
@@ -92,7 +92,7 @@
         "source": {
           "enum": [
             "CODEX_NATIVE",
-            "CLINX_MANAGED"
+            "LOOP_MANAGED"
           ]
         },
         "model": {

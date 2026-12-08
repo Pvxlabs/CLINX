@@ -2,7 +2,7 @@
 //! the task_started/task_complete state machine and result-on-exit semantics.
 //! Every fixture lives in a temporary directory; no live codex is touched.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     EngineConfig, Store,
     external::{
         self,
@@ -89,7 +89,7 @@ fn current_proc(cmdline: &[&str], cwd: &str, fds: Vec<PathBuf>) -> process::Proc
     info.cwd = PathBuf::from(cwd);
     info.tty = None;
     info.fds = fds;
-    // The test runner itself may live inside an engine-owned clx-* pane.
+    // The test runner itself may live inside an engine-owned loop-* pane.
     info.environ.clear();
     info
 }
@@ -111,7 +111,7 @@ fn rollout_reader_streams_turns_and_state_transitions() {
     write_lines(
         &path,
         &[
-            meta(ID, "/work/dev/clinx"),
+            meta(ID, "/work/dev/loop"),
             json!({"type": "event_msg", "payload": {"type": "user_message", "message": "build it"}}),
             json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}),
             json!({
@@ -183,20 +183,20 @@ fn discovery_prefers_open_rollout_and_never_guesses() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let path = rollout(home, ID);
-    write_lines(&path, &[meta(ID, "/work/dev/clinx")]);
+    write_lines(&path, &[meta(ID, "/work/dev/loop")]);
     let panes = vec![pane("dev", 100)];
     let parents = HashMap::from([(4242, 100), (100, 1)]);
 
-    let interactive = proc(4242, &["codex"], "/work/dev/clinx", Vec::new(), 0);
+    let interactive = proc(4242, &["codex"], "/work/dev/loop", Vec::new(), 0);
     let daemon = proc(
         4243,
         &["codex", "app-server", "--listen", "unix://"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         Vec::new(),
         0,
     );
-    let mut owned = proc(4244, &["codex"], "/work/dev/clinx", Vec::new(), 0);
-    owned.environ = vec![("CLINX_TASK_REF".into(), "tsk_managed".into())];
+    let mut owned = proc(4244, &["codex"], "/work/dev/loop", Vec::new(), 0);
+    owned.environ = vec![("LOOP_TASK_REF".into(), "tsk_managed".into())];
     let found = codex::discover(
         &[interactive.clone(), daemon, owned],
         &panes,
@@ -206,7 +206,7 @@ fn discovery_prefers_open_rollout_and_never_guesses() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].session_identity, ID);
     assert_eq!(found[0].source, CandidateSource::Cwd);
-    assert_eq!(found[0].project, "clinx");
+    assert_eq!(found[0].project, "loop");
     assert_eq!(found[0].tmux_session.as_deref(), Some("dev"));
 
     // An open descriptor is exact even when cwd does not match.
@@ -217,8 +217,8 @@ fn discovery_prefers_open_rollout_and_never_guesses() {
 
     // Two equally plausible rollouts: never guess.
     let second = rollout(home, OTHER);
-    write_lines(&second, &[meta(OTHER, "/work/dev/clinx")]);
-    let ambiguous = proc(4246, &["codex"], "/work/dev/clinx", Vec::new(), 0);
+    write_lines(&second, &[meta(OTHER, "/work/dev/loop")]);
+    let ambiguous = proc(4246, &["codex"], "/work/dev/loop", Vec::new(), 0);
     assert!(codex::discover(&[ambiguous.clone()], &panes, &parents, home).is_empty());
 
     // session_index.jsonl disambiguates exactly one of them.
@@ -236,7 +236,7 @@ fn stale_rollouts_and_zst_archives_are_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let stale = rollout(home, ID);
-    write_lines(&stale, &[meta(ID, "/work/dev/clinx")]);
+    write_lines(&stale, &[meta(ID, "/work/dev/loop")]);
     let file = std::fs::File::options().write(true).open(&stale).unwrap();
     file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
         .unwrap();
@@ -245,12 +245,12 @@ fn stale_rollouts_and_zst_archives_are_ignored() {
     let archived = home
         .join("sessions/2026/12/06")
         .join(format!("rollout-2026-12-06T00-00-00-{OTHER}.jsonl.zst"));
-    write_lines(&archived, &[meta(OTHER, "/work/dev/clinx")]);
+    write_lines(&archived, &[meta(OTHER, "/work/dev/loop")]);
 
     let process = proc(
         4247,
         &["codex"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         Vec::new(),
         model::unix_now(),
     );
@@ -265,7 +265,7 @@ fn observer_streams_codex_activity_and_writes_result_only_after_exit() {
     write_lines(
         &path,
         &[
-            meta(ID, "/work/dev/clinx"),
+            meta(ID, "/work/dev/loop"),
             json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}),
             json!({
                 "type": "response_item",
@@ -289,7 +289,7 @@ fn observer_streams_codex_activity_and_writes_result_only_after_exit() {
     let pid = std::process::id() as i32;
     let panes = vec![pane("dev", 100)];
     let parents = HashMap::from([(pid, 100), (100, 1)]);
-    let process = current_proc(&["codex"], "/work/dev/clinx", Vec::new());
+    let process = current_proc(&["codex"], "/work/dev/loop", Vec::new());
     let candidate = codex::discover(&[process], &panes, &parents, &home)
         .into_iter()
         .next()
@@ -301,7 +301,7 @@ fn observer_streams_codex_activity_and_writes_result_only_after_exit() {
     let task = store.get_task(&task_ref).unwrap().unwrap();
     assert_eq!(task.state, model::TASK_RUNNING);
     assert_eq!(task.stage, model::TASK_RUNNING);
-    assert_eq!(task.title, "clinx「dev · Codex」");
+    assert_eq!(task.title, "loop「dev · Codex」");
     assert!(
         store
             .recent_events(&task_ref, 50)
@@ -339,7 +339,7 @@ fn observer_streams_codex_activity_and_writes_result_only_after_exit() {
         &config,
         vec![
             codex::discover(
-                &[current_proc(&["codex"], "/work/dev/clinx", Vec::new())],
+                &[current_proc(&["codex"], "/work/dev/loop", Vec::new())],
                 &panes,
                 &parents,
                 &home,
@@ -362,7 +362,7 @@ fn observer_completes_codex_only_after_the_process_is_gone() {
     write_lines(
         &path,
         &[
-            meta(ID, "/work/dev/clinx"),
+            meta(ID, "/work/dev/loop"),
             json!({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "done"}}),
         ],
     );
@@ -378,7 +378,7 @@ fn observer_completes_codex_only_after_the_process_is_gone() {
     let (task_ref, _) = model::external_refs("codex", ID);
     let mut tailers = external::Tailers::new();
 
-    let mut process = proc(999_999, &["codex"], "/work/dev/clinx", Vec::new(), 0);
+    let mut process = proc(999_999, &["codex"], "/work/dev/loop", Vec::new(), 0);
     process.boot_id = "another-boot".into();
     let candidate = codex::discover(&[process], &[], &HashMap::new(), &home)
         .into_iter()

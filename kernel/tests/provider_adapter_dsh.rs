@@ -1,17 +1,17 @@
 //! Live qualification for DshSdkAdapter against the real `dsh --profile sdk`
-//! JSON-RPC runtime on P620. Opt-in: runs only when `CLINX_DSH_LIVE=1` is
+//! JSON-RPC runtime on P620. Opt-in: runs only when `LOOP_DSH_LIVE=1` is
 //! set and spends real provider quota (DEEPSEEK_API_KEY read from the
 //! existing claude-deepseek credentials file, never printed). Evidence
 //! class: LIVE_CLI_QUALIFICATION, not canonical runtime authorization.
-use clinx_decision_kernel::provider_adapter::dsh_sdk::{DshSdkAdapter, DshSdkProfile};
-use clinx_decision_kernel::provider_adapter::{
+use loop_decision_kernel::provider_adapter::dsh_sdk::{DshSdkAdapter, DshSdkProfile};
+use loop_decision_kernel::provider_adapter::{
     CapabilityState, Outcome, PermissionPolicy, ProviderAdapter, ProviderSessionRef,
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn live_enabled() -> bool {
-    std::env::var("CLINX_DSH_LIVE").is_ok()
+    std::env::var("LOOP_DSH_LIVE").is_ok()
 }
 
 /// Read DEEPSEEK_API_KEY from the existing claude-deepseek credentials file.
@@ -44,11 +44,11 @@ fn profile(cwd: &std::path::Path) -> DshSdkProfile {
 fn ctx(
     session: &ProviderSessionRef,
     op: &str,
-) -> clinx_decision_kernel::provider_adapter::OperationContext {
-    clinx_decision_kernel::provider_adapter::OperationContext {
+) -> loop_decision_kernel::provider_adapter::OperationContext {
+    loop_decision_kernel::provider_adapter::OperationContext {
         execution_id: "exec-dsh-live".into(),
         attempt_id: "attempt-dsh-live".into(),
-        session_id: session.clinx_session_id.clone(),
+        session_id: session.loop_session_id.clone(),
         operation_id: op.into(),
         connection_generation: session.connection_generation,
         assignment_id: None,
@@ -58,9 +58,9 @@ fn ctx(
 fn observe_until_terminal(
     adapter: &mut DshSdkAdapter,
     session: &ProviderSessionRef,
-    c: &clinx_decision_kernel::provider_adapter::OperationContext,
+    c: &loop_decision_kernel::provider_adapter::OperationContext,
     budget: Duration,
-) -> Vec<clinx_decision_kernel::provider_adapter::NormalizedEvent> {
+) -> Vec<loop_decision_kernel::provider_adapter::NormalizedEvent> {
     let mut all = Vec::new();
     let deadline = Instant::now() + budget;
     loop {
@@ -82,14 +82,14 @@ fn observe_until_terminal(
 #[test]
 fn dsh_sdk_live_qualification() {
     if !live_enabled() {
-        eprintln!("SKIP: set CLINX_DSH_LIVE=1 to run live dsh qualification");
+        eprintln!("SKIP: set LOOP_DSH_LIVE=1 to run live dsh qualification");
         return;
     }
     if deepseek_key().is_none() {
         eprintln!("SKIP: DEEPSEEK_API_KEY not found in claude-deepseek credentials");
         return;
     }
-    let work = std::env::temp_dir().join(format!("clinx-dsh-live-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("loop-dsh-live-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let mut adapter = DshSdkAdapter::new(profile(&work));
 
@@ -99,13 +99,13 @@ fn dsh_sdk_live_qualification() {
     eprintln!("dsh version: {:?}", caps.provider_version);
 
     let session = adapter
-        .create_session("clinx-dsh-live-sess", work.to_str().unwrap(), None)
+        .create_session("loop-dsh-live-sess", work.to_str().unwrap(), None)
         .expect("create_session");
-    assert!(session.provider_handle.starts_with("clinx-dsh-"));
+    assert!(session.provider_handle.starts_with("loop-dsh-"));
 
     let c1 = ctx(&session, "op-1");
     let outcome = adapter
-        .start_turn(&session, &c1, &json!("Reply with exactly: CLINX_DSH_OK"))
+        .start_turn(&session, &c1, &json!("Reply with exactly: LOOP_DSH_OK"))
         .unwrap();
     assert_eq!(outcome, Outcome::Accepted);
     let events = observe_until_terminal(&mut adapter, &session, &c1, Duration::from_secs(300));

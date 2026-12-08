@@ -8,7 +8,7 @@ enum NetworkObservationAdapter {
 
     static func project(_ observations: [NetworkObservation], canonical: [ObservedTask]) -> [ObservedTask] {
         var byThread: [String: NetworkObservation] = [:]
-        for item in observations where item.schemaVersion == "clinx-observation-v1" {
+        for item in observations where item.schemaVersion == "loop-observation-v1" {
             let key = threadKey(item)
             if let current = byThread[key] {
                 if item.turn.ordinal < current.turn.ordinal { continue }

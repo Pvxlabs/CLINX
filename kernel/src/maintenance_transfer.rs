@@ -1,6 +1,6 @@
 //! Explicit terminal-session maintenance. Not linked into a runtime entrypoint.
 //! Provider acknowledgements never constitute Authority adoption evidence.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     mcp_api::{self, Reads},
     native_transport::{Authority, UnixAuthority},
     provider::{Client, Provider},
@@ -97,7 +97,7 @@ impl Receipt {
         self.value["stage"] = json!(stage);
         let mut temp = err(
             tempfile::Builder::new()
-                .prefix(".clinx-transfer-")
+                .prefix(".loop-transfer-")
                 .tempfile_in(self.path.parent().unwrap()),
             "RECEIPT_WRITE_FAILED",
         )?;
@@ -235,11 +235,11 @@ fn perform(c: &Config, io: &mut impl Io, r: &mut Receipt, thread: &str, turn: &s
     }
     let mut first = vec![];
     err(
-        BufReader::new((&mut file).take((clinx_decision_kernel::provider::MAX_MESSAGE + 1) as u64))
+        BufReader::new((&mut file).take((loop_decision_kernel::provider::MAX_MESSAGE + 1) as u64))
             .read_until(b'\n', &mut first),
         "ROLLOUT_METADATA_UNAVAILABLE",
     )?;
-    if first.len() > clinx_decision_kernel::provider::MAX_MESSAGE {
+    if first.len() > loop_decision_kernel::provider::MAX_MESSAGE {
         return Err("ROLLOUT_METADATA_INVALID".into());
     }
     let metadata: Value = serde_json::from_slice(&first).map_err(|_| "ROLLOUT_METADATA_INVALID")?;
@@ -310,7 +310,7 @@ fn perform(c: &Config, io: &mut impl Io, r: &mut Receipt, thread: &str, turn: &s
     r.save("COMPLETE")
 }
 pub fn transfer(c: &Config, io: &mut impl Io) -> Result<Value> {
-    if read_json(&c.release.join("manifest.json"))?["source_layout"] != "qualified-clinx-v1" {
+    if read_json(&c.release.join("manifest.json"))?["source_layout"] != "qualified-loop-v1" {
         return Err("QUALIFIED_PACKAGE_LAYOUT_REQUIRED".into());
     }
     let bytes = err(fs::read(&c.source_receipt), "SOURCE_RECEIPT_UNAVAILABLE")?;
@@ -422,7 +422,7 @@ pub fn provider_io(a: &Value) -> Result<Value> {
     if !["read", "archive", "resume"].contains(&action) {
         return Err("UNSUPPORTED_MAINTENANCE_OPERATION".into());
     }
-    let initialized = client.request("initialize",json!({"clientInfo":{"name":if action=="resume"{"clinx-exact-native-import"}else{"clinx-exact-native-transfer"},"title":"Clinx","version":"1"},"capabilities":{"experimentalApi":true}}))?;
+    let initialized = client.request("initialize",json!({"clientInfo":{"name":if action=="resume"{"loop-exact-native-import"}else{"loop-exact-native-transfer"},"title":"Loop","version":"1"},"capabilities":{"experimentalApi":true}}))?;
     if !initialized.is_object() {
         return Err("PROVIDER_INITIALIZE_INVALID".into());
     }

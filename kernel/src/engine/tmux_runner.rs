@@ -225,8 +225,8 @@ fn inherited_agy_sink(store: &Store, root: &Path, task: &TaskRow) -> Result<Opti
 
 fn pane_env(config: &EngineConfig, task: &TaskRow, session: &str) -> Vec<(String, String)> {
     let mut env = config.tmux_env_for(&task.provider);
-    env.push(("CLINX_TASK_REF".into(), task.task_ref.clone()));
-    env.push(("CLINX_TMUX_SESSION".into(), session.to_owned()));
+    env.push(("LOOP_TASK_REF".into(), task.task_ref.clone()));
+    env.push(("LOOP_TMUX_SESSION".into(), session.to_owned()));
     env
 }
 
@@ -454,7 +454,7 @@ fn run_claude(
         if !injected {
             if store.is_cancel_requested(&task.task_ref)? {
                 let _ = tmux::send_escape(&config.tmux_bin, session);
-                let _ = tmux::set_pane_option(&config.tmux_bin, session, "@clx_cancelled", "1");
+                let _ = tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "1");
                 let _ = tmux::kill_pane(&config.tmux_bin, session);
                 break Terminal::Cancelled;
             }
@@ -562,7 +562,8 @@ fn run_claude(
                 Some(Instant::now() + Duration::from_secs(config.tmux_cancel_grace_s));
         }
         if cancel_sent && cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            let _ = tmux::set_pane_option(&config.tmux_bin, session, "@clx_cancelled", "CANCELLED");
+            let _ =
+                tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "CANCELLED");
             let _ = tmux::kill_pane(&config.tmux_bin, session);
             break Terminal::Cancelled;
         }
@@ -624,7 +625,12 @@ fn run_claude(
         std::thread::sleep(POLL);
     };
 
-    let _ = tmux::set_option(&config.tmux_bin, session, "@clx_finished_at", &model::now());
+    let _ = tmux::set_option(
+        &config.tmux_bin,
+        session,
+        "@loop_finished_at",
+        &model::now(),
+    );
     let finish = match terminal {
         Terminal::Completed {
             result_text,
@@ -670,7 +676,7 @@ fn run_claude(
 
 /// Native interactive `agy` turn.
 ///
-/// Evidence comes from `~/.gemini/config/hooks.json` -> `CLINX_HOOK_SINK`:
+/// Evidence comes from `~/.gemini/config/hooks.json` -> `LOOP_HOOK_SINK`:
 /// `SessionStart` provides the conversation id (written to
 /// `executions.provider_handle`) and `Stop` terminates the turn. The transcript
 /// named by `Stop` is authoritative for the result text; `capture-pane` is only
@@ -744,10 +750,7 @@ fn run_agy(
         _ => agy_hooks::sink_path(&config.agy_hook_root, &task.task_ref)?,
     };
     let mut env = pane_env(config, task, session);
-    env.push((
-        "CLINX_HOOK_SINK".into(),
-        sink.to_string_lossy().into_owned(),
-    ));
+    env.push(("LOOP_HOOK_SINK".into(), sink.to_string_lossy().into_owned()));
     let argv = match &mode {
         AgyMode::FastPath { .. } => Vec::new(),
         AgyMode::Resume { conversation } => {
@@ -909,14 +912,16 @@ fn run_agy(
                 Some(Instant::now() + Duration::from_secs(config.tmux_cancel_grace_s));
         }
         if cancel_sent && cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            let _ = tmux::set_pane_option(&config.tmux_bin, session, "@clx_cancelled", "CANCELLED");
+            let _ =
+                tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "CANCELLED");
             let _ = tmux::kill_pane(&config.tmux_bin, session);
             break Terminal::Cancelled;
         }
         // `agy` may exit on Ctrl-C before the grace deadline; that is still a
         // cancellation, not a provider failure.
         if cancel_sent && pane_is_dead(&config.tmux_bin, session) {
-            let _ = tmux::set_pane_option(&config.tmux_bin, session, "@clx_cancelled", "CANCELLED");
+            let _ =
+                tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "CANCELLED");
             let _ = tmux::kill_pane(&config.tmux_bin, session);
             break Terminal::Cancelled;
         }
@@ -1258,7 +1263,12 @@ fn run_agy(
         std::thread::sleep(POLL);
     };
 
-    let _ = tmux::set_option(&config.tmux_bin, session, "@clx_finished_at", &model::now());
+    let _ = tmux::set_option(
+        &config.tmux_bin,
+        session,
+        "@loop_finished_at",
+        &model::now(),
+    );
     finish_terminal(store, task, execution_ref, terminal)
 }
 
@@ -1326,7 +1336,7 @@ fn early_exit(
         pane.pane_dead_signal.as_deref(),
     );
     // The real cause (untrusted folder, bad flag, crash banner) is only on the
-    // pane; without it `clinx_get_task` shows an opaque exit status.
+    // pane; without it `loop_get_task` shows an opaque exit status.
     let tail = tmux::capture_tail(&config.tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
     let mut message = format!(
         "provider exited before end_turn (status={:?}, signal={:?})",

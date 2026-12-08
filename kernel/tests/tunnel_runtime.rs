@@ -10,7 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-const BIN: &str = env!("CARGO_BIN_EXE_clinx-tunnel");
+const BIN: &str = env!("CARGO_BIN_EXE_loop-tunnel");
 struct Owned(Child);
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -131,7 +131,7 @@ fn native_exact_owner_lock_signal_and_term_resistant_descendant() {
     assert_eq!(receipt(&dir)["status"], "STOPPED");
     assert!(receipt(&dir)["child_pid"].is_null());
     assert_eq!(
-        clinx_decision_kernel::tunnel_supervisor::invoke(
+        loop_decision_kernel::tunnel_supervisor::invoke(
             "tunnel.group_live",
             &json!({"pgid":generation})
         )
@@ -145,7 +145,7 @@ fn native_exact_owner_lock_signal_and_term_resistant_descendant() {
             .parse::<u32>()
             .unwrap()
     );
-    assert!(clinx_decision_kernel::tunnel_supervisor::process_start(&pid).is_none());
+    assert!(loop_decision_kernel::tunnel_supervisor::process_start(&pid).is_none());
 }
 #[test]
 fn unknown_spawn_receipt_and_live_prior_child_never_replay() {
@@ -210,7 +210,7 @@ fn probe_total_deadline_bounds_trickling_body_and_refuses_redirect() {
         let file = temp.path().join("url");
         fs::write(&file, format!("http://{address}")).unwrap();
         let start = Instant::now();
-        let result = clinx_decision_kernel::tunnel_runtime::probe(&file, 120., 0.1);
+        let result = loop_decision_kernel::tunnel_runtime::probe(&file, 120., 0.1);
         assert_eq!(
             result.unwrap_err(),
             if redirect {
@@ -313,7 +313,7 @@ fn native_cli_rejects_nonfinite_policy_before_any_launch() {
 }
 #[test]
 fn all_original_poll_budget_and_saved_health_parameters_fail_closed() {
-    use clinx_decision_kernel::tunnel_supervisor::{invoke, process_start};
+    use loop_decision_kernel::tunnel_supervisor::{invoke, process_start};
     for value in ["", "NaN", "Inf", "-Inf", "nonsense", "-1", "0", "1001"] {
         assert_eq!(invoke("tunnel.poll",&json!({"metrics":format!("commands_poll_last_successful_timestamp_seconds {value}"),"now":1000,"max_age":120})).unwrap()["fresh"],false,"{value}");
     }
@@ -403,7 +403,7 @@ fn invalid_urls_reject_without_network() {
     ] {
         fs::write(&file, url).unwrap();
         assert_eq!(
-            clinx_decision_kernel::tunnel_runtime::probe(&file, 120., 0.1).unwrap_err(),
+            loop_decision_kernel::tunnel_runtime::probe(&file, 120., 0.1).unwrap_err(),
             "HEALTH_URL_NOT_LOOPBACK"
         );
     }
@@ -465,7 +465,7 @@ fn exhausted_poll_failures_recover_automatically_without_replenishing_burst_budg
     assert_eq!(first["launches"], 3);
     assert!(first["child_pid"].is_null());
     let descendant = fs::read_to_string(&pid).unwrap().parse::<u32>().unwrap();
-    assert!(clinx_decision_kernel::tunnel_supervisor::process_start(&json!(descendant)).is_none());
+    assert!(loop_decision_kernel::tunnel_supervisor::process_start(&json!(descendant)).is_none());
     // The slow wait still holds the one original consumer lock.
     assert_eq!(
         Command::new(BIN)

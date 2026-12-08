@@ -1,0 +1,33 @@
+[Unit]
+Description=LOOP MCP API adapter
+After=loop-rust-authority.service
+Requires=loop-rust-authority.service
+[Service]
+Environment=HOME=@ROOT@/api
+Environment=LOOP_AUTHORITY=rust
+Environment=LOOP_RUST_SOCKET=@RUN@/authority.sock
+Environment=LOOP_RUST_UID=@AUTHORITY_UID@
+User=loop-api
+Group=loop-api
+SupplementaryGroups=loop-ipc loop-provider-ipc
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectProc=invisible
+ProcSubset=pid
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+BindReadOnlyPaths=@RUN@-provider/native:/tmp/codex-daemon-@WORKER_UID@
+ReadWritePaths=@ROOT@/api
+InaccessiblePaths=@ROOT@/authority /home/@OPERATOR@/.codex /home/@OPERATOR@/.ssh /run/user/1001 -/run/docker.sock -/run/containerd
+UMask=0077
+KillMode=control-group
+ExecStart=@RELEASE@/loop-mcp --config @ROOT@/config/mcp-runtime.json --stdio
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal

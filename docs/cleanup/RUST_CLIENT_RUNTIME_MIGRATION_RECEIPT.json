@@ -1,6 +1,6 @@
 {
   "baseline": "68b2cf23abe07e45dc9ae040b5ff23eed8364b86",
-  "artifact_directory": "/data/artifacts/clinx-runtime-convergence-20261025",
+  "artifact_directory": "/data/artifacts/loop-runtime-convergence-20261025",
   "scale": {
     "before": {
       "Python": {
@@ -79,7 +79,7 @@
       }
     },
     "deleted_files": [
-      "clinx/host/derived_git_targets.py"
+      "loop/host/derived_git_targets.py"
     ],
     "deleted_file_lines": 89,
     "runtime_python_net_lines_removed": 1514,

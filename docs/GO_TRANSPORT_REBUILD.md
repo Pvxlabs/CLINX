@@ -48,7 +48,7 @@ Go 工具链归档重新获取后 SHA 仍为
 
 ## 构建器修复
 
-`clinx-build build-transport-runtime` 的参数和固定版本保持不变。
+`loop-build build-transport-runtime` 的参数和固定版本保持不变。
 
 1. 仅对模块获取时明确的 EOF/connection reset，最多执行三次相同命令；
    每个获取阶段共享一个 900 秒总预算，在同一任务私有缓存内恢复。
@@ -114,7 +114,7 @@ rollback 后所有原文件状态精确还原；没有向 systemd 安装或切�
 
 ## 日志、保留与限制
 
-完整证据根：`/data/artifacts/clinx-go-rebuild-20261025`。
+完整证据根：`/data/artifacts/loop-go-rebuild-20261025`。
 包含 network 探针与 ZIP/hash、两个候选的逐尝试日志、上游测试/编译输出、build-info、
 source/dependency manifests、实际包验证和最终集成/清理回执。
 历史 EOF 和本轮 A 的首次失败不会被成功回执覆盖。

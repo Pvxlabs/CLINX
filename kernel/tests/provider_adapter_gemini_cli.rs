@@ -1,12 +1,12 @@
 //! Contract tests for GeminiCliAdapter against a scripted fake stream-json
-//! CLI (`clinx_stream_fixture`) speaking the agy
+//! CLI (`loop_stream_fixture`) speaking the agy
 //! `--input-format/--output-format stream-json` wire. Covers handshake
 //! capability mapping, init-derived session handle, turn observation to
 //! terminal `result`, exact-turn evidence, generation fencing on resume,
 //! in-flight rejection, and interrupt cancel evidence — without a live
 //! provider or quota.
-use clinx_decision_kernel::provider_adapter::gemini_cli::{GeminiCliAdapter, GeminiCliProfile};
-use clinx_decision_kernel::provider_adapter::{
+use loop_decision_kernel::provider_adapter::gemini_cli::{GeminiCliAdapter, GeminiCliProfile};
+use loop_decision_kernel::provider_adapter::{
     CapabilityState, Correlation, OperationContext, Outcome, ProviderAdapter, ProviderSessionRef,
 };
 use serde_json::json;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 fn fixture(mode: &str, cwd: &std::path::Path) -> GeminiCliAdapter {
     GeminiCliAdapter::new(GeminiCliProfile {
         provider_id: "fixture-cli".into(),
-        bin: env!("CARGO_BIN_EXE_clinx_stream_fixture").into(),
+        bin: env!("CARGO_BIN_EXE_loop_stream_fixture").into(),
         extra_args: vec![],
         env: vec![("FIXTURE_STREAM_MODE".into(), mode.into())],
         cwd: cwd.to_path_buf(),
@@ -28,7 +28,7 @@ fn ctx(session: &ProviderSessionRef, op: &str) -> OperationContext {
     OperationContext {
         execution_id: "exec-cli".into(),
         attempt_id: "attempt-cli".into(),
-        session_id: session.clinx_session_id.clone(),
+        session_id: session.loop_session_id.clone(),
         operation_id: op.into(),
         connection_generation: session.connection_generation,
         assignment_id: None,
@@ -36,7 +36,7 @@ fn ctx(session: &ProviderSessionRef, op: &str) -> OperationContext {
 }
 
 fn workdir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("clinx-cli-test-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("loop-cli-test-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -54,7 +54,7 @@ fn cli_handshake_create_turn_and_exact() {
     assert_eq!(caps.state("turn.exact_read"), CapabilityState::Unsupported);
 
     let session = adapter
-        .create_session("clinx-cli-sess", work.to_str().unwrap(), Some("m1"))
+        .create_session("loop-cli-sess", work.to_str().unwrap(), Some("m1"))
         .unwrap();
     assert_eq!(session.provider_handle, "fixture-conv-1");
 
@@ -100,7 +100,7 @@ fn cli_resume_fences_generation_and_rejects_mismatch() {
     let mut adapter = fixture("eager", &work);
     adapter.handshake().unwrap();
     let session = adapter
-        .create_session("clinx-cli-sess", work.to_str().unwrap(), None)
+        .create_session("loop-cli-sess", work.to_str().unwrap(), None)
         .unwrap();
 
     let resumed = adapter.resume_session(&session).unwrap();
@@ -129,7 +129,7 @@ fn cli_interrupt_produces_cancel_evidence() {
     let mut adapter = fixture("hang", &work);
     adapter.handshake().unwrap();
     let session = adapter
-        .create_session("clinx-cli-sess", work.to_str().unwrap(), None)
+        .create_session("loop-cli-sess", work.to_str().unwrap(), None)
         .unwrap();
     let c = ctx(&session, "op-cancel");
 
@@ -159,7 +159,7 @@ fn cli_error_status_is_terminal_evidence_not_transport_loss() {
     let mut adapter = fixture("error", &work);
     adapter.handshake().unwrap();
     let session = adapter
-        .create_session("clinx-cli-sess", work.to_str().unwrap(), None)
+        .create_session("loop-cli-sess", work.to_str().unwrap(), None)
         .unwrap();
     let c = ctx(&session, "op-err");
     adapter.start_turn(&session, &c, &json!("doomed")).unwrap();
@@ -176,7 +176,7 @@ fn cli_resume_without_flag_is_unsupported() {
     let work = workdir("noresume");
     let mut profile = GeminiCliProfile {
         provider_id: "fixture-cli".into(),
-        bin: env!("CARGO_BIN_EXE_clinx_stream_fixture").into(),
+        bin: env!("CARGO_BIN_EXE_loop_stream_fixture").into(),
         extra_args: vec![],
         env: vec![("FIXTURE_STREAM_MODE".into(), "eager".into())],
         cwd: work.clone(),
@@ -189,7 +189,7 @@ fn cli_resume_without_flag_is_unsupported() {
     assert_eq!(caps.state("session.resume"), CapabilityState::Unsupported);
     assert_eq!(caps.state("model.select"), CapabilityState::Unsupported);
     let session = adapter
-        .create_session("clinx-cli-sess", work.to_str().unwrap(), None)
+        .create_session("loop-cli-sess", work.to_str().unwrap(), None)
         .unwrap();
     assert!(adapter.resume_session(&session).is_err());
     adapter.close().unwrap();

@@ -1,13 +1,13 @@
 #!/bin/sh
 # Run once on a development Mac. Never commit/export the generated private key.
 set -eu
-identity='CLINX Monitor Local Development'
+identity='Loop Local Development'
 if security find-certificate -c "$identity" >/dev/null 2>&1; then
     echo 'Local signing certificate already exists; keeping its identity.'
     exit 0
 fi
 umask 077
-signing_tmp=$(mktemp -d "${TMPDIR:-/tmp}/clinx-signing.XXXXXX")
+signing_tmp=$(mktemp -d "${TMPDIR:-/tmp}/loop-signing.XXXXXX")
 trap 'rm -rf "$signing_tmp"' EXIT HUP INT TERM
 cat > "$signing_tmp/certificate.cnf" <<'CONFIG'
 [req]
@@ -15,7 +15,7 @@ prompt = no
 distinguished_name = subject
 x509_extensions = extensions
 [subject]
-CN = CLINX Monitor Local Development
+CN = Loop Local Development
 [extensions]
 basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature

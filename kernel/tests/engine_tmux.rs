@@ -3,7 +3,7 @@
 //! Every test drives a fake tmux executable backed by a state directory; no
 //! real session is created and the production `claude` binary is never run.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     EngineConfig, Store, mcp_surface::Surface, model, runner, store::SubmitRequest, tmux,
 };
 use serde_json::json;
@@ -96,7 +96,7 @@ case "$cmd" in
     for a in "$@"; do
       if [ "$found" = 1 ] && [ "$prev" = "--session-id" ]; then uuid="$a"; fi
       case "$a" in
-        CLINX_HOOK_SINK=*) hook="${a#CLINX_HOOK_SINK=}";;
+        LOOP_HOOK_SINK=*) hook="${a#LOOP_HOOK_SINK=}";;
       esac
       if [ "$a" = "--" ]; then found=1; fi
       if [ "$prev" = "-c" ]; then ws="$a"; fi
@@ -177,8 +177,8 @@ READY
       name=$(basename "$d")
       m="$d/meta"
       printf '%s\t%s\t%s\t%s\t%s\n' "$name" \
-        "$(opt "$m" @clx_task_ref)" "$(opt "$m" @clx_owner)" \
-        "$(opt "$m" @clx_created_at)" "$(opt "$m" @clx_keep)"
+        "$(opt "$m" @loop_task_ref)" "$(opt "$m" @loop_owner)" \
+        "$(opt "$m" @loop_created_at)" "$(opt "$m" @loop_keep)"
     done
     exit 0;;
   capture-pane)
@@ -426,13 +426,13 @@ fn session_names_use_exact_targets_and_validate_tags() {
     let task_ref = "tsk_0123456789abcdef01234567";
     assert_eq!(
         tmux::session_name(task_ref, None).unwrap(),
-        "clx-0123456789ab"
+        "loop-0123456789ab"
     );
     assert_eq!(
         tmux::session_name(task_ref, Some("demo-1")).unwrap(),
-        "clx-demo-1"
+        "loop-demo-1"
     );
-    assert_eq!(tmux::target("clx-demo-1"), "=clx-demo-1:");
+    assert_eq!(tmux::target("loop-demo-1"), "=loop-demo-1:");
     for tag in [
         "default", "1abc", "UPPER", "a", "a_b", "a.b", "a/b", "a b@", "-x",
     ] {
@@ -450,21 +450,21 @@ fn placeholder_creation_is_idempotent_and_detects_conflicts() {
     let bin = &fixture.config.tmux_bin;
     let env = fixture.config.tmux_env();
     assert_eq!(
-        tmux::ensure_placeholder(bin, "clx-idem", "tsk_a", &env).unwrap(),
+        tmux::ensure_placeholder(bin, "loop-idem", "tsk_a", &env).unwrap(),
         tmux::Placeholder::Created
     );
     assert_eq!(
-        tmux::ensure_placeholder(bin, "clx-idem", "tsk_a", &env).unwrap(),
+        tmux::ensure_placeholder(bin, "loop-idem", "tsk_a", &env).unwrap(),
         tmux::Placeholder::Existing
     );
     assert_eq!(
-        tmux::ensure_placeholder(bin, "clx-idem", "tsk_b", &env).unwrap_err(),
+        tmux::ensure_placeholder(bin, "loop-idem", "tsk_b", &env).unwrap_err(),
         "TMUX_SESSION_CONFLICT"
     );
-    let meta = fixture.session_file("clx-idem", "meta");
-    assert!(meta.contains("@clx_task_ref=tsk_a"));
-    assert!(meta.contains("@clx_owner=clinx-engine"));
-    assert!(meta.contains("@clx_keep=0"));
+    let meta = fixture.session_file("loop-idem", "meta");
+    assert!(meta.contains("@loop_task_ref=tsk_a"));
+    assert!(meta.contains("@loop_owner=loop-engine"));
+    assert!(meta.contains("@loop_keep=0"));
     assert!(meta.contains("remain-on-exit=on"));
     assert!(meta.contains("mouse=on"), "{meta}");
 }
@@ -487,7 +487,7 @@ fn execution_mode_defaults_route_both_providers_to_tmux() {
 
     let agy_tmux = fixture.submit("agy", Some("tmux"), Some("agy-explicit"));
     assert_eq!(agy_tmux.execution_mode, "tmux");
-    assert_eq!(agy_tmux.tmux_session.as_deref(), Some("clx-agy-explicit"));
+    assert_eq!(agy_tmux.tmux_session.as_deref(), Some("loop-agy-explicit"));
 
     let invalid = fixture
         .store
@@ -511,7 +511,7 @@ fn execution_mode_defaults_route_both_providers_to_tmux() {
     assert!(stdio.tmux_session.is_none());
 
     let tagged = fixture.submit("claude", Some("tmux"), Some("demo-1"));
-    assert_eq!(tagged.tmux_session.as_deref(), Some("clx-demo-1"));
+    assert_eq!(tagged.tmux_session.as_deref(), Some("loop-demo-1"));
 
     let duplicate = fixture
         .store
@@ -638,11 +638,11 @@ fn tasks_tmux_session_index_allows_terminal_reuse_only() {
             rusqlite::params![task_ref, state, session],
         )
     };
-    insert("tsk_parent", "COMPLETED", "clx-shared").unwrap();
-    insert("tsk_child1", "COMPLETED", "clx-shared").unwrap();
-    insert("tsk_child2", "FAILED", "clx-shared").unwrap();
-    insert("tsk_live", "QUEUED", "clx-live").unwrap();
-    let duplicate = insert("tsk_live2", "RUNNING", "clx-live").unwrap_err();
+    insert("tsk_parent", "COMPLETED", "loop-shared").unwrap();
+    insert("tsk_child1", "COMPLETED", "loop-shared").unwrap();
+    insert("tsk_child2", "FAILED", "loop-shared").unwrap();
+    insert("tsk_live", "QUEUED", "loop-live").unwrap();
+    let duplicate = insert("tsk_live2", "RUNNING", "loop-live").unwrap_err();
     assert!(format!("{duplicate}").contains("UNIQUE"), "{duplicate}");
 }
 
@@ -682,7 +682,7 @@ fn tmux_runner_completes_on_end_turn_and_injects_prompt() {
         .unwrap();
     assert!(respawn.contains("--session-id"), "{respawn}");
     assert!(!respawn.contains("--permission-mode"), "{respawn}");
-    assert!(respawn.contains("CLINX_TASK_REF="), "{respawn}");
+    assert!(respawn.contains("LOOP_TASK_REF="), "{respawn}");
 
     let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
     let kinds = events
@@ -858,7 +858,7 @@ fn cancel_of_running_tmux_task_sends_escape_and_kills_pane() {
     let outcome = fixture.store.request_cancel(&reference).unwrap();
     assert_eq!(
         outcome,
-        clinx_decision_kernel::engine::store::CancelOutcome::Requested
+        loop_decision_kernel::engine::store::CancelOutcome::Requested
     );
     handle.join().unwrap();
     let finished = fixture.store.get_task(&reference).unwrap().unwrap();
@@ -874,64 +874,64 @@ fn surface_projects_tmux_fields_and_cancels_queued_session() {
     let workspace = fixture.workspace().to_string_lossy().into_owned();
     let submitted = surface
         .invoke(
-            "clinx_submit_task",
+            "loop_submit_task",
             &json!({"provider": "claude", "workspace": workspace, "prompt": "hello", "tmux_tag": "surface"}),
         )
         .unwrap();
     assert_eq!(submitted["execution_mode"], "tmux");
-    assert_eq!(submitted["tmux_session"], "clx-surface");
-    assert_eq!(submitted["attach_command"], "tmux attach -t clx-surface");
-    assert_eq!(submitted["attach_new_command"], "tmux new -As clx-surface");
+    assert_eq!(submitted["tmux_session"], "loop-surface");
+    assert_eq!(submitted["attach_command"], "tmux attach -t loop-surface");
+    assert_eq!(submitted["attach_new_command"], "tmux new -As loop-surface");
     assert_eq!(submitted["attach_ready"], true);
     let task_ref = submitted["task_ref"].as_str().unwrap().to_owned();
 
     let detail = surface
-        .invoke("clinx_get_task", &json!({"task_ref": task_ref}))
+        .invoke("loop_get_task", &json!({"task_ref": task_ref}))
         .unwrap();
     assert_eq!(detail["execution_mode"], "tmux");
-    assert_eq!(detail["tmux_session"], "clx-surface");
+    assert_eq!(detail["tmux_session"], "loop-surface");
     assert_eq!(detail["tmux"]["alive"], true);
 
     let listed = surface
-        .invoke("clinx_list_tasks", &json!({"state": "active"}))
+        .invoke("loop_list_tasks", &json!({"state": "active"}))
         .unwrap();
     assert_eq!(listed["items"][0]["execution_mode"], "tmux");
-    assert_eq!(listed["items"][0]["tmux_session"], "clx-surface");
+    assert_eq!(listed["items"][0]["tmux_session"], "loop-surface");
 
     let cancelled = surface
         .invoke(
-            "clinx_cancel_task",
+            "loop_cancel_task",
             &json!({"task_ref": task_ref, "approved": true}),
         )
         .unwrap();
     assert_eq!(cancelled["state"], "CANCELLED");
-    assert_eq!(cancelled["tmux_session"], "clx-surface");
-    assert!(fixture.log("killed.log").contains("clx-surface"));
+    assert_eq!(cancelled["tmux_session"], "loop-surface");
+    assert!(fixture.log("killed.log").contains("loop-surface"));
 
     let agy = surface
         .invoke(
-            "clinx_submit_task",
+            "loop_submit_task",
             &json!({"provider": "agy", "workspace": fixture.workspace(), "prompt": "x", "tmux_tag": "agy-surface"}),
         )
         .unwrap();
     assert_eq!(agy["execution_mode"], "tmux");
-    assert_eq!(agy["tmux_session"], "clx-agy-surface");
+    assert_eq!(agy["tmux_session"], "loop-agy-surface");
     assert_eq!(agy["attach_ready"], true);
 }
 
 #[test]
-fn reaper_plan_never_touches_non_clx_and_honours_keep() {
+fn reaper_plan_never_touches_non_loop_and_honours_keep() {
     let tasks = vec![
-        clinx_decision_kernel::engine::store::TmuxTaskRow {
+        loop_decision_kernel::engine::store::TmuxTaskRow {
             task_ref: "tsk_done".into(),
-            tmux_session: "clx-done".into(),
+            tmux_session: "loop-done".into(),
             state: model::TASK_COMPLETED.into(),
             created_at: "2000-01-01T00:00:00.000Z".into(),
             completed_at: Some("2000-01-01T00:00:00.000Z".into()),
         },
-        clinx_decision_kernel::engine::store::TmuxTaskRow {
+        loop_decision_kernel::engine::store::TmuxTaskRow {
             task_ref: "tsk_live".into(),
-            tmux_session: "clx-live".into(),
+            tmux_session: "loop-live".into(),
             state: model::TASK_RUNNING.into(),
             created_at: "2000-01-01T00:00:00.000Z".into(),
             completed_at: None,
@@ -939,30 +939,30 @@ fn reaper_plan_never_touches_non_clx_and_honours_keep() {
     ];
     let sessions = vec![
         tmux::SessionInfo {
-            name: "clx-done".into(),
+            name: "loop-done".into(),
             task_ref: Some("tsk_done".into()),
-            owner: Some("clinx-engine".into()),
+            owner: Some("loop-engine".into()),
             created_at: Some("2000-01-01T00:00:00.000Z".into()),
             keep: false,
         },
         tmux::SessionInfo {
-            name: "clx-live".into(),
+            name: "loop-live".into(),
             task_ref: Some("tsk_live".into()),
-            owner: Some("clinx-engine".into()),
+            owner: Some("loop-engine".into()),
             created_at: Some("2000-01-01T00:00:00.000Z".into()),
             keep: false,
         },
         tmux::SessionInfo {
-            name: "clx-keep".into(),
+            name: "loop-keep".into(),
             task_ref: None,
-            owner: Some("clinx-engine".into()),
+            owner: Some("loop-engine".into()),
             created_at: Some("2000-01-01T00:00:00.000Z".into()),
             keep: true,
         },
         tmux::SessionInfo {
-            name: "clx-orphan".into(),
+            name: "loop-orphan".into(),
             task_ref: None,
-            owner: Some("clinx-engine".into()),
+            owner: Some("loop-engine".into()),
             created_at: Some("2000-01-01T00:00:00.000Z".into()),
             keep: false,
         },
@@ -977,29 +977,33 @@ fn reaper_plan_never_touches_non_clx_and_honours_keep() {
     let kills = tmux::plan(&sessions, &tasks, model::unix_now(), 3_600, 3_600);
     assert_eq!(
         kills,
-        vec!["clx-done".to_string(), "clx-orphan".to_string()]
+        vec!["loop-done".to_string(), "loop-orphan".to_string()]
     );
 }
 
 #[test]
-fn reaper_kills_only_old_clx_sessions_on_disk() {
+fn reaper_kills_only_old_loop_sessions_on_disk() {
     let fixture = Fixture::new("normal", None, 0, 0);
-    for (name, keep) in [("clx-old", "0"), ("clx-keep", "1"), ("other-session", "0")] {
+    for (name, keep) in [
+        ("loop-old", "0"),
+        ("loop-keep", "1"),
+        ("other-session", "0"),
+    ] {
         let dir = fixture.session_dir(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("meta"),
             format!(
-                "@clx_task_ref=\n@clx_owner=clinx-engine\n@clx_created_at=2000-01-01T00:00:00.000Z\n@clx_keep={keep}\n"
+                "@loop_task_ref=\n@loop_owner=loop-engine\n@loop_created_at=2000-01-01T00:00:00.000Z\n@loop_keep={keep}\n"
             ),
         )
         .unwrap();
     }
     let killed = tmux::reap(&fixture.config.tmux_bin, &fixture.store, 3_600, 3_600).unwrap();
-    assert_eq!(killed, vec!["clx-old".to_string()]);
+    assert_eq!(killed, vec!["loop-old".to_string()]);
     let log = fixture.log("killed.log");
-    assert!(log.contains("clx-old"), "{log}");
-    assert!(!log.contains("clx-keep"), "{log}");
+    assert!(log.contains("loop-old"), "{log}");
+    assert!(!log.contains("loop-keep"), "{log}");
     assert!(!log.contains("other-session"), "{log}");
 }
 
@@ -1040,7 +1044,7 @@ fn agy_native_tmux_completes_from_hooks_and_transcript() {
         respawn.contains("--dangerously-skip-permissions"),
         "{respawn}"
     );
-    assert!(respawn.contains("CLINX_HOOK_SINK="), "{respawn}");
+    assert!(respawn.contains("LOOP_HOOK_SINK="), "{respawn}");
 
     let meta = fixture.session_file(&session, "meta");
     assert!(meta.contains("mouse=on"), "{meta}");
@@ -1157,7 +1161,7 @@ fn agy_cancel_sends_ctrl_c_and_marks_cancelled() {
     let outcome = fixture.store.request_cancel(&reference).unwrap();
     assert_eq!(
         outcome,
-        clinx_decision_kernel::engine::store::CancelOutcome::Requested
+        loop_decision_kernel::engine::store::CancelOutcome::Requested
     );
     handle.join().unwrap();
     let finished = fixture.store.get_task(&reference).unwrap().unwrap();

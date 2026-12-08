@@ -23,7 +23,7 @@
   保留 Unicode、浮点科学计数阈值/指数补零/负零，使已提交摘要和游标在迁移后继续有效。
   HMAC 使用标准 `hmac 0.12.1`，依赖固定在 Cargo.lock。
 - Python `native_history.py`、`network_observation.py`、`native_associations.py` 移除上述
-  SQL、解析、校验、存储和投影实现，通过既有 `clinx-node` 私有 stdio 协议调用 Rust。
+  SQL、解析、校验、存储和投影实现，通过既有 `loop-node` 私有 stdio 协议调用 Rust。
   `observation_source.py` 的 native inventory/turns/legacy 扫描也已接线；保留原调用接口。
   没有为业务状态添加另一个 Python adapter 实现。
 - Observer 的 NodeRegistry 只读入口仅允许 get/list/scope，不建库、不拿 writer lock。
@@ -35,7 +35,7 @@
 ## 发布与调用端
 
 增加 `observation_runtime=RUST_OBSERVATION_V1`，并实际执行
-`clinx-node --observation-contract` 校验。Rust staging、caller staging、安装器、
+`loop-node --observation-contract` 校验。Rust staging、caller staging、安装器、
 Monitor 源码 manifest 和 `build-app.sh` 同步要求此契约，拒绝旧 companion binary。
 没有 Python 回退实现，也不在运行时自动编译。
 
@@ -99,19 +99,19 @@ Rust 实现增加；**距离 25% 目标仍有差距，不能宣称全量迁移�
 
 以下均仍标 ACTIVE_RUNTIME，没有包装成开发工具：
 
-1. `clinx/monitor/observation_source.py`：Collector 调度、SQLite spool/outbox、sample merge、
+1. `loop/monitor/observation_source.py`：Collector 调度、SQLite spool/outbox、sample merge、
    身份注册、live proof 缓存和历史 canonical SQL 读取。必须将 checkpoint/outbox/批次 ACK
    作为一个 Rust 事务迁移，并用 Authority 读取契约替代历史 SQL seam，才能删除这些职责。
    此队列与 Authority 的 metadata outbox 不同；后者早已迁 Rust。
-2. `clinx/provider/app_server.py`、`native_provider.py` 与 `contracts/thread_identity.py`：
+2. `loop/provider/app_server.py`、`native_provider.py` 与 `contracts/thread_identity.py`：
    Provider 子进程/协议对象、只读客户端、精确 live-writer probe 和仍在用的身份约束。
    现有 Rust Provider exchange 不等于全部 Python 观察客户端已退役，需要替换这些调用者。
-3. `clinx/monitor/observer_server.py`、`clinx/mcp/` 及 Node 观察 router：HTTP/MCP 观察 codec、
+3. `loop/monitor/observer_server.py`、`loop/mcp/` 及 Node 观察 router：HTTP/MCP 观察 codec、
    本地 managed projection、分页路由/coverage 与 listener 装配。目录核心已在 Rust；
    这些调用端尚未切成完整 Rust 服务，不能从包中猜测性移除。
-4. `clinx/discovery/`：mDNS、OPAQUE enrollment、身份建立与设置控制；已配对后的 Node TLS
+4. `loop/discovery/`：mDNS、OPAQUE enrollment、身份建立与设置控制；已配对后的 Node TLS
    和授权校验由 Rust 承担。原生 OPAQUE wheel 的存在不能替代 enrollment 控制迁移。
-5. `clinx/nodes/*entrypoint.py`、`clinx/transport/`、`clinx/contracts/`、`clinx/authority/`：
+5. `loop/nodes/*entrypoint.py`、`loop/transport/`、`loop/contracts/`、`loop/authority/`：
    监听/注册/心跳、tunnel supervisor、配置解析、私有 IPC 与现有对象装配。
    仍有运行调用者，需逐条替换后删除；`native_history.py` 等本轮保留的客户端也依赖这些边界。
 
@@ -119,6 +119,6 @@ Rust 实现增加；**距离 25% 目标仍有差距，不能宣称全量迁移�
 调用端；随后迁 Discovery/enrollment 与 supervision。macOS 新产物的原生构建/签名和
 独立测试身份的跨设备资格仍需在 Mac 完成，不以旧部署证据代替。
 
-原始证据：`/data/artifacts/clinx-observation-rust-20261025/`，含前后 JUnit、测试身份对比、
+原始证据：`/data/artifacts/loop-observation-rust-20261025/`，含前后 JUnit、测试身份对比、
 差异算法、原测试摘要、二进制摘要、服务只读快照与恢复 bundle。
 机器可读结论：[迁移回执](cleanup/RUST_OBSERVATION_MIGRATION_RECEIPT.json)。

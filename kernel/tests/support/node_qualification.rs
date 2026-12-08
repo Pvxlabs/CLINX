@@ -33,7 +33,7 @@ pub struct Worker {
 }
 impl Worker {
     pub fn new(callback: impl Fn(Value) -> Result<Value> + Send + Sync + 'static) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node"))
             .arg("--network-worker")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -111,10 +111,10 @@ impl Drop for Worker {
     }
 }
 pub fn record(node: &str) -> Value {
-    json!({"node_id":node,"user_scope":"alice","public_key_fingerprint":"","protocol_version":"clinx-node-v1","providers":["codex_app_server"],"capabilities":["session.read","session.status"],"route_ids":[],"display_name":"","endpoint":null,"state":"ONLINE","last_seen":clinx_decision_kernel::node_tls::now(),"stale_after_seconds":120,"trusted":true,"authorized":true,"version_compatible":true,"identity_generation":1})
+    json!({"node_id":node,"user_scope":"alice","public_key_fingerprint":"","protocol_version":"loop-node-v1","providers":["codex_app_server"],"capabilities":["session.read","session.status"],"route_ids":[],"display_name":"","endpoint":null,"state":"ONLINE","last_seen":loop_decision_kernel::node_tls::now(),"stale_after_seconds":120,"trusted":true,"authorized":true,"version_compatible":true,"identity_generation":1})
 }
 pub fn scope(execute: bool) -> Value {
-    json!({"user_scope":"alice","read_sessions":true,"execute_tasks":execute,"providers":["codex_app_server"],"revoked":false,"updated_at":clinx_decision_kernel::node_tls::now(),"projects":["*"]})
+    json!({"user_scope":"alice","read_sessions":true,"execute_tasks":execute,"providers":["codex_app_server"],"revoked":false,"updated_at":loop_decision_kernel::node_tls::now(),"projects":["*"]})
 }
 pub fn registry(path: &Path) -> Arc<Worker> {
     let w = Arc::new(Worker::plain());

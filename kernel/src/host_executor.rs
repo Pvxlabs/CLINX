@@ -599,8 +599,8 @@ impl Config {
                 caps[*cap] = json!({"request_capability":cap,"probe_key":probe,"probe":"NOT_PROBED","operations":operations});
             }
         }
-        let contract = json!({"contract":"CLINX_HOST_EXECUTION_CONTRACT_V2","authority_granted":false,"effective_authority":{"source":"SEALED_EXECUTION_POLICY","operation_scopes":scopes},"trusted_workspace_roots":self.trusted_workspace_roots,"capabilities":caps});
-        json!({"type":"namespace","name":"clinx","description":"Request a structured operation from the CLINX-managed trusted host executor.","tools":[{"type":"function","name":"clinx_host_operation","description":format!("Request one structured Host operation. Exact executable contract: {contract}"),"inputSchema":{"type":"object","properties":{"operation_class":{"type":"string","enum":["READ_ONLY_HOST","DEVELOPMENT_MUTATION","PRODUCTION_READ_ONLY","PRODUCTION_MUTATION","BUSINESS_ACTION"]},"capability":{"type":"string","enum":caps.as_object().unwrap().keys().collect::<Vec<_>>()},"operation":{"type":"string"},"arguments":{"type":"object"},"timeout_seconds":{"type":"number","minimum":0.1,"maximum":120}},"required":["arguments"],"additionalProperties":false}}]})
+        let contract = json!({"contract":"LOOP_HOST_EXECUTION_CONTRACT_V2","authority_granted":false,"effective_authority":{"source":"SEALED_EXECUTION_POLICY","operation_scopes":scopes},"trusted_workspace_roots":self.trusted_workspace_roots,"capabilities":caps});
+        json!({"type":"namespace","name":"loop","description":"Request a structured operation from the LOOP-managed trusted host executor.","tools":[{"type":"function","name":"loop_host_operation","description":format!("Request one structured Host operation. Exact executable contract: {contract}"),"inputSchema":{"type":"object","properties":{"operation_class":{"type":"string","enum":["READ_ONLY_HOST","DEVELOPMENT_MUTATION","PRODUCTION_READ_ONLY","PRODUCTION_MUTATION","BUSINESS_ACTION"]},"capability":{"type":"string","enum":caps.as_object().unwrap().keys().collect::<Vec<_>>()},"operation":{"type":"string"},"arguments":{"type":"object"},"timeout_seconds":{"type":"number","minimum":0.1,"maximum":120}},"required":["arguments"],"additionalProperties":false}}]})
     }
 }
 fn target_public(t: &Target) -> Value {
@@ -1176,7 +1176,7 @@ impl Config {
             }
             ("HOST_FILESYSTEM", "marker_create" | "marker_remove") => {
                 let name = text(values, "name")?;
-                if !matches(r"^\.clinx-host-executor-[a-z0-9-]{1,80}$", name) {
+                if !matches(r"^\.loop-host-executor-[a-z0-9-]{1,80}$", name) {
                     return Err("TARGET_NOT_REGISTERED".into());
                 }
                 let path = resolve(&cwd.join(name))?;
@@ -1333,7 +1333,7 @@ fn validate_push(cwd: &Path, origin: &str, branch: &str) -> Result<()> {
     if remote == format!("refs/remotes/origin/{branch}")
         || config
             .lines()
-            .any(|s| s.strip_prefix("clinx.protectedbranch=") == Some(branch))
+            .any(|s| s.strip_prefix("loop.protectedbranch=") == Some(branch))
     {
         return Err("TARGET_NOT_REGISTERED".into());
     }
@@ -1397,8 +1397,8 @@ fn launcher(qualification: bool) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     let p = PathBuf::from(
-        std::env::var_os("CLINX_RUST_WORKER_LAUNCHER")
-            .unwrap_or_else(|| "/var/lib/clinx-rust/current/host-worker".into()),
+        std::env::var_os("LOOP_RUST_WORKER_LAUNCHER")
+            .unwrap_or_else(|| "/var/lib/loop-rust/current/host-worker".into()),
     );
     if !p.is_absolute() || p.canonicalize().ok().as_ref() != Some(&p) {
         return Err("ROOT_CONTROLLED_WORKER_LAUNCHER_REQUIRED".into());
@@ -1552,7 +1552,7 @@ mod tests {
         }
     }
     fn fixture() -> (tempfile::TempDir, Value, Config, Value, Value) {
-        let root = std::env::var_os("CLINX_QUALIFICATION_ROOT")
+        let root = std::env::var_os("LOOP_QUALIFICATION_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let dir = tempfile::tempdir_in(root).unwrap();

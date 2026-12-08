@@ -1,9 +1,9 @@
 > 文档分类：HISTORICAL。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX Local Discovery v1：生产 PAKE 配对收口报告
+# LOOP Local Discovery v1：生产 PAKE 配对收口报告
 
-当前源码入口：`clinx-device`、`clinx-node --discovery-gui` 与 `clinx-node-daemon`。
+当前源码入口：`loop-device`、`loop-node --discovery-gui` 与 `loop-node-daemon`。
 OPAQUE 已直接链接 Rust；PyO3、maturin、wheel 和 Python facade 均已退役。
 当前构建/测试请使用 [测试指南](TESTING.md) 和 [源码退役报告](RUST_PYTHON_RETIREMENT.md)。
 以下 2026-10-02 的依赖、安装命令及测试数字是历史证据，不能作为当前安装步骤。
@@ -24,7 +24,7 @@ CLI 的 TTY-only 输入保持；GUI 的一次性 PIN 使用父子进程私有管
 | IMPLEMENTATION | PASS：生产默认路径接入 OPAQUE；保留显式 DEV_ONLY；CLI、窗口、持久化及重连完成专项验证。 |
 | PRODUCTION_PAKE_BACKEND | PASS：固定 `opaque-ke=4.0.1`，RFC 9807 OPAQUE-3DH；Linux 原生 wheel 已构建、安装、运行。 |
 | CONSTANT_TIME_EVIDENCE | PASS（有范围限制）：核实公开审计中的 MAC/反射修复、当前协议代码的常数时间比较及所用曲线实现依据；不是当前全部机器码、Python/TLS 栈或 arm64 的无侧信道证明。 |
-| PROTOCOL_REVIEW | PASS（本轮源码审查和攻击用例）；当前版本及 CLINX 组合的独立安全审计：未验证。2021 年审计不能覆盖本次集成。 |
+| PROTOCOL_REVIEW | PASS（本轮源码审查和攻击用例）；当前版本及 LOOP 组合的独立安全审计：未验证。2021 年审计不能覆盖本次集成。 |
 | IDENTITY_BINDING | PASS：双方角色、版本、node_id、公钥、fingerprint、窗口及会话绑定；PAKE、trust store、TLS 使用同一公钥身份。 |
 | AUTHORIZATION_ISOLATION | PASS：所有 session 返回空 capabilities、authority_granted=false、authorization_required=true；已认证设备仍不能执行命令。 |
 | PRODUCTION_FAIL_CLOSED | PASS：缺少/不匹配后端、未知协议、降级、未知持久化状态及身份冲突均拒绝；没有生产到 DEV 的 fallback。 |
@@ -34,11 +34,11 @@ CLI 的 TTY-only 输入保持；GUI 的一次性 PIN 使用父子进程私有管
 | TEST_RESULTS | 专项与原生适配层通过；全仓存在 5 项既有 Monitor UI 失败，详细数量和命令见下文，不能记全仓 PASS。 |
 | REMAINING_RISKS | 独立安全审计、arm64 侧信道/运行资格、跨机验收未完成；低熵 PIN 在线猜测和内存残留边界仍存在。 |
 
-- PROJECT=`clinx-local-discovery`
-- WORKTREE=`/home/pvxlabs/dev/CLINX-worktrees/local-discovery-v1`
+- PROJECT=`loop-local-discovery`
+- WORKTREE=`/home/pvxlabs/dev/LOOP-worktrees/local-discovery-v1`
 - BRANCH=`codex/local-discovery-v1`
 - 本轮起点 HEAD=`1b7e29f874b75983c2c8bb98f727984ff4439a7e`；起始工作区干净，实际 Host cwd、分支和 origin 已核对。
-- ORIGIN=`git@github.com:Pvxlabs/CLINX.git`
+- ORIGIN=`git@github.com:Pvxlabs/LOOP.git`
 - 控制面 `38631af027daf27f30af2a58204781d989a99aad` 未合入功能分支。最终本地提交 HEAD 由交付结果及 Git readback 给出，避免报告自引用提交哈希。
 - 本轮只使用已绑定 Host execution。未借用 pilot，未修改 execution 数据库/lease，未新建 managed execution，未 push/merge，未重启公共 daemon，未触碰 ORION 或交易。
 
@@ -57,7 +57,7 @@ CLI 的 TTY-only 输入保持；GUI 的一次性 PIN 使用父子进程私有管
 
 1. [opaque-ke 官方仓库](https://github.com/facebook/opaque-ke)、[固定 4.0.1 文档](https://docs.rs/opaque-ke/4.0.1/opaque_ke/)、[crates.io 版本 API](https://crates.io/api/v1/crates/opaque-ke)。
 2. [RFC 9807](https://www.rfc-editor.org/rfc/rfc9807.html)：OPAQUE-3DH、身份标识、应用 context、KE1/KE2/KE3 和相互认证。尤其参见 6.4.2.1 的 transcript/context。
-3. [NCC Group 官方报告页面](https://www.nccgroup.com/research/public-report-whatsapp-opaque-ke-cryptographic-implementation-review/)、[完整 PDF](https://www.nccgroup.com/media/0uspzge5/_ncc_group_whatsappllc_opaque_report_2021-12-10_v13.pdf)：2021 年审查 v0.5.0，复核修复进入 v1.2.0；第 11 页记录 3DH transcript MAC 非常数时间比较及修复，第 8–9 页记录反射问题及修复。所有这些结论均有历史版本范围，**不能称 4.0.1 或 CLINX 已独立审计**。
+3. [NCC Group 官方报告页面](https://www.nccgroup.com/research/public-report-whatsapp-opaque-ke-cryptographic-implementation-review/)、[完整 PDF](https://www.nccgroup.com/media/0uspzge5/_ncc_group_whatsappllc_opaque_report_2021-12-10_v13.pdf)：2021 年审查 v0.5.0，复核修复进入 v1.2.0；第 11 页记录 3DH transcript MAC 非常数时间比较及修复，第 8–9 页记录反射问题及修复。所有这些结论均有历史版本范围，**不能称 4.0.1 或 LOOP 已独立审计**。
 4. 随固定 crate 核实 `src/key_exchange/tripledh.rs`：客户端 `Mac::verify`，服务端 `expected_mac.ct_eq`；`src/opaque.rs` 对 OPRF 反射元素使用 `ct_eq` 并返回 `ReflectedValueError`。测试实际构造反射元素和篡改 MAC。
 5. [curve25519-dalek 4.1.3](https://docs.rs/crate/curve25519-dalek/4.1.3)：README 声明除显式 variable-time API 外采用无秘密相关分支/访存的逻辑，并对 x86_64 机器码表达信心。本适配层使用 opaque-ke 的 Ristretto 普通乘法路径，没有调用 variable-time API。这只是完整证据的一部分。
 6. [python-spake2 的安全声明](https://github.com/warner/python-spake2#security)仍适用于开发后端。
@@ -100,7 +100,7 @@ CLI 的 TTY-only 输入保持；GUI 的一次性 PIN 使用父子进程私有管
 
 ## 窗口、秘密生命周期及信任迁移
 
-- 本地 TTY 执行 `clinx pair accept` 才开启正常用户路径；listener 没有网络“开启窗口”指令。
+- 本地 TTY 执行 `loop pair accept` 才开启正常用户路径；listener 没有网络“开启窗口”指令。
 - 四位十进制码由 `secrets.randbelow(10000)` 生成。60 秒、一次成功、最多 3 次失败、每秒最多一次 admission、每分钟最多打开一次窗口。
 - 整个服务节点共享一个 PairingWindow，持有 state 排他锁。更换来源身份、重新 TLS 连接、创建 native/session 状态都不能重置失败预算。并发 reserve 返回 busy；并发成功确认只产生一次提交。
 - 断开/错误/畸形已接纳请求消耗预算；超时或磁盘提交失败不会重开 PIN。16 个连接槽、TLS/帧超时和 16 KiB 帧上限继续生效。
@@ -117,7 +117,7 @@ CLI 的 TTY-only 输入保持；GUI 的一次性 PIN 使用父子进程私有管
 
 Trusted Device 只表示设备密钥认证。它不授予 shell、SSH、Host Executor、仓库写入、生产或交易权限。
 
-listener 只处理配对和身份 session；包括已完成 mTLS 的客户端，发送 host_execute、shell、ssh、terminal、repo_write、production_mutation、trade 也会被拒绝。没有接入 TaskRegistry、HostExecutor、公共 MCP dispatch 或 provider 执行入口。原有 CLINX routing/capability/execution policy 和高级 local/SSH 手动连接路径继续独立决定授权。
+listener 只处理配对和身份 session；包括已完成 mTLS 的客户端，发送 host_execute、shell、ssh、terminal、repo_write、production_mutation、trade 也会被拒绝。没有接入 TaskRegistry、HostExecutor、公共 MCP dispatch 或 provider 执行入口。原有 LOOP routing/capability/execution policy 和高级 local/SSH 手动连接路径继续独立决定授权。
 
 本轮未添加 GUI、mesh、relay、IPv6、网卡热插拔、公共自动启动、远程执行授权流程。
 
@@ -142,7 +142,7 @@ Cargo.lock 进一步锁定所有传递依赖及 registry checksum，包括 curve
 
 - Cargo.lock SHA-256：`b073c257279c233cc771dd2f1f298c896a01b0e35fd647e97853ff673b3c8e6e`
 - Rust 适配层源码 SHA-256：`02c194146d52ea19c03957e880d3cff1b5a6f531967eaaf3792055beca023fc3`
-- wheel：`.validation/wheels/clinx_opaque-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl`
+- wheel：`.validation/wheels/loop_opaque-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl`
 - wheel SHA-256：`e75ffeaf4425393d5e4621d6efbd949e8b115799689dc62e27ae10c7f4d44316`
 - wheel 安装到本 worktree 的 `.validation/opaque-wheel-env`，最终验证确认从此安装位置 import，而非手工复制的早期测试库。
 
@@ -152,15 +152,15 @@ Cargo.lock 进一步锁定所有传递依赖及 registry checksum，包括 curve
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-discovery.txt maturin==1.9.6
 .venv/bin/maturin build --release --locked --manifest-path native/opaque_pairing/Cargo.toml --out .validation/wheels
-.venv/bin/python -m pip install .validation/wheels/clinx_opaque-0.1.0-*.whl
-export CLINX_PYTHON="$PWD/.venv/bin/python"
+.venv/bin/python -m pip install .validation/wheels/loop_opaque-0.1.0-*.whl
+export LOOP_PYTHON="$PWD/.venv/bin/python"
 export PATH="$PWD/bin:$PATH"
-clinx pair accept
+loop pair accept
 # 另一台设备：
-clinx pair
+loop pair
 # 后续无需 PIN：
-clinx serve
-clinx devices
+loop serve
+loop devices
 ```
 
 每台机器保留自己的 runtime_host/身份配置，不能复制 P620 的私钥/state/bridge.toml 来替代本机身份。
@@ -183,7 +183,7 @@ macOS arm64 的有依据路径是**在真实 Apple Silicon Mac 上本地构建**
 | --- | --- |
 | 生产 OPAQUE 专项 | 31 passed（最终全仓运行）；此前独立专项 30 passed，新增后端状态用例随后由全仓覆盖 |
 | 原有 discovery 专项，含 opt-in LAN | 45 passed（最终全仓运行）；早期未开启 LAN 的独立运行 43 passed、2 skipped |
-| 全仓 pytest，CLINX_LAN_SELFTEST=1 | 814 passed、5 failed、5 skipped、112 subtests passed；49.35 秒；5 个失败均为既有 Monitor UI |
+| 全仓 pytest，LOOP_LAN_SELFTEST=1 | 814 passed、5 failed、5 skipped、112 subtests passed；49.35 秒；5 个失败均为既有 Monitor UI |
 | Rust 适配层 release tests | 3 passed |
 | Rust release wheel build、fmt、clippy -D warnings | PASS |
 | Python Ruff lint/format、mypy | PASS；mypy 6 个 source files |
@@ -200,7 +200,7 @@ export PATH="/home/pvxlabs/.cargo/bin:$PATH"
 
 # 原生构建，构建工具按固定版本安装在 worktree
 .discovery-deps312/bin/maturin build --release --locked --manifest-path native/opaque_pairing/Cargo.toml --out .validation/wheels
-uv pip install --python /usr/bin/python3 --target .validation/opaque-wheel-env .validation/wheels/clinx_opaque-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
+uv pip install --python /usr/bin/python3 --target .validation/opaque-wheel-env .validation/wheels/loop_opaque-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl
 
 # Rust 嵌入测试使用现有 Python 3.11 的开发链接库
 PYO3_PYTHON="$PWD/.venv/bin/python" LD_LIBRARY_PATH=/home/pvxlabs/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib cargo test --release --locked --manifest-path native/opaque_pairing/Cargo.toml
@@ -209,10 +209,10 @@ PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native
 
 python3 -m pytest -q tests/test_local_discovery.py
 python3 -m pytest -q tests/test_local_discovery_production.py
-CLINX_LAN_SELFTEST=1 python3 -m pytest -q
-cargo run --locked --manifest-path kernel/Cargo.toml --example local_discovery_smoke -- --lan --node-binary <verified-clinx-node>
+LOOP_LAN_SELFTEST=1 python3 -m pytest -q
+cargo run --locked --manifest-path kernel/Cargo.toml --example local_discovery_smoke -- --lan --node-binary <verified-loop-node>
 cargo test --locked --manifest-path kernel/Cargo.toml --test discovery_smoke_qualification --test mdns_runtime
-cargo run --locked --manifest-path kernel/Cargo.toml --example local_discovery_smoke -- --loopback --node-binary <verified-clinx-node>
+cargo run --locked --manifest-path kernel/Cargo.toml --example local_discovery_smoke -- --loopback --node-binary <verified-loop-node>
 python3 -m mypy --config-file mypy-discovery.ini
 git diff --check
 ```
@@ -231,7 +231,7 @@ git diff --check
 
 ## 剩余风险与审查边界
 
-1. 当前 opaque-ke 4.0.1、PyO3 适配层、CLINX transcript/TLS/persistence 组合没有新的独立审计。公开历史审计、官方协议和攻击测试提供依据，不等同独立审计或全产品完成。
+1. 当前 opaque-ke 4.0.1、PyO3 适配层、LOOP transcript/TLS/persistence 组合没有新的独立审计。公开历史审计、官方协议和攻击测试提供依据，不等同独立审计或全产品完成。
 2. arm64 的编译、常数时间机器码及 macOS /dev/fd TLS 凭据加载路径未实测；在真实 Mac 验证前不宣称跨平台交付 PASS。
 3. 四位码每个窗口最多三次在线猜测，理想均匀猜测成功概率至多 3/10000；攻击者仍可耗尽窗口造成拒绝服务。明确的本地开启、短时展示和人的设备选择仍是安全模型的一部分。
 4. Python、FFI、密码库临时对象及操作系统内存残留没有全部清零证明；本地凭据文件依赖既有用户/文件系统保护。信任元数据抵抗网络攻击，不抵抗能修改本机程序和私有状态的同权限攻击者。

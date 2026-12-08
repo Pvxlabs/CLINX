@@ -1,6 +1,6 @@
-# CLINX
+# LOOP
 
-**AI 任务路由与执行流通基础设施。** CLINX 把任务、上下文和指令送到正确的执行端，
+**AI 任务路由与执行流通基础设施。** LOOP 把任务、上下文和指令送到正确的执行端，
 持久记录真实状态、关联回执并在断连后恢复原执行。Codex 是当前主要 Provider；
 其他 Agent 适配器属于目标方向，不能当作已实现能力。
 
@@ -9,7 +9,7 @@
 
 Rust 是后端唯一实现语言，Swift 负责 macOS UI 与必要的原生集成。
 Task/Execution 状态只由 Rust Authority 提交；Node、Provider、Transport 和 Observer
-传递请求、证据与投影，不另建执行权威。身份、幂等、ACK 和未知结果恢复是 CLINX 的职责；
+传递请求、证据与投影，不另建执行权威。身份、幂等、ACK 和未知结果恢复是 LOOP 的职责；
 业务操作、业务决策及其验收由实际执行端负责。详见[产品定位](docs/PRODUCT_POSITIONING.md)。
 
 | 需要做什么 | 权威入口 |
@@ -30,7 +30,7 @@ Task/Execution 状态只由 Rust Authority 提交；Node、Provider、Transport 
 
 ```sh
 cargo build --locked --manifest-path kernel/Cargo.toml --bins --examples
-"$CARGO_TARGET_DIR/debug/clinx-source-audit" --check-project
+"$CARGO_TARGET_DIR/debug/loop-source-audit" --check-project
 cargo test --locked --manifest-path kernel/Cargo.toml
 ```
 
@@ -39,11 +39,11 @@ cargo test --locked --manifest-path kernel/Cargo.toml
 
 ## 使用边界
 
-`bin/clinx` 默认进入 Rust 设备发现 CLI；任务执行使用 MCP 的 prepare/start 与精确状态读取。
+`bin/loop` 默认进入 Rust 设备发现 CLI；任务执行使用 MCP 的 prepare/start 与精确状态读取。
 配置与安全的使用顺序见[配置与运维](docs/OPERATIONS.md)。不要把设备发现 CLI 当作已退役的
 Linear 轮询入口，不要用旧报告里的 Python 命令启动当前服务。
 
 源码提交、候选产物、实际运行进程和业务结果是不同证据。外部固定 Go Transport 制品仍有
 历史兼容构建路径，范围见[架构决策](docs/architecture/ADR-007-rust-source-policy.md)；
-它不是新增非 Rust CLINX 后端的许可。P620 只使用现有 canonical 仓库，恢复规则见
+它不是新增非 Rust LOOP 后端的许可。P620 只使用现有 canonical 仓库，恢复规则见
 [项目收敛记录](docs/PROJECT_CONVERGENCE.md)。

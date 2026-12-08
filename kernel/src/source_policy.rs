@@ -294,11 +294,10 @@ fn dependencies(root: &Path, file: &str, s: &str) -> BTreeSet<String> {
             }
         }
     };
-    for cap in re(r"(?:crate|clinx_decision_kernel)::\s*([A-Za-z_][A-Za-z0-9_]*)").captures_iter(s)
-    {
+    for cap in re(r"(?:crate|loop_decision_kernel)::\s*([A-Za-z_][A-Za-z0-9_]*)").captures_iter(s) {
         add_root(&cap[1]);
     }
-    for cap in re(r"(?s)use\s+(?:crate|clinx_decision_kernel)::\s*\{(.*?)\};").captures_iter(s) {
+    for cap in re(r"(?s)use\s+(?:crate|loop_decision_kernel)::\s*\{(.*?)\};").captures_iter(s) {
         let mut depth = 0;
         let mut token = String::new();
         let mut first = true;
@@ -363,8 +362,8 @@ fn engine_surface(path: &str) -> bool {
         || matches!(
             path,
             "kernel/src/observer_http.rs"
-                | "kernel/src/bin/clinx-engine.rs"
-                | "kernel/src/bin/clinx-mcp.rs"
+                | "kernel/src/bin/loop-engine.rs"
+                | "kernel/src/bin/loop-mcp.rs"
                 | "kernel/tests/observer_http_qualification.rs"
                 | "kernel/tests/support/observer_fixture.rs"
         )
@@ -434,7 +433,7 @@ fn sources(root: &Path, files: &BTreeSet<String>, policy: &Value) -> Result<usiz
         } else if role != "glue"
             || !(p.starts_with("bin/")
                 || p.starts_with("MonitorApp/Scripts/")
-                || p == "scripts/install-clinx-admin.sh")
+                || p == "scripts/install-loop-admin.sh")
         {
             return Err(format!("IMPLEMENTATION_LANGUAGE_FORBIDDEN:{p}"));
         }
@@ -528,7 +527,7 @@ fn release_members(root: &Path, policy: &Value) -> Result<BTreeSet<String>> {
         .nth(1)
         .and_then(|s| s.split("];").next())
         .ok_or("RELEASE_LIST_MISSING")?;
-    let actual: BTreeSet<String> = re(r#"\("(clinx-[^"]+)","#)
+    let actual: BTreeSet<String> = re(r#"\("(loop-[^"]+)","#)
         .captures_iter(list)
         .map(|c| c[1].into())
         .collect();

@@ -1,5 +1,5 @@
 //! Native workspace identity follows the repository and the actual native cwd.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Project, Role},
 };
@@ -39,7 +39,7 @@ fn task_summary_reads_do_not_export_terminal_history() {
         expected.push(e["task_ref"].clone());
     }
     let raw = f.call(Role::Api, "list_tasks", json!({})).unwrap();
-    assert!(serde_json::to_vec(&raw).unwrap().len() > clinx_decision_kernel::MAX_FRAME_BYTES);
+    assert!(serde_json::to_vec(&raw).unwrap().len() > loop_decision_kernel::MAX_FRAME_BYTES);
     let summary = f
         .call(
             Role::Api,
@@ -141,7 +141,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
-            "clinx-native-routing-{}-{}",
+            "loop-native-routing-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -305,7 +305,7 @@ fn large_native_terminal_receipt_preserves_evidence_and_allows_continuation() {
     let request = json!({"execution_ref":e["execution_ref"],"nonce":challenge["nonce"],
         "observations":[{"endpoint":"/fixture/provider.sock","state":"idle","thread_id":e["thread_id"],
         "turn_id":e["native_turn_id"],"turn_status":"completed"}],"turn":turn});
-    assert!(serde_json::to_vec(&request).unwrap().len() < clinx_decision_kernel::MAX_FRAME_BYTES);
+    assert!(serde_json::to_vec(&request).unwrap().len() < loop_decision_kernel::MAX_FRAME_BYTES);
     let done = f
         .store
         .business(
@@ -789,7 +789,7 @@ fn same_cwd_concurrent_tasks_write_and_complete_with_independent_receipts() {
         fs::read_to_string(cwd.join("existing-user-change")).unwrap(),
         "preserve me"
     );
-    if let Ok(output) = std::env::var("CLINX_TEST_EVIDENCE_DIR") {
+    if let Ok(output) = std::env::var("LOOP_TEST_EVIDENCE_DIR") {
         fs::write(PathBuf::from(output).join("same-cwd-concurrency.json"), serde_json::to_vec_pretty(&json!({
             "scope":"LOCAL_RUST_AUTHORITY_WITH_NATIVE_OBSERVATION_FIXTURES",
             "both_running":{"a":a,"b":b},"a_after_b_completed":still_a,
@@ -1074,7 +1074,7 @@ fn host_commands_share_resources_but_keep_host_execution_identity_unique() {
         let call = format!("host-call-{index}");
         f.call(Role::Transport,"host_receive",json!({"execution_ref":e["execution_ref"],"call_id":call,
             "request":{"id":index,"params":{"threadId":e["thread_id"],"turnId":e["native_turn_id"],
-                "callId":call,"namespace":"clinx","tool":"clinx_host_operation", "arguments":{
+                "callId":call,"namespace":"loop","tool":"loop_host_operation", "arguments":{
                     "capability":"HOST_FILESYSTEM","operation":"path_read","operation_class":"READ_ONLY_HOST","arguments":{}}}},
             "identity":{"thread_id":e["thread_id"],"turn_id":e["native_turn_id"],"provider_endpoint":{"path":"/fixture/provider.sock"}}})).unwrap();
         f.call(
@@ -1165,7 +1165,7 @@ fn legacy_prespawn_failure(f: &mut Fixture, mutating: i32) -> (Value, Value) {
     let e = f.send(&e, &json!(f.policy.projects[0].cwd), true);
     f.call(Role::Transport,"host_receive",json!({"execution_ref":e["execution_ref"],"call_id":"legacy-call",
         "request":{"id":9,"params":{"threadId":e["thread_id"],"turnId":e["native_turn_id"],
-        "callId":"legacy-call","namespace":"clinx","tool":"clinx_host_operation","arguments":{
+        "callId":"legacy-call","namespace":"loop","tool":"loop_host_operation","arguments":{
         "capability":"HOST_FILESYSTEM","operation":"path_read","operation_class":"READ_ONLY_HOST","arguments":{}}}},
         "identity":{"thread_id":e["thread_id"],"turn_id":e["native_turn_id"],"provider_endpoint":{"path":"/fixture/provider.sock"}}})).unwrap();
     f.call(
@@ -1187,7 +1187,7 @@ fn legacy_prespawn_failure(f: &mut Fixture, mutating: i32) -> (Value, Value) {
     let body = json!({"error":"ROOT_CONTROLLED_WORKER_LAUNCHER_REQUIRED","result_state":"RESULT_DELIVERY_UNCONFIRMED_AFTER_DISPATCH",
         "execution_state":"COMMAND_DISPATCHED","reconciliation_required":true});
     let turn = json!({"id":e["native_turn_id"],"status":"completed","items":[
-        {"id":"legacy-call","type":"dynamicToolCall","namespace":"clinx","tool":"clinx_host_operation","success":false,
+        {"id":"legacy-call","type":"dynamicToolCall","namespace":"loop","tool":"loop_host_operation","success":false,
         "contentItems":[{"type":"inputText","text":body.to_string()}]},
         {"id":"final","type":"agentMessage","phase":"final_answer","text":"Launcher rejected before process creation"}]});
     (e, turn)

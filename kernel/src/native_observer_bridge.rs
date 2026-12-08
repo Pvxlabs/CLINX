@@ -678,7 +678,7 @@ fn managed_context(
         );
     }
     let mut result;
-    if item["source"] != "CLINX_MANAGED" {
+    if item["source"] != "LOOP_MANAGED" {
         result = call(
             "managed.desktop_context",
             json!({"thread_id":item["native_thread_id"],"context":true,"recent_turns":4,"max_bytes":16000,"cursor":a["cursor"]}),
@@ -714,7 +714,7 @@ fn managed_context(
     let out = result
         .as_object_mut()
         .ok_or("EXECUTION_TURN_IDENTITY_CONFLICT")?;
-    out.insert("schema_version".into(), json!("clinx-observation-v1"));
+    out.insert("schema_version".into(), json!("loop-observation-v1"));
     out.insert("read_only".into(), json!(true));
     Ok(result)
 }
@@ -731,7 +731,7 @@ fn monitor(
     if health
         && call(
             "monitor.read",
-            json!({"name":"clinx_get_capabilities","arguments":{}}),
+            json!({"name":"loop_get_capabilities","arguments":{}}),
         )?["authority"]
             != "RUST"
     {
@@ -739,7 +739,7 @@ fn monitor(
     }
     call(
         "monitor.read",
-        json!({"name":"clinx_list_observations","arguments":{"limit":1}}),
+        json!({"name":"loop_list_observations","arguments":{"limit":1}}),
     )?;
     Ok(if health {
         json!({"schema_version":"1","status":"OK","read_only":true,"observed_at":stamp(),"authority_liveness":"UNKNOWN","auth_mode":"OBSERVER_BEARER","events_transport":"POLLING","authority":"RUST","observation_source":"RUST_CENTRE_V2"})
@@ -751,11 +751,11 @@ fn monitor_mcp(a: &Value) -> Result<Value> {
     use std::io::{BufRead, BufReader, Write};
     if !matches!(
         text(&a["name"]),
-        "clinx_get_capabilities"
-            | "clinx_list_observations"
-            | "clinx_get_observation"
-            | "clinx_get_observation_context"
-            | "clinx_get_observation_activity"
+        "loop_get_capabilities"
+            | "loop_list_observations"
+            | "loop_get_observation"
+            | "loop_get_observation_context"
+            | "loop_get_observation_activity"
     ) {
         return Err("OBSERVER_READ_ONLY".into());
     }

@@ -1,7 +1,7 @@
 > 文档分类：REFERENCE。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX 多设备节点协议 v1
+# LOOP 多设备节点协议 v1
 
 状态：源码实现已加入 P620，Mac 原生安装、跨机注册和真实 Codex Provider 读回仍需可达设备验收。
 
@@ -43,7 +43,7 @@
 
 ## MCP 入口
 
-默认工具目录保持兼容。受管服务设置 `CLINX_ENABLE_NODE_ROUTER=1` 后注入 `BridgeConfig.node_router`，MCP 额外暴露只读 `clinx_list_nodes` 和 `clinx_get_node_status`；`clinx_get_context`／`clinx_get_status` 接受 `node_id` 与现有 `hostId`，直接进入同一精确路由器。客户端需要重新执行 `tools/list` 才能看到新增工具；未刷新客户端不能宣称可调用。
+默认工具目录保持兼容。受管服务设置 `LOOP_ENABLE_NODE_ROUTER=1` 后注入 `BridgeConfig.node_router`，MCP 额外暴露只读 `loop_list_nodes` 和 `loop_get_node_status`；`loop_get_context`／`loop_get_status` 接受 `node_id` 与现有 `hostId`，直接进入同一精确路由器。客户端需要重新执行 `tools/list` 才能看到新增工具；未刷新客户端不能宣称可调用。
 
 ## 验证边界
 

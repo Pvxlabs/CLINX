@@ -7,7 +7,7 @@ mod http_fixture;
 mod observation_fixture;
 #[path = "support/provider.rs"]
 mod provider_fixture;
-use clinx_decision_kernel::{discovery_identity as identity, node_registry::Registry, observation};
+use loop_decision_kernel::{discovery_identity as identity, node_registry::Registry, observation};
 use observation_fixture::{Native, TID, record, scope, snapshot};
 use serde_json::{Value, json};
 use std::{
@@ -41,8 +41,8 @@ fn environment(root: &Path) -> BTreeMap<String, String> {
         ("HOME", home.to_str().unwrap()),
         ("PATH", "/usr/bin:/bin"),
         ("LANG", "C.UTF-8"),
-        ("CLINX_OBSERVER_TOKEN", TOKEN),
-        ("CLINX_OBSERVER_AUDIT_METHODS", "1"),
+        ("LOOP_OBSERVER_TOKEN", TOKEN),
+        ("LOOP_OBSERVER_AUDIT_METHODS", "1"),
     ]
     .into_iter()
     .map(|(k, v)| (k.into(), v.into()))
@@ -61,10 +61,10 @@ impl Process {
         drop(reserve);
         let stdout = root.join(format!("observer-{}.out", address.port()));
         let stderr = root.join(format!("observer-{}.err", address.port()));
-        let child = Command::new(env!("CARGO_BIN_EXE_clinx-observer"))
+        let child = Command::new(env!("CARGO_BIN_EXE_loop-observer"))
             .env_clear()
             .envs(environment)
-            .env("CLINX_OBSERVER_PORT", address.port().to_string())
+            .env("LOOP_OBSERVER_PORT", address.port().to_string())
             .current_dir(root)
             .stdin(Stdio::null())
             .stdout(fs::File::create(&stdout).unwrap())
@@ -160,9 +160,9 @@ fn standalone_historical_projection_auth_audit_native_process_and_readonly_sourc
     let path = historical(root.path());
     let before = fs::read(&path).unwrap();
     let mut env = environment(root.path());
-    env.insert("CLINX_OBSERVER_DB".into(), path.display().to_string());
+    env.insert("LOOP_OBSERVER_DB".into(), path.display().to_string());
     env.insert(
-        "CLINX_OBSERVER_CODEX_HOST_IDS".into(),
+        "LOOP_OBSERVER_CODEX_HOST_IDS".into(),
         json!({"p620":"remote-ssh-discovered:p620"}).to_string(),
     );
     let mut observer = Process::new(root.path(), &env);
@@ -195,7 +195,7 @@ fn standalone_historical_projection_auth_audit_native_process_and_readonly_sourc
     let pid = observer.child.id();
     assert_eq!(
         fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
-        fs::canonicalize(env!("CARGO_BIN_EXE_clinx-observer")).unwrap()
+        fs::canonicalize(env!("CARGO_BIN_EXE_loop-observer")).unwrap()
     );
     assert!(
         fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
@@ -228,11 +228,11 @@ fn bad_config(values: &[(&str, &str)], error: &str) {
     let root = tempfile::tempdir().unwrap();
     let absent = root.path().join("absent.db");
     let mut env = environment(root.path());
-    env.insert("CLINX_OBSERVER_DB".into(), absent.display().to_string());
+    env.insert("LOOP_OBSERVER_DB".into(), absent.display().to_string());
     for (k, v) in values {
         env.insert((*k).into(), (*v).into());
     }
-    let result = Command::new(env!("CARGO_BIN_EXE_clinx-observer"))
+    let result = Command::new(env!("CARGO_BIN_EXE_loop-observer"))
         .env_clear()
         .envs(env)
         .output()
@@ -243,26 +243,26 @@ fn bad_config(values: &[(&str, &str)], error: &str) {
 }
 #[test]
 fn invalid_token_never_initializes_source() {
-    bad_config(&[("CLINX_OBSERVER_TOKEN", "bad")], "CLINX_OBSERVER_TOKEN")
+    bad_config(&[("LOOP_OBSERVER_TOKEN", "bad")], "LOOP_OBSERVER_TOKEN")
 }
 #[test]
 fn invalid_host_map_never_initializes_source() {
     bad_config(
-        &[("CLINX_OBSERVER_CODEX_HOST_IDS", "[]")],
-        "CLINX_OBSERVER_CODEX_HOST_IDS",
+        &[("LOOP_OBSERVER_CODEX_HOST_IDS", "[]")],
+        "LOOP_OBSERVER_CODEX_HOST_IDS",
     )
 }
 #[test]
 fn invalid_host_id_never_initializes_source() {
     bad_config(
-        &[("CLINX_OBSERVER_CODEX_HOST_IDS", "{\"p620\":\"host/name\"}")],
-        "CLINX_OBSERVER_CODEX_HOST_IDS",
+        &[("LOOP_OBSERVER_CODEX_HOST_IDS", "{\"p620\":\"host/name\"}")],
+        "LOOP_OBSERVER_CODEX_HOST_IDS",
     )
 }
 #[test]
 fn invalid_port_never_initializes_source() {
     bad_config(
-        &[("CLINX_OBSERVER_PORT", "65536")],
+        &[("LOOP_OBSERVER_PORT", "65536")],
         "OBSERVER_HTTP_BIND_FAILED",
     )
 }
@@ -301,19 +301,16 @@ impl Config {
         observation::init(&observations).unwrap();
         let mut env = environment(root);
         for (k, v) in [
-            ("CLINX_OBSERVER_DB", historical(root)),
-            ("CLINX_OBSERVATION_DB", observations),
-            ("CLINX_OBSERVATION_STATE", state.clone()),
-            ("CLINX_OBSERVATION_REGISTRY", registry.clone()),
-            ("CLINX_OBSERVATION_NATIVE_HOME", native.root.clone()),
+            ("LOOP_OBSERVER_DB", historical(root)),
+            ("LOOP_OBSERVATION_DB", observations),
+            ("LOOP_OBSERVATION_STATE", state.clone()),
+            ("LOOP_OBSERVATION_REGISTRY", registry.clone()),
+            ("LOOP_OBSERVATION_NATIVE_HOME", native.root.clone()),
         ] {
             env.insert(k.into(), v.display().to_string());
         }
-        env.insert("CLINX_OBSERVATION_USER_SCOPE".into(), "alice".into());
-        env.insert(
-            "CLINX_OBSERVATION_NODE_ID".into(),
-            "observer-fixture".into(),
-        );
+        env.insert("LOOP_OBSERVATION_USER_SCOPE".into(), "alice".into());
+        env.insert("LOOP_OBSERVATION_NODE_ID".into(), "observer-fixture".into());
         Self {
             native,
             state,
@@ -425,7 +422,7 @@ fn provider_read(mode: &'static str) {
     );
     let mut env = c.env.clone();
     env.insert(
-        "CLINX_NATIVE_OBSERVER_SOCKET".into(),
+        "LOOP_NATIVE_OBSERVER_SOCKET".into(),
         provider.path.display().to_string(),
     );
     let observer = Process::new(c.native.temp.path(), &env);
@@ -497,8 +494,8 @@ fn monitor_reuses_mcp_read_transport_without_historical_database() {
             let name = request["params"]["name"].as_str().unwrap();
             recorded.lock().unwrap().push(name.to_owned());
             let result = match name {
-                "clinx_get_capabilities" => json!({"authority":"RUST","read_only":true}),
-                "clinx_list_observations" => json!({"items":[],"read_only":true}),
+                "loop_get_capabilities" => json!({"authority":"RUST","read_only":true}),
+                "loop_list_observations" => json!({"items":[],"read_only":true}),
                 _ => panic!("unexpected MCP method {name}"),
             };
             writeln!(
@@ -512,10 +509,10 @@ fn monitor_reuses_mcp_read_transport_without_historical_database() {
     let absent = root.path().join("not-created.db");
     let mut env = environment(root.path());
     env.insert(
-        "CLINX_OBSERVER_RUST_MCP".into(),
+        "LOOP_OBSERVER_RUST_MCP".into(),
         endpoint.display().to_string(),
     );
-    env.insert("CLINX_OBSERVER_DB".into(), absent.display().to_string());
+    env.insert("LOOP_OBSERVER_DB".into(), absent.display().to_string());
     let observer = Process::new(root.path(), &env);
     assert_eq!(observer.request("/v1/health").1["authority"], "RUST");
     assert_eq!(

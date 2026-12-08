@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn registry() -> Value {
-    serde_json::from_str(include_str!("../../clinx/mcp/registry.json"))
+    serde_json::from_str(include_str!("../../loop/mcp/registry.json"))
         .expect("compiled MCP registry")
 }
 pub fn public_json(v: Value) -> Value {
@@ -173,14 +173,14 @@ pub enum Profile {
     PolicyMaintenance,
 }
 pub const POLICY_TOOLS: [&str; 4] = [
-    "clinx_get_effective_authority",
-    "clinx_get_prepared_request",
-    "clinx_prepare_policy_reauthorization",
-    "clinx_apply_policy_reauthorization",
+    "loop_get_effective_authority",
+    "loop_get_prepared_request",
+    "loop_prepare_policy_reauthorization",
+    "loop_apply_policy_reauthorization",
 ];
 pub const POLICY_INSTRUCTIONS: &str = "Operator-only policy maintenance. Uses existing same-Task CAS and immutable history; only future execution policy can change. No deployment, execution, native permission grant, Owner takeover or replay. approved=true is an operator assertion, not independent human authentication. This profile must not be exposed to managed workers. Native provider permissions remain native.";
 fn policy_registry(mut registry: Value) -> Value {
-    registry["server_name"] = json!("clinx-policy-maintenance");
+    registry["server_name"] = json!("loop-policy-maintenance");
     registry["server_version"] = json!("1");
     registry["instructions"] = json!(POLICY_INSTRUCTIONS);
     registry["observations"] = json!([]);
@@ -332,7 +332,7 @@ impl<A: Authority, R: Reads, O: Observations> Server<A, R, O> {
                         -32602,
                         &format!(
                             "{}: {name}",
-                            if name == "clinx_execute" {
+                            if name == "loop_execute" {
                                 "tool is not exposed"
                             } else {
                                 "unknown tool"
@@ -350,11 +350,11 @@ impl<A: Authority, R: Reads, O: Observations> Server<A, R, O> {
                     return Err(err(-32602, "tool arguments must be an object"));
                 }
                 let allowed = &tool.unwrap()["inputSchema"]["properties"];
-                if name != "clinx_get_capabilities"
+                if name != "loop_get_capabilities"
                     && args.as_object().unwrap().keys().any(|k| {
                         allowed.get(k).is_none()
-                            && !(name == "clinx_find_task" && k == "task_ref")
-                            && !(name == "clinx_adopt_conversation"
+                            && !(name == "loop_find_task" && k == "task_ref")
+                            && !(name == "loop_adopt_conversation"
                                 && ["canonical_identity", "conversation_ref", "query"]
                                     .contains(&k.as_str()))
                     })
@@ -431,9 +431,9 @@ mod tests {
             true
         }
         fn call(&mut self, n: &str, a: &Value) -> Result<Value> {
-            assert_eq!(n, "clinx_list_observations");
+            assert_eq!(n, "loop_list_observations");
             assert_eq!(*a, json!({"limit":1}));
-            Ok(json!({"read_only":true,"items":[],"schema_version":"clinx-observation-v1"}))
+            Ok(json!({"read_only":true,"items":[],"schema_version":"loop-observation-v1"}))
         }
     }
     fn config() -> Config {
@@ -469,7 +469,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|t| t["name"] == "clinx_cancel_adoption")
+                .filter(|t| t["name"] == "loop_cancel_adoption")
                 .count(),
             1
         );
@@ -489,17 +489,17 @@ mod tests {
             discover["result"]["supportedVersions"],
             json!(["2026-07-28"])
         );
-        let r=server.handle(json!({"id":4,"method":"tools/call","params":{"name":"clinx_list_observations","arguments":{"limit":1}}})).unwrap();
+        let r=server.handle(json!({"id":4,"method":"tools/call","params":{"name":"loop_list_observations","arguments":{"limit":1}}})).unwrap();
         assert_eq!(r["result"]["structuredContent"]["read_only"], true);
         assert_eq!(r["result"]["isError"], false);
         assert_eq!(
             server
-                .handle(json!({"id":5,"method":"tools/call","params":{"name":"clinx_execute"}}))
+                .handle(json!({"id":5,"method":"tools/call","params":{"name":"loop_execute"}}))
                 .unwrap()["error"]["code"],
             -32602
         );
         assert_eq!(server.handle(json!([])).unwrap()["error"]["code"], -32600);
-        assert_eq!(server.handle(json!({"id":6,"method":"tools/call","params":{"name":"clinx_get_context","arguments":[]}})).unwrap()["error"]["code"],-32602);
+        assert_eq!(server.handle(json!({"id":6,"method":"tools/call","params":{"name":"loop_get_context","arguments":[]}})).unwrap()["error"]["code"],-32602);
     }
     #[test]
     fn unknown_delivery_preserves_operation_identity_and_never_retries() {
@@ -512,7 +512,7 @@ mod tests {
             api,
             observations: NoObservations,
         };
-        let r=server.handle(json!({"id":1,"method":"tools/call","params":{"name":"clinx_cancel_execution","arguments":{"execution_ref":"exec","approved":true}}})).unwrap();
+        let r=server.handle(json!({"id":1,"method":"tools/call","params":{"name":"loop_cancel_execution","arguments":{"execution_ref":"exec","approved":true}}})).unwrap();
         let p = &r["result"]["structuredContent"];
         assert_eq!(p["error_code"], "DELIVERY_UNKNOWN");
         assert_eq!(p["reconciliation_required"], true);
@@ -533,7 +533,7 @@ mod tests {
                 operation_id: None,
                 provider: true,
             },
-            "clinx_get_context",
+            "loop_get_context",
             &json!({}),
         );
         assert!(!e.to_string().contains("SECRET"));

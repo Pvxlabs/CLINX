@@ -1,5 +1,5 @@
 //! Real SIGKILL across admission's lease/core/preparation transaction boundary.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Project, Role},
 };
@@ -15,7 +15,7 @@ fn policy() -> Policy {
         derived_git_roots: vec![],
         workspaces: vec![],
         projects: vec![Project {
-            alias: "clinx".into(),
+            alias: "loop".into(),
             host: "p620".into(),
             cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .parent()
@@ -31,15 +31,15 @@ fn policy() -> Policy {
 }
 #[test]
 fn business_crash_child() {
-    let Ok(dir) = std::env::var("CLINX_BUSINESS_CRASH_DIR") else {
+    let Ok(dir) = std::env::var("LOOP_BUSINESS_CRASH_DIR") else {
         return;
     };
-    let point = std::env::var("CLINX_BUSINESS_CRASH_POINT").unwrap();
+    let point = std::env::var("LOOP_BUSINESS_CRASH_POINT").unwrap();
     let mut store = Store::open(Path::new(&dir), false).unwrap();
     store.configure_business(&policy(), false).unwrap();
     let p: Value =
         serde_json::from_slice(&fs::read(Path::new(&dir).join("input.json")).unwrap()).unwrap();
-    let operation = std::env::var("CLINX_BUSINESS_CRASH_ACTION").unwrap_or_else(|_| "start".into());
+    let operation = std::env::var("LOOP_BUSINESS_CRASH_ACTION").unwrap_or_else(|_| "start".into());
     store
         .business_at(Role::Api, &policy(), &operation, &operation, &p, |at| {
             if at == point {
@@ -63,7 +63,7 @@ fn business_sigkill_and_role_boundary() {
         "AFTER_BUSINESS_COMMIT",
     ] {
         let dir = std::env::temp_dir().join(format!(
-            "clinx-business-crash-{}-{point}",
+            "loop-business-crash-{}-{point}",
             std::process::id()
         ));
         fs::create_dir(&dir).unwrap();
@@ -82,14 +82,14 @@ fn business_sigkill_and_role_boundary() {
                 .unwrap_err(),
             "TRANSPORT_PEER_REQUIRED"
         );
-        let p=store.business(Role::Api,&policy(),"prepare","prepare",&json!({"prompt":"fixture","title":"fixture","host":"p620","project":"clinx","approved":true})).unwrap();
+        let p=store.business(Role::Api,&policy(),"prepare","prepare",&json!({"prompt":"fixture","title":"fixture","host":"p620","project":"loop","approved":true})).unwrap();
         let start = json!({"prepared_execution_ref":p["prepared_execution_ref"],"approved":true});
         fs::write(dir.join("input.json"), serde_json::to_vec(&start).unwrap()).unwrap();
         drop(store);
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "business_crash_child", "--nocapture"])
-            .env("CLINX_BUSINESS_CRASH_DIR", &dir)
-            .env("CLINX_BUSINESS_CRASH_POINT", point)
+            .env("LOOP_BUSINESS_CRASH_DIR", &dir)
+            .env("LOOP_BUSINESS_CRASH_POINT", point)
             .status()
             .unwrap();
         assert_eq!(status.signal(), Some(9));
@@ -130,24 +130,22 @@ fn presend_closure_sigkill_atomicity() {
         "BEFORE_BUSINESS_COMMIT",
         "AFTER_BUSINESS_COMMIT",
     ] {
-        let dir = std::env::temp_dir().join(format!(
-            "clinx-presend-crash-{}-{point}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("loop-presend-crash-{}-{point}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let mut store = Store::open(&dir, true).unwrap();
         store.configure_business(&policy(), true).unwrap();
-        let prepared=store.business(Role::Api,&policy(),"prepare","prepare",&json!({"prompt":"no send","title":"no send","host":"p620","project":"clinx","approved":true})).unwrap();
+        let prepared=store.business(Role::Api,&policy(),"prepare","prepare",&json!({"prompt":"no send","title":"no send","host":"p620","project":"loop","approved":true})).unwrap();
         let e=store.business(Role::Api,&policy(),"start","start",&json!({"prepared_execution_ref":prepared["prepared_execution_ref"],"approved":true})).unwrap();
         let p = json!({"execution_ref":e["execution_ref"],"approved":true});
         fs::write(dir.join("input.json"), serde_json::to_vec(&p).unwrap()).unwrap();
         drop(store);
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "business_crash_child", "--nocapture"])
-            .env("CLINX_BUSINESS_CRASH_DIR", &dir)
-            .env("CLINX_BUSINESS_CRASH_POINT", point)
-            .env("CLINX_BUSINESS_CRASH_ACTION", "cancel")
+            .env("LOOP_BUSINESS_CRASH_DIR", &dir)
+            .env("LOOP_BUSINESS_CRASH_POINT", point)
+            .env("LOOP_BUSINESS_CRASH_ACTION", "cancel")
             .status()
             .unwrap();
         assert_eq!(status.signal(), Some(9));

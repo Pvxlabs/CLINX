@@ -2,13 +2,13 @@ use super::*;
 pub const SOURCES: &[&str] = &[
     "kernel/src/tunnel_supervisor.rs",
     "kernel/src/tunnel_runtime.rs",
-    "kernel/src/bin/clinx-tunnel.rs",
+    "kernel/src/bin/loop-tunnel.rs",
     "kernel/src/build_tunnel.rs",
     "kernel/src/build_cas.rs",
     "kernel/src/build_archive.rs",
-    "systemd/clinx-tunnel-reliability.service.in",
-    "systemd/clinx-tunnel-health-reliability.service.in",
-    "systemd/clinx-tunnel-reliability-final.conf",
+    "systemd/loop-tunnel-reliability.service.in",
+    "systemd/loop-tunnel-health-reliability.service.in",
+    "systemd/loop-tunnel-reliability-final.conf",
     "systemd/tunnel-reliability-policy.json",
 ];
 fn hash_manifest(path: Option<&str>, error: &str) -> Result<Value> {
@@ -68,14 +68,14 @@ pub fn build(o: &Options) -> Result<Value> {
     let supervisor = o
         .get("--supervisor-binary")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("CLINX_TUNNEL_BINARY").map(PathBuf::from))
+        .or_else(|| std::env::var_os("LOOP_TUNNEL_BINARY").map(PathBuf::from))
         .or_else(|| {
             o.get("--node-binary")
-                .map(|p| Path::new(p).with_file_name("clinx-tunnel"))
+                .map(|p| Path::new(p).with_file_name("loop-tunnel"))
         })
         .or_else(|| {
-            std::env::var_os("CLINX_NODE_BINARY")
-                .map(|p| Path::new(&p).with_file_name("clinx-tunnel"))
+            std::env::var_os("LOOP_NODE_BINARY")
+                .map(|p| Path::new(&p).with_file_name("loop-tunnel"))
         })
         .ok_or("QUALIFIED_RUST_TUNNEL_SUPERVISOR_REQUIRED")?;
     let supervisor = fs::canonicalize(supervisor).map_err(|e| e.to_string())?;
@@ -113,7 +113,7 @@ pub fn build(o: &Options) -> Result<Value> {
         None
     };
     let release_id = format!("tunnel-reliability-p1-{}", &sha(encoded(&inputs))[..20]);
-    let install = format!("{home}/.local/lib/clinx-control/releases/{release_id}");
+    let install = format!("{home}/.local/lib/loop-control/releases/{release_id}");
     let policy_args = policy["policy"]
         .as_object()
         .ok_or("INVALID_POLICY")?
@@ -150,11 +150,11 @@ pub fn build(o: &Options) -> Result<Value> {
         ("policy.json".to_owned(), encoded(&policy)),
         (
             "units/99-p1-reliability.conf".into(),
-            read(&source.join("systemd/clinx-tunnel-reliability-final.conf"))?,
+            read(&source.join("systemd/loop-tunnel-reliability-final.conf"))?,
         ),
-        ("clinx-tunnel".into(), supervisor_bytes),
+        ("loop-tunnel".into(), supervisor_bytes),
     ]);
-    let mut modes = BTreeMap::from([("clinx-tunnel".to_owned(), 0o755)]);
+    let mut modes = BTreeMap::from([("loop-tunnel".to_owned(), 0o755)]);
     if let Some((manifest, binary)) = &runtime {
         contents.insert("tunnel-client-runtime".into(), read(binary)?);
         contents.insert("transport-runtime-manifest.json".into(), read(manifest)?);
@@ -166,12 +166,12 @@ pub fn build(o: &Options) -> Result<Value> {
     }
     for (template, target) in [
         (
-            "systemd/clinx-tunnel-reliability.service.in",
-            "units/clinx-tunnel.service",
+            "systemd/loop-tunnel-reliability.service.in",
+            "units/loop-tunnel.service",
         ),
         (
-            "systemd/clinx-tunnel-health-reliability.service.in",
-            "units/clinx-tunnel-health.service",
+            "systemd/loop-tunnel-health-reliability.service.in",
+            "units/loop-tunnel-health.service",
         ),
     ] {
         let mut text =
@@ -204,22 +204,22 @@ pub fn build(o: &Options) -> Result<Value> {
             )
         })
         .collect();
-    let manifest = json!({"schema":"CLINX_P1_RELEASE_V1","release_id":release_id,"install_path":install,"inputs":inputs,"files":files,"status":"NOT_DEPLOYED","production_slo_approval":policy["slo"]["approval"]});
+    let manifest = json!({"schema":"LOOP_P1_RELEASE_V1","release_id":release_id,"install_path":install,"inputs":inputs,"files":files,"status":"NOT_DEPLOYED","production_slo_approval":policy["slo"]["approval"]});
     save(&release.join("manifest.json"), &manifest)?;
     let capsule = output.join("rollback-capsule");
     fs::create_dir_all(capsule.join("blobs")).map_err(|e| e.to_string())?;
     let unit_root = format!("{home}/.config/systemd/user/");
     let mapping = BTreeMap::from([
         (
-            format!("{unit_root}clinx-tunnel.service"),
-            "units/clinx-tunnel.service",
+            format!("{unit_root}loop-tunnel.service"),
+            "units/loop-tunnel.service",
         ),
         (
-            format!("{unit_root}clinx-tunnel-health.service"),
-            "units/clinx-tunnel-health.service",
+            format!("{unit_root}loop-tunnel-health.service"),
+            "units/loop-tunnel-health.service",
         ),
         (
-            format!("{unit_root}clinx-tunnel.service.d/99-p1-reliability.conf"),
+            format!("{unit_root}loop-tunnel.service.d/99-p1-reliability.conf"),
             "units/99-p1-reliability.conf",
         ),
     ]);
@@ -256,7 +256,7 @@ pub fn build(o: &Options) -> Result<Value> {
         guarded.insert(py.into());
     }
     let mut directories = serde_json::Map::new();
-    for name in ["clinx-tunnel.service.d", "clinx-tunnel-health.service.d"] {
+    for name in ["loop-tunnel.service.d", "loop-tunnel-health.service.d"] {
         let path = PathBuf::from(format!("{unit_root}{name}"));
         let mut names = vec![];
         if path.exists() {
@@ -269,15 +269,15 @@ pub fn build(o: &Options) -> Result<Value> {
         }
         directories.insert(path.display().to_string(), json!(names));
     }
-    guarded.insert(format!("{unit_root}clinx-tunnel-health.timer"));
+    guarded.insert(format!("{unit_root}loop-tunnel-health.timer"));
     let guard_states: BTreeMap<_, _> = guarded
         .into_iter()
         .filter(|p| !mapping.contains_key(p))
         .map(|p| Ok((p.clone(), state(Path::new(&p))?)))
         .collect::<Result<_>>()?;
-    let plan = json!({"schema":"CLINX_P1_CONFIG_CAS_V1","home":home,"release_id":release_id,"release_manifest_sha256":digest(&release.join("manifest.json"))?,"managed_paths":mapping.keys().collect::<Vec<_>>(),"changes":changes,"guards":guard_states,"directory_entries":directories,"production_authorization":"NOT_GRANTED","preconditions":["independently authorized activation","admission drained including this task","no active execution/lease","all transport consumers proven safe to stop","fresh consistency backup","SLO policy approved"],"never_restore":["database","lease","terminal facts","profile","credentials","supervisor budget","Owner","Provider","MCP launcher"]});
+    let plan = json!({"schema":"LOOP_P1_CONFIG_CAS_V1","home":home,"release_id":release_id,"release_manifest_sha256":digest(&release.join("manifest.json"))?,"managed_paths":mapping.keys().collect::<Vec<_>>(),"changes":changes,"guards":guard_states,"directory_entries":directories,"production_authorization":"NOT_GRANTED","preconditions":["independently authorized activation","admission drained including this task","no active execution/lease","all transport consumers proven safe to stop","fresh consistency backup","SLO policy approved"],"never_restore":["database","lease","terminal facts","profile","credentials","supervisor budget","Owner","Provider","MCP launcher"]});
     write(&capsule.join("plan.json"), &encoded(&plan), 0o600)?;
-    write(&capsule.join("clinx-build"), &cas_bytes, 0o700)?;
+    write(&capsule.join("loop-build"), &cas_bytes, 0o700)?;
     archive::archive(&release, &output.join("release.tar.gz"))?;
     archive::archive(&capsule, &output.join("rollback-capsule.tar.gz"))?;
     let receipt = json!({"release_id":release_id,"install_path":install,"release_tar_sha256":digest(&output.join("release.tar.gz"))?,"release_manifest_sha256":digest(&release.join("manifest.json"))?,"rollback_tar_sha256":digest(&output.join("rollback-capsule.tar.gz"))?,"plan_sha256":digest(&capsule.join("plan.json"))?,"managed_file_count":changes.len(),"guard_count":guard_states.len(),"deployed":false});

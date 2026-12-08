@@ -164,7 +164,7 @@ fn settings(options: &Options) -> Result<(PathBuf, String)> {
         let db = runtime
             .and_then(|r| r.get("task_db_path"))
             .and_then(toml::Value::as_str)
-            .unwrap_or("~/.local/state/clinx/tasks.sqlite3");
+            .unwrap_or("~/.local/state/loop/tasks.sqlite3");
         runtime_config::expanduser(Path::new(db))?
             .parent()
             .unwrap_or(Path::new(""))
@@ -576,7 +576,7 @@ pub fn main_cli(args: Vec<String>) -> i32 {
     }
     if args.iter().any(|s| s == "--help" || s == "-h") {
         println!(
-            "clinx [--config PATH] devices|pair [DEVICE|accept]|serve [--state-dir PATH] [--display-name NAME] [--wait SECONDS] [--json]\npair/serve: [--port PORT] [--observer-config PATH]\nDiscover and pair CLINX devices. Execution authorization is separate."
+            "loop [--config PATH] devices|pair [DEVICE|accept]|serve [--state-dir PATH] [--display-name NAME] [--wait SECONDS] [--json]\npair/serve: [--port PORT] [--observer-config PATH]\nDiscover and pair LOOP devices. Execution authorization is separate."
         );
         return 0;
     }
@@ -766,7 +766,7 @@ mod tests {
         let config = temp.path().join("observer.json");
         std::fs::write(
             &token,
-            format!("CLINX_OBSERVER_TOKEN={}\r\n", "x".repeat(48)),
+            format!("LOOP_OBSERVER_TOKEN={}\r\n", "x".repeat(48)),
         )
         .unwrap();
         std::fs::write(&config,json!({"share_read_only_observer":true,"endpoint":"https://beta.ts.net","credential_file":token}).to_string()).unwrap();
@@ -828,7 +828,7 @@ mod tests {
             discovery_bootstrap::validate(&connection).unwrap()["credential"],
             "x".repeat(48)
         );
-        std::fs::write(&token, format!("CLINX_OBSERVER_TOKEN={}\n", "y".repeat(48))).unwrap();
+        std::fs::write(&token, format!("LOOP_OBSERVER_TOKEN={}\n", "y".repeat(48))).unwrap();
         assert_eq!(
             call(
                 &runtime,

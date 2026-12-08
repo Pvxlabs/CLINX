@@ -6,7 +6,7 @@ use crate::{
     node_tls::{self, Result},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use clinx_opaque_core::{Client as OpaqueClient, Server as OpaqueServer};
+use loop_opaque_core::{Client as OpaqueClient, Server as OpaqueServer};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -25,7 +25,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub const PROTOCOL: &str = clinx_opaque_core::BACKEND_ID;
+pub const PROTOCOL: &str = loop_opaque_core::BACKEND_ID;
 const FRAME: usize = 16384;
 type Callback = Arc<dyn Fn(&str, Value) -> Result<Value> + Send + Sync>;
 type ClientStream = StreamOwned<ClientConnection, TcpStream>;
@@ -87,7 +87,7 @@ pub fn binding(
     }
     Ok((
         canonical(
-            &json!({"service":"CLINX_LOCAL_PAIRING","version":2,"protocol":PROTOCOL,"window_id":window,"session_id":session,"client_nonce":client_nonce,"initiator":client,"acceptor":server}),
+            &json!({"service":"LOOP_LOCAL_PAIRING","version":2,"protocol":PROTOCOL,"window_id":window,"session_id":session,"client_nonce":client_nonce,"initiator":client,"acceptor":server}),
         ),
         canonical(&json!({"role":"initiator","identity":client})),
         canonical(&json!({"role":"acceptor","identity":server})),

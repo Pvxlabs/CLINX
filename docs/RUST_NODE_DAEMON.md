@@ -3,9 +3,9 @@
 
 # Rust Node/Centre runtime
 
-`clinx-node-daemon` owns the Helper and Centre process lifecycle. The macOS
-`CLINXNodeService` launcher directly executes its bundled Rust binary; the Swift
-device UI invokes `clinx-node --discovery-gui`. Neither normal path starts Python.
+`loop-node-daemon` owns the Helper and Centre process lifecycle. The macOS
+`LoopNodeService` launcher directly executes its bundled Rust binary; the Swift
+device UI invokes `loop-node --discovery-gui`. Neither normal path starts Python.
 The historical Python entrypoint names only locate and `exec` the same binary;
 the Helper shim's explicit observation factory remains a qualification API.
 
@@ -20,7 +20,7 @@ The daemon assembles existing contracts rather than adding a business authority:
   still Rust Authority. The Node SQLite file stores protocol receipts, not a
   second task state machine.
 - Provider execution and evidence travel through the existing paired relay and
-  `clinx-provider`. Provider evidence remains associated with its exact
+  `loop-provider`. Provider evidence remains associated with its exact
   task/execution/thread/turn identity; an upload ACK proves no business outcome.
 - The observation source, outbox collection and supervision tick run inside
   Rust. An unavailable execution configuration does not remove an independently

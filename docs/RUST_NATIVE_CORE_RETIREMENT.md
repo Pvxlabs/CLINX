@@ -13,7 +13,7 @@ Python 全运行时迁移尚未完成。本轮没有部署、选择 production r
 `kernel/src/provider.rs` 实现现有 Codex WebSocket JSON-RPC 客户端；
 `kernel/src/native_transport.rs` 驱动 canonical adoption、线程创建、精确 input receipt、
 完成观察、取消、ACK 不确定恢复及 metadata outbox。
-`clinx-native-transport` 与 Authority 使用现有 Transport principal 和本地 IPC，
+`loop-native-transport` 与 Authority 使用现有 Transport principal 和本地 IPC，
 不打开 Authority 数据库，不自行裁决任务终态。
 
 Mac Helper 的正常入口直接构造 `RustNodeExecutionAdapter`，通过已有 OPAQUE 配对/mTLS
@@ -21,7 +21,7 @@ Mac Helper 的正常入口直接构造 `RustNodeExecutionAdapter`，通过已有
 转发到现有 Codex Provider。Mac hop 不使用 Linux peer credentials。
 NodeRegistry 仅承担设备、范围、分页和协议请求去重，Rust callback 不再领取第二份本地 task fence。
 
-删除 `clinx/compat` 全部 25 个源文件，以及绑定旧 SQLite 状态的
+删除 `loop/compat` 全部 25 个源文件，以及绑定旧 SQLite 状态的
 `reconcile_historical_handoff.py`、`reconcile_task_projection.py`，共 **27 文件、16,203 行**。
 包括 Bridge、TaskRegistry、M9、completion、result ingestion、prepared requests、
 native input/unstarted recovery、取消链、thread identity、domain 和 shadow ledger。
@@ -52,7 +52,7 @@ Rust 与 Monitor 两个 profile 都禁止 COMPAT，构建和结构检查验证�
 Rust stage 仅从旧 release 继承 `deps/` 和 native `host-worker`；所有 Python 源码来自当前清单，
 旧 release 根目录、旧 package 或 control 下的退役模块均不继承。
 必须显式提供已验证的 Authority、MCP relay 和 native Transport binary。
-本轮 stage 在任务目录 fixture 中运行，没有写 `/var/lib/clinx-rust/releases`。
+本轮 stage 在任务目录 fixture 中运行，没有写 `/var/lib/loop-rust/releases`。
 
 Monitor 使用原 `build-app.sh` 在隔离 Mac 源码包中构建：Swift release、打包解释器和 OPAQUE wheel、
 源码闭包复制、签名及 `codesign --verify --strict` 通过。最终包中 55 个声明的 Python 模块逐文件
@@ -67,16 +67,16 @@ production 接线尚未部署，不能从源码通过推断已安装 Helper 已�
 
 资格使用独立 `centre8` / `air8` / `qualification8`，独立 Authority state、Mac Provider HOME、
 配对身份和空资格仓库。复用 Mac 现有 SSH 传输到 P620 的能力，配对与 RPC 仍使用现有 mTLS 身份边界。
-Mac 仓库为 `/private/tmp/clinx8-mac-20261025/repository`，observer UID `501`，
+Mac 仓库为 `/private/tmp/loop8-mac-20261025/repository`，observer UID `501`，
 repository identity `git-common:16777232:395273805`。这些均为本轮隔离环境，非生产任务。
 
 | 用例 | 实际结果 |
 | --- | --- |
-| Mac prepare→Rust→Mac Provider→完成 | `SUCCEEDED/RELEASED`，原文 `CLINX_RUST_MAC_QUALIFICATION_OK` |
+| Mac prepare→Rust→Mac Provider→完成 | `SUCCEEDED/RELEASED`，原文 `LOOP_RUST_MAC_QUALIFICATION_OK` |
 | 输入已接收、故意丢 Provider ACK、SIGKILL 资格 Authority 后重开 | 保持 SENDING/UNKNOWN，精确读取恢复为 SUCCEEDED；该 client UUID 仅一份输入 |
 | 运行中取消、故意丢 interrupt ACK | 第一次结果未知；只读恢复为 `CANCELLED/RELEASED`，相同 client UUID 仅一份输入 |
-| 真实 native predecessor→canonical adoption→继续执行 | 保留 canonical task ID 与 predecessor checkpoint，返回 `CLINX_CANONICAL_HANDOFF_RUST_OK` |
-| 从已构建 App Resources 启动真实 `node_service_entrypoint.main` | 正常完成 `CLINX_BUNDLED_HELPER_RUST_OK`；未创建旧 task DB；重复 start 无新输入 |
+| 真实 native predecessor→canonical adoption→继续执行 | 保留 canonical task ID 与 predecessor checkpoint，返回 `LOOP_CANONICAL_HANDOFF_RUST_OK` |
+| 从已构建 App Resources 启动真实 `node_service_entrypoint.main` | 正常完成 `LOOP_BUNDLED_HELPER_RUST_OK`；未创建旧 task DB；重复 start 无新输入 |
 | 带显式 thread identity 的重复 Helper start | Rust 返回相同 execution 收据，无第二份本地 writer fence |
 | 最终 Provider 原始历史与 Authority work 读回 | 丢 ACK/取消用例精确输入各一份，在途 execution 为 0 |
 
@@ -112,7 +112,7 @@ canonical 实机第一次读取未满足 idle，Authority 拒绝提交。资格�
 ```sh
 CARGO_TARGET_DIR=<task-build-dir> cargo test --locked --manifest-path kernel/Cargo.toml -- --test-threads=1
 CARGO_TARGET_DIR=<task-build-dir> cargo build --release --locked --manifest-path kernel/Cargo.toml
-CLINX_TEST_RUST_BIN_DIR=<task-build-dir>/release python -B -m pytest -q -p no:cacheprovider \
+LOOP_TEST_RUST_BIN_DIR=<task-build-dir>/release python -B -m pytest -q -p no:cacheprovider \
   --basetemp=/data/artifacts/<unique-task>/pytest \
   fixtures/test_provider_relay.py fixtures/test_native_transport_binary.py \
   fixtures/test_rust_node_contract.py fixtures/test_runtime_packages.py
@@ -120,7 +120,7 @@ python -B -m tools.qualification.check_structure
 ```
 
 fixtures 中 Provider 是协议 fixture，不能当作实机证据。实机资格脚本、原始 Provider/Authority 收据、
-XML 与构建日志保存在 `/data/artifacts/clinx-core-retirement8-20261025/evidence`，带独立 SHA256 索引。
+XML 与构建日志保存在 `/data/artifacts/loop-core-retirement8-20261025/evidence`，带独立 SHA256 索引。
 临时配对凭据、auth.json、资格数据库及可再生构建输出不进入该证据归档。
 
 ## 规模与未完成项

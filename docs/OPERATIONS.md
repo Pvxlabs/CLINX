@@ -5,7 +5,7 @@
 
 ## 前提与配置来源
 
-清理遗留待登记请求时，使用本地 MCP `clinx_cancel_adoption`，传精确 `adoption_ref` 和
+清理遗留待登记请求时，使用本地 MCP `loop_cancel_adoption`，传精确 `adoption_ref` 和
 `approved=true`。仅在用户授权撤销后调用；保留返回的 `cancel_operation_id`、终态及历史
 记录，不删除原生会话或直接修改数据库。未知发送按原操作回执核对；重复调用不会复活登记。
 操作后的原生会话不受管理状态变更影响；已 ADOPTED 的请求应拒绝，不能借此解除现有任务绑定。
@@ -22,8 +22,8 @@ macOS App 需 macOS 13+、Xcode/Swift 与原生 Mac Rust 工具链；普通 Rust
 
 ```sh
 # 仅编译自己准备的 TOML；输出新文件，不修改已安装配置。
-"$CARGO_TARGET_DIR/debug/clinx-node" --compile-config mcp /absolute/private/bridge.toml > /absolute/private/mcp.json
-"$CARGO_TARGET_DIR/debug/clinx-node" --compile-config host /absolute/private/bridge.toml > /absolute/private/host.json
+"$CARGO_TARGET_DIR/debug/loop-node" --compile-config mcp /absolute/private/bridge.toml > /absolute/private/mcp.json
+"$CARGO_TARGET_DIR/debug/loop-node" --compile-config host /absolute/private/bridge.toml > /absolute/private/host.json
 ```
 
 `/absolute/private` 为占位路径。相对路径、`~`、host aliases 和 scope 由编译器按现有规则解释，
@@ -33,17 +33,17 @@ macOS App 需 macOS 13+、Xcode/Swift 与原生 Mac Rust 工具链；普通 Rust
 
 | 入口 | 必要输入和效果 | 源码 |
 | --- | --- | --- |
-| `bin/clinx devices` | 被动设备发现；默认子命令为 devices | [launcher](../bin/clinx)、[CLI](../kernel/src/discovery_cli.rs) |
-| `bin/clinx pair accept` / `pair DEVICE` / `serve` | 建立一次性配对窗口、连接或监听；会写本机 trust/state，须选择正确设备环境 | [CLI](../kernel/src/discovery_cli.rs) |
-| `clinx-mcp --config PATH --stdio` | compiled JSON、既有 Authority socket/UID；stdio MCP，不创建业务库 | [MCP 入口](../kernel/src/bin/clinx-mcp.rs) |
-| `clinx-mcp --observations-only --stdio` | 独立只读观察目录；无业务写权 | [目录](../kernel/src/observation_directory.rs) |
-| `clinx-node-daemon helper` | Mac 配对 Helper、Provider 与 Collector 装配 | [daemon](../kernel/src/node_daemon.rs) |
-| `clinx-node-daemon --state PATH --node-id ID serve` | Centre 配对服务；state、identity、sharing 使用已有受控目录 | [daemon](../kernel/src/node_daemon.rs) |
-| `clinx-runtime --state-dir PATH --socket PATH --caller-uid UID --transport-uid UID --policy PATH` | 打开既有 Authority；`--init` 是显式初始化而非普通启动步骤 | [runtime](../kernel/src/bin/clinx-runtime.rs) |
-| `clinx-observer` | 按专用环境读取授权投影，提供只读 HTTP | [Observer](../kernel/src/observer_runtime.rs) |
+| `bin/loop devices` | 被动设备发现；默认子命令为 devices | [launcher](../bin/loop)、[CLI](../kernel/src/discovery_cli.rs) |
+| `bin/loop pair accept` / `pair DEVICE` / `serve` | 建立一次性配对窗口、连接或监听；会写本机 trust/state，须选择正确设备环境 | [CLI](../kernel/src/discovery_cli.rs) |
+| `loop-mcp --config PATH --stdio` | compiled JSON、既有 Authority socket/UID；stdio MCP，不创建业务库 | [MCP 入口](../kernel/src/bin/loop-mcp.rs) |
+| `loop-mcp --observations-only --stdio` | 独立只读观察目录；无业务写权 | [目录](../kernel/src/observation_directory.rs) |
+| `loop-node-daemon helper` | Mac 配对 Helper、Provider 与 Collector 装配 | [daemon](../kernel/src/node_daemon.rs) |
+| `loop-node-daemon --state PATH --node-id ID serve` | Centre 配对服务；state、identity、sharing 使用已有受控目录 | [daemon](../kernel/src/node_daemon.rs) |
+| `loop-runtime --state-dir PATH --socket PATH --caller-uid UID --transport-uid UID --policy PATH` | 打开既有 Authority；`--init` 是显式初始化而非普通启动步骤 | [runtime](../kernel/src/bin/loop-runtime.rs) |
+| `loop-observer` | 按专用环境读取授权投影，提供只读 HTTP | [Observer](../kernel/src/observer_runtime.rs) |
 
 MCP 正常流程：读取精确任务/原生 URI上下文 → prepare 用户指令 → start 原 prepared reference →
-按原 Execution 读状态/结果；取消使用当前公开 cancel schema。以 [MCP registry](../clinx/mcp/registry.json)
+按原 Execution 读状态/结果；取消使用当前公开 cancel schema。以 [MCP registry](../loop/mcp/registry.json)
 和实际 `tools/list` 为准，不通过重复 start 恢复未知 ACK。完整语义见[契约](CONTRACTS.md)。
 设备配对不自动授予业务执行权限；macOS 的 Keychain/Observer 配对说明见[App 指南](../MonitorApp/README.md)。
 
@@ -53,17 +53,17 @@ MCP 正常流程：读取精确任务/原生 URI上下文 → prepare 用户指�
 
 | 配置 | 作用域 / 默认与要求 | 定义 |
 | --- | --- | --- |
-| `CLINX_RUST_SOCKET`、`CLINX_RUST_UID` | 标准 MCP 必填；指定已有 Authority，缺失拒绝启动 | [MCP](../kernel/src/bin/clinx-mcp.rs) |
-| `CLINX_RUST_OBSERVATION_READS=1` | 标准 MCP 可选观察目录开关；默认不打开该目录 | [MCP](../kernel/src/bin/clinx-mcp.rs) |
-| `CLINX_DEVICE_BINARY`、`CLINX_NODE_BINARY` | CLI binary 显式选择；否则按 launcher 的 release/PATH 查找 | [CLI](../bin/clinx) |
-| `CLINX_MCP_RELAY` | relay 选择；默认源码 `kernel/target/release/clinx-mcp-relay`，自定义 target 时必须显式设置 | [relay launcher](../bin/clinx-context-mcp) |
-| `CLINX_PROVIDER_BINARY` | Helper Provider 程序选择；不存在时按 daemon 既有默认路径解析 | [daemon](../kernel/src/node_daemon.rs) |
-| `CLINX_AUTHORITY=rust` | Node 选择 Rust Authority 配置；仍需正确 socket/UID | [daemon](../kernel/src/node_daemon.rs) |
-| `CLINX_OBSERVER_TOKEN` | 必填 32..256 字符 URL-safe credential；不写入文档或日志 | [Observer](../kernel/src/observer_runtime.rs) |
-| `CLINX_OBSERVER_RUST_MCP`、`CLINX_OBSERVER_DB` | 至少有一个明确来源；当前 Rust 路径使用受控 MCP endpoint，DB 兼容读取不得变成 writer | [Observer](../kernel/src/observer_runtime.rs) |
-| `CLINX_OBSERVER_CODEX_HOST_IDS` | 可选 JSON host 映射，默认 `{}`；错误类型拒绝启动 | [Observer](../kernel/src/observer_runtime.rs) |
-| `CLINX_OBSERVER_PORT` | Observer 默认 `8766`；地址、token 与数据源须按服务配置设置 | [Observer](../kernel/src/observer_runtime.rs) |
-| `CLINX_SIGNING_IDENTITY` | Mac 本地证书 common name；默认 `CLINX Monitor Local Development` | [App build](../MonitorApp/Scripts/build-app.sh) |
+| `LOOP_RUST_SOCKET`、`LOOP_RUST_UID` | 标准 MCP 必填；指定已有 Authority，缺失拒绝启动 | [MCP](../kernel/src/bin/loop-mcp.rs) |
+| `LOOP_RUST_OBSERVATION_READS=1` | 标准 MCP 可选观察目录开关；默认不打开该目录 | [MCP](../kernel/src/bin/loop-mcp.rs) |
+| `LOOP_DEVICE_BINARY`、`LOOP_NODE_BINARY` | CLI binary 显式选择；否则按 launcher 的 release/PATH 查找 | [CLI](../bin/loop) |
+| `LOOP_MCP_RELAY` | relay 选择；默认源码 `kernel/target/release/loop-mcp-relay`，自定义 target 时必须显式设置 | [relay launcher](../bin/loop-context-mcp) |
+| `LOOP_PROVIDER_BINARY` | Helper Provider 程序选择；不存在时按 daemon 既有默认路径解析 | [daemon](../kernel/src/node_daemon.rs) |
+| `LOOP_AUTHORITY=rust` | Node 选择 Rust Authority 配置；仍需正确 socket/UID | [daemon](../kernel/src/node_daemon.rs) |
+| `LOOP_OBSERVER_TOKEN` | 必填 32..256 字符 URL-safe credential；不写入文档或日志 | [Observer](../kernel/src/observer_runtime.rs) |
+| `LOOP_OBSERVER_RUST_MCP`、`LOOP_OBSERVER_DB` | 至少有一个明确来源；当前 Rust 路径使用受控 MCP endpoint，DB 兼容读取不得变成 writer | [Observer](../kernel/src/observer_runtime.rs) |
+| `LOOP_OBSERVER_CODEX_HOST_IDS` | 可选 JSON host 映射，默认 `{}`；错误类型拒绝启动 | [Observer](../kernel/src/observer_runtime.rs) |
+| `LOOP_OBSERVER_PORT` | Observer 默认 `8766`；地址、token 与数据源须按服务配置设置 | [Observer](../kernel/src/observer_runtime.rs) |
+| `LOOP_SIGNING_IDENTITY` | Mac 本地证书 common name；默认 `Loop Local Development` | [App build](../MonitorApp/Scripts/build-app.sh) |
 | `CARGO_TARGET_DIR`、`TMPDIR`、`XDG_*` | 开发/测试隔离，见测试指南；不能指向运行状态目录 | [测试指南](TESTING.md) |
 
 安装模板在 [install_templates](../kernel/src/install_templates/)，历史 Observer/Tunnel 模板在
@@ -71,7 +71,7 @@ MCP 正常流程：读取精确任务/原生 URI上下文 → prepare 用户指�
 
 ## 构建、版本与发布包
 
-[clinx-build](../kernel/src/bin/clinx-build.rs) 是唯一构建工具入口，参数详见
+[loop-build](../kernel/src/bin/loop-build.rs) 是唯一构建工具入口，参数详见
 [脚本索引](../scripts/README.md)与各子命令 `--help`。普通程序并非全部支持 `--help`，
 例如 runtime/MCP 使用参数解析错误和 contract probe，不要启动服务来猜参数。
 
@@ -82,17 +82,17 @@ Rust release 的明确成员来自 [BINARIES](../kernel/src/build_release.rs) �
 它们都不是当前安装版本。每次发布保留 source HEAD、构建输入、manifest、文件 hash、验证日志。
 
 ```sh
-"$CARGO_TARGET_DIR/debug/clinx-build" stage-rust-release --help
-"$CARGO_TARGET_DIR/debug/clinx-build" build-tunnel-release --help
-"$CARGO_TARGET_DIR/debug/clinx-source-audit" --check-artifact /absolute/private/staged-release
+"$CARGO_TARGET_DIR/debug/loop-build" stage-rust-release --help
+"$CARGO_TARGET_DIR/debug/loop-build" build-tunnel-release --help
+"$CARGO_TARGET_DIR/debug/loop-source-audit" --check-artifact /absolute/private/staged-release
 ```
 
 最后一条只读检查 **Rust stage release** 的完整成员、hash、native magic 和 Python 污染；
 不是 Tunnel archive 或 macOS `.app` 的通用解析器。后两者仍走现有各自 packaging tests。
 候选构建不更新 current symlink。生产 stage/installer 要求专用身份与现有 base，不应在普通开发
-任务中调用。`clinx-install services` 会写 unit 和 daemon-reload，虽不 start/restart，仍需授权。
-P620 的 root 暂存统一改用下面的 `clinx-admin stage`；`clinx-build stage-rust-release`
-保留参数说明，直接 root 执行返回 `ROOT_STAGING_REQUIRES_CLINX_ADMIN`，非 root 返回
+任务中调用。`loop-install services` 会写 unit 和 daemon-reload，虽不 start/restart，仍需授权。
+P620 的 root 暂存统一改用下面的 `loop-admin stage`；`loop-build stage-rust-release`
+保留参数说明，直接 root 执行返回 `ROOT_STAGING_REQUIRES_LOOP_ADMIN`，非 root 返回
 `ADMINISTRATOR_REQUIRED`。内部 stage 库继续支持私有资格测试。
 
 macOS 按 [App build](../MonitorApp/README.md) 本机编译 Swift 和三个 Rust Helpers、逐个签名再签 App。
@@ -119,7 +119,7 @@ Observer/health 成功不证明真实任务成功；缺少权限或数据为 UNK
 仅在明确授权、无活动执行且旧 writer 已退出时，由原 Authority 用户执行：
 
 ```sh
-clinx-maintenance extend-business-policy --state /absolute/canonical/authority \
+loop-maintenance extend-business-policy --state /absolute/canonical/authority \
   --policy /absolute/new-policy.json --authority-id EXACT_ID \
   --expected-policy-hash OLD_CANONICAL_DIGEST --operation-id UNIQUE_ID --approved
 ```
@@ -142,25 +142,25 @@ HOLD/78 的身份、锁、未知 spawn、进程组退出不明仍需人工调查
 该状态转换不属于旧三文件配置回退胶囊；回退须按当前事实检查，不能覆盖升级后新状态。
 候选包、状态转换及仅 Tunnel 的启停分别记录，部署仍须针对本次候选明确授权。
 
-决策：用 root 所有的 [clinx-admin](../kernel/src/admin_tools.rs) 统一 CLINX 运维权限。
+决策：用 root 所有的 [loop-admin](../kernel/src/admin_tools.rs) 统一 LOOP 运维权限。
 它只接受下表中的固定操作，清除子进程环境，不解释 Shell、任意 SQL、输出路径或外部服务。
 部署授权仍来自用户当前任务；存在免密能力不代表允许自行部署、删数据或重放任务。
 
-一次性安装器 [install-clinx-admin.sh](../scripts/install-clinx-admin.sh) 需要管理员认证。
+一次性安装器 [install-loop-admin.sh](../scripts/install-loop-admin.sh) 需要管理员认证。
 输入是经过构建/回归的工具包路径、两个精确 SHA-256、当前 release ID 和 manifest SHA-256。
 它先以普通用户读候选，再验证 root 快照，备份并替换 **仅**
-`/etc/sudoers.d/90-p620-clinx-admin`；其他项目 sudoers 不变。
-专用规则仅放行摘要绑定的 `/usr/local/sbin/clinx-admin`，撤销旧 Python staging、
+`/etc/sudoers.d/90-p620-loop-admin`；其他项目 sudoers 不变。
+专用规则仅放行摘要绑定的 `/usr/local/sbin/loop-admin`，撤销旧 Python staging、
 免密 unit 编辑及直接 systemctl 通道，不授予 `NOPASSWD: ALL`。
 安装器检查 `visudo`、固定入口的 `sudo -n … status`，失败恢复原工具与规则。
 已有发布树的可写 ACL 单独封存：核对 manifest、root 所有权，去除当前 release 的扩展 ACL
 与 releases 目录的默认 ACL；保留原 ACL 证据，失败也不重新开放目录写权。
 安装不重启服务、不修改业务库；状态为“入口已安装”而不是“生产验收通过”。
 
-| `sudo -n /usr/local/sbin/clinx-admin` 后的参数 | 边界 |
+| `sudo -n /usr/local/sbin/loop-admin` 后的参数 | 边界 |
 | --- | --- |
 | `status` / `nodes` | 当前 release/hash、策略位置、服务 PID/状态；Node 注册投影和共享范围 |
-| `journal SERVICE [LINES]` | 仅 CLINX Authority/Centre/Dispatcher/MCP，最多 2000 行 |
+| `journal SERVICE [LINES]` | 仅 LOOP Authority/Centre/Dispatcher/MCP，最多 2000 行 |
 | `service start\|stop\|restart SERVICE` | 固定上述服务；stop/restart 前要求没有活动 execution/lease |
 | `pair-listen` | 固定 Centre 身份/state，`0.0.0.0:18774`，120 秒；PIN 按凭据处理 |
 | `share PEER USER_SCOPE read\|execute\|revoke` | 仅已有 peer 与同一 user_scope；执行授权保留原项目范围；旧记录缺省 projects 按 Rust 契约为 `[*]`；revoke 走原撤销语义 |
@@ -186,10 +186,10 @@ stage 只复制现有三份受控 metadata；新增运行数据成员须同步�
 
 ### 独立 Observer 服务的发布检查
 
-P620 的 `clinx-observer.service` 和 `clinx-observer-history-guard.service` 是 **user units**，
-不在 system `clinx-admin select` 的三项服务集合中。发布必须分别读回它们的最终 `ExecStart`、
+P620 的 `loop-observer.service` 和 `loop-observer-history-guard.service` 是 **user units**，
+不在 system `loop-admin select` 的三项服务集合中。发布必须分别读回它们的最终 `ExecStart`、
 全部 drop-in 排序、PID/exe 和 Mac 实际配置的 HTTP endpoint。只更新 Authority/Centre 不能
-证明 Monitor 已使用新 Observer。使用同一封存 release 的 `clinx-observer` 和
-`clinx-observer --history-mount-guard`，保留 token、原 scope、只读挂载和 native socket 配置；
+证明 Monitor 已使用新 Observer。使用同一封存 release 的 `loop-observer` 和
+`loop-observer --history-mount-guard`，保留 token、原 scope、只读挂载和 native socket 配置；
 废弃的 Python 环境变量应从有效环境移除。无需恢复任何 Python 依赖。
 健康检查通过后仍须核对精确 thread/turn 的 `live_observation`、30 秒新鲜度与 Active 投影。

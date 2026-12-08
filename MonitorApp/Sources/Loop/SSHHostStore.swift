@@ -400,8 +400,8 @@ enum SSHConfigManager {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sshDir.path)
 
         let existing = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
-        let startMarker = "# >>> CLINX SSH: \(alias) >>>"
-        let endMarker = "# <<< CLINX SSH: \(alias) <<<"
+        let startMarker = "# >>> LOOP SSH: \(alias) >>>"
+        let endMarker = "# <<< LOOP SSH: \(alias) <<<"
 
         var blockLines = [startMarker, "Host \(alias)"]
         if !profile.hostname.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -462,8 +462,8 @@ enum DispatchClient {
         return """
         PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
         echo "SSH=OK"
-        command -v clinx-mcp >/dev/null 2>&1 && echo "MCP=OK" || echo "MCP=MISSING"
-        command -v clinx-engine >/dev/null 2>&1 && echo "ENGINE=OK" || echo "ENGINE=MISSING"
+        command -v loop-mcp >/dev/null 2>&1 && echo "MCP=OK" || echo "MCP=MISSING"
+        command -v loop-engine >/dev/null 2>&1 && echo "ENGINE=OK" || echo "ENGINE=MISSING"
         command -v tmux >/dev/null 2>&1 && echo "TMUX=OK" || echo "TMUX=MISSING"
         clis=""
         if command -v claude >/dev/null 2>&1 || command -v claude-go >/dev/null 2>&1; then clis="claude"; fi
@@ -523,7 +523,7 @@ enum DispatchClient {
                 }
             }
             let summaryParts = [
-                mcpReady && engineReady ? "Loop 引擎就绪" : "缺少 clinx-mcp / clinx-engine",
+                mcpReady && engineReady ? "Loop 引擎就绪" : "缺少 loop-mcp / loop-engine",
                 tmuxReady ? "tmux 就绪" : "缺少 tmux",
                 clis.isEmpty ? "未检测到 CLI" : "CLI: \(clis.map(CLIProviderOption.displayName(for:)).joined(separator: " / "))",
                 projects.isEmpty ? nil : "\(projects.count) 个项目目录",
@@ -542,7 +542,7 @@ enum DispatchClient {
     }
 
     /// Read-only backfill of verbatim user prompt text and `parent_task_id` for existing
-    /// CLINX tasks from `engine.sqlite3` (opened `?mode=ro`) or `~/.local/share/clinx/prompts/`.
+    /// LOOP tasks from `engine.sqlite3` (opened `?mode=ro`) or `~/.local/share/loop/prompts/`.
     static func fetchTaskTurnMetadata(
         target: ExecutionTarget,
         taskRefs: [String]
@@ -559,10 +559,10 @@ enum DispatchClient {
         let pyScript = """
         import json, os, sqlite3, sys
         refs = [r for r in sys.argv[1:] if r.startswith("tsk_")]
-        base = os.environ.get("CLINX_ENGINE_DATA_DIR") or os.path.join(
-            os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "clinx"
+        base = os.environ.get("LOOP_ENGINE_DATA_DIR") or os.path.join(
+            os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "loop"
         )
-        db = os.environ.get("CLINX_ENGINE_DB") or os.path.join(base, "engine.sqlite3")
+        db = os.environ.get("LOOP_ENGINE_DB") or os.path.join(base, "engine.sqlite3")
         pdir = os.path.join(base, "prompts")
         out = {}
         if os.path.exists(db) and refs:
@@ -646,7 +646,7 @@ enum DispatchClient {
             "id": 1,
             "method": "tools/call",
             "params": [
-                "name": "clinx_get_task",
+                "name": "loop_get_task",
                 "arguments": ["task_ref": taskRef],
             ],
         ]
@@ -654,7 +654,7 @@ enum DispatchClient {
         payload.append(0x0A)
 
         return try await Task.detached(priority: .userInitiated) {
-            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec clinx-mcp --stdio"
+            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec loop-mcp --stdio"
             let output: (status: Int32, stdout: String, stderr: String)
             switch target {
             case .local:
@@ -713,7 +713,7 @@ enum DispatchClient {
             "id": 1,
             "method": "tools/call",
             "params": [
-                "name": "clinx_submit_task",
+                "name": "loop_submit_task",
                 "arguments": arguments,
             ],
         ]
@@ -721,7 +721,7 @@ enum DispatchClient {
         payload.append(0x0A)
 
         return try await Task.detached(priority: .userInitiated) {
-            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec clinx-mcp --stdio"
+            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec loop-mcp --stdio"
             let output: (status: Int32, stdout: String, stderr: String)
             switch target {
             case .local:
@@ -1250,14 +1250,14 @@ final class DispatchStore: ObservableObject {
 }
 
 extension Notification.Name {
-    static let clinxOpenSSHSettings = Notification.Name("com.pvxlabs.clinx.openSSHSettings")
+    static let loopOpenSSHSettings = Notification.Name("com.pvxlabs.loop.openSSHSettings")
 }
 
 // MARK: - Gemini Desktop Handoff Bridge
 
 @MainActor
 enum GeminiDesktopBridge {
-    /// Copies structured CLINX handoff context to the clipboard and brings
+    /// Copies structured LOOP handoff context to the clipboard and brings
     /// Gemini Desktop to the foreground so the user can press Cmd+V directly.
     @discardableResult
     static func handoff(

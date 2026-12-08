@@ -1,5 +1,5 @@
 //! Host routing cannot reuse a different device's cwd or Provider evidence.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Project, Role, workspace_observer},
 };
@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
 mod oracle;
 #[test]
 fn workspace_and_provider_evidence_follow_explicit_host_routes() {
-    let root = std::env::temp_dir().join(format!("clinx-workspace-routes-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("loop-workspace-routes-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     let program = oracle::install(&root, "routes-probe");

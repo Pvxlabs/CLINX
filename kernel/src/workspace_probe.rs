@@ -160,7 +160,7 @@ pub fn inspect(request: &Value) -> Result<Value> {
 /// The production identity comes from the existing root-controlled contract,
 /// never from a Node payload or an environment-supplied UID.
 pub fn worker_uid() -> Result<u32> {
-    let path = Path::new("/var/lib/clinx-rust/config/worker-user");
+    let path = Path::new("/var/lib/loop-rust/config/worker-user");
     for p in path.ancestors() {
         let m = p
             .symlink_metadata()
@@ -190,7 +190,7 @@ pub fn worker_uid() -> Result<u32> {
     {
         return Err("INVALID_WORKER_IDENTITY".into());
     }
-    if ["clinx-authority", "clinx-api", "clinx-transport"].contains(&name) {
+    if ["loop-authority", "loop-api", "loop-transport"].contains(&name) {
         return Err("WORKER_AUTHORITY_IDENTITY_CONFLICT".into());
     }
     let entry = output(Command::new("/usr/bin/getent").args(["passwd", name]))?;
@@ -271,18 +271,18 @@ pub fn observe(
         local: UnixProviders {
             timeout: Duration::from_secs(3),
         },
-        gateway: std::env::var_os("CLINX_RUST_PROVIDER_GATEWAY").map(PathBuf::from),
-        gateway_uid: std::env::var("CLINX_RUST_PROVIDER_GATEWAY_UID")
+        gateway: std::env::var_os("LOOP_RUST_PROVIDER_GATEWAY").map(PathBuf::from),
+        gateway_uid: std::env::var("LOOP_RUST_PROVIDER_GATEWAY_UID")
             .ok()
             .map(|v| v.parse::<u32>().map_err(|_| "INVALID_PROVIDER_ROUTE"))
             .transpose()?
             .unwrap_or(u32::MAX),
         remote_hosts: serde_json::from_str(
-            &std::env::var("CLINX_RUST_REMOTE_HOSTS").unwrap_or_else(|_| "[]".into()),
+            &std::env::var("LOOP_RUST_REMOTE_HOSTS").unwrap_or_else(|_| "[]".into()),
         )
         .map_err(|_| "INVALID_PROVIDER_ROUTE")?,
         routes: serde_json::from_str(
-            &std::env::var("CLINX_RUST_PROVIDER_GATEWAYS").unwrap_or_else(|_| "{}".into()),
+            &std::env::var("LOOP_RUST_PROVIDER_GATEWAYS").unwrap_or_else(|_| "{}".into()),
         )
         .map_err(|_| "INVALID_PROVIDER_ROUTE")?,
     };

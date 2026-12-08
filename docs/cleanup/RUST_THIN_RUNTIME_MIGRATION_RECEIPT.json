@@ -1,9 +1,9 @@
 {
   "baseline": "541c8e6f84c49e5b77f3223d587548731c307623",
-  "artifact_directory": "/data/artifacts/clinx-thin-runtime-20261025",
+  "artifact_directory": "/data/artifacts/loop-thin-runtime-20261025",
   "scale": {
     "baseline": "541c8e6f84c49e5b77f3223d587548731c307623",
-    "metric": "CLINX_SOURCE_SIZE_V1",
+    "metric": "LOOP_SOURCE_SIZE_V1",
     "before": {
       "languages": {
         "C": {
@@ -64,7 +64,7 @@
       },
       "revision": "541c8e6f84c49e5b77f3223d587548731c307623",
       "root_python": [],
-      "schema": "CLINX_SOURCE_SIZE_V1",
+      "schema": "LOOP_SOURCE_SIZE_V1",
       "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
       "target_pass": false
     },
@@ -128,7 +128,7 @@
       },
       "revision": null,
       "root_python": [],
-      "schema": "CLINX_SOURCE_SIZE_V1",
+      "schema": "LOOP_SOURCE_SIZE_V1",
       "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
       "target_pass": false
     },

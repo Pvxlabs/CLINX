@@ -6,7 +6,7 @@
 基线 `29f72a6fec2022792bcc2e635b5e34ab60171d7e`。本轮删除最后的 Python MCP factory、
 旧配对实验及其无消费者依赖，把实际构建和维护入口接到 Rust。**没有部署或重启服务。**
 Python 由 22.2285% 降至 **19.8206%**；全仓严格低于 5% 仍为 **NOT_MET**。
-固定 `CLINX_SOURCE_SIZE_V1` 六语言源码字节口径，测试、构建和维护代码均纳入，未改 Linguist。
+固定 `LOOP_SOURCE_SIZE_V1` 六语言源码字节口径，测试、构建和维护代码均纳入，未改 Linguist。
 
 ## 保留能力与删除实现
 
@@ -17,10 +17,10 @@ Rust；已经退役协议的专属实现可以删除，独立 OpenSSL 互操作�
 
 | 实际调用链 | 本轮结果 |
 | --- | --- |
-| operator policy → Python MCP factory → Authority | `clinx-mcp --policy-maintenance --config <json> --stdio`；删除 Python server、policy 入口、observation facade 和 workspace helper |
-| Monitor build → Python 资源清理/Cargo JSON | Rust 开发工具 `clinx-build`；真实 `build-app.sh` 无 Python 调用，工具不进入 App/运行 release |
-| 两个安装器 → Python Host/MCP 配置编译 | 已校验 release 内 `clinx-node --compile-config host\|mcp <toml>`；删除两个 Python 编译器 |
-| systemd history guard → Python inode 检查 | `bin/clinx-observer --history-mount-guard`；保持六个固定文件、两次源快照、两次活动 PID 检查和 Observer-only try-restart；仅更新源码模板 |
+| operator policy → Python MCP factory → Authority | `loop-mcp --policy-maintenance --config <json> --stdio`；删除 Python server、policy 入口、observation facade 和 workspace helper |
+| Monitor build → Python 资源清理/Cargo JSON | Rust 开发工具 `loop-build`；真实 `build-app.sh` 无 Python 调用，工具不进入 App/运行 release |
+| 两个安装器 → Python Host/MCP 配置编译 | 已校验 release 内 `loop-node --compile-config host\|mcp <toml>`；删除两个 Python 编译器 |
+| systemd history guard → Python inode 检查 | `bin/loop-observer --history-mount-guard`；保持六个固定文件、两次源快照、两次活动 PID 检查和 Observer-only try-restart；仅更新源码模板 |
 | DEV_ONLY CLI → SPAKE2/HKDF → Python TLS server/client | 删除整条实验实现及 spake2 依赖；现役 OPAQUE、降级拒绝和独立 OpenSSL oracle 保留 |
 | 无消费者的 observation/Provider/GUI facade | 删除 `rust_monitor.py`、`native_associations.py`、`provider/liveness.py`、`monitor_helper.py` 共 229 行；tracked、原本地测试、动态文件/符号和服务引用均已核对 |
 
@@ -42,7 +42,7 @@ Observer guard 的 5 个本地原测试语义迁入 Rust，另加 PID/命令超�
 
 | 验证范围 | 结果 |
 | --- | --- |
-| Linux Release | **PASS**：15 binaries，包含仅开发使用的 `clinx-build`；无 libpython 链接 |
+| Linux Release | **PASS**：15 binaries，包含仅开发使用的 `loop-build`；无 libpython 链接 |
 | Rust 全套 | **429 PASS**，0 failed/ignored；先构建 examples |
 | tracked Python fixtures | 基线 179 PASS → **160 PASS**；减少来自 24 case 的完整迁移，增加 5 case；后续四个无消费者文件删除后，受影响 17 case 再次 PASS |
 | 完整 ignored 旧本地套件 | 基线 **294 PASS / 32 FAIL / 104 ERROR / 2 SKIP** → **222 PASS / 35 FAIL / 118 ERROR / 2 SKIP**；两次最终运行身份/结果一致，全部差异记录 |
@@ -96,5 +96,5 @@ Observer guard 的 5 个本地原测试语义迁入 Rust，另加 PID/命令超�
 仍是历史 Python releases；本轮没有切换它们，源码收敛不等于生产升级。
 
 完整回执：[RUST_COMPAT_RETIREMENT_RECEIPT.json](cleanup/RUST_COMPAT_RETIREMENT_RECEIPT.json)。
-本机证据 `/data/artifacts/clinx-compat-retirement-20261025/` 保留原测试归档、前后源码 bundle、
+本机证据 `/data/artifacts/loop-compat-retirement-20261025/` 保留原测试归档、前后源码 bundle、
 逐 case 差异、消费者图、日志和提交/远端回执；任务结束回收临时 checkout、venv 与可再生构建输出。

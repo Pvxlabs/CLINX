@@ -1,4 +1,4 @@
-Third-party software notices for CLINX Monitor
+Third-party software notices for LOOP Monitor
 
 MarkdownUI 2.4.1
 ================

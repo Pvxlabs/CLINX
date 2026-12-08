@@ -1,10 +1,10 @@
 {
-  "schema": "CLINX_GO_TRANSPORT_REBUILD_V1",
+  "schema": "LOOP_GO_TRANSPORT_REBUILD_V1",
   "created_utc": "2026-10-25T14:19:21.942270+00:00",
   "status": "PASS_NOT_DEPLOYED",
   "baseline_commit": "f645055f10d45fb45c36e13817c29bfe814a30fe",
   "scope": "Fixed Go transport dependency acquisition, upstream runtime target tests, full transport compilation and actual release/rollback packages",
-  "evidence_root": "/data/artifacts/clinx-go-rebuild-20261025",
+  "evidence_root": "/data/artifacts/loop-go-rebuild-20261025",
   "diagnosis": {
     "historical_failure": "HTTP response/read unexpected EOF for fixed Go module zip URLs; prior private cache was removed by the previous build cleanup, so the failed response bytes are not available for reinspection.",
     "current_route": {
@@ -127,10 +127,10 @@
         {
           "Path": "github.com/modelcontextprotocol/go-sdk",
           "Version": "v1.7.0",
-          "Info": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/cache/download/github.com/modelcontextprotocol/go-sdk/@v/v1.7.0.info",
-          "GoMod": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/cache/download/github.com/modelcontextprotocol/go-sdk/@v/v1.7.0.mod",
-          "Zip": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/cache/download/github.com/modelcontextprotocol/go-sdk/@v/v1.7.0.zip",
-          "Dir": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/github.com/modelcontextprotocol/go-sdk@v1.7.0",
+          "Info": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/cache/download/github.com/modelcontextprotocol/go-sdk/@v/v1.7.0.info",
+          "GoMod": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/cache/download/github.com/modelcontextprotocol/go-sdk/@v/v1.7.0.mod",
+          "Zip": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/cache/download/github.com/modelcontextprotocol/go-sdk/@v/v1.7.0.zip",
+          "Dir": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/github.com/modelcontextprotocol/go-sdk@v1.7.0",
           "Sum": "h1:yqjY2dsbKAC0LSuWZVBMrHgiG8ukXv6NRo0JiALay44=",
           "GoModSum": "h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=",
           "Origin": {
@@ -146,10 +146,10 @@
         {
           "Path": "go.opentelemetry.io/otel/sdk",
           "Version": "v1.41.0",
-          "Info": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/cache/download/go.opentelemetry.io/otel/sdk/@v/v1.41.0.info",
-          "GoMod": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/cache/download/go.opentelemetry.io/otel/sdk/@v/v1.41.0.mod",
-          "Zip": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/cache/download/go.opentelemetry.io/otel/sdk/@v/v1.41.0.zip",
-          "Dir": "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/probe-modcache/go.opentelemetry.io/otel/sdk@v1.41.0",
+          "Info": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/cache/download/go.opentelemetry.io/otel/sdk/@v/v1.41.0.info",
+          "GoMod": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/cache/download/go.opentelemetry.io/otel/sdk/@v/v1.41.0.mod",
+          "Zip": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/cache/download/go.opentelemetry.io/otel/sdk/@v/v1.41.0.zip",
+          "Dir": "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/probe-modcache/go.opentelemetry.io/otel/sdk@v1.41.0",
           "Sum": "h1:YPIEXKmiAwkGl3Gu1huk1aYWwtpRLeskpV+wPisxBp8=",
           "GoModSum": "h1:ahFdU0G5y8IxglBf0QBJXgSe7agzjE4GiTJ6HT9ud90=",
           "Origin": {
@@ -283,54 +283,54 @@
   },
   "packages": {
     "status": "PASS_NOT_DEPLOYED",
-    "fresh_transport_manifest": "/data/artifacts/clinx-go-rebuild-20261025/candidate-a/manifest.json",
+    "fresh_transport_manifest": "/data/artifacts/loop-go-rebuild-20261025/candidate-a/manifest.json",
     "fresh_transport_manifest_sha256": "4b2eb1c158c25a139f1d1e681a7d9b7992add2b76de91defa789dce7c4475dd0",
     "transport_binary_sha256": "31f83c5cab00cdb17b594085706190106d174a88d49ea6e7edec8e3823183f9d",
     "old_artifacts_used": false,
     "commands": [
       [
-        "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/target/release/clinx-build",
+        "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/target/release/loop-build",
         "build-tunnel-release",
         "--source",
-        "/home/pvxlabs/dev/clinx",
+        "/home/pvxlabs/dev/loop",
         "--output",
-        "/data/artifacts/clinx-go-rebuild-20261025/package-a",
+        "/data/artifacts/loop-go-rebuild-20261025/package-a",
         "--home",
-        "/data/artifacts/clinx-go-rebuild-20261025/package-home",
+        "/data/artifacts/loop-go-rebuild-20261025/package-home",
         "--tunnel",
-        "/data/artifacts/clinx-go-rebuild-20261025/candidate-a/tunnel-client-runtime",
+        "/data/artifacts/loop-go-rebuild-20261025/candidate-a/tunnel-client-runtime",
         "--supervisor-binary",
-        "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/target/release/clinx-tunnel",
+        "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/target/release/loop-tunnel",
         "--cas-binary",
-        "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/target/release/clinx-build",
+        "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/target/release/loop-build",
         "--transport-runtime-manifest",
-        "/data/artifacts/clinx-go-rebuild-20261025/candidate-a/manifest.json",
+        "/data/artifacts/loop-go-rebuild-20261025/candidate-a/manifest.json",
         "--guard-manifest",
-        "/data/artifacts/clinx-go-rebuild-20261025/inputs/package-guards.json",
+        "/data/artifacts/loop-go-rebuild-20261025/inputs/package-guards.json",
         "--evidence-manifest",
-        "/data/artifacts/clinx-go-rebuild-20261025/inputs/package-evidence.json"
+        "/data/artifacts/loop-go-rebuild-20261025/inputs/package-evidence.json"
       ],
       [
-        "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/target/release/clinx-build",
+        "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/target/release/loop-build",
         "build-tunnel-release",
         "--source",
-        "/home/pvxlabs/dev/clinx",
+        "/home/pvxlabs/dev/loop",
         "--output",
-        "/data/artifacts/clinx-go-rebuild-20261025/package-b",
+        "/data/artifacts/loop-go-rebuild-20261025/package-b",
         "--home",
-        "/data/artifacts/clinx-go-rebuild-20261025/package-home",
+        "/data/artifacts/loop-go-rebuild-20261025/package-home",
         "--tunnel",
-        "/data/artifacts/clinx-go-rebuild-20261025/candidate-a/tunnel-client-runtime",
+        "/data/artifacts/loop-go-rebuild-20261025/candidate-a/tunnel-client-runtime",
         "--supervisor-binary",
-        "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/target/release/clinx-tunnel",
+        "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/target/release/loop-tunnel",
         "--cas-binary",
-        "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025/target/release/clinx-build",
+        "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025/target/release/loop-build",
         "--transport-runtime-manifest",
-        "/data/artifacts/clinx-go-rebuild-20261025/candidate-a/manifest.json",
+        "/data/artifacts/loop-go-rebuild-20261025/candidate-a/manifest.json",
         "--guard-manifest",
-        "/data/artifacts/clinx-go-rebuild-20261025/inputs/package-guards.json",
+        "/data/artifacts/loop-go-rebuild-20261025/inputs/package-guards.json",
         "--evidence-manifest",
-        "/data/artifacts/clinx-go-rebuild-20261025/inputs/package-evidence.json"
+        "/data/artifacts/loop-go-rebuild-20261025/inputs/package-evidence.json"
       ]
     ],
     "archives": {
@@ -340,7 +340,7 @@
     "archives_equal_across_output_directories": true,
     "release_manifest_sha256": "70007094089e4cbcb188d00a9fae57ed4dfcf000bcec104b65aa5791ef4714ca",
     "runtime_files": {
-      "clinx-tunnel": {
+      "loop-tunnel": {
         "mode": 493,
         "sha256": "b4f141087db26a1d3ba2ef24a8c470f08362043d099d866d8c50e105a9b2d56f"
       },
@@ -364,11 +364,11 @@
         "mode": 420,
         "sha256": "c1fa088d6f6ba9c4113c735d691bab64b6baf79ba6ef0930347e92504e79c640"
       },
-      "units/clinx-tunnel-health.service": {
+      "units/loop-tunnel-health.service": {
         "mode": 420,
         "sha256": "97147270c8705ed05fde47a332c2992b80f37a9439a4f3c7c46715a86ed6c32d"
       },
-      "units/clinx-tunnel.service": {
+      "units/loop-tunnel.service": {
         "mode": 420,
         "sha256": "ae93fc6b6b0fa41f996dd13c00983597d73e60814b6d3512cf7009273b90262e"
       }
@@ -418,9 +418,9 @@
     "built_sources_match": true,
     "service_snapshots_equal": true,
     "service_units": [
-      "clinx-rust-authority.service",
-      "clinx-rust-dispatcher.service",
-      "clinx-rust-centre.service"
+      "loop-rust-authority.service",
+      "loop-rust-dispatcher.service",
+      "loop-rust-centre.service"
     ]
   },
   "limits": {
@@ -436,87 +436,87 @@
   "production_mutations": false,
   "evidence": [
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/network/diagnosis.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/network/diagnosis.json",
       "sha256": "fb9ed599b89503486d21e738e9d07f2f311744ed721854b9217af119f5810a1a"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/network/download-matrix.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/network/download-matrix.json",
       "sha256": "b9705b6f1a5772379e30fa2b2e79ee49a39ffb1b1d00e36dcfd3d00301d2c863"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/network/go-download-verification.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/network/go-download-verification.json",
       "sha256": "1eac27c28fd755d9761adb92a157d4a557ee5d7d3c93f4bcaf5175f183752399"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/network/go-batch-default-result.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/network/go-batch-default-result.json",
       "sha256": "ce3b5a3dbcf96701a192c803f85f79d315c0ab046ae66d802d7e3694a724f93e"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/network/go-batch-http1-result.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/network/go-batch-http1-result.json",
       "sha256": "f8574ccbcc19965605d6a219132345d894de56bd652c9e28f51b0e26759d7baf"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/network/historical-proxy-journal.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/network/historical-proxy-journal.json",
       "sha256": "5616c0fd580687823aa99e89ecb650ddd0d7de33901aa6539bf028044ab11980"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/receipts/independent-builds.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/receipts/independent-builds.json",
       "sha256": "294de5eab6122bbd1d8b8f7e3c7038dbe455277e3ba187894f5a6c46f8b555eb"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/receipts/package-validation.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/receipts/package-validation.json",
       "sha256": "681988807a3ea201c0b77650f363fe34244aa4896ae618b918aa710bbed19107"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/receipts/built-sources.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/receipts/built-sources.json",
       "sha256": "eb399a90b8acab433688727e684fa48c4f872630e2634e315d45e6e9ed2cf1a7"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/receipts/preservation.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/receipts/preservation.json",
       "sha256": "f989d3fec52d7d89a9e6958f0af8c64f72d1c8d0d2991f24ca24d6f65e3098d1"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/rust-regression.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/rust-regression.log",
       "sha256": "6275e0e4373581f60eedcc3e2a23d031d679dd4c1e1c6a46eb0272644189f024"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/clippy.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/clippy.log",
       "sha256": "512230acabe5e17d5d0d27b8962bdde01623e3b924e3316700158d058db8e456"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/candidate-a.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/candidate-a.log",
       "sha256": "d29942a346e9cac2fa51eeead0b4daacec9430189541cdc021b11bba9775a3de"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/candidate-b.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/candidate-b.log",
       "sha256": "887b199f538fd2f579b5b3a65bdb1844eb22a479640ec64d9b9dc2deb48d3e3a"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/package-a.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/package-a.log",
       "sha256": "bacef96d1c975e792cefae31f802294126f421066c4fc9df1d6bd9891a3f79cb"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/package-b.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/package-b.log",
       "sha256": "bacef96d1c975e792cefae31f802294126f421066c4fc9df1d6bd9891a3f79cb"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/cas-forward.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/cas-forward.log",
       "sha256": "797117e49f7c7fa3bf1d7231b4f81f1d1dd6cab693e818084ec1e51042832a16"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/cas-rollback.log",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/cas-rollback.log",
       "sha256": "e0090c698e337ae3c3db854c90863077216c3e126c5f8f0a1b34e16aa706d9d4"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/services-before.txt",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/services-before.txt",
       "sha256": "e9e646a78cf96d290130ffa044f326ac96c4eb46d4505f25a393943a523c4430"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/services-after.txt",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/services-after.txt",
       "sha256": "e9e646a78cf96d290130ffa044f326ac96c4eb46d4505f25a393943a523c4430"
     },
     {
-      "path": "/data/artifacts/clinx-go-rebuild-20261025/receipts/cleanup.json",
+      "path": "/data/artifacts/loop-go-rebuild-20261025/receipts/cleanup.json",
       "sha256": "6f2bd9f03fc1351eb84294396a96335b4e2dac202c4408ede63542f5c208158d"
     }
   ],
@@ -525,22 +525,22 @@
     "created_utc": "2026-10-25T14:20:18.331545+00:00",
     "active_owned_path_references_before_cleanup": [],
     "removed": [
-      "/lab/runtime-worktrees/p620/clinx-go-rebuild-20261025",
-      "/data/artifacts/clinx-go-rebuild-20261025/probe-module",
-      "/data/artifacts/clinx-go-rebuild-20261025/probe-default",
-      "/data/artifacts/clinx-go-rebuild-20261025/probe-http1",
-      "/data/artifacts/clinx-go-rebuild-20261025/package-home",
-      "/data/artifacts/clinx-go-rebuild-20261025/cas-fixture",
-      "/data/artifacts/clinx-go-rebuild-20261025/package-a/release",
-      "/data/artifacts/clinx-go-rebuild-20261025/package-a/rollback-capsule",
-      "/data/artifacts/clinx-go-rebuild-20261025/package-b",
+      "/lab/runtime-worktrees/p620/loop-go-rebuild-20261025",
+      "/data/artifacts/loop-go-rebuild-20261025/probe-module",
+      "/data/artifacts/loop-go-rebuild-20261025/probe-default",
+      "/data/artifacts/loop-go-rebuild-20261025/probe-http1",
+      "/data/artifacts/loop-go-rebuild-20261025/package-home",
+      "/data/artifacts/loop-go-rebuild-20261025/cas-fixture",
+      "/data/artifacts/loop-go-rebuild-20261025/package-a/release",
+      "/data/artifacts/loop-go-rebuild-20261025/package-a/rollback-capsule",
+      "/data/artifacts/loop-go-rebuild-20261025/package-b",
       "/data/artifacts/cpf25-build",
-      "/data/artifacts/clinx-go-rebuild-20261025/candidate-a/tunnel-client-runtime",
-      "/data/artifacts/clinx-go-rebuild-20261025/candidate-b/tunnel-client-runtime"
+      "/data/artifacts/loop-go-rebuild-20261025/candidate-a/tunnel-client-runtime",
+      "/data/artifacts/loop-go-rebuild-20261025/candidate-b/tunnel-client-runtime"
     ],
     "preserved_unique_artifacts": {
-      "/data/artifacts/clinx-go-rebuild-20261025/package-a/release.tar.gz": "e8a39a32c4f5c84e8f9a6c513c7f97e0227b32ba134f655bbd30ff7ed2fb1533",
-      "/data/artifacts/clinx-go-rebuild-20261025/package-a/rollback-capsule.tar.gz": "97b8c883ed63eb45e679e1161e4fb62c2807d882266c42b914be9963b3d91cac"
+      "/data/artifacts/loop-go-rebuild-20261025/package-a/release.tar.gz": "e8a39a32c4f5c84e8f9a6c513c7f97e0227b32ba134f655bbd30ff7ed2fb1533",
+      "/data/artifacts/loop-go-rebuild-20261025/package-a/rollback-capsule.tar.gz": "97b8c883ed63eb45e679e1161e4fb62c2807d882266c42b914be9963b3d91cac"
     },
     "candidate_binary_recovery": "candidate A and B identical binary retained inside package-a/release.tar.gz; original manifests and logs retained",
     "cleanup_note": "Go module cache directories were read-only; restored owner write permission only inside task-owned disposable roots before deletion",

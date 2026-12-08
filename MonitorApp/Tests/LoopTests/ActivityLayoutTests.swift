@@ -47,7 +47,7 @@ final class ActivityLayoutTests: XCTestCase {
             } else {
                 XCTAssertEqual(appeared.count, 20, "Control reproduces the old eager history layout")
             }
-            if let folder = ProcessInfo.processInfo.environment["CLINX_LAYOUT_EVIDENCE_DIR"] {
+            if let folder = ProcessInfo.processInfo.environment["LOOP_LAYOUT_EVIDENCE_DIR"] {
                 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
                 let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                 view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -69,7 +69,7 @@ final class ActivityLayoutTests: XCTestCase {
     }
 
     private func host(width: CGFloat, size: Double = 15) -> NSHostingView<some View> {
-        let defaults = UserDefaults(suiteName: "CLINXMonitorTests.layout.\(UUID().uuidString)")!
+        let defaults = UserDefaults(suiteName: "LOOPMonitorTests.layout.\(UUID().uuidString)")!
         defaults.set(size, forKey: "monitor.text.contentSize")
         return NSHostingView(rootView:
             VStack(alignment: .leading, spacing: 24) {
@@ -130,7 +130,7 @@ final class ActivityLayoutTests: XCTestCase {
     }
 
     func testCaptureChineseTranscriptAtNarrowAndWideWidths() throws {
-        guard let folder = ProcessInfo.processInfo.environment["CLINX_LAYOUT_EVIDENCE_DIR"] else { return }
+        guard let folder = ProcessInfo.processInfo.environment["LOOP_LAYOUT_EVIDENCE_DIR"] else { return }
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         for width: CGFloat in [400, 800] {
             for size: Double in [15, 24] {

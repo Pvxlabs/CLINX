@@ -3,7 +3,7 @@
 
 # Rust Tunnel supervisor
 
-`clinx-tunnel run` now owns the complete Tunnel supervisor lifecycle. systemd
+`loop-tunnel run` now owns the complete Tunnel supervisor lifecycle. systemd
 supervisor and health templates invoke that binary directly; no Python process
 starts or supervises the normal runtime. `--supervisor-contract` returns
 `RUST_TUNNEL_SUPERVISOR_V1`.
@@ -24,8 +24,8 @@ body cannot restart the deadline. Content length and chunked framing are
 validated. Group termination retains separate TERM/KILL deadlines and requires
 both child reaping and a drained process group before another generation.
 
-`clinx.transport.tunnel_reliability` is a qualification compatibility API.
-Its CLI uses `execv` to replace itself with `clinx-tunnel`. The old `Supervisor`
+`loop.transport.tunnel_reliability` is a qualification compatibility API.
+Its CLI uses `execv` to replace itself with `loop-tunnel`. The old `Supervisor`
 object exposes injectable clock/process IO so existing fault tests still run;
 its run, launch and termination decisions execute the same Rust engine through
 private stdin/stdout callbacks. It contains no parallel lifecycle state machine.
@@ -33,13 +33,13 @@ No compatibility API is needed or included in the standalone Tunnel release.
 
 `scripts/build_tunnel_release.py` accepts `--supervisor-binary`, validates the
 marker and freezes the exact executable bytes into the source-derived release
-identity. It stages `clinx-tunnel`, policy and paired Rust systemd templates.
-It does not stage `tunnel_reliability.py` or `clinx-node`. The Python config CAS
+identity. It stages `loop-tunnel`, policy and paired Rust systemd templates.
+It does not stage `tunnel_reliability.py` or `loop-node`. The Python config CAS
 script remains a maintenance tool in the release/rollback capsule. Publication,
 activation, deployment and live configuration changes are separate operations.
 
 Qualification on 2026-10-25 used task-owned state under
-`/data/artifacts/clinx-thin-runtime-20261025/tunnel`:
+`/data/artifacts/loop-thin-runtime-20261025/tunnel`:
 
 - Existing unmodified reliability/stage1 assertions: 42 passed after import/path
   relocation outside the repository. Includes durable budgets, lost launch
@@ -53,12 +53,12 @@ Qualification on 2026-10-25 used task-owned state under
   Rust-only service entries, standalone health with no Python in PATH and exact
   compatibility with an existing Python identity/budget receipt.
 - Existing config CAS tests: 17 passed; the historical template assertion still
-  fails at its expected `clinx-provider.service` reference, absent before this
+  fails at its expected `loop-provider.service` reference, absent before this
   change. That original test is retained. Its later Python health command check
   also represents the retired entrypoint and is not rewritten to manufacture a
   pass; new package tests assert the replacement Rust command.
 
-The transient systemd test operates only its UUID-named `clinx-p1-fixture-*`
+The transient systemd test operates only its UUID-named `loop-p1-fixture-*`
 unit. A task-owned wrapper forwards the explicit candidate binary environment
 only to that fixture unit; it does not change the user manager environment.
 `transient-systemd.json` and `systemd-final-readback.json` record exit 78 at the

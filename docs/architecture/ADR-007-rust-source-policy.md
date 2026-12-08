@@ -1,8 +1,8 @@
 # ADR-007：Rust 后端唯一实现与文档权威
 
-用途：记录长期语言归属与维护决策。适用范围：CLINX 当前和后续开发。
+用途：记录长期语言归属与维护决策。适用范围：LOOP 当前和后续开发。
 状态：CURRENT / Accepted，2026-10-25（Asia/Shanghai），依据用户明确工程要求。
-验证：[架构](../REPOSITORY_ARCHITECTURE.md)、[源码审计](../../kernel/src/bin/clinx-source-audit.rs)、
+验证：[架构](../REPOSITORY_ARCHITECTURE.md)、[源码审计](../../kernel/src/bin/loop-source-audit.rs)、
 [测试指南](../TESTING.md)。
 
 ## 背景与决定
@@ -25,13 +25,13 @@
 后续替换这类边界需明确任务范围、独立证据和兼容性评审。
 
 系统工具（Shell 启动/签名胶水、C linker、SQLite bundled C、OpenSSL、Codex 外部程序）
-不是新 CLINX 业务实现。现有胶水只能保留原用途；不得新增 shell 业务或 Python 构建依赖。
+不是新 LOOP 业务实现。现有胶水只能保留原用途；不得新增 shell 业务或 Python 构建依赖。
 `python_numeric.rs` 等 Rust 兼容 codec 保留原线协议语义，不运行 Python。
 
 ## 备选方案与后果
 
 拒绝仅靠 AGENTS 提醒、保留 Python fallback 或新造文档构建系统。
-采用现有 `clinx-source-audit` 加上显式源码归属、直接依赖和 Markdown 链接检查，Cargo/CI
+采用现有 `loop-source-audit` 加上显式源码归属、直接依赖和 Markdown 链接检查，Cargo/CI
 执行同一入口；构建产物沿用现有发布白名单和 marker/hash 验证。
 静态准入不能证明全部动态状态或设备行为，必须保留契约回归与人工审查。
 历史 ADR-001 至 ADR-004 描述当时目标/实现，不得替代当前 Rust 架构；ADR-006 的

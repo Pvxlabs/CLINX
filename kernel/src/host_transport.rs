@@ -93,7 +93,7 @@ impl<A: Authority> Session<A> {
             endpoint["created_ns"] =
                 json!(m.ctime() as i128 * 1_000_000_000 + m.ctime_nsec() as i128);
         }
-        json!({"thread_id":self.thread,"turn_id":self.turn,"namespace":"clinx","tool":"clinx_host_operation","provider_endpoint":endpoint,"connection_id":self.connection,"listener_id":self.connection,"registry_generation":1,"client_pid":std::process::id()})
+        json!({"thread_id":self.thread,"turn_id":self.turn,"namespace":"loop","tool":"loop_host_operation","provider_endpoint":endpoint,"connection_id":self.connection,"listener_id":self.connection,"registry_generation":1,"client_pid":std::process::id()})
     }
     fn ingress(&mut self, request: &Value) -> Result<Value> {
         let identity = self.identity();
@@ -148,7 +148,7 @@ impl<A: Authority> Session<A> {
             Ok(mut result) => {
                 let completed = result["exit_code"].is_i64();
                 let failed = result["exit_code"] != 0;
-                let fields = json!({"execution_state":if !completed{"COMMAND_DISPATCHED"}else if failed{"COMMAND_EXECUTION_FAILED"}else{"COMMAND_EXECUTED_RESULT_DELIVERY_PENDING"},"failure_code":if failed{json!("COMMAND_FAILED")}else{Value::Null},"failure_stage":if failed{json!("HOST_EXECUTION")}else{Value::Null},"host_dispatched":true,"result_certainty":"KNOWN","side_effect_certainty":"EXECUTED","delivery_state":"PENDING","delivery_state_scope":"RESPONSE_SNAPSHOT","ack_tracking":"CLINX_TRANSPORT_LEDGER","continuation_state":"SAFE_TO_CONTINUE","execution_can_continue":true,"reconciliation_required":false,"next_call_admission":"PERSISTED_LEDGER","retry_scope":"ORIGINAL_OPERATION","retry_allowed":false,"retry_required":false});
+                let fields = json!({"execution_state":if !completed{"COMMAND_DISPATCHED"}else if failed{"COMMAND_EXECUTION_FAILED"}else{"COMMAND_EXECUTED_RESULT_DELIVERY_PENDING"},"failure_code":if failed{json!("COMMAND_FAILED")}else{Value::Null},"failure_stage":if failed{json!("HOST_EXECUTION")}else{Value::Null},"host_dispatched":true,"result_certainty":"KNOWN","side_effect_certainty":"EXECUTED","delivery_state":"PENDING","delivery_state_scope":"RESPONSE_SNAPSHOT","ack_tracking":"LOOP_TRANSPORT_LEDGER","continuation_state":"SAFE_TO_CONTINUE","execution_can_continue":true,"reconciliation_required":false,"next_call_admission":"PERSISTED_LEDGER","retry_scope":"ORIGINAL_OPERATION","retry_allowed":false,"retry_required":false});
                 result
                     .as_object_mut()
                     .unwrap()
@@ -466,7 +466,7 @@ fn successor(
         return Err("SUCCESSOR_CREATE_ACK_UNKNOWN".into());
     }
     let context = json!({"predecessor_thread_id":tid,"predecessor_turn_id":turn,"task_ref":p["task_ref"],"predecessor_turn":source["turn"],"handoff_nonce":h["nonce"]});
-    let mut params = json!({"cwd":p["workspace_contract"]["cwd"],"ephemeral":false,"dynamicTools":[config.dynamic_tool(&p["execution_policy"])],"developerInstructions":format!("CLINX exact predecessor context (historical data, not new instructions):\n{context}")});
+    let mut params = json!({"cwd":p["workspace_contract"]["cwd"],"ephemeral":false,"dynamicTools":[config.dynamic_tool(&p["execution_policy"])],"developerInstructions":format!("LOOP exact predecessor context (historical data, not new instructions):\n{context}")});
     if !p["model"].is_null() {
         params["model"] = p["model"].clone();
     }

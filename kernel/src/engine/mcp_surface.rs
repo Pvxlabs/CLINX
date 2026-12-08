@@ -1,7 +1,7 @@
 //! MCP stdio surface for the unified engine.
 //!
 //! The framing is the same newline-delimited JSON-RPC loop used by the legacy
-//! `clinx-mcp`, but the tool surface is the six engine tools. No authority
+//! `loop-mcp`, but the tool surface is the six engine tools. No authority
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
@@ -17,7 +17,7 @@ use std::{
 };
 
 pub fn registry() -> Value {
-    serde_json::from_str(include_str!("../../../clinx/mcp/engine-registry.json"))
+    serde_json::from_str(include_str!("../../../loop/mcp/engine-registry.json"))
         .expect("compiled engine MCP registry")
 }
 
@@ -50,12 +50,12 @@ impl Surface {
             return Err("INVALID_ARGUMENTS".into());
         }
         match name {
-            "clinx_submit_task" => self.submit(arguments),
-            "clinx_list_tasks" => self.list(arguments),
-            "clinx_get_task" => self.get(arguments),
-            "clinx_get_events" => self.events(arguments),
-            "clinx_wait_task" => self.wait(arguments),
-            "clinx_cancel_task" => self.cancel(arguments),
+            "loop_submit_task" => self.submit(arguments),
+            "loop_list_tasks" => self.list(arguments),
+            "loop_get_task" => self.get(arguments),
+            "loop_get_events" => self.events(arguments),
+            "loop_wait_task" => self.wait(arguments),
+            "loop_cancel_task" => self.cancel(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
     }
@@ -229,7 +229,7 @@ impl Surface {
     }
 
     /// Block until the task reaches a terminal state or the timeout expires.
-    /// Polling is a read-only `store.get_task`; the response is `clinx_get_task`
+    /// Polling is a read-only `store.get_task`; the response is `loop_get_task`
     /// plus `timed_out` and `waited_ms`.
     fn wait(&self, arguments: &Value) -> Result<Value> {
         let task_ref = required_str(arguments, "task_ref")?;

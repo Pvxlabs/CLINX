@@ -30,7 +30,7 @@ final class NodeServiceController: ObservableObject {
     @Published private(set) var state: State = .notInstalled
     @Published private(set) var lastError: String?
 
-    private let label = "com.pvxlabs.clinx.node"
+    private let label = "com.pvxlabs.loop.node"
     private let plistURL: URL
     private let healthURL: URL
     private let commandRunner: (([String]) -> (status: Int32, output: String))?
@@ -41,7 +41,7 @@ final class NodeServiceController: ObservableObject {
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
             .appendingPathComponent("\(label).plist")
         self.healthURL = healthURL ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/CLINX Monitor/Node", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/LOOP Monitor/Node", isDirectory: true)
             .appendingPathComponent("health.json")
         self.commandRunner = commandRunner
     }
@@ -74,7 +74,7 @@ final class NodeServiceController: ObservableObject {
             }
             return
         }
-        guard let executable = Bundle.main.url(forResource: "CLINXNodeService", withExtension: nil) else {
+        guard let executable = Bundle.main.url(forResource: "LoopNodeService", withExtension: nil) else {
             state = .failed("This app build does not contain the Loop node service.")
             return
         }

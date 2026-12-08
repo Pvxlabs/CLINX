@@ -1,5 +1,5 @@
 //! Equivalence cases from test_rust_node_router.py, main 5c0107d.
-//! Every router, helper and cursor call crosses the real clinx-node process IPC.
+//! Every router, helper and cursor call crosses the real loop-node process IPC.
 #[path = "support/node_qualification.rs"]
 mod support;
 use serde_json::{Value, json};

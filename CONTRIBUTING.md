@@ -1,7 +1,7 @@
-# CLINX 贡献与编码规范
+# LOOP 贡献与编码规范
 
 用途：开发流程和代码审查准则。适用范围：本仓库全部代码、文档及发布工具。
-状态：CURRENT。验证：执行[测试指南](docs/TESTING.md)及 `clinx-source-audit --check-project`。
+状态：CURRENT。验证：执行[测试指南](docs/TESTING.md)及 `loop-source-audit --check-project`。
 语言、数据保护和工作区要求以 [AGENTS](AGENTS.md) 为强制定义。
 
 ## 工作顺序

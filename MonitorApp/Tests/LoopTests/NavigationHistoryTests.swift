@@ -4,7 +4,7 @@ import XCTest
 final class NavigationHistoryTests: XCTestCase {
     @MainActor
     func testBackForwardRestoresContextAndNewVisitReplacesForwardBranch() async throws {
-        let suite = "CLINXNavigationTests.\(UUID().uuidString)"
+        let suite = "LOOPNavigationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MonitorStore(service: SyntheticObserverService(scenario: .blocked), defaults: defaults)
@@ -45,7 +45,7 @@ final class NavigationHistoryTests: XCTestCase {
 
     @MainActor
     func testHistoryIsBoundedAndArchiveAndSourceSwitchRemoveVisits() async throws {
-        let suite = "CLINXNavigationTests.\(UUID().uuidString)"
+        let suite = "LOOPNavigationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = MonitorStore(service: SyntheticObserverService(scenario: .blocked), defaults: defaults)

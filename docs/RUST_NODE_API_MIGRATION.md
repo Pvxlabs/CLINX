@@ -12,7 +12,7 @@
 ```text
 NodeService（既有认证 envelope / 请求去重）
   → RustNodeExecutionAdapter.from_config（Python 协议客户端）
-  → clinx-node / node_api.rs
+  → loop-node / node_api.rs
       - project/thread/task scope 与身份冲突校验
       - canonical owner / provenance / cwd / predecessor 选择
       - prepare/start/status/context/adopt/cancel/reconcile
@@ -21,11 +21,11 @@ NodeService（既有认证 envelope / 请求去重）
   → Python Commands / NodeAuthorityClient（既有配对 mTLS）
   → Centre（当前认证 node/user/project 交集）
   → Rust Authority node_request（事务、幂等、ownership 与 receipt）
-  → 已有 Rust Transport → 按节点路由的 Provider gateway → clinx-provider
+  → 已有 Rust Transport → 按节点路由的 Provider gateway → loop-provider
 ```
 
 正常 Helper 不构造 Python RustIntegration、Registry、Dispatcher 或本地执行 worker。
-`clinx-node` 是每次调用结束即回收的私有请求进程，没有 listener、数据库或 writer lease。
+`loop-node` 是每次调用结束即回收的私有请求进程，没有 listener、数据库或 writer lease。
 Mac 端直接使用本机 Provider Unix WebSocket；Authority 请求复用既有配对通道，
 没有将 Linux socket/peer credentials 用于跨设备身份认证。节点声明不能提交 Transport 证据。
 
@@ -53,7 +53,7 @@ Centre、监控及 Helper 不再导入整个旧请求映射模块。没有删除
 Rust release 新增必选 `--node-binary`、`node_api=RUST_NODE_API_V1`，两个安装/调用端
 脚本拒绝缺少该标记或二进制的 release。此处只修改源码，没有执行安装或 staging 到生产目录。
 
-Mac App 构建同时为本机 Apple 架构编译 clinx-provider/clinx-node，分别复制到
+Mac App 构建同时为本机 Apple 架构编译 loop-provider/loop-node，分别复制到
 Contents/Helpers 并签名、验证；launcher 固定 bundle 内路径，缺少二进制即拒绝启动。
 源码包仍使用统一清单；不继承旧业务核心。已验证两种复制包内的真实 Rust API 调用，
 并验证增量构建和 release 继承清理。Linux 下的目录复制验证不等于签名后的 Mac App。
@@ -111,7 +111,7 @@ Provider 是隔离的真实 WebSocket 协议 fixture，Authority 为真实 Rust 
 - Mac 新产物的物理设备验证：本轮主机为 Linux，未执行 Mac 编译/签名/新 Helper 实机闭环。
   既有旧产物证据不被当作本轮新产物的 PASS。
 
-证据目录：`/data/artifacts/clinx-node-api-rust-20261025`。
+证据目录：`/data/artifacts/loop-node-api-rust-20261025`。
 保留源码 before/after bundle、patch、原本地 tests 压缩归档、原行为导出脚本、构建日志、
 二进制 hash、JUnit、服务只读快照及 Git 提交/推送回执；临时 checkout 和可再生构建结束后清除。
 本轮不部署、不重启服务、不修改生产数据库或运行数据。

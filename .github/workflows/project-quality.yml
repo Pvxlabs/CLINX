@@ -1,4 +1,4 @@
-name: CLINX project quality
+name: LOOP project quality
 on:
   push:
     branches: [main]
@@ -34,8 +34,8 @@ jobs:
         run: |
           cargo fmt --manifest-path kernel/Cargo.toml --check
           cargo fmt --manifest-path native/opaque_pairing/Cargo.toml --check
-          "$CARGO_TARGET_DIR/debug/clinx-source-audit" --check-project
-          "$CARGO_TARGET_DIR/debug/clinx-source-audit"
+          "$CARGO_TARGET_DIR/debug/loop-source-audit" --check-project
+          "$CARGO_TARGET_DIR/debug/loop-source-audit"
       - name: Native regression in private state
         run: |
           test_root=$(mktemp -d /data/artifacts/ci-XXXXXX)
@@ -46,4 +46,4 @@ jobs:
         run: |
           cargo build --locked --release --manifest-path kernel/Cargo.toml --bins --examples
           cargo test --locked --release --manifest-path kernel/Cargo.toml --test build_release_qualification --test monitor_build --test mcp_relay_retirement --test project_policy
-          "$CARGO_TARGET_DIR/release/clinx-source-audit" --check-project
+          "$CARGO_TARGET_DIR/release/loop-source-audit" --check-project

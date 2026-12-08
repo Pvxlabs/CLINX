@@ -12,17 +12,17 @@ use std::{
     time::{Duration, Instant},
 };
 pub type Result<T> = std::result::Result<T, String>;
-const ROOT: &str = "/var/lib/clinx-rust";
-const SOURCE: &str = "/home/pvxlabs/dev/clinx";
-const CENTRE: &str = "/var/lib/clinx-rust/api/node-centre";
-const STATE: &str = "/var/lib/clinx-rust/authority";
-const ADMIN: &str = "/var/lib/clinx-rust/admin";
-const MAINTENANCE: &str = "/usr/local/libexec/clinx-admin-tools/clinx-maintenance";
+const ROOT: &str = "/var/lib/loop-rust";
+const SOURCE: &str = "/home/pvxlabs/dev/loop";
+const CENTRE: &str = "/var/lib/loop-rust/api/node-centre";
+const STATE: &str = "/var/lib/loop-rust/authority";
+const ADMIN: &str = "/var/lib/loop-rust/admin";
+const MAINTENANCE: &str = "/usr/local/libexec/loop-admin-tools/loop-maintenance";
 const UNITS: [&str; 4] = [
-    "clinx-rust-authority.service",
-    "clinx-rust-centre.service",
-    "clinx-rust-dispatcher.service",
-    "clinx-rust-mcp@.service",
+    "loop-rust-authority.service",
+    "loop-rust-centre.service",
+    "loop-rust-dispatcher.service",
+    "loop-rust-mcp@.service",
 ];
 
 pub fn token(s: &str) -> bool {
@@ -38,11 +38,11 @@ pub fn release_id(s: &str) -> bool {
 }
 pub fn service(s: &str) -> bool {
     UNITS[..3].contains(&s)
-        || s == "clinx-rust-mcp.socket"
+        || s == "loop-rust-mcp.socket"
         || (token(s)
-            && s.starts_with("clinx-rust-mcp@")
+            && s.starts_with("loop-rust-mcp@")
             && s.ends_with(".service")
-            && s != "clinx-rust-mcp@.service")
+            && s != "loop-rust-mcp@.service")
 }
 fn digest(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -189,7 +189,7 @@ fn admin_dirs() -> Result<()> {
     Ok(())
 }
 fn idle() -> Result<()> {
-    let c = clinx_decision_kernel::read_projection::readonly(
+    let c = loop_decision_kernel::read_projection::readonly(
         &Path::new(STATE).join("authority.sqlite3"),
         "ADMIN_STATE_UNAVAILABLE",
         false,
@@ -209,13 +209,13 @@ fn idle() -> Result<()> {
 }
 fn stop_all() -> Result<()> {
     idle()?;
-    system(&["stop", "clinx-rust-mcp.socket"])?;
+    system(&["stop", "loop-rust-mcp.socket"])?;
     let instances = system(&[
         "list-units",
         "--type=service",
         "--no-legend",
         "--plain",
-        "clinx-rust-mcp@*.service",
+        "loop-rust-mcp@*.service",
     ])?;
     for unit in instances
         .lines()
@@ -262,13 +262,13 @@ fn start_all() -> Result<()> {
     // Type=simple is not readiness. Wait for the actual Authority listener
     // before starting its callers; never use a fixed three-second assumption.
     let deadline = Instant::now() + Duration::from_secs(60);
-    while std::os::unix::net::UnixStream::connect("/run/clinx-rust/authority.sock").is_err() {
+    while std::os::unix::net::UnixStream::connect("/run/loop-rust/authority.sock").is_err() {
         if Instant::now() >= deadline {
             return Err("ADMIN_AUTHORITY_NOT_READY".into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    system(&["start", UNITS[1], UNITS[2], "clinx-rust-mcp.socket"])?;
+    system(&["start", UNITS[1], UNITS[2], "loop-rust-mcp.socket"])?;
     Ok(())
 }
 fn backup() -> Result<PathBuf> {
@@ -296,12 +296,11 @@ fn select(id: &str) -> Result<Value> {
         return Ok(json!({"status":"ALREADY_SELECTED","release":next}));
     }
     let mut units = BTreeMap::new();
-    for (unit, user) in UNITS.into_iter().zip([
-        "clinx-authority",
-        "clinx-api",
-        "clinx-transport",
-        "clinx-api",
-    ]) {
+    for (unit, user) in
+        UNITS
+            .into_iter()
+            .zip(["loop-authority", "loop-api", "loop-transport", "loop-api"])
+    {
         let p = unit_path(unit);
         trusted(&p, 0)?;
         let text = io(fs::read_to_string(p))?;
@@ -359,7 +358,7 @@ fn stage(candidate: &str, head: &str) -> Result<Value> {
     for name in [
         "architecture/python-sources.json",
         "architecture/runtime-data.json",
-        "clinx/mcp/registry.json",
+        "loop/mcp/registry.json",
     ] {
         let bytes = git(&["show", &format!("{head}:{name}")])?;
         build::write(&source.join(name), &bytes, 0o644)?;
@@ -454,7 +453,7 @@ fn recover(id: &str, execution: &str) -> Result<Value> {
     trusted(&unit, 0)?;
     let mut args = vec![
         "--socket".into(),
-        "/run/clinx-rust/authority.sock".into(),
+        "/run/loop-rust/authority.sock".into(),
         "--authority-uid".into(),
         "993".into(),
         "--recover-execution".into(),
@@ -465,8 +464,8 @@ fn recover(id: &str, execution: &str) -> Result<Value> {
     // original Provider evidence. It cannot stop services or send new work.
     let result = output(
         as_user(
-            "clinx-transport",
-            &release.join("clinx-native-transport"),
+            "loop-transport",
+            &release.join("loop-native-transport"),
             &args,
         ),
         90,
@@ -486,11 +485,11 @@ fn policy(hash: &str, op: &str) -> Result<Value> {
     if bytes.len() > 1024 * 1024 {
         return Err("ADMIN_POLICY_TOO_LARGE".into());
     }
-    let next: clinx_decision_kernel::business::Policy =
+    let next: loop_decision_kernel::business::Policy =
         serde_json::from_slice(&bytes).map_err(|_| "INVALID_POLICY")?;
     let next = serde_json::to_value(next).map_err(|_| "INVALID_POLICY")?;
     trusted(Path::new(MAINTENANCE), 0)?;
-    let db = clinx_decision_kernel::read_projection::readonly(
+    let db = loop_decision_kernel::read_projection::readonly(
         &Path::new(STATE).join("authority.sqlite3"),
         "ADMIN_STATE_UNAVAILABLE",
         false,
@@ -501,7 +500,7 @@ fn policy(hash: &str, op: &str) -> Result<Value> {
     drop(db);
     let path = Path::new(ROOT).join("config").join(format!(
         "policy-{}.json",
-        clinx_decision_kernel::execution_core::digest(&next)
+        loop_decision_kernel::execution_core::digest(&next)
     ));
     if !path.exists() {
         install::write(
@@ -533,7 +532,7 @@ fn policy(hash: &str, op: &str) -> Result<Value> {
         "--approved".into(),
     ];
     let receipt: Value = serde_json::from_str(&output(
-        as_user("clinx-authority", Path::new(MAINTENANCE), &args),
+        as_user("loop-authority", Path::new(MAINTENANCE), &args),
         60,
     )?)
     .map_err(|_| "ADMIN_RECEIPT_UNKNOWN")?;
@@ -576,11 +575,11 @@ pub fn run(args: &[String]) -> Result<Value> {
     let release = current()?;
     match args[0].as_str() {
         "status" => Ok(
-            json!({"release":release,"policy":policy_path()?,"services":system(&["show",UNITS[0],UNITS[1],UNITS[2],"clinx-rust-mcp.socket","-p","Id,MainPID,ActiveState,SubState,NRestarts"])?}),
+            json!({"release":release,"policy":policy_path()?,"services":system(&["show",UNITS[0],UNITS[1],UNITS[2],"loop-rust-mcp.socket","-p","Id,MainPID,ActiveState,SubState,NRestarts"])?}),
         ),
         "recover" => recover(&args[1], &args[2]),
         "nodes" => {
-            let registry = clinx_decision_kernel::node_registry::Registry::read(
+            let registry = loop_decision_kernel::node_registry::Registry::read(
                 &json!({"path":Path::new(CENTRE).join("registry.sqlite3"),"method":"registry.list_nodes","arguments":{"authorized_only":false}}),
             )?;
             Ok(
@@ -619,7 +618,7 @@ pub fn run(args: &[String]) -> Result<Value> {
                 "120",
             ]
             .map(String::from);
-            let status = io(as_user("clinx-api", &release.join("clinx-node-daemon"), &a).status())?;
+            let status = io(as_user("loop-api", &release.join("loop-node-daemon"), &a).status())?;
             if !status.success() {
                 return Err("ADMIN_PAIR_LISTENER_FAILED".into());
             }
@@ -662,7 +661,7 @@ pub fn run(args: &[String]) -> Result<Value> {
                 }
             }
             serde_json::from_str(&output(
-                as_user("clinx-api", &release.join("clinx-node-daemon"), &a),
+                as_user("loop-api", &release.join("loop-node-daemon"), &a),
                 15,
             )?)
             .map_err(|_| "ADMIN_SCOPE_RECEIPT_INVALID".into())
@@ -692,14 +691,14 @@ pub fn run(args: &[String]) -> Result<Value> {
             let mut a = vec![
                 "-i".into(),
                 "PATH=/usr/bin:/bin".into(),
-                format!("CLINX_RUST_PROVIDER_GATEWAYS={}", Value::Object(gateways)),
-                "CLINX_RUST_PROVIDER_GATEWAY_UID=990".into(),
-                release.join("clinx-provider").display().to_string(),
+                format!("LOOP_RUST_PROVIDER_GATEWAYS={}", Value::Object(gateways)),
+                "LOOP_RUST_PROVIDER_GATEWAY_UID=990".into(),
+                release.join("loop-provider").display().to_string(),
                 "--observe".into(),
                 route.into(),
                 request.to_string(),
             ];
-            let c = as_user("clinx-authority", Path::new("/usr/bin/env"), &a);
+            let c = as_user("loop-authority", Path::new("/usr/bin/env"), &a);
             a.clear();
             serde_json::from_str(&output(c, 45)?).map_err(|_| "ADMIN_PROBE_INVALID".into())
         }

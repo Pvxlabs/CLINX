@@ -53,8 +53,8 @@ supervision 明确仍为 ACTIVE_RUNTIME。`network_worker.py` 只做私有 stdio
 
 release 和 Monitor 源码共用 `architecture/python-sources.json`。新增私有 Worker 仅进入
 现有 runtime profiles；资格 fixture 不进入包。release 标记及安装检查要求
-`node_network=RUST_NODE_NETWORK_V1`，打包实际检查 `clinx-node --network-contract`。
-Mac build 使用本机 Rust 编译 `clinx-node` / `clinx-provider`，检查契约并分别签名。
+`node_network=RUST_NODE_NETWORK_V1`，打包实际检查 `loop-node --network-contract`。
+Mac build 使用本机 Rust 编译 `loop-node` / `loop-provider`，检查契约并分别签名。
 不会继承已退役 Python core，也不会把 Linux ELF 当作 Mac Helper。
 
 | 验证 | 结果 |
@@ -103,20 +103,20 @@ GitHub Linguist 可能延迟刷新；本表源码计量不等同于已部署语�
 
 仍须后续迁移，不能删或改标为 DEVOPS：
 
-1. `clinx/provider/native_history.py`、Provider 观察客户端、`clinx/monitor/`：原生历史、
+1. `loop/provider/native_history.py`、Provider 观察客户端、`loop/monitor/`：原生历史、
    ObservationDirectory、association、实时证据投影、四个 MCP 观察 callback。
    NodeRouter 的观察搜索/coverage 和 cursor 包装也依赖这条链；下一包优先收口这部分。
-2. `clinx/discovery/`：身份创建、OPAQUE enrollment、mDNS 和 LAN pairing 控制仍在 Python。
+2. `loop/discovery/`：身份创建、OPAQUE enrollment、mDNS 和 LAN pairing 控制仍在 Python。
    本轮迁的是既有配对身份的 Node 通信，不能宣称 discovery/enrollment 一并 Rust 化。
-3. `clinx/nodes/*entrypoint.py`、`clinx/transport/`：启动、注册/心跳循环、配置及 tunnel
+3. `loop/nodes/*entrypoint.py`、`loop/transport/`：启动、注册/心跳循环、配置及 tunnel
    supervision 仍为 Python；要在上述观察/配对协议接管后才能删除。
-4. `clinx/contracts/` 配置解析、`clinx/authority/` IPC/私有 callback 绑定：调用者尚未
+4. `loop/contracts/` 配置解析、`loop/authority/` IPC/私有 callback 绑定：调用者尚未
    全部变为 Rust supervisor，仍需维护现有配置与身份路径。显式注入的 Python SSL client
    兼容分支仍保留；正常 paired Node 路径已走 Rust。
 5. 新 macOS 产物的原生 toolchain、签名与独立测试身份设备闭环：需要在 Mac 验证，不用
    Linux 协议 fixture 或旧版本上线证据代替新产物结果。
 
-证据：`/data/artifacts/clinx-node-network-rust-20261025`；短 socket 临时目录
+证据：`/data/artifacts/loop-node-network-rust-20261025`；短 socket 临时目录
 `/data/artifacts/cn-net-25` 同属本任务，结束回收。保留源码 bundle、原 tests 归档、patch、
 构建/测试/失败日志、binary hashes、逐测试对照和 Git 提交/远端回执；临时 checkout、
 私有状态、venv 与构建 target 在收尾清除。生产服务、部署 target、生产数据库与任务不变。

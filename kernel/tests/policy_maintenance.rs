@@ -1,7 +1,7 @@
 //! Operator profile qualification: native stdio and real disposable Authority IPC.
 //! Preserves policy_maintenance.py's exact approval/review boundary. No Provider
 //! or execution worker is launched by this profile, including during restart.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     mcp::{self, NoObservations, Profile, Server},
     mcp_api::{Api, Config, Reads},
     native_transport::Authority,
@@ -83,7 +83,7 @@ fn exactly_four_tools_private_metadata_and_required_review_without_registry_muta
         if method == "initialize" {
             assert_eq!(
                 r["serverInfo"],
-                json!({"name":"clinx-policy-maintenance","version":"1"})
+                json!({"name":"loop-policy-maintenance","version":"1"})
             );
             assert_eq!(r["protocolVersion"], "2025-06-18");
         } else {
@@ -133,10 +133,10 @@ fn exactly_four_tools_private_metadata_and_required_review_without_registry_muta
         );
     }
     for name in [
-        "clinx_start_execution",
-        "clinx_cancel_execution",
-        "clinx_register_derived_git_target",
-        "clinx_list_observations",
+        "loop_start_execution",
+        "loop_cancel_execution",
+        "loop_register_derived_git_target",
+        "loop_list_observations",
     ] {
         let r = s
             .handle_profile(
@@ -240,17 +240,17 @@ fn exact_arguments_boolean_approval_review_binding_and_four_dispatches() {
 fn cli(r: &Runtime, requests: &[Value]) -> Vec<Value> {
     let path = r.temp.path().join("mcp.json");
     std::fs::write(&path, serde_json::to_vec(&config()).unwrap()).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loop-mcp"))
         .args(["--policy-maintenance", "--stdio", "--config"])
         .arg(path)
-        .env("CLINX_RUST_SOCKET", &r.endpoint)
+        .env("LOOP_RUST_SOCKET", &r.endpoint)
         .env(
-            "CLINX_RUST_UID",
+            "LOOP_RUST_UID",
             rustix::process::getuid().as_raw().to_string(),
         )
         // This profile must not expand or initialize observations.
-        .env("CLINX_RUST_OBSERVATION_READS", "1")
-        .env_remove("CLINX_OBSERVATION_CONFIG")
+        .env("LOOP_RUST_OBSERVATION_READS", "1")
+        .env_remove("LOOP_OBSERVATION_CONFIG")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -344,9 +344,9 @@ fn native_stdio_real_ipc_cas_review_active_history_restart_and_duplicate() {
 fn maintenance_cli_cannot_be_combined_with_observation_or_call_mode() {
     for args in [
         vec!["--policy-maintenance", "--stdio", "--observations-only"],
-        vec!["--policy-maintenance", "--call", "clinx_get_context"],
+        vec!["--policy-maintenance", "--call", "loop_get_context"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_clinx-mcp"))
+        let output = Command::new(env!("CARGO_BIN_EXE_loop-mcp"))
             .args(args)
             .output()
             .unwrap();

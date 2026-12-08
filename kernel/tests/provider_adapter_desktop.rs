@@ -2,8 +2,8 @@
 //! macOS + Accessibility permission and is NOT_RUN on Linux CI; these tests
 //! pin the fail-closed behavior on non-macOS hosts and the nominal session
 //! semantics that are platform-independent.
-use clinx_decision_kernel::provider_adapter::desktop::{DesktopProfile, GeminiDesktopAdapter};
-use clinx_decision_kernel::provider_adapter::{
+use loop_decision_kernel::provider_adapter::desktop::{DesktopProfile, GeminiDesktopAdapter};
+use loop_decision_kernel::provider_adapter::{
     CapabilityState, ProviderAdapter, ProviderSessionRef,
 };
 
@@ -52,7 +52,7 @@ fn desktop_session_identity_is_checked_before_platform_gate_subtleties() {
     // resume_session on a foreign provider id is rejected regardless of host.
     let mut adapter = adapter();
     let foreign = ProviderSessionRef {
-        clinx_session_id: "s".into(),
+        loop_session_id: "s".into(),
         provider_id: "other".into(),
         provider_handle: "h".into(),
         connection_generation: 1,

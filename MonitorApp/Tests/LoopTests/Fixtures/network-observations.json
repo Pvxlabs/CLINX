@@ -1,6 +1,6 @@
 {
   "detail": {
-    "schema_version": "clinx-observation-v1",
+    "schema_version": "loop-observation-v1",
     "item": {
       "binding_evidence": "THREAD_UNBOUND",
       "coverage": "PARTIAL",
@@ -30,7 +30,7 @@
         "turn_id": "turn-1"
       },
       "user_scope": "alice",
-      "schema_version": "clinx-observation-v1",
+      "schema_version": "loop-observation-v1",
       "received_at": 1791100629.6072705,
       "device_name": "Air",
       "freshness": "RECENT",
@@ -41,7 +41,7 @@
         "native_thread_id": "unmanaged",
         "task_ref": null,
         "execution_ref": null,
-        "entrypoint": "clinx_adopt_conversation",
+        "entrypoint": "loop_adopt_conversation",
         "enabled": false,
         "reason": "READ_SESSIONS_ONLY",
         "allowed_actions": []
@@ -70,7 +70,7 @@
     "read_only": true
   },
   "missing_result": {
-    "schema_version": "clinx-observation-v1",
+    "schema_version": "loop-observation-v1",
     "item": {
       "binding_evidence": "CANONICAL_ROUTE",
       "coverage": "PARTIAL",
@@ -79,7 +79,7 @@
       "observation_id": "obs_c857cfa41632833423d210d99ead28ca8a0b9c22",
       "project": "/approved",
       "provider": "codex_app_server",
-      "source": "CLINX_MANAGED",
+      "source": "LOOP_MANAGED",
       "source_client": "UNKNOWN",
       "source_generation": "generation-1",
       "source_updated_at": "",
@@ -100,7 +100,7 @@
         "turn_id": "turn-1"
       },
       "user_scope": "alice",
-      "schema_version": "clinx-observation-v1",
+      "schema_version": "loop-observation-v1",
       "received_at": 1791100629.6402833,
       "device_name": "Air",
       "freshness": "RECENT",
@@ -111,7 +111,7 @@
         "native_thread_id": "unmanaged",
         "task_ref": "task_fixture",
         "execution_ref": "exec_fixture",
-        "entrypoint": "clinx_prepare_execution",
+        "entrypoint": "loop_prepare_execution",
         "enabled": false,
         "reason": "READ_SESSIONS_ONLY",
         "allowed_actions": []

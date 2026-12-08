@@ -1,5 +1,5 @@
 //! Original Python discovery case/parameter migration, using private stores only.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     discovery_bootstrap as bootstrap, discovery_identity as identity, discovery_index as index,
     discovery_state::Runtime,
 };
@@ -282,7 +282,7 @@ fn actual_dns_remaining_ttl_and_interface_policy() {
         cmd("local_addresses", json!({"adapters":adapters})).unwrap(),
         json!(["10.1.1.2"])
     );
-    let mut raw = json!({"service":"alpha._clinx._tcp.local.","pointers":[{"type":12,"alias":"alpha._clinx._tcp.local.","remaining":30,"expired":false}],"records":[{"type":33,"remaining":30,"expired":false},{"type":16,"remaining":30,"expired":false}],"addresses":[{"type":1,"address":"0a000001","remaining":30,"expired":false}]});
+    let mut raw = json!({"service":"alpha._loop._tcp.local.","pointers":[{"type":12,"alias":"alpha._loop._tcp.local.","remaining":30,"expired":false}],"records":[{"type":33,"remaining":30,"expired":false},{"type":16,"remaining":30,"expired":false}],"addresses":[{"type":1,"address":"0a000001","remaining":30,"expired":false}]});
     let mut index = Index::new();
     for now in [0., 31.] {
         index.now = now;
@@ -293,7 +293,7 @@ fn actual_dns_remaining_ttl_and_interface_policy() {
         );
         index
             .update(
-                "alpha._clinx._tcp.local.",
+                "alpha._loop._tcp.local.",
                 props("alpha", &"a".repeat(64)),
                 refresh["addresses"].clone(),
                 refresh["ttl"].as_f64().unwrap(),
@@ -307,7 +307,7 @@ fn actual_dns_remaining_ttl_and_interface_policy() {
         cmd("refresh", raw.clone()).unwrap(),
         json!({"active":false})
     );
-    index.remove("alpha._clinx._tcp.local.");
+    index.remove("alpha._loop._tcp.local.");
     assert!(index.candidates().get("alpha").is_none());
     raw["pointers"][0]["expired"] = json!(false);
     raw["pointers"][0]["remaining"] = json!(30);
@@ -339,7 +339,7 @@ fn bootstrap_opt_in_private_files_bounded_tokens() {
     let temp = tempfile::tempdir().unwrap();
     let credential = temp.path().join("observer.env");
     let config = temp.path().join("monitor.json");
-    let token = format!("CLINX_OBSERVER_TOKEN={}\n", "x".repeat(48));
+    let token = format!("LOOP_OBSERVER_TOKEN={}\n", "x".repeat(48));
     std::fs::write(&credential, &token).unwrap();
     std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut raw = json!({"share_read_only_observer":true,"endpoint":"https://p620.example.ts.net","credential_file":credential});

@@ -4,9 +4,9 @@
 # OP ChatGPT consultations
 
 The existing MCP server now exposes five bounded message tools from
-`consultations.py`: `clinx_bind_chatgpt`, `clinx_submit_consultation`,
-`clinx_get_consultation`, `clinx_list_consultations` and
-`clinx_update_consultation`. They use two additional tables in the existing
+`consultations.py`: `loop_bind_chatgpt`, `loop_submit_consultation`,
+`loop_get_consultation`, `loop_list_consultations` and
+`loop_update_consultation`. They use two additional tables in the existing
 `TaskRegistry` SQLite database and never start/resume a Codex execution.
 
 OP binds an actually selected real ChatGPT conversation after explicit native

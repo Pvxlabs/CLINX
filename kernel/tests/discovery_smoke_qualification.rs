@@ -7,7 +7,7 @@ use std::{ffi::OsString, path::Path};
 #[test]
 fn real_nodes_pair_restart_both_directions_and_reject_wrong_tls_identity() {
     let receipt = smoke::run(
-        Path::new(env!("CARGO_BIN_EXE_clinx-node")),
+        Path::new(env!("CARGO_BIN_EXE_loop-node")),
         smoke::Mode::Loopback,
     )
     .unwrap();
@@ -28,11 +28,11 @@ fn lan_is_explicit_opt_in_and_arguments_cannot_supply_pairing_secrets() {
         assert!(smoke::options(args.into_iter().map(OsString::from)).is_err());
     }
     let (mode, path) = smoke::options(
-        ["--lan", "--node-binary", "/private/test/clinx-node"]
+        ["--lan", "--node-binary", "/private/test/loop-node"]
             .into_iter()
             .map(OsString::from),
     )
     .unwrap();
     assert!(mode == smoke::Mode::Lan);
-    assert_eq!(path, Path::new("/private/test/clinx-node"));
+    assert_eq!(path, Path::new("/private/test/loop-node"));
 }

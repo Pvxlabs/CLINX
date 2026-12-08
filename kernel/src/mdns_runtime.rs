@@ -12,7 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-const SERVICE: &str = "_clinx._tcp.local.";
+const SERVICE: &str = "_loop._tcp.local.";
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const CACHE_BOUND: usize = 4096;
 #[derive(Clone, Debug, PartialEq)]
@@ -984,7 +984,7 @@ mod tests {
     fn directed_queries_resolve_new_dependencies_without_unbounded_retries() {
         let now = Instant::now();
         let mut resolver = Resolver::default();
-        let fullname = vec!["instance._clinx._tcp.local.".to_owned()];
+        let fullname = vec!["instance._loop._tcp.local.".to_owned()];
         let host = vec!["host.local.".to_owned()];
         assert_eq!(resolver.due(&fullname, now), fullname);
         assert!(

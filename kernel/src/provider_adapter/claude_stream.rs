@@ -137,7 +137,7 @@ impl ClaudeStreamAdapter {
         let argv = self.argv(resume, session_id, model);
         let mut child = NdjsonChild::spawn_with_env(&argv, &self.profile.cwd, &self.profile.env)?;
         child.send_line(
-            &json!({"type":"control_request","request_id":"clinx-init",
+            &json!({"type":"control_request","request_id":"loop-init",
                     "request":{"subtype":"initialize"}})
             .to_string(),
         )?;
@@ -235,7 +235,7 @@ impl ClaudeStreamAdapter {
                 PermissionPolicy::Allow => json!({"behavior":"allow"}),
                 PermissionPolicy::Deny => json!({
                     "behavior":"deny",
-                    "message":"CLINX provider adapter denies tool use by policy"
+                    "message":"LOOP provider adapter denies tool use by policy"
                 }),
             },
             _ => {
@@ -325,7 +325,7 @@ impl ProviderAdapter for ClaudeStreamAdapter {
 
     fn create_session(
         &mut self,
-        clinx_session_id: &str,
+        loop_session_id: &str,
         cwd: &str,
         model: Option<&str>,
     ) -> Result<ProviderSessionRef> {
@@ -339,7 +339,7 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         self.spawn_session(None, Some(&handle), model)?;
         self.generation += 1;
         let session = ProviderSessionRef {
-            clinx_session_id: clinx_session_id.to_owned(),
+            loop_session_id: loop_session_id.to_owned(),
             provider_id: "claude-code".into(),
             provider_handle: handle,
             connection_generation: self.generation,
@@ -355,7 +355,7 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         self.spawn_session(Some(&session.provider_handle), None, None)?;
         self.generation += 1;
         let resumed = ProviderSessionRef {
-            clinx_session_id: session.clinx_session_id.clone(),
+            loop_session_id: session.loop_session_id.clone(),
             provider_id: session.provider_id.clone(),
             provider_handle: session.provider_handle.clone(),
             connection_generation: self.generation,
@@ -376,7 +376,7 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         if self.session.as_ref() != Some(session) {
             return Err("SESSION_IDENTITY_CONFLICT".into());
         }
-        if ctx.session_id != session.clinx_session_id
+        if ctx.session_id != session.loop_session_id
             || ctx.connection_generation != session.connection_generation
         {
             return Err("OPERATION_CONTEXT_CONFLICT".into());
@@ -467,7 +467,7 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         if self.session.as_ref() != Some(session) {
             return Err("SESSION_IDENTITY_CONFLICT".into());
         }
-        let request_id = format!("clinx-interrupt-{}", self.receipts + 1);
+        let request_id = format!("loop-interrupt-{}", self.receipts + 1);
         let child = self.child.as_mut().ok_or("TRANSPORT_LOSS")?;
         child.send_line(
             &json!({"type":"control_request","request_id":request_id,

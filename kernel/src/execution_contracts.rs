@@ -156,7 +156,7 @@ fn authority(v: &Value, scopes: &Value) -> Result<Value> {
     if unknown(&raw) {
         return Err("authority must be explicit and bounded".into());
     }
-    if fold(&raw) != "clinx_task_bounded" {
+    if fold(&raw) != "loop_task_bounded" {
         return Err(format!("unsupported authority: {}", pystr(v)));
     }
     let clean = scopes
@@ -174,7 +174,7 @@ fn authority(v: &Value, scopes: &Value) -> Result<Value> {
             "shell" | "generic_shell" | "arbitrary_command" | "remote_execute" | "host_control"
         )
     }) {
-        return Err("authority scope is outside the bounded CLINX surface".into());
+        return Err("authority scope is outside the bounded LOOP surface".into());
     }
     Ok(
         json!({"stable_identifier":fold(&raw),"scopes":clean,"status":"BOUNDED","identity_is_authority":false}),
@@ -228,7 +228,7 @@ fn build_route(a: &Value) -> Result<Value> {
     let binding = default(a, "conversation_binding", json!("UNBOUND"));
     let binding_text = s("conversation binding", &binding, false)?;
     Ok(
-        json!({"host":host,"surface":surface,"provider":provider,"transport":transport,"workspace":workspace(a)?,"conversation":{"binding":if binding_text.is_empty(){"UNBOUND"}else{&binding_text},"status":if truth(&binding)&&binding!="UNBOUND"{"BOUND"}else{"UNBOUND"}},"authority":authority(&default(a,"authority",json!("clinx_task_bounded")),&default(a,"authority_scopes",json!(["workspace_write"])))?,"network_policy":network(&default(a,"network_access",json!(false)))?,"project_identity":s("project_identity",&a["project_identity"],true)?,"routing_contract":CONTRACT,"separation":separation()}),
+        json!({"host":host,"surface":surface,"provider":provider,"transport":transport,"workspace":workspace(a)?,"conversation":{"binding":if binding_text.is_empty(){"UNBOUND"}else{&binding_text},"status":if truth(&binding)&&binding!="UNBOUND"{"BOUND"}else{"UNBOUND"}},"authority":authority(&default(a,"authority",json!("loop_task_bounded")),&default(a,"authority_scopes",json!(["workspace_write"])))?,"network_policy":network(&default(a,"network_access",json!(false)))?,"project_identity":s("project_identity",&a["project_identity"],true)?,"routing_contract":CONTRACT,"separation":separation()}),
     )
 }
 fn host_id(v: &Value) -> Result<String> {
@@ -615,7 +615,7 @@ fn build_policy(a: &Value) -> Result<Value> {
     }) {
         return Err("operation scope exceeds capability/class authority".into());
     }
-    let mut result = json!({"contract":"CLINX_EXECUTION_POLICY_V1","execution_surface":surface,"required_capabilities":caps,"operation_classes":classes,"production_mutation_intent":production,"host_executor_default":false,"business_action_authority":false});
+    let mut result = json!({"contract":"LOOP_EXECUTION_POLICY_V1","execution_surface":surface,"required_capabilities":caps,"operation_classes":classes,"production_mutation_intent":production,"host_executor_default":false,"business_action_authority":false});
     if !scopes.is_null() {
         result["operation_scopes"] = scopes;
     }
@@ -646,7 +646,7 @@ fn parse_policy(v: &Value) -> Result<Value> {
     ) {
         return Err("non-canonical execution policy".into());
     }
-    if raw["contract"] != "CLINX_EXECUTION_POLICY_V1" {
+    if raw["contract"] != "LOOP_EXECUTION_POLICY_V1" {
         return Err("unsupported execution policy contract".into());
     }
     if raw["host_executor_default"] != false {

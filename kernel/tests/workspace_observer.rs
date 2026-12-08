@@ -1,5 +1,5 @@
 //! Provider-only workspaces must not require filesystem access by the writer.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Project, Role, workspace_observer},
 };
@@ -10,8 +10,7 @@ mod oracle;
 
 #[test]
 fn native_observation_drives_all_workspace_gates_without_local_filesystem_fallback() {
-    let root =
-        std::env::temp_dir().join(format!("clinx-workspace-observer-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("loop-workspace-observer-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let program = oracle::install(&root, "observer-probe");
     let response = root.join("response.json");

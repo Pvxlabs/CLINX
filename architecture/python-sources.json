@@ -1,557 +1,557 @@
 {
   "schema": 1,
-  "target": "Rust core and client-appropriate frontend; thin Python compatibility only; all-source Python bytes strictly below 5% under CLINX_SOURCE_SIZE_V1",
+  "target": "Rust core and client-appropriate frontend; thin Python compatibility only; all-source Python bytes strictly below 5% under LOOP_SOURCE_SIZE_V1",
   "modules": [
     {
-      "path": "clinx/__init__.py",
+      "path": "loop/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Package namespace; no startup side effects",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/authority/__init__.py",
+      "path": "loop/authority/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current Python Rust IPC client and read/request mapping; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/authority/rust_authority.py",
+      "path": "loop/authority/rust_authority.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public Authority client and operation identity codec; local IPC, endpoint/peer checks, request validation and exact one-send ACK run in Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/authority/request_pipe.py",
+      "path": "loop/authority/request_pipe.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Bounded private child protocol forwarding existing authenticated Authority calls; no business selection, state, worker or retry",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/authority/rust_integration.py",
+      "path": "loop/authority/rust_integration.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Last real maintenance consumer migrated to clinx-maintenance. Remaining helper qualification uses native API; historical request semantics covered in Rust. Removed api_compat Python read callback transport as well."
+      "reason": "Last real maintenance consumer migrated to loop-maintenance. Remaining helper qualification uses native API; historical request semantics covered in Rust. Removed api_compat Python read callback transport as well."
     },
     {
-      "path": "clinx/authority/rust_reads.py",
+      "path": "loop/authority/rust_reads.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/authority/rust_worker_identity.py",
+      "path": "loop/authority/rust_worker_identity.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current Python Rust IPC client and read/request mapping; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/compat/__init__.py",
+      "path": "loop/compat/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/bridge.py",
+      "path": "loop/compat/bridge.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/completion_runtime.py",
+      "path": "loop/compat/completion_runtime.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/consultations.py",
+      "path": "loop/compat/consultations.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/desktop_publication.py",
+      "path": "loop/compat/desktop_publication.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/domain/__init__.py",
+      "path": "loop/compat/domain/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/domain/_model.py",
+      "path": "loop/compat/domain/_model.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/domain/event.py",
+      "path": "loop/compat/domain/event.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/execution_liveness.py",
+      "path": "loop/compat/execution_liveness.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/historical_handoff.py",
+      "path": "loop/compat/historical_handoff.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/m9_integration.py",
+      "path": "loop/compat/m9_integration.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/native_input_recovery.py",
+      "path": "loop/compat/native_input_recovery.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/native_lifecycle.py",
+      "path": "loop/compat/native_lifecycle.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/node_execution_adapter.py",
+      "path": "loop/compat/node_execution_adapter.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/prepared_requests.py",
+      "path": "loop/compat/prepared_requests.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/result_ingestion.py",
+      "path": "loop/compat/result_ingestion.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/shadow_ledger/__init__.py",
+      "path": "loop/compat/shadow_ledger/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/shadow_ledger/errors.py",
+      "path": "loop/compat/shadow_ledger/errors.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/shadow_ledger/models.py",
+      "path": "loop/compat/shadow_ledger/models.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/shadow_ledger/schema.py",
+      "path": "loop/compat/shadow_ledger/schema.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/shadow_ledger/store.py",
+      "path": "loop/compat/shadow_ledger/store.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/task_projection.py",
+      "path": "loop/compat/task_projection.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/task_registry.py",
+      "path": "loop/compat/task_registry.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/thread_identity.py",
+      "path": "loop/compat/thread_identity.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/compat/unstarted_recovery.py",
+      "path": "loop/compat/unstarted_recovery.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Retired: Rust native Transport and Authority transactions replace local Mac task state, dispatch, completion, cancellation, recovery and metadata outbox. Historical SQLite repair commands retire with that database contract; use exact historical Git source for offline maintenance."
     },
     {
-      "path": "clinx/contracts/__init__.py",
+      "path": "loop/contracts/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Shared Python contract/config validation still used at runtime; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/dispatch_errors.py",
+      "path": "loop/contracts/dispatch_errors.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Shared Python contract/config validation still used at runtime; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/execution_policy.py",
+      "path": "loop/contracts/execution_policy.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public policy dataclass/JSON codec and error API; normalization, scope, permit, route checks and CAS hash delegated to Rust; not a second Authority policy writer",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/execution_semantics.py",
+      "path": "loop/contracts/execution_semantics.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public identity DTO/codec including active host normalization; normalization/build/parse/routing validation delegated to Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/runtime_config.py",
+      "path": "loop/contracts/runtime_config.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public BridgeConfig DTO for remaining compatibility/qualification consumers. Runtime/installation config parsing and validation now use Rust.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/runtime_contracts.py",
+      "path": "loop/contracts/runtime_contracts.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Shared Python contract/config validation still used at runtime; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/thread_identity.py",
+      "path": "loop/contracts/thread_identity.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Shared Python contract/config validation still used at runtime; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/workspace_contract.py",
+      "path": "loop/contracts/workspace_contract.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Last Python MCP factory consumer retired; Rust Node selectors, request validation and Authority workspace contracts remain authoritative."
     },
     {
-      "path": "clinx/discovery/__init__.py",
+      "path": "loop/discovery/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current mDNS/pairing/device discovery; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/discovery/cli.py",
+      "path": "loop/discovery/cli.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Historical CLI exec facade; invokes Rust device executable with no Python DEV fallback.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/discovery/discovery.py",
+      "path": "loop/discovery/discovery.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public candidate DTO and explicit injected test index; normal DNS-SD UDP, interface IO, advertisement, TTL cache and discovery run in Rust mdns_runtime",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/discovery/identity.py",
+      "path": "loop/discovery/identity.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Python identity/store DTO and private worker binding; key/certificate creation, validation, locking and durable store IO run in Rust discovery_identity/enrollment",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/discovery/monitor_helper.py",
+      "path": "loop/discovery/monitor_helper.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Historical exec alias has no import or dynamic-file consumer in tracked source or preserved local tests; Swift calls clinx-node --discovery-gui directly."
+      "reason": "Historical exec alias has no import or dynamic-file consumer in tracked source or preserved local tests; Swift calls loop-node --discovery-gui directly."
     },
     {
-      "path": "clinx/discovery/observer_bootstrap.py",
+      "path": "loop/discovery/observer_bootstrap.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public Observer connection codec delegates exact URL/config validation to Rust discovery_bootstrap; no Python URL or private-config implementation.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/discovery/pairing.py",
+      "path": "loop/discovery/pairing.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Rust OPAQUE/window qualification DTOs; retired SPAKE2 API fails closed before IO. No Python PAKE/HKDF implementation.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/discovery/transport.py",
+      "path": "loop/discovery/transport.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Rust enrollment/session DTOs and independent OpenSSL oracle; obsolete DEV_ONLY Python TLS server/client removed.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/host/__init__.py",
+      "path": "loop/host/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current Host subprocess, operation and delivery implementation; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/host/derived_git_targets.py",
+      "path": "loop/host/derived_git_targets.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "No current runtime or maintenance caller; current Git target checks owned by Rust business_targets/host_executor; historical local tests of retired Python core preserved"
     },
     {
-      "path": "clinx/host/host_contract.py",
+      "path": "loop/host/host_contract.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Frozen Python command catalog reference for migration qualification; not loaded by runtime.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/host/host_executor.py",
+      "path": "loop/host/host_executor.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Replaced by Rust Host executor, exact Provider sessions and existing Authority delivery transactions; no Python dispatcher/runner fallback."
     },
     {
-      "path": "clinx/host/production_workflows.py",
+      "path": "loop/host/production_workflows.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public workflow DTO only; schema, validation and rendering call Rust runtime_config and the existing Host workflow contract.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/host/rust_host.py",
+      "path": "loop/host/rust_host.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Replaced by Rust Host executor, exact Provider sessions and existing Authority delivery transactions; no Python dispatcher/runner fallback."
     },
     {
-      "path": "clinx/host/tool_delivery.py",
+      "path": "loop/host/tool_delivery.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Replaced by Rust Host executor, exact Provider sessions and existing Authority delivery transactions; no Python dispatcher/runner fallback."
     },
     {
-      "path": "clinx/mcp/__init__.py",
+      "path": "loop/mcp/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Namespace for shared registry.json schemas compiled into Rust; Python server removed.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/mcp/consultation_schema.py",
+      "path": "loop/mcp/consultation_schema.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Replaced by the canonical MCP registry compiled into Rust; no remaining imports"
     },
     {
-      "path": "clinx/mcp/mcp_server.py",
+      "path": "loop/mcp/mcp_server.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Rust clinx-mcp business, observation and policy-maintenance profiles replace the last Python server/factory; remaining Node qualifications ported with original assertions."
+      "reason": "Rust loop-mcp business, observation and policy-maintenance profiles replace the last Python server/factory; remaining Node qualifications ported with original assertions."
     },
     {
-      "path": "clinx/mcp/rust_mcp.py",
+      "path": "loop/mcp/rust_mcp.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Replaced by the canonical MCP registry compiled into Rust; no remaining imports"
     },
     {
-      "path": "clinx/monitor/__init__.py",
+      "path": "loop/monitor/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/monitor/native_associations.py",
+      "path": "loop/monitor/native_associations.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "No remaining tracked or preserved-local Python, Rust, Swift, shell, service or dynamic-name consumer; former Python MCP/Observer factory retired. Current Rust observation/Provider implementation and qualification remain."
     },
     {
-      "path": "clinx/monitor/native_observation_bridge.py",
+      "path": "loop/monitor/native_observation_bridge.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/monitor/network_observation.py",
+      "path": "loop/monitor/network_observation.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/monitor/observation_mcp.py",
+      "path": "loop/monitor/observation_mcp.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Rust observation profile owns all tools; last Python factory consumer retired."
     },
     {
-      "path": "clinx/monitor/observation_source.py",
+      "path": "loop/monitor/observation_source.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/monitor/observer_server.py",
+      "path": "loop/monitor/observer_server.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/monitor/rust_monitor.py",
+      "path": "loop/monitor/rust_monitor.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "No remaining tracked or preserved-local Python, Rust, Swift, shell, service or dynamic-name consumer; former Python MCP/Observer factory retired. Current Rust observation/Provider implementation and qualification remain."
     },
     {
-      "path": "clinx/monitor/rust_observation.py",
+      "path": "loop/monitor/rust_observation.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Monitor Python API closure retired after qualification callers switched to native Observer/Node IPC; original assert/parameter mapping and independent historical SQL/HTTP oracle retained."
     },
     {
-      "path": "clinx/nodes/__init__.py",
+      "path": "loop/nodes/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current node protocol/registration/routing and Helper entry; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/nodes/node_centre_entrypoint.py",
+      "path": "loop/nodes/node_centre_entrypoint.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Public compatibility or qualification API; not shipped in the native runtime. Historical CLI alias that execs Rust clinx-node-daemon; Rust assembles Centre, paired Authority route and Collector lifecycle",
+      "reason": "Public compatibility or qualification API; not shipped in the native runtime. Historical CLI alias that execs Rust loop-node-daemon; Rust assembles Centre, paired Authority route and Collector lifecycle",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/nodes/node_protocol.py",
+      "path": "loop/nodes/node_protocol.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Node/Scope DTOs, local sharing configuration and protocol facade; observation fanout, exact route/ACK/cursor/service projection owned by Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/nodes/node_runtime.py",
+      "path": "loop/nodes/node_runtime.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Existing paired identity/config objects and opaque IO callbacks; reverse Authority/remote provider scope and exact ACK validation owned by Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/nodes/node_service_entrypoint.py",
+      "path": "loop/nodes/node_service_entrypoint.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Current Helper executes clinx-node-daemon; historical factory configuration constraints verified through native process qualification, obsolete Python object/mock-only interfaces retired."
+      "reason": "Current Helper executes loop-node-daemon; historical factory configuration constraints verified through native process qualification, obsolete Python object/mock-only interfaces retired."
     },
     {
-      "path": "clinx/nodes/provider_relay.py",
+      "path": "loop/nodes/provider_relay.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Private Rust Node relay/gateway bindings and installed endpoint configuration; no Python socket, buffer state or submission decisions.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/nodes/rust_node_adapter.py",
+      "path": "loop/nodes/rust_node_adapter.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Thin Rust Node request client; target, canonical handoff, start/cancel/context checks live in Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/provider/__init__.py",
+      "path": "loop/provider/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current Codex Provider protocol/native history/evidence reads; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/provider/app_server.py",
+      "path": "loop/provider/app_server.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public Provider API/DTO/exception mapping and explicit injected test IO. Rust owns normal Process/SSH/Unix transports, framing, client request contracts, models and RPC lifecycle.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/provider/desktop_socket.py",
+      "path": "loop/provider/desktop_socket.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Replaced by clinx-provider --desktop-socket: exact existing path/peer/witness/inode validation and fixed alias maintenance in Rust; no remaining import or installer caller"
+      "reason": "Replaced by loop-provider --desktop-socket: exact existing path/peer/witness/inode validation and fixed alias maintenance in Rust; no remaining import or installer caller"
     },
     {
-      "path": "clinx/provider/liveness.py",
+      "path": "loop/provider/liveness.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "No remaining tracked or preserved-local Python, Rust, Swift, shell, service or dynamic-name consumer; former Python MCP/Observer factory retired. Current Rust observation/Provider implementation and qualification remain."
     },
     {
-      "path": "clinx/provider/native_history.py",
+      "path": "loop/provider/native_history.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Typed private Rust native-history client and historical protocol constants; no Python SQL/parser/state machine. Unused historical SQL budget helper retired.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/provider/native_provider.py",
+      "path": "loop/provider/native_provider.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Endpoint/readonly Provider and OS IO facade plus exact-turn maintenance read; multi-provider evidence selection and native writer proof owned by Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/provider/native_writer_probe.py",
+      "path": "loop/provider/native_writer_probe.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Public writer probe binding and explicit injected qualification callback; normal exact OS/process/FD evidence and read-only probe execution run solely in Rust observation_runtime",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/provider/rust_workspace_probe.py",
+      "path": "loop/provider/rust_workspace_probe.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Retired: Rust workspace_probe and clinx-provider inspect/observe execute fixed metadata reads through the authenticated Provider; no Python metadata implementation remains."
+      "reason": "Retired: Rust workspace_probe and loop-provider inspect/observe execute fixed metadata reads through the authenticated Provider; no Python metadata implementation remains."
     },
     {
-      "path": "clinx/transport/__init__.py",
+      "path": "loop/transport/__init__.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Current transport and tunnel supervisor implementation; target owner Rust",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/transport/rust_transport.py",
+      "path": "loop/transport/rust_transport.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Replaced by Rust Host executor, exact Provider sessions and existing Authority delivery transactions; no Python dispatcher/runner fallback."
     },
     {
-      "path": "clinx/transport/tunnel_reliability.py",
+      "path": "loop/transport/tunnel_reliability.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Retained public qualification API for injected clock/process IO; normal CLI execs standalone Rust clinx-tunnel. Rust owns supervisor lifecycle, health, drain and durable recovery.",
+      "reason": "Retained public qualification API for injected clock/process IO; normal CLI execs standalone Rust loop-tunnel. Rust owns supervisor lifecycle, health, drain and durable recovery.",
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
@@ -606,7 +606,7 @@
       "path": "rust_stdio.py",
       "role": "DEAD",
       "profiles": [],
-      "replacement": "kernel/src/bin/clinx-mcp-relay.rs",
+      "replacement": "kernel/src/bin/loop-mcp-relay.rs",
       "reason": "Replaced with qualified Rust byte relay; no task-state logic"
     },
     {
@@ -753,7 +753,7 @@
       "path": "scripts/transfer_rust_native_session.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "Rust clinx-maintenance transfer-native-session preserves exact Provider/Authority/inode/FD/durable receipt workflow; no Python runtime or guessed worker home."
+      "reason": "Rust loop-maintenance transfer-native-session preserves exact Provider/Authority/inode/FD/durable receipt workflow; no Python runtime or guessed worker home."
     },
     {
       "path": "scripts/tunnel_release_cas.py",
@@ -794,13 +794,13 @@
       "path": "tools/maintenance/observer_history_guard.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "clinx-observer --history-mount-guard preserves six fixed inode probes and active-PID guarded Observer-only try-restart; source service template updated, not deployed."
+      "reason": "loop-observer --history-mount-guard preserves six fixed inode probes and active-PID guarded Observer-only try-restart; source service template updated, not deployed."
     },
     {
       "path": "tools/maintenance/policy_maintenance.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "No current CLI consumer remains after the Rust operator-only MCP profile replaces policy validation/framing; invoke clinx-mcp --policy-maintenance with compiled JSON. Historical restore tools use exact old source."
+      "reason": "No current CLI consumer remains after the Rust operator-only MCP profile replaces policy validation/framing; invoke loop-mcp --policy-maintenance with compiled JSON. Historical restore tools use exact old source."
     },
     {
       "path": "tools/qualification/__init__.py",
@@ -864,7 +864,7 @@
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/contracts/host_config.py",
+      "path": "loop/contracts/host_config.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Host configuration values required by remaining Python TOML readers; no process or state implementation.",
@@ -874,7 +874,7 @@
       "path": "tools/build/host_runtime_config.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "clinx-node --compile-config host uses the existing Rust configuration contract; installers invoke their verified release binary."
+      "reason": "loop-node --compile-config host uses the existing Rust configuration contract; installers invoke their verified release binary."
     },
     {
       "path": "fixtures/test_rust_host_runtime.py",
@@ -893,7 +893,7 @@
       "path": "tools/build/mcp_runtime_config.py",
       "role": "DEAD",
       "profiles": [],
-      "reason": "clinx-node --compile-config mcp preserves static aliases without adding runtime self-routes; installers invoke their verified release binary."
+      "reason": "loop-node --compile-config mcp preserves static aliases without adding runtime self-routes; installers invoke their verified release binary."
     },
     {
       "path": "fixtures/test_rust_node_runtime.py",
@@ -903,7 +903,7 @@
       "purpose": "Retired in the complete native-source convergence; native replacements and original assertion mappings are recorded in docs/RUST_PYTHON_RETIREMENT.md."
     },
     {
-      "path": "clinx/nodes/network_worker.py",
+      "path": "loop/nodes/network_worker.py",
       "role": "DEAD",
       "profiles": [],
       "reason": "Public compatibility or qualification API; not shipped in the native runtime. Bounded multiplexed private stdio and callbacks for Rust clients; request-specific timeout preserved without automatic replay",

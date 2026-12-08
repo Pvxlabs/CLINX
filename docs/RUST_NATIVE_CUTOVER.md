@@ -4,7 +4,7 @@
 # Rust 原生生产入口切换
 
 日期：2026-10-25，Asia/Shanghai。证据根：
-`/data/artifacts/clinx-native-cutover-20261025`。
+`/data/artifacts/loop-native-cutover-20261025`。
 
 最终状态：**原生入口切换及大回执前向修复已部署，生产回读 PASS**。
 当前 Authority、Dispatcher、MCP、Centre 与 MCP relay 使用
@@ -38,7 +38,7 @@ Go transport SHA 为 `31f83c5cab00cdb17b594085706190106d174a88d49ea6e7edec8e3823
 - 本地和云端 MCP 对同一新任务精确返回 `SUCCEEDED / ACKED / RELEASED`。
   execution 为 `exec_10994749ac072058c30cc0c97ec77de6`，thread 为
   `01a17398-9ca3-7d82-bd3f-8409c9767af4`，turn 为 `01a17398-9d99-74c3-ae8f-9d82b4a8fef0`。
-  原始响应为 `CLINX_RUST_CUTOVER_OK_20261025_NATIVE`，验收提示禁止工具、文件和网络操作。
+  原始响应为 `LOOP_RUST_CUTOVER_OK_20261025_NATIVE`，验收提示禁止工具、文件和网络操作。
 - 重复 start 同一 prepared 返回同一个已完成 execution。
 - 自建取消验收 `exec_f9b637f713cc15ea53adb81e03cc5107` 在发送前取消，返回
   `CANCELLED / NOT_DISPATCHED / RELEASED`，没有创建 Provider thread/turn。

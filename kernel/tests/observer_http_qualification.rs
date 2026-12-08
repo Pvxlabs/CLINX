@@ -1,8 +1,8 @@
 //! Migrated case-for-case from fixtures/test_rust_observer_http.py.
 #[path = "support/observer_fixture.rs"]
 mod fixture;
-use clinx_decision_kernel::observer_http::{Result, Runtime};
 use fixture::{Callback, Server, http, raw};
+use loop_decision_kernel::observer_http::{Result, Runtime};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},

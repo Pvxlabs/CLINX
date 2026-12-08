@@ -29,7 +29,7 @@ pub fn options(args: impl Iterator<Item = OsString>) -> Result<(Mode, PathBuf)> 
     let node = match args.next() {
         None => std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent()?.parent().map(|p| p.join("clinx-node")))
+            .and_then(|p| p.parent()?.parent().map(|p| p.join("loop-node")))
             .ok_or("SMOKE_NODE_BINARY_REQUIRED")?,
         Some(flag) if flag == "--node-binary" => args
             .next()
@@ -298,15 +298,15 @@ impl Drop for Node {
 
 pub fn run(binary: &Path, mode: Mode) -> Result<Value> {
     let state = tempfile::Builder::new()
-        .prefix("clinx-discovery-smoke-")
+        .prefix("loop-discovery-smoke-")
         .tempdir()
         .map_err(|_| "SMOKE_PRIVATE_STATE_UNAVAILABLE")?;
     let suffix = format!(
         "{:x}",
         Sha256::digest(state.path().as_os_str().as_encoded_bytes())
     );
-    let alpha = "clinx-smoke-a-".to_owned() + &suffix[..16];
-    let beta = "clinx-smoke-b-".to_owned() + &suffix[..16];
+    let alpha = "loop-smoke-a-".to_owned() + &suffix[..16];
+    let beta = "loop-smoke-b-".to_owned() + &suffix[..16];
     let mut a = Node::start(binary, state.path().join("a"), &alpha, mode)?;
     let mut b = Node::start(binary, state.path().join("b"), &beta, mode)?;
     let candidate = a.candidate(&b)?;
@@ -339,7 +339,7 @@ pub fn run(binary: &Path, mode: Mode) -> Result<Value> {
     let mut imposter = Node::start(
         binary,
         state.path().join("imposter"),
-        &("clinx-smoke-imposter-".to_owned() + &suffix[..16]),
+        &("loop-smoke-imposter-".to_owned() + &suffix[..16]),
         mode,
     )?;
     let mut target = a.candidate(&b)?;

@@ -129,14 +129,14 @@ final class ActivityTests: XCTestCase {
             "observed_at": "2026-10-02T04:00:00Z", "source": "CODEX_NATIVE_HISTORY",
             "availability": "AVAILABLE", "reason": NSNull(), "items": [],
             "next_cursor": NSNull(), "older_cursor": NSNull(), "has_more": false,
-            "execution_mode": "tmux", "tmux_session": "clx-demo"
+            "execution_mode": "tmux", "tmux_session": "loop-demo"
         ]
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let page = try decoder.decode(ActivityPage.self,
             from: JSONSerialization.data(withJSONObject: json))
         XCTAssertEqual(page.executionMode, "tmux")
-        XCTAssertEqual(page.tmuxSession, "clx-demo")
+        XCTAssertEqual(page.tmuxSession, "loop-demo")
 
         var legacy = json
         legacy.removeValue(forKey: "execution_mode")

@@ -16,7 +16,7 @@ struct Relay(Child);
 impl Relay {
     fn start(endpoint: &Path) -> Self {
         Self(
-            Command::new(env!("CARGO_BIN_EXE_clinx-mcp-relay"))
+            Command::new(env!("CARGO_BIN_EXE_loop-mcp-relay"))
                 .arg("--socket")
                 .arg(endpoint)
                 .stdin(Stdio::piped())

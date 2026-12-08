@@ -1,7 +1,7 @@
 //! Claude external observation: fd/cmdline/cwd discovery, bounded from-start
 //! transcript tailing, live activity projection and result-on-exit semantics.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     EngineConfig, Store,
     external::{
         self, claude, process,
@@ -19,7 +19,7 @@ use std::{
 };
 
 const ID: &str = "389a204d-9d59-476c-bce5-5c52c4a7ff8f";
-const SLUG: &str = "-work-dev-clinx";
+const SLUG: &str = "-work-dev-loop";
 const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz012345";
 
 fn write_lines(path: &Path, records: &[Value]) {
@@ -74,8 +74,8 @@ fn candidate(root: &Path) -> Candidate {
             .unwrap_or(10),
         boot_id: process::boot_id().unwrap_or_else(|| "boot".into()),
         started_unix: model::unix_now(),
-        workspace: PathBuf::from("/work/dev/clinx"),
-        project: "clinx".into(),
+        workspace: PathBuf::from("/work/dev/loop"),
+        project: "loop".into(),
         tmux_session: Some("dev".into()),
         tty: Some("/dev/pts/10".into()),
         cmdline: vec!["claude".into()],
@@ -143,7 +143,7 @@ fn discovery_prefers_cmdline_then_fd_then_unique_cwd_transcript() {
 
     let cmdline = proc(
         &["claude", "--session-id", ID],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         Vec::new(),
         model::unix_now(),
     );
@@ -152,11 +152,11 @@ fn discovery_prefers_cmdline_then_fd_then_unique_cwd_transcript() {
     assert_eq!(found[0].source, CandidateSource::Cmdline);
     assert_eq!(found[0].session_identity, ID);
     assert_eq!(found[0].tmux_session.as_deref(), Some("dev"));
-    assert_eq!(found[0].project, "clinx");
+    assert_eq!(found[0].project, "loop");
 
     let fd = proc(
         &["claude"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         vec![PathBuf::from(format!("/tmp/claude-1001/{SLUG}/{ID}/tasks"))],
         model::unix_now(),
     );
@@ -167,11 +167,11 @@ fn discovery_prefers_cmdline_then_fd_then_unique_cwd_transcript() {
     // Engine pane markers win even if tmux enumeration is unavailable.
     let mut owned = proc(
         &["claude", "--session-id", ID],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         Vec::new(),
         model::unix_now(),
     );
-    owned.environ = vec![("CLINX_TASK_REF".into(), "tsk_managed".into())];
+    owned.environ = vec![("LOOP_TASK_REF".into(), "tsk_managed".into())];
     assert!(claude::discover(&[owned], &panes, &parents, root.path()).is_empty());
 
     let now = model::unix_now();
@@ -179,7 +179,7 @@ fn discovery_prefers_cmdline_then_fd_then_unique_cwd_transcript() {
     write_lines(&path, &[assistant("old", "end_turn")]);
     let cwd = proc(
         &["claude"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         Vec::new(),
         now.saturating_sub(3_600),
     );
@@ -195,7 +195,7 @@ fn discovery_prefers_cmdline_then_fd_then_unique_cwd_transcript() {
     );
     let ambiguous = proc(
         &["claude"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         Vec::new(),
         now.saturating_sub(3_600),
     );
@@ -228,7 +228,7 @@ fn observer_streams_activity_idle_and_writes_result_only_after_exit() {
     let task = store.get_task(&task_ref).unwrap().unwrap();
     assert_eq!(task.state, model::TASK_RUNNING);
     assert_eq!(task.stage, model::TASK_RUNNING);
-    assert_eq!(task.title, "clinx「dev · Claude」");
+    assert_eq!(task.title, "loop「dev · Claude」");
     let before_exit = store.recent_events(&task_ref, 50).unwrap();
     assert!(
         before_exit

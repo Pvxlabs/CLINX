@@ -3,8 +3,8 @@
 //! stdio. Covers handshake capability mapping, session create/load, turn
 //! observation to terminal `stopReason`, exact-turn evidence, generation
 //! fencing on resume, and cancel evidence — without a live agent or quota.
-use clinx_decision_kernel::provider_adapter::acp::{AcpAdapter, AcpProfile};
-use clinx_decision_kernel::provider_adapter::{
+use loop_decision_kernel::provider_adapter::acp::{AcpAdapter, AcpProfile};
+use loop_decision_kernel::provider_adapter::{
     CapabilityState, Correlation, OperationContext, Outcome, PermissionPolicy, ProviderAdapter,
     ProviderSessionRef,
 };
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 fn fixture(mode: &str, cwd: &std::path::Path) -> AcpAdapter {
     AcpAdapter::new(AcpProfile {
         provider_id: "fake-acp".into(),
-        bin: env!("CARGO_BIN_EXE_clinx_acp_fixture_agent").into(),
+        bin: env!("CARGO_BIN_EXE_loop_acp_fixture_agent").into(),
         extra_args: vec![],
         env: vec![("FAKE_ACP_MODE".into(), mode.into())],
         cwd: cwd.to_path_buf(),
@@ -27,7 +27,7 @@ fn ctx(session: &ProviderSessionRef, op: &str) -> OperationContext {
     OperationContext {
         execution_id: "exec-acp".into(),
         attempt_id: "attempt-acp".into(),
-        session_id: session.clinx_session_id.clone(),
+        session_id: session.loop_session_id.clone(),
         operation_id: op.into(),
         connection_generation: session.connection_generation,
         assignment_id: None,
@@ -35,7 +35,7 @@ fn ctx(session: &ProviderSessionRef, op: &str) -> OperationContext {
 }
 
 fn workdir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("clinx-acp-test-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("loop-acp-test-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -53,7 +53,7 @@ fn acp_handshake_create_turn_and_exact() {
     assert_eq!(caps.state("turn.exact_read"), CapabilityState::Unsupported);
 
     let session = adapter
-        .create_session("clinx-acp-sess", work.to_str().unwrap(), None)
+        .create_session("loop-acp-sess", work.to_str().unwrap(), None)
         .unwrap();
     assert_eq!(session.provider_handle, "fake-acp-session-1");
 
@@ -94,7 +94,7 @@ fn acp_resume_replays_updates_under_new_generation() {
     let mut adapter = fixture("eager", &work);
     adapter.handshake().unwrap();
     let session = adapter
-        .create_session("clinx-acp-sess", work.to_str().unwrap(), None)
+        .create_session("loop-acp-sess", work.to_str().unwrap(), None)
         .unwrap();
 
     let resumed = adapter.resume_session(&session).unwrap();
@@ -124,7 +124,7 @@ fn acp_interrupt_produces_cancel_evidence() {
     let mut adapter = fixture("cancel_wait", &work);
     adapter.handshake().unwrap();
     let session = adapter
-        .create_session("clinx-acp-sess", work.to_str().unwrap(), None)
+        .create_session("loop-acp-sess", work.to_str().unwrap(), None)
         .unwrap();
     let c = ctx(&session, "op-cancel");
 

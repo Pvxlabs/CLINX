@@ -86,7 +86,7 @@ pub fn acquire(
 }
 pub fn qualified(path: &Path) -> Result<PathBuf> {
     let m = value(path)?;
-    if m["schema"] != "CLINX_TRANSPORT_RUNTIME_CANDIDATE_V1"
+    if m["schema"] != "LOOP_TRANSPORT_RUNTIME_CANDIDATE_V1"
         || m["status"] != "BUILT_OFFLINE_NOT_DEPLOYED"
         || m["upstream_commit"] != COMMIT
         || m["upstream_archive_sha256"] != SOURCE_SHA
@@ -318,7 +318,7 @@ pub fn build(source_archive: &Path, go_archive: &Path, output: &Path) -> Result<
             &source,
         )?;
         Ok(
-            json!({"schema":"CLINX_TRANSPORT_RUNTIME_CANDIDATE_V1","status":"BUILT_OFFLINE_NOT_DEPLOYED","upstream_commit":COMMIT,"upstream_archive_sha256":SOURCE_SHA,"upstream_patch":null,"go_archive_sha256":GO_SHA,"go_version":version,"entrypoint":ENTRYPOINT,"build_flags":flags,"binary":{"path":binary,"sha256":digest(&binary)?},"dependencies_sha256":digest(&output.join("dependencies.txt"))?,"source_files_manifest_sha256":digest(&output.join("upstream-source-files.json"))?,"builder_sha256":digest(&output.join("builder-source.rs"))?,"builder_language":"RUST","builder_shared_sources_sha256":digest(&output.join("builder-shared-sources.json"))?,"reproducible_across_source_paths":true,"embedded_codex":"NOT_LINKED","deployed":false,"production_acceptance":"NOT_RUN","activation_authority":"NOT_GRANTED_FOR_THIS_ARTIFACT"}),
+            json!({"schema":"LOOP_TRANSPORT_RUNTIME_CANDIDATE_V1","status":"BUILT_OFFLINE_NOT_DEPLOYED","upstream_commit":COMMIT,"upstream_archive_sha256":SOURCE_SHA,"upstream_patch":null,"go_archive_sha256":GO_SHA,"go_version":version,"entrypoint":ENTRYPOINT,"build_flags":flags,"binary":{"path":binary,"sha256":digest(&binary)?},"dependencies_sha256":digest(&output.join("dependencies.txt"))?,"source_files_manifest_sha256":digest(&output.join("upstream-source-files.json"))?,"builder_sha256":digest(&output.join("builder-source.rs"))?,"builder_language":"RUST","builder_shared_sources_sha256":digest(&output.join("builder-shared-sources.json"))?,"reproducible_across_source_paths":true,"embedded_codex":"NOT_LINKED","deployed":false,"production_acceptance":"NOT_RUN","activation_authority":"NOT_GRANTED_FOR_THIS_ARTIFACT"}),
         )
     })();
     let cleanup = archive::remove_transient(&transient);

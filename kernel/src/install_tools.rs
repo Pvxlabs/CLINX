@@ -33,10 +33,10 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            root: "/var/lib/clinx-rust".into(),
+            root: "/var/lib/loop-rust".into(),
             systemd: "/etc/systemd/system".into(),
             tmpfiles: "/etc/tmpfiles.d".into(),
-            run: "/run/clinx-rust".into(),
+            run: "/run/loop-rust".into(),
         }
     }
 }
@@ -106,7 +106,7 @@ pub fn validate_release(release: &Path, expected_uid: u32, callers: bool) -> Res
         ),
         (
             "source_layout",
-            "qualified-clinx-v1",
+            "qualified-loop-v1",
             "QUALIFIED_PACKAGE_LAYOUT_REQUIRED",
         ),
         (
@@ -162,13 +162,10 @@ pub fn validate_release(release: &Path, expected_uid: u32, callers: bool) -> Res
     }
     let files = m["files"].as_object().ok_or("RELEASE_FILES_REQUIRED")?;
     for (name, error) in [
-        ("clinx-provider", "QUALIFIED_RUST_PROVIDER_REQUIRED"),
-        (
-            "clinx-node-daemon",
-            "QUALIFIED_RUST_DEVICE_RUNTIME_REQUIRED",
-        ),
-        ("clinx-node", "QUALIFIED_RUST_NODE_API_REQUIRED"),
-        ("clinx-mcp", "QUALIFIED_RUST_MCP_REQUIRED"),
+        ("loop-provider", "QUALIFIED_RUST_PROVIDER_REQUIRED"),
+        ("loop-node-daemon", "QUALIFIED_RUST_DEVICE_RUNTIME_REQUIRED"),
+        ("loop-node", "QUALIFIED_RUST_NODE_API_REQUIRED"),
+        ("loop-mcp", "QUALIFIED_RUST_MCP_REQUIRED"),
     ] {
         if !files.contains_key(name) {
             return Err(error.into());
@@ -214,7 +211,7 @@ pub fn validate_release(release: &Path, expected_uid: u32, callers: bool) -> Res
         if m["python_sources"] != json!([]) || m["python_dependencies"] != json!([]) {
             return Err("QUALIFIED_RUST_DESKTOP_SOCKET_REQUIRED".into());
         }
-        if !files.contains_key("clinx-observer") || !files.contains_key("clinx-device") {
+        if !files.contains_key("loop-observer") || !files.contains_key("loop-device") {
             return Err("QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED".into());
         }
         if release.file_name().and_then(|s| s.to_str()) != m["version"].as_str() {
@@ -260,32 +257,32 @@ pub fn render_units(
     let templates: Vec<(&str, &str)> = if callers {
         vec![
             (
-                "clinx-rust-mcp.socket",
-                include_str!("install_templates/clinx-rust-mcp.socket"),
+                "loop-rust-mcp.socket",
+                include_str!("install_templates/loop-rust-mcp.socket"),
             ),
             (
-                "clinx-rust-mcp@.service",
-                include_str!("install_templates/clinx-rust-mcp@.service"),
+                "loop-rust-mcp@.service",
+                include_str!("install_templates/loop-rust-mcp@.service"),
             ),
             (
-                "clinx-rust-centre.service",
-                include_str!("install_templates/clinx-rust-centre.service"),
+                "loop-rust-centre.service",
+                include_str!("install_templates/loop-rust-centre.service"),
             ),
         ]
     } else {
         vec![
             (
-                "clinx-rust-authority.service",
+                "loop-rust-authority.service",
                 // Preserve the frozen original unit's final separator line.
                 concat!(
-                    include_str!("install_templates/clinx-rust-authority.service"),
+                    include_str!("install_templates/loop-rust-authority.service"),
                     "\n"
                 ),
             ),
             (
-                "clinx-rust-dispatcher.service",
+                "loop-rust-dispatcher.service",
                 concat!(
-                    include_str!("install_templates/clinx-rust-dispatcher.service"),
+                    include_str!("install_templates/loop-rust-dispatcher.service"),
                     "\n"
                 ),
             ),
@@ -347,14 +344,14 @@ pub fn configuration(original: &str, layout: &Layout) -> Result<(String, Value)>
 fn no_units(layout: &Layout, callers: bool) -> Result<()> {
     let names = if callers {
         vec![
-            "clinx-rust-mcp.socket",
-            "clinx-rust-mcp@.service",
-            "clinx-rust-centre.service",
+            "loop-rust-mcp.socket",
+            "loop-rust-mcp@.service",
+            "loop-rust-centre.service",
         ]
     } else {
         vec![
-            "clinx-rust-authority.service",
-            "clinx-rust-dispatcher.service",
+            "loop-rust-authority.service",
+            "loop-rust-dispatcher.service",
         ]
     };
     for name in names {
@@ -388,7 +385,7 @@ fn variables(
 }
 fn compiled(sys: &mut impl System, release: &Path, kind: &str, config: &Path) -> Result<Value> {
     let out = sys.run(&[
-        release.join("clinx-node").display().to_string(),
+        release.join("loop-node").display().to_string(),
         "--compile-config".into(),
         kind.into(),
         config.display().to_string(),
@@ -413,13 +410,13 @@ pub fn install_services(
     validate_release(&release, uid, false)?;
     let worker = sys.account_uid(io(fs::metadata(&args.operator_home))?.uid())?;
     if worker.uid == 0
-        || ["clinx-authority", "clinx-api", "clinx-transport"].contains(&worker.name.as_str())
+        || ["loop-authority", "loop-api", "loop-transport"].contains(&worker.name.as_str())
     {
         return Err("WORKER_AUTHORITY_IDENTITY_CONFLICT".into());
     }
-    let authority = sys.account("clinx-authority")?;
-    let api = sys.account("clinx-api")?;
-    let transport = sys.account("clinx-transport")?;
+    let authority = sys.account("loop-authority")?;
+    let api = sys.account("loop-api")?;
+    let transport = sys.account("loop-transport")?;
     let socket = io(args.desktop_socket.canonicalize())?;
     let (config, policy) = configuration(&text(&args.bridge_config)?, l)?;
     let mut vars = variables(l, &release, &worker, &authority);
@@ -455,7 +452,7 @@ pub fn install_services(
     ] {
         owned_dir(&l.root.join(name), a, 0o700, a.gid)?;
     }
-    let ipc = sys.group("clinx-ipc")?;
+    let ipc = sys.group("loop-ipc")?;
     owned_dir(
         &PathBuf::from(format!("{}-provider", l.run.display())),
         &worker,
@@ -467,7 +464,7 @@ pub fn install_services(
         "-u".into(),
         worker.name.clone(),
         "--".into(),
-        release.join("clinx-provider").display().to_string(),
+        release.join("loop-provider").display().to_string(),
         "--desktop-socket".into(),
         "--socket".into(),
         socket.display().to_string(),
@@ -491,21 +488,16 @@ pub fn install_services(
         sys.run(&[
             "setfacl".into(),
             "-m".into(),
-            [
-                "clinx-authority",
-                "clinx-api",
-                "clinx-transport",
-                &worker.name,
-            ]
-            .iter()
-            .map(|u| format!("u:{u}:--x"))
-            .collect::<Vec<_>>()
-            .join(","),
+            ["loop-authority", "loop-api", "loop-transport", &worker.name]
+                .iter()
+                .map(|u| format!("u:{u}:--x"))
+                .collect::<Vec<_>>()
+                .join(","),
             parent.display().to_string(),
         ])?;
     }
     sys.run(&["systemctl".into(), "daemon-reload".into()])?;
-    let command = units["clinx-rust-authority.service"]
+    let command = units["loop-rust-authority.service"]
         .lines()
         .find_map(|l| l.strip_prefix("ExecStart="))
         .ok_or("UNIT_COMMAND_MISSING")?;
@@ -523,9 +515,9 @@ pub fn stage_callers(l: &Layout, args: &Callers, uid: u32, sys: &mut impl System
     no_units(l, true)?;
     let release = io(args.release.canonicalize())?;
     validate_release(&release, uid, true)?;
-    let api = sys.account("clinx-api")?;
+    let api = sys.account("loop-api")?;
     let worker = sys.account(text(&l.root.join("config/worker-user"))?.trim())?;
-    let authority = sys.account("clinx-authority")?;
+    let authority = sys.account("loop-authority")?;
     let operator = sys.account(&args.operator)?;
     let mut vars = variables(l, &release, &worker, &authority);
     vars.insert("OPERATOR", args.operator.clone());
@@ -554,12 +546,12 @@ pub fn stage_callers(l: &Layout, args: &Callers, uid: u32, sys: &mut impl System
     for (name, content) in &units {
         write(&l.systemd.join(name), content.as_bytes(), true, 0o644)?;
     }
-    let mut tmp = include_str!("install_templates/clinx-rust.conf").to_string();
+    let mut tmp = include_str!("install_templates/loop-rust.conf").to_string();
     for (k, v) in &vars {
         tmp = tmp.replace(&format!("@{k}@"), v);
     }
     write(
-        &l.tmpfiles.join("clinx-rust.conf"),
+        &l.tmpfiles.join("loop-rust.conf"),
         tmp.as_bytes(),
         false,
         0o644,
@@ -569,20 +561,20 @@ pub fn stage_callers(l: &Layout, args: &Callers, uid: u32, sys: &mut impl System
         io(fs::DirBuilder::new().mode(0o711).create(&run))?;
     }
     sys.run(&["systemctl".into(), "daemon-reload".into()])?;
-    let result = json!({"status":"STAGED_NOT_SELECTED","release":release,"units":units.keys().collect::<Vec<_>>(),"preserved_config_sha256":copied,"legacy_databases_imported":false,"centre_port":18774,"existing_tunnel_launcher":"UNCHANGED","ipc_group":sys.group("clinx-ipc")?});
+    let result = json!({"status":"STAGED_NOT_SELECTED","release":release,"units":units.keys().collect::<Vec<_>>(),"preserved_config_sha256":copied,"legacy_databases_imported":false,"centre_port":18774,"existing_tunnel_launcher":"UNCHANGED","ipc_group":sys.group("loop-ipc")?});
     write_json(&args.output, &result, false)?;
     Ok(result)
 }
 
 /// Provision current dedicated identities; the execution worker is selected by
-/// services from the operator home. The obsolete clinx-worker account is unused.
+/// services from the operator home. The obsolete loop-worker account is unused.
 pub fn provision(l: &Layout, sys: &mut impl System, parent_uid: u32) -> Result<Value> {
-    for group in ["clinx-ipc", "clinx-provider-ipc"] {
+    for group in ["loop-ipc", "loop-provider-ipc"] {
         if sys.group(group).is_err() {
             sys.run(&["/usr/sbin/groupadd".into(), "--system".into(), group.into()])?;
         }
     }
-    for name in ["clinx-authority", "clinx-api", "clinx-transport"] {
+    for name in ["loop-authority", "loop-api", "loop-transport"] {
         if sys.account(name).is_err() {
             sys.run(&[
                 "/usr/sbin/useradd".into(),
@@ -599,8 +591,8 @@ pub fn provision(l: &Layout, sys: &mut impl System, parent_uid: u32) -> Result<V
             return Err(format!("DEDICATED_PRINCIPAL_CONFLICT:{name}"));
         }
         let mut allowed = vec![a.gid];
-        for group in ["clinx-ipc", "clinx-provider-ipc"] {
-            if name == "clinx-authority" && group == "clinx-provider-ipc" {
+        for group in ["loop-ipc", "loop-provider-ipc"] {
+            if name == "loop-authority" && group == "loop-provider-ipc" {
                 continue;
             }
             sys.run(&[
@@ -630,7 +622,7 @@ pub fn provision(l: &Layout, sys: &mut impl System, parent_uid: u32) -> Result<V
     if m.uid() != parent_uid || m.mode() & 0o022 != 0 {
         return Err("ROOT_CONTROLLED_STATE_PARENT_REQUIRED".into());
     }
-    let writer = sys.account("clinx-authority")?;
+    let writer = sys.account("loop-authority")?;
     let state = l.root.join("authority");
     if !state.exists() {
         io(fs::DirBuilder::new().mode(0o700).create(&state))?;
@@ -640,7 +632,7 @@ pub fn provision(l: &Layout, sys: &mut impl System, parent_uid: u32) -> Result<V
     if m.file_type().is_symlink() || m.uid() != writer.uid || m.mode() & 0o077 != 0 {
         return Err("PRIVATE_AUTHORITY_DIRECTORY_REQUIRED".into());
     }
-    let gid = sys.group("clinx-ipc")?;
+    let gid = sys.group("loop-ipc")?;
     if !l.run.exists() {
         io(fs::DirBuilder::new().mode(0o750).create(&l.run))?;
         owner(&l.run, &writer, gid)?;

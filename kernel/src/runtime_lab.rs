@@ -10,8 +10,8 @@ use std::{
     path::Path,
 };
 
-pub const PROTOCOL: &str = "CLINX_RUNTIME_LAB_V1";
-const MARKER: &str = "CLINX_RUNTIME_LAB_V1 NON_AUTHORITATIVE 1.0.0\n";
+pub const PROTOCOL: &str = "LOOP_RUNTIME_LAB_V1";
+const MARKER: &str = "LOOP_RUNTIME_LAB_V1 NON_AUTHORITATIVE 1.0.0\n";
 const LIMIT: usize = 1024;
 #[derive(Clone, Default)]
 pub struct State {
@@ -528,7 +528,7 @@ impl Journal {
             {
                 return Err(err());
             }
-            let crash = std::env::var("CLINX_RUNTIME_LAB_CRASH").unwrap_or_default();
+            let crash = std::env::var("LOOP_RUNTIME_LAB_CRASH").unwrap_or_default();
             if crash == "BEFORE_APPEND" {
                 std::process::exit(86);
             }
@@ -588,7 +588,7 @@ mod tests {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "clinx-d002-{operation}-{verdict}-{}-{serial}",
+            "loop-d002-{operation}-{verdict}-{}-{serial}",
             std::process::id()
         ));
         assert!(!dir.exists());
@@ -725,7 +725,7 @@ mod tests {
     }
     #[test]
     fn no_path_without_explicit_marker() {
-        let d = std::env::temp_dir().join(format!("clinx-lab-negative-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("loop-lab-negative-{}", std::process::id()));
         assert!(Journal::open(&d, false).is_err());
         assert!(!d.exists());
     }
@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn invalid_append_does_not_write_a_journal_frame() {
         let dir =
-            std::env::temp_dir().join(format!("clinx-lab-journal-unit-{}", std::process::id()));
+            std::env::temp_dir().join(format!("loop-lab-journal-unit-{}", std::process::id()));
         assert!(!dir.exists());
         {
             let mut journal = Journal::open(&dir, true).unwrap();

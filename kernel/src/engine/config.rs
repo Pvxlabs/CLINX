@@ -19,7 +19,7 @@ pub struct EngineConfig {
     pub port: u16,
     pub token: String,
     /// Node identity written into `tasks.host`. Resolved from
-    /// `CLINX_ENGINE_HOST`, else the short local hostname (`iMac.local` ->
+    /// `LOOP_ENGINE_HOST`, else the short local hostname (`iMac.local` ->
     /// `imac`), else `p620` for compatibility with single-node installs.
     pub host: String,
     pub max_concurrent: usize,
@@ -63,74 +63,74 @@ impl EngineConfig {
         let config = config_dir()?;
         fs::create_dir_all(&data).map_err(|_| "ENGINE_DATA_DIR_UNAVAILABLE")?;
         fs::create_dir_all(&config).map_err(|_| "ENGINE_CONFIG_DIR_UNAVAILABLE")?;
-        let db_path = std::env::var_os("CLINX_ENGINE_DB")
+        let db_path = std::env::var_os("LOOP_ENGINE_DB")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("engine.sqlite3"));
-        let token_file = std::env::var_os("CLINX_ENGINE_TOKEN_FILE")
+        let token_file = std::env::var_os("LOOP_ENGINE_TOKEN_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| config.join("engine-token"));
-        let token = match std::env::var("CLINX_ENGINE_TOKEN") {
+        let token = match std::env::var("LOOP_ENGINE_TOKEN") {
             Ok(value) if !value.is_empty() => value,
             _ => load_or_create_token(&token_file)?,
         };
         if !token_valid(&token) {
-            return Err("CLINX_ENGINE_TOKEN_INVALID".into());
+            return Err("LOOP_ENGINE_TOKEN_INVALID".into());
         }
-        let port = number("CLINX_ENGINE_PORT", 18_788, 1, 65_535)?;
+        let port = number("LOOP_ENGINE_PORT", 18_788, 1, 65_535)?;
         let max_concurrent =
-            number("CLINX_ENGINE_MAX_CONCURRENT", MAX_CONCURRENT as u64, 1, 16)? as usize;
-        let jitter_ms = number("CLINX_ENGINE_JITTER_MS", SPAWN_JITTER_MS, 0, 60_000)?;
+            number("LOOP_ENGINE_MAX_CONCURRENT", MAX_CONCURRENT as u64, 1, 16)? as usize;
+        let jitter_ms = number("LOOP_ENGINE_JITTER_MS", SPAWN_JITTER_MS, 0, 60_000)?;
         let home = PathBuf::from(std::env::var("HOME").map_err(|_| "ENGINE_HOME_UNAVAILABLE")?);
         // Resolve to absolute paths: a systemd user unit starts with a minimal
         // PATH that does not include ~/.local/bin or nvm's global bin.
         let claude_bin = resolve_provider(
             "claude",
-            std::env::var("CLINX_ENGINE_CLAUDE_BIN").ok(),
+            std::env::var("LOOP_ENGINE_CLAUDE_BIN").ok(),
             &home,
         );
-        let agy_bin = resolve_provider("agy", std::env::var("CLINX_ENGINE_AGY_BIN").ok(), &home);
-        let tmux_bin = resolve_tmux(std::env::var("CLINX_ENGINE_TMUX_BIN").ok(), &home);
-        let transcript_root = std::env::var_os("CLINX_ENGINE_CLAUDE_PROJECTS")
+        let agy_bin = resolve_provider("agy", std::env::var("LOOP_ENGINE_AGY_BIN").ok(), &home);
+        let tmux_bin = resolve_tmux(std::env::var("LOOP_ENGINE_TMUX_BIN").ok(), &home);
+        let transcript_root = std::env::var_os("LOOP_ENGINE_CLAUDE_PROJECTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude/projects"));
-        let codex_home = std::env::var_os("CLINX_ENGINE_CODEX_HOME")
+        let codex_home = std::env::var_os("LOOP_ENGINE_CODEX_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".codex"));
-        let agy_home = std::env::var_os("CLINX_ENGINE_AGY_HOME")
+        let agy_home = std::env::var_os("LOOP_ENGINE_AGY_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
-        let agy_hook_root = std::env::var_os("CLINX_ENGINE_AGY_HOOK_ROOT")
+        let agy_hook_root = std::env::var_os("LOOP_ENGINE_AGY_HOOK_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("runs"));
         Ok(Self {
             db_path,
             port: port as u16,
             token,
-            host: resolve_host(std::env::var("CLINX_ENGINE_HOST").ok().as_deref()),
+            host: resolve_host(std::env::var("LOOP_ENGINE_HOST").ok().as_deref()),
             max_concurrent,
             jitter_ms,
             claude_bin,
             agy_bin,
-            claude_env: env_pairs("CLINX_ENGINE_CLAUDE_ENV")?,
-            agy_env: env_pairs("CLINX_ENGINE_AGY_ENV")?,
+            claude_env: env_pairs("LOOP_ENGINE_CLAUDE_ENV")?,
+            agy_env: env_pairs("LOOP_ENGINE_AGY_ENV")?,
             tmux_bin,
             prompt_dir: data.join("prompts"),
             transcript_root,
             codex_home,
             agy_home,
-            claude_settings: std::env::var("CLINX_ENGINE_CLAUDE_SETTINGS")
+            claude_settings: std::env::var("LOOP_ENGINE_CLAUDE_SETTINGS")
                 .ok()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
-            tmux_idle_timeout_s: number("CLINX_ENGINE_TMUX_IDLE_TIMEOUT_S", 1_800, 0, 86_400)?,
-            tmux_keep_s: number("CLINX_ENGINE_TMUX_KEEP_S", 86_400, 0, 30 * 86_400)?,
-            tmux_orphan_keep_s: number("CLINX_ENGINE_TMUX_ORPHAN_KEEP_S", 3_600, 0, 30 * 86_400)?,
-            tmux_cancel_grace_s: number("CLINX_ENGINE_TMUX_CANCEL_GRACE_S", 10, 0, 600)?,
-            tmux_reaper_enabled: boolean("CLINX_ENGINE_TMUX_REAPER", true),
-            agy_hook_grace_s: number("CLINX_ENGINE_AGY_HOOK_GRACE_S", 60, 1, 3_600)?,
+            tmux_idle_timeout_s: number("LOOP_ENGINE_TMUX_IDLE_TIMEOUT_S", 1_800, 0, 86_400)?,
+            tmux_keep_s: number("LOOP_ENGINE_TMUX_KEEP_S", 86_400, 0, 30 * 86_400)?,
+            tmux_orphan_keep_s: number("LOOP_ENGINE_TMUX_ORPHAN_KEEP_S", 3_600, 0, 30 * 86_400)?,
+            tmux_cancel_grace_s: number("LOOP_ENGINE_TMUX_CANCEL_GRACE_S", 10, 0, 600)?,
+            tmux_reaper_enabled: boolean("LOOP_ENGINE_TMUX_REAPER", true),
+            agy_hook_grace_s: number("LOOP_ENGINE_AGY_HOOK_GRACE_S", 60, 1, 3_600)?,
             agy_hook_root,
-            external_observer: boolean("CLINX_ENGINE_EXTERNAL_OBSERVER", true),
-            external_scan_ms: number("CLINX_ENGINE_EXTERNAL_SCAN_MS", 2_000, 100, 60_000)?,
+            external_observer: boolean("LOOP_ENGINE_EXTERNAL_OBSERVER", true),
+            external_scan_ms: number("LOOP_ENGINE_EXTERNAL_SCAN_MS", 2_000, 100, 60_000)?,
         })
     }
 
@@ -151,7 +151,7 @@ impl EngineConfig {
             claude_env: Vec::new(),
             agy_env: Vec::new(),
             tmux_bin: "tmux".into(),
-            prompt_dir: home.join(".local/share/clinx/prompts"),
+            prompt_dir: home.join(".local/share/loop/prompts"),
             transcript_root: home.join(".claude/projects"),
             codex_home: home.join(".codex"),
             agy_home: home.join(".gemini/antigravity-cli"),
@@ -162,7 +162,7 @@ impl EngineConfig {
             tmux_cancel_grace_s: 10,
             tmux_reaper_enabled: false,
             agy_hook_grace_s: 60,
-            agy_hook_root: home.join(".local/share/clinx/runs"),
+            agy_hook_root: home.join(".local/share/loop/runs"),
             // Tests must never adopt the developer's live CLI sessions.
             external_observer: false,
             external_scan_ms: 2_000,
@@ -346,7 +346,7 @@ fn boolean(name: &str, default: bool) -> bool {
 
 /// Resolve the node identity written into `tasks.host`.
 ///
-/// `configured` is the raw `CLINX_ENGINE_HOST` value. A trimmed, non-empty
+/// `configured` is the raw `LOOP_ENGINE_HOST` value. A trimmed, non-empty
 /// value wins; otherwise the short local hostname is used (`iMac.local` ->
 /// `imac`). When neither is available the historical `p620` value keeps
 /// single-node installs compatible.
@@ -428,22 +428,22 @@ pub fn token_valid(token: &str) -> bool {
 }
 
 pub fn data_dir() -> Result<PathBuf> {
-    if let Some(root) = std::env::var_os("CLINX_ENGINE_DATA_DIR") {
+    if let Some(root) = std::env::var_os("LOOP_ENGINE_DATA_DIR") {
         return Ok(PathBuf::from(root));
     }
     if let Some(root) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(root).join("clinx"));
+        return Ok(PathBuf::from(root).join("loop"));
     }
     let home = std::env::var_os("HOME").ok_or("ENGINE_HOME_UNAVAILABLE")?;
-    Ok(PathBuf::from(home).join(".local/share/clinx"))
+    Ok(PathBuf::from(home).join(".local/share/loop"))
 }
 
 pub fn config_dir() -> Result<PathBuf> {
     if let Some(root) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(root).join("clinx"));
+        return Ok(PathBuf::from(root).join("loop"));
     }
     let home = std::env::var_os("HOME").ok_or("ENGINE_HOME_UNAVAILABLE")?;
-    Ok(PathBuf::from(home).join(".config/clinx"))
+    Ok(PathBuf::from(home).join(".config/loop"))
 }
 
 fn load_or_create_token(path: &PathBuf) -> Result<String> {
@@ -550,7 +550,7 @@ fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
         .find(|path| executable(path))
 }
 
-/// Absolute provider binary. `CLINX_ENGINE_CLAUDE_BIN` / `_AGY_BIN` win; a
+/// Absolute provider binary. `LOOP_ENGINE_CLAUDE_BIN` / `_AGY_BIN` win; a
 /// non-absolute value is searched through PATH, ~/.local/bin and nvm.
 ///
 /// The native `claude` CLI is the default. `claude-go` is only a fallback for
@@ -597,7 +597,7 @@ mod tests {
     fn engine_host_prefers_the_environment_value() {
         assert_eq!(resolve_host(Some("imac")), "imac");
         assert_eq!(resolve_host(Some("  IMAC  ")), "imac");
-        assert_eq!(resolve_host(Some("Clinx-Node-02")), "clinx-node-02");
+        assert_eq!(resolve_host(Some("Loop-Node-02")), "loop-node-02");
     }
 
     #[test]

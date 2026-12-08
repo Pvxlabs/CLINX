@@ -17,16 +17,16 @@
   [架构入口](../REPOSITORY_ARCHITECTURE.md)、[源码清单](../../architecture/python-sources.json)。
   ACTIVE_RUNTIME 明示现役 Python 实现；COMPAT 明示未迁移业务核心，未改称纯适配层。
 - [module-moves.json](../../architecture/module-moves.json) 记录旧路径与拆分符号；
-  生产不存在平铺旧 import shim。CLI 集中在 `bin/` 或 `python -m clinx.<职责>.<模块>`。
+  生产不存在平铺旧 import shim。CLI 集中在 `bin/` 或 `python -m loop.<职责>.<模块>`。
 - 将 consultation schema、纯 Provider liveness 判断、公共身份解析和只读 native association
-  从 SQLite/Registry/恢复实现拆开；写入、lease 和恢复转移留在 `clinx/compat/`。
-  Rust profile 的 AST 导入闭包以及复制产物的全部模块加载均不引入 `clinx.compat`。
-- 删除 `rust_stdio.py`，新增 `kernel/src/bin/clinx-mcp-relay.rs`，保留透明字节传输、
+  从 SQLite/Registry/恢复实现拆开；写入、lease 和恢复转移留在 `loop/compat/`。
+  Rust profile 的 AST 导入闭包以及复制产物的全部模块加载均不引入 `loop.compat`。
+- 删除 `rust_stdio.py`，新增 `kernel/src/bin/loop-mcp-relay.rs`，保留透明字节传输、
   连接超时、stdin 半关闭和对端 EOF 退出语义；不解析 MCP、不重试已发送输入、不持有任务状态。
 - Rust release 与 Monitor bundle 共用显式 JSON 清单。Rust release 不继承旧 control 源码，
   排除整个 COMPAT；必须同时提供已验证的新布局 Authority 和 relay binary。
-  Manifest 使用 `source_layout=qualified-clinx-v1`，安装/维护入口验证布局。
-- Mac Resources 使用 `clinx/...`，增量拷贝清理旧平铺源码、旧 Discovery 和退役包，
+  Manifest 使用 `source_layout=qualified-loop-v1`，安装/维护入口验证布局。
+- Mac Resources 使用 `loop/...`，增量拷贝清理旧平铺源码、旧 Discovery 和退役包，
   保留解释器、原生 wheel、Swift 资源。Swift 和 Helper launcher 同步引用新路径。
 - 旧 forwarding builder 和 Tunnel control overlay 拒绝打包当前布局；历史精确产物复现
   保留，Tunnel supervisor 独立打包继续使用现有安装文件名 ABI。
@@ -58,7 +58,7 @@
 | QUALIFICATION | 21 | 3,836 | fixture、参考实现、测试重定位、隔离资格检查 |
 | DEAD | 1 个记录 | 0 | 已删除的 Python stdio relay，记录其 Rust 替代 |
 
-非 Python 的边界：`clinx-runtime` 和共享 Rust Authority/state/store 属于 ACTIVE_RUNTIME；
+非 Python 的边界：`loop-runtime` 和共享 Rust Authority/state/store 属于 ACTIVE_RUNTIME；
 `kernel/src/runtime_lab.rs` 被 `authority_state.rs` 使用，不能因名称删除。
 Rust eval/bench/lab 可执行程序、`kernel/tests`、`fixtures` 和
 `tools/qualification/runtime_lab/shadow_probe.rs` 属于 QUALIFICATION。
@@ -69,7 +69,7 @@ App 打包脚本为 DEVOPS；systemd 文件是部署模板，不等于已部署�
 
 | 检查 | 结果与边界 |
 | --- | --- |
-| Rust release 构建 | PASS：fresh `clinx-runtime`、`clinx-mcp-relay`，locked/offline，任务独立 target |
+| Rust release 构建 | PASS：fresh `loop-runtime`、`loop-mcp-relay`，locked/offline，任务独立 target |
 | Rust lib / integration | PASS：21 个 lib；25 个 integration（business 3、native_routing 19、workspace_observer 1、authority_store 2） |
 | Relay + Rust Node | PASS：14 项；包括二进制字节保真、半关闭、无 newline 响应立即刷新、对端关闭时退出、端点不可用不重放 |
 | Rust 复制源码包 | PASS：全部 profile imports、MCP catalog、36 个 request/routing 测试；无 COMPAT 加载 |
@@ -105,7 +105,7 @@ hash；无 runtime alias。详见[测试说明](../TESTING.md)。
 
 ## 尚未迁移的运行时阻塞
 
-1. `clinx/compat/bridge.py` 5,556 行、`task_registry.py` 4,052 行、`m9_integration.py`
+1. `loop/compat/bridge.py` 5,556 行、`task_registry.py` 4,052 行、`m9_integration.py`
    2,786 行，合计 **12,394 行**。它们仍服务 Mac 节点本地执行；上轮已删除的
    `execution_owner.py` 未恢复。本轮没有可据以删除这三者的等价 Rust 远端路径。
 2. Rust Node 对 canonical handoff 明确返回 `RUST_NATIVE_ADOPTION_NOT_IMPLEMENTED`。
@@ -116,7 +116,7 @@ hash；无 runtime alias。详见[测试说明](../TESTING.md)。
    远端 completion/cancel、ACK 不确定及恢复读取必须保持现有身份、幂等和并发语义后才能删除。
 4. `compat/domain` 和 `compat/shadow_ledger` 只保留 metadata publication/outbox 所需部分；
    仍有实际调用，不能将持久化 outbox 简化成节点自报成功。
-5. `clinx/mcp`、`provider`、`host`、`transport`、`nodes`、`discovery` 的 ACTIVE_RUNTIME
+5. `loop/mcp`、`provider`、`host`、`transport`、`nodes`、`discovery` 的 ACTIVE_RUNTIME
    都仍是 Python 运行实现，长期必须继续迁 Rust。本轮只替换 relay，没有声称这些已 Rust 化。
 
 ## 生产与证据边界
@@ -126,7 +126,7 @@ hash；无 runtime alias。详见[测试说明](../TESTING.md)。
 源码集成没有改变其 target。Air/iMac 已安装 Helper 也仍为旧平铺入口，读取仅记录
 文件 hash 和配置键，未输出凭据；是否正在执行旧业务不能仅由安装文件或配置存在推断。
 
-P620 原始证据目录：`/lab/runtime-worktrees/p620/clinx-convergence5-20261024T1350Z`。
+P620 原始证据目录：`/lab/runtime-worktrees/p620/loop-convergence5-20261024T1350Z`。
 保留 baseline/final XML、逐节点 delta、源码/测试 hash、Mac receipts、构建日志、产物
 manifest、结构引用图和入口检查；可再生 target、venv、临时包和测试状态按 ownership 清理。
 本地测试压缩保全仍不进入 Git。提交/远端回读另保存在同目录 `git-final.json`。

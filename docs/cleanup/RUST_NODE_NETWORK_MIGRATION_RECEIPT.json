@@ -160,45 +160,45 @@
     "configuration and Authority IPC callback bindings",
     "explicit injected Python SSL compatibility path"
   ],
-  "evidence_directory": "/data/artifacts/clinx-node-network-rust-20261025",
+  "evidence_directory": "/data/artifacts/loop-node-network-rust-20261025",
   "release_binary_hashes": {
-    "clinx-node": {
+    "loop-node": {
       "sha256": "60842ac9bcccb995234f9f505cfc4128dd3df823cff4cdf43b941160554dd777",
       "bytes": 8802736
     },
-    "clinx-kernel-eval": {
+    "loop-kernel-eval": {
       "sha256": "b9ce5fdaecacc55a08a27ccf3d809c76d2af511e65ef46a8b58f56d316677b93",
       "bytes": 1285784
     },
-    "clinx-native-transport": {
+    "loop-native-transport": {
       "sha256": "88f3c771fd6a2ee58aec2aaf8f8b2cb0e19ed6b359f4330b25f9a4048557d0f5",
       "bytes": 4337936
     },
-    "clinx-owner-client": {
+    "loop-owner-client": {
       "sha256": "3082132358f8175297db8a1c85ea2dc36fb371a40c5c2c3fef52776ce6680337",
       "bytes": 621360
     },
-    "clinx-runtime-lab": {
+    "loop-runtime-lab": {
       "sha256": "d625affb1741967e117af9fabee54f0aa7df7ac4aff3ff7e864d8d73e26defae",
       "bytes": 1427672
     },
-    "clinx-mcp-relay": {
+    "loop-mcp-relay": {
       "sha256": "4ecde15cd1681de81deb545c5d3f2f1a3a8700afee42008241948a1d840e87b5",
       "bytes": 525296
     },
-    "clinx-runtime": {
+    "loop-runtime": {
       "sha256": "9a91212f7db9935a35a684d366dcb2d908e96ab51d262bccdece4c98ab906b44",
       "bytes": 4520408
     },
-    "clinx-mcp": {
+    "loop-mcp": {
       "sha256": "7d907387fbce4dc90f8c22fa11c106688853da9d1ce49a1f254d6e247f060f11",
       "bytes": 4156952
     },
-    "clinx-provider": {
+    "loop-provider": {
       "sha256": "025f569ab1151f1fac1a3f03aa008bb1f2a586222213964ab06cb9f137ee3624",
       "bytes": 1435616
     },
-    "clinx-kernel-bench": {
+    "loop-kernel-bench": {
       "sha256": "73dd7fd5f0cdae6b1a6ba6eec3434f94888b2b74d0e09117c23caad76f917bc5",
       "bytes": 1055760
     }

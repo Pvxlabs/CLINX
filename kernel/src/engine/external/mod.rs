@@ -251,7 +251,7 @@ fn run(store: Arc<Store>, config: Arc<EngineConfig>, stop: Arc<AtomicBool>) {
         match scan_once(&store, &config, &mut tailers) {
             Ok(_) => backoff = interval,
             Err(error) => {
-                eprintln!("clinx-engine external observer: {error}");
+                eprintln!("loop-engine external observer: {error}");
                 backoff = backoff
                     .saturating_mul(2)
                     .min(Duration::from_millis(MAX_BACKOFF_MS));
@@ -320,7 +320,7 @@ pub fn scan_once_uid(
     Ok(count)
 }
 
-/// Observe manual turns typed directly inside a still-live `clx-*` tmux pane
+/// Observe manual turns typed directly inside a still-live `loop-*` tmux pane
 /// after its managed execution has already completed.
 fn observe_post_completion_tmux(
     store: &Store,

@@ -1,16 +1,16 @@
 > 文档分类：REFERENCE。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](../CONTRACTS.md)与[架构](../REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# ADR-006: CLINX Monitor reads canonical persisted facts through a separate observer
+# ADR-006: LOOP Monitor reads canonical persisted facts through a separate observer
 
 Status: Accepted for Phase 0/1 implementation; deployment and Mac acceptance pending.
-Date: 2026-09-30. Related: ADR-001/002/003, docs/CLINX_MONITOR.md.
+Date: 2026-09-30. Related: ADR-001/002/003, docs/LOOP_MONITOR.md.
 
 ## Context
 
-Phase 0/1 originally treated P620 as the only CLINX authority. The 2026-10-04 addendum below supersedes that single-host assumption. A native Mac MenuBarExtra needs small, stable,
+Phase 0/1 originally treated P620 as the only LOOP authority. The 2026-10-04 addendum below supersedes that single-host assumption. A native Mac MenuBarExtra needs small, stable,
 read-only snapshots over Tailscale. Existing TaskRegistry construction can migrate
-the DB; ClinxIntegration.get_status can reclaim leases/reconcile an exact provider
+the DB; LoopIntegration.get_status can reclaim leases/reconcile an exact provider
 turn. Host evidence and structured results contain fields unsafe for a UI transport.
 The optional shadow ledger is not complete historical coverage.
 
@@ -58,7 +58,7 @@ provide universal secret detection and is restricted to authenticated viewers.
 
 OS-level DB write denial, TLS/ACL checks, bearer lifecycle drills, Mac compilation,
 UI/energy testing and notifications are separate acceptance gates. This ADR grants
-no permission to restart CLINX, operate ORION, expose a service, or perform task
+no permission to restart LOOP, operate ORION, expose a service, or perform task
 Start/Cancel/Retry/Approve/Deploy.
 
 

@@ -1,7 +1,7 @@
 //! External storage: read merge/fallback, read-only boundary, retention and
 //! completion semantics. Managed tables are never written by external calls.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     Store, model, projection,
     store::{
         EXTERNAL_EVENT_PER_SESSION, ExternalEventWrite, ExternalSessionWrite, Finish, SubmitRequest,
@@ -15,14 +15,14 @@ fn external(
     store: &Store,
     identity: &str,
     started_at: &str,
-) -> clinx_decision_kernel::engine::store::ExternalSessionRow {
+) -> loop_decision_kernel::engine::store::ExternalSessionRow {
     store
         .upsert_external_session(&ExternalSessionWrite {
             provider: "claude".into(),
             session_identity: identity.into(),
-            project: "clinx".into(),
-            workspace: "/work/dev/clinx".into(),
-            title: format!("clinx「{identity} · Claude」"),
+            project: "loop".into(),
+            workspace: "/work/dev/loop".into(),
+            title: format!("loop「{identity} · Claude」"),
             tmux_session: Some("dev".into()),
             tty: Some("/dev/pts/10".into()),
             pid: Some(4242),
@@ -129,7 +129,7 @@ fn read_fallbacks_project_external_state_and_only_result_on_exit() {
     assert_eq!(task.state, model::TASK_RUNNING);
     assert_eq!(task.stage, "IDLE");
     assert_eq!(task.execution_mode, "external");
-    assert_eq!(task.title, format!("clinx「{ID} · Claude」"));
+    assert_eq!(task.title, format!("loop「{ID} · Claude」"));
 
     let execution = store.latest_execution(&session.task_ref).unwrap().unwrap();
     assert_eq!(execution.execution_ref, session.execution_ref);

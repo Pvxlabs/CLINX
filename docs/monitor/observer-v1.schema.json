@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:clinx:observer:v1",
-  "title": "CLINX Observer v1",
+  "$id": "urn:loop:observer:v1",
+  "title": "LOOP Observer v1",
   "oneOf": [
     {
       "$ref": "#/$defs/task"

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+launcher_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$launcher_dir/.." && pwd)
+state_dir=${LOOP_NODE_CENTRE_STATE:-${HOME}/.local/state/loop/node-centre}
+node_id=${LOOP_NODE_ID:-$(hostname | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g' | cut -c1-63)}
+registry_path=${LOOP_NODE_REGISTRY:-${HOME}/.local/state/loop/tasks.sqlite3.nodes.sqlite3}
+daemon=${LOOP_NODE_DAEMON_BINARY:-$repo_root/loop-node-daemon}
+test -x "$daemon"
+exec "$daemon" \
+  --state "$state_dir" --node-id "$node_id" serve \
+  --registry "$registry_path" \
+  --observations "${LOOP_OBSERVATION_DB:-$state_dir/observations.sqlite3}" \
+  --bind "${LOOP_NODE_CENTRE_BIND:-0.0.0.0}" \
+  --port "${LOOP_NODE_CENTRE_PORT:-8771}" \
+  --local-native-home "${LOOP_NATIVE_HOME:-$HOME/.codex}" \
+  --rust-projection \
+  --local-owner-host "${LOOP_OBSERVATION_OWNER_HOST:-$node_id}" \
+  --stale-after "${LOOP_NODE_CENTRE_STALE_AFTER:-45}"

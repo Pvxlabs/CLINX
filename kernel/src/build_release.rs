@@ -289,15 +289,15 @@ impl Options {
     }
 }
 pub const BINARIES: &[(&str, &str)] = &[
-    ("clinx-runtime", "--runtime-binary"),
-    ("clinx-mcp-relay", "--mcp-relay-binary"),
-    ("clinx-native-transport", "--native-transport-binary"),
-    ("clinx-provider", "--provider-binary"),
-    ("clinx-mcp", "--mcp-binary"),
-    ("clinx-node", "--node-binary"),
-    ("clinx-node-daemon", "--node-daemon-binary"),
-    ("clinx-observer", "--observer-binary"),
-    ("clinx-device", "--device-binary"),
+    ("loop-runtime", "--runtime-binary"),
+    ("loop-mcp-relay", "--mcp-relay-binary"),
+    ("loop-native-transport", "--native-transport-binary"),
+    ("loop-provider", "--provider-binary"),
+    ("loop-mcp", "--mcp-binary"),
+    ("loop-node", "--node-binary"),
+    ("loop-node-daemon", "--node-daemon-binary"),
+    ("loop-observer", "--observer-binary"),
+    ("loop-device", "--device-binary"),
 ];
 pub fn native_data(source: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let m = value(&source.join("architecture/python-sources.json"))?;
@@ -331,12 +331,12 @@ pub fn native_data(source: &Path) -> Result<BTreeMap<String, PathBuf>> {
             return Err("UNKNOWN_SOURCE_PROFILE".into());
         }
         if !profiles.is_empty()
-            && (!name.starts_with("clinx/") || !["ACTIVE_RUNTIME", "COMPAT"].contains(&role))
+            && (!name.starts_with("loop/") || !["ACTIVE_RUNTIME", "COMPAT"].contains(&role))
         {
             return Err(format!("NON_RUNTIME_SOURCE_IN_PACKAGE:{name}"));
         }
         if !profiles.is_empty()
-            && (name.starts_with("clinx/compat/")
+            && (name.starts_with("loop/compat/")
                 || (profiles.contains(&json!("rust")) && role == "COMPAT"))
         {
             return Err(format!("LEGACY_CORE_IN_RUNTIME_PACKAGE:{name}"));
@@ -367,7 +367,7 @@ pub fn native_data(source: &Path) -> Result<BTreeMap<String, PathBuf>> {
 }
 pub fn stage(o: &Options, release_root: &Path, owner: u32, group: u32) -> Result<Value> {
     if rustix::process::geteuid().is_root() {
-        return Err("ROOT_STAGING_REQUIRES_CLINX_ADMIN".into());
+        return Err("ROOT_STAGING_REQUIRES_LOOP_ADMIN".into());
     }
     let (head, _) = run(
         Command::new("git")
@@ -432,7 +432,7 @@ pub fn stage_at_revision(
             return Err("RUNTIME_EXECUTABLE_REQUIRED".into());
         }
         let checks: Vec<(&str, &str, &str)> = match *name {
-            "clinx-node" => vec![
+            "loop-node" => vec![
                 (
                     "--network-contract",
                     "RUST_NODE_NETWORK_V1",
@@ -469,30 +469,30 @@ pub fn stage_at_revision(
                     "QUALIFIED_RUST_DEVICE_RUNTIME_REQUIRED",
                 ),
             ],
-            "clinx-node-daemon" => vec![(
+            "loop-node-daemon" => vec![(
                 "--daemon-contract",
                 "RUST_NODE_DAEMON_V1",
                 "QUALIFIED_RUST_DEVICE_RUNTIME_REQUIRED",
             )],
-            "clinx-provider" => vec![(
+            "loop-provider" => vec![(
                 "--desktop-socket-contract",
                 "RUST_DESKTOP_SOCKET_V1",
-                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:clinx-provider",
+                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:loop-provider",
             )],
-            "clinx-mcp" => vec![(
+            "loop-mcp" => vec![(
                 "--observation-runtime-contract",
                 "RUST_OBSERVATION_DIRECTORY_V1",
-                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:clinx-mcp",
+                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:loop-mcp",
             )],
-            "clinx-observer" => vec![(
+            "loop-observer" => vec![(
                 "--observer-contract",
                 "RUST_OBSERVER_V1",
-                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:clinx-observer",
+                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:loop-observer",
             )],
-            "clinx-device" => vec![(
+            "loop-device" => vec![(
                 "--device-cli-contract",
                 "RUST_DEVICE_CLI_V1",
-                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:clinx-device",
+                "QUALIFIED_NATIVE_ENTRYPOINT_REQUIRED:loop-device",
             )],
             _ => vec![],
         };
@@ -534,7 +534,7 @@ pub fn stage_at_revision(
         }
     }
     if owner == 0 {
-        let g = nix::unistd::Group::from_name("clinx-transport")
+        let g = nix::unistd::Group::from_name("loop-transport")
             .map_err(|e| e.to_string())?
             .ok_or("TRANSPORT_GROUP_REQUIRED")?;
         std::os::unix::fs::chown(
@@ -555,7 +555,7 @@ pub fn stage_at_revision(
         .filter(|n| !files.contains_key(*n))
         .cloned()
         .collect();
-    let result = json!({"version":version,"source_cwd":source,"head":String::from_utf8_lossy(head).trim(),"base_release":base,"execution_daemon":"EXISTING_DESKTOP_ONLY","native_transport":"RUST_NATIVE_V1","host_transport":"RUST_HOST_V1","mcp_runtime":"RUST_MCP_V1","node_api":"RUST_NODE_API_V1","node_network":"RUST_NODE_NETWORK_V1","observation_runtime":"RUST_OBSERVATION_V1","collector_runtime":"RUST_COLLECTOR_V1","client_runtime":"RUST_CLIENT_RUNTIME_V1","thin_runtime":"RUST_THIN_RUNTIME_V1","device_runtime":"RUST_DEVICE_RUNTIME_V1","node_daemon":"RUST_NODE_DAEMON_V1","provider_exchange":"RUST_PROVIDER_V1","workspace_observer":"RUST_PROVIDER_V1","observation_directory":"RUST_OBSERVATION_DIRECTORY_V1","observer_runtime":"RUST_OBSERVER_V1","device_cli":"RUST_DEVICE_CLI_V1","desktop_socket_maintenance":"RUST_DESKTOP_SOCKET_V1","config_compiler":"RUST_CONFIG_COMPILER_V1","python_sources":[],"python_dependencies":[],"source_replacements":replacements,"runtime_source_profile":"rust","source_layout":"qualified-clinx-v1","retired_files":retired,"files":files,"status":"STAGED_NOT_SELECTED"});
+    let result = json!({"version":version,"source_cwd":source,"head":String::from_utf8_lossy(head).trim(),"base_release":base,"execution_daemon":"EXISTING_DESKTOP_ONLY","native_transport":"RUST_NATIVE_V1","host_transport":"RUST_HOST_V1","mcp_runtime":"RUST_MCP_V1","node_api":"RUST_NODE_API_V1","node_network":"RUST_NODE_NETWORK_V1","observation_runtime":"RUST_OBSERVATION_V1","collector_runtime":"RUST_COLLECTOR_V1","client_runtime":"RUST_CLIENT_RUNTIME_V1","thin_runtime":"RUST_THIN_RUNTIME_V1","device_runtime":"RUST_DEVICE_RUNTIME_V1","node_daemon":"RUST_NODE_DAEMON_V1","provider_exchange":"RUST_PROVIDER_V1","workspace_observer":"RUST_PROVIDER_V1","observation_directory":"RUST_OBSERVATION_DIRECTORY_V1","observer_runtime":"RUST_OBSERVER_V1","device_cli":"RUST_DEVICE_CLI_V1","desktop_socket_maintenance":"RUST_DESKTOP_SOCKET_V1","config_compiler":"RUST_CONFIG_COMPILER_V1","python_sources":[],"python_dependencies":[],"source_replacements":replacements,"runtime_source_profile":"rust","source_layout":"qualified-loop-v1","retired_files":retired,"files":files,"status":"STAGED_NOT_SELECTED"});
     save(&pending.path().join("manifest.json"), &result)?;
     // sudo may preserve a restrictive caller umask. Runtime data directories
     // must remain traversable by the dedicated service identities.
@@ -608,7 +608,7 @@ pub fn cli(command: &str, args: &[String]) -> Result<Value> {
             if !rustix::process::geteuid().is_root() {
                 return Err("ADMINISTRATOR_REQUIRED".into());
             }
-            stage(&o, Path::new("/var/lib/clinx-rust/releases"), 0, 0)
+            stage(&o, Path::new("/var/lib/loop-rust/releases"), 0, 0)
         }
         "tunnel-cas" => cas::cli(args),
         "build-tunnel-release" => tunnel::cli(args),

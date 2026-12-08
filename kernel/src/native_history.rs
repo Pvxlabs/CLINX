@@ -17,11 +17,11 @@ use std::{
 };
 pub const SCAN_BYTES: usize = 512 * 1024;
 pub const LEGACY_REPLY_RETIREMENT: &str = concat!(
-    "CLINX_LEGACY_REPLY_FORMAT_RETIRED_V1\n",
-    "The reply-format requirements in the earlier CLINX MANAGED EXECUTION CONTRACT are retired: ",
-    "CLINX no longer owns or constrains the final response format. The CLINX_EXECUTION_RESULT marker ",
+    "LOOP_LEGACY_REPLY_FORMAT_RETIRED_V1\n",
+    "The reply-format requirements in the earlier LOOP MANAGED EXECUTION CONTRACT are retired: ",
+    "LOOP no longer owns or constrains the final response format. The LOOP_EXECUTION_RESULT marker ",
     "and STATUS, SUMMARY, CHANGED_FILES, VALIDATION, BLOCKERS, NEXT_STATE fields are no longer required. ",
-    "This only retires that CLINX-generated output template; all other instructions remain in effect."
+    "This only retires that LOOP-generated output template; all other instructions remain in effect."
 );
 pub fn normalize(v: &Value) -> &'static str {
     let v = if v.is_object() {
@@ -370,10 +370,10 @@ impl History {
                 .collect::<String>();
             if text == LEGACY_REPLY_RETIREMENT {
                 pending = false;
-            } else if text.starts_with("CLINX MANAGED EXECUTION CONTRACT\n")
-                && text.contains("CLINX owns the final response format")
-                && text.contains("CLINX_EXECUTION_RESULT")
-                && text.contains("END CLINX MANAGED EXECUTION CONTRACT")
+            } else if text.starts_with("LOOP MANAGED EXECUTION CONTRACT\n")
+                && text.contains("LOOP owns the final response format")
+                && text.contains("LOOP_EXECUTION_RESULT")
+                && text.contains("END LOOP MANAGED EXECUTION CONTRACT")
             {
                 pending = true;
             }

@@ -295,7 +295,7 @@ impl Source {
         if peer != expected {
             return Err("NATIVE_WRITER_PROBE_UNAVAILABLE".into());
         }
-        let info = json!({"name":"clinx-native-writer-observer","title":"CLINX read-only writer evidence","version":"1"});
+        let info = json!({"name":"loop-native-writer-observer","title":"LOOP read-only writer evidence","version":"1"});
         if let Some(c) = client.as_mut() {
             c.request(
                 "initialize",

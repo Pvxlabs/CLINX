@@ -28,43 +28,43 @@
   "full_local_delta": "Intentional retired API/protocol effects; original local source unchanged; current contract coverage and retired 9 prompt assertions mapped separately in architecture/compat-retirement.json",
   "deleted_python": [
     {
-      "path": "clinx/contracts/workspace_contract.py",
+      "path": "loop/contracts/workspace_contract.py",
       "lines": 143,
       "bytes": 5671,
       "sha256": "cbf3e5a22a758b5cda7379b1da562f870886346bd30f1e57234d10126811b0f2"
     },
     {
-      "path": "clinx/discovery/monitor_helper.py",
+      "path": "loop/discovery/monitor_helper.py",
       "lines": 17,
       "bytes": 436,
       "sha256": "517a8b64e3217013ee0e4823a074c6530e432e943bcc09a89cb9f522ff984c49"
     },
     {
-      "path": "clinx/mcp/mcp_server.py",
+      "path": "loop/mcp/mcp_server.py",
       "lines": 389,
       "bytes": 19464,
       "sha256": "57a8ce463407985d83ccb51ae4c70723aac9dabbc8092c949ccf2d54b1e72a14"
     },
     {
-      "path": "clinx/monitor/native_associations.py",
+      "path": "loop/monitor/native_associations.py",
       "lines": 26,
       "bytes": 539,
       "sha256": "1dbc2011f6d7ae64cfea5df373b09c0f96035b0b702b7f9d7f1f7ce0b321d107"
     },
     {
-      "path": "clinx/monitor/observation_mcp.py",
+      "path": "loop/monitor/observation_mcp.py",
       "lines": 30,
       "bytes": 1262,
       "sha256": "0f17258a9e80dc467522a4973ec52390ec26a3b51f09a8d019409fea0c3202c4"
     },
     {
-      "path": "clinx/monitor/rust_monitor.py",
+      "path": "loop/monitor/rust_monitor.py",
       "lines": 170,
       "bytes": 5407,
       "sha256": "bf38b9abb91ba6d3078ff39747852d9c4de92e51b25226721ad516b375b0c7a9"
     },
     {
-      "path": "clinx/provider/liveness.py",
+      "path": "loop/provider/liveness.py",
       "lines": 16,
       "bytes": 753,
       "sha256": "b3a6e73e0c6e9e6eee9ffc6cf8551bd116f42f24a5addadf713b4bd0f5b87e95"
@@ -161,7 +161,7 @@
     },
     "revision": "29f72a6fec2022792bcc2e635b5e34ab60171d7e",
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
@@ -220,83 +220,83 @@
     },
     "revision": null,
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
   "release_binaries": [
     {
-      "name": "clinx-build",
+      "name": "loop-build",
       "sha256": "a3191a0c13cf9b47487dc260fbda2517b099220a8482479881eaf74402b19f98",
       "libpython": false
     },
     {
-      "name": "clinx-device",
+      "name": "loop-device",
       "sha256": "1d3a1486f9405cee80f5bc761bce8582fafa381cd8d1ae23f86245feb973c44d",
       "libpython": false
     },
     {
-      "name": "clinx-kernel-bench",
+      "name": "loop-kernel-bench",
       "sha256": "91b370b6a35215c104bb5e099ac4e1773d369cb0f298c10c27656e52bfc22310",
       "libpython": false
     },
     {
-      "name": "clinx-kernel-eval",
+      "name": "loop-kernel-eval",
       "sha256": "263fcda97b02daef664774f59ae0b3a6fe1e97d49047903a1361d4ecea940c0d",
       "libpython": false
     },
     {
-      "name": "clinx-mcp",
+      "name": "loop-mcp",
       "sha256": "176b62c2aa392ff1abcc97bc98b77b274e49060df360a8e07933d128c1d1c6bb",
       "libpython": false
     },
     {
-      "name": "clinx-mcp-relay",
+      "name": "loop-mcp-relay",
       "sha256": "4009d3d0118ced5caaa117b0fa35bfe46eb2de8388b36bcabadcd40e1ba0fc5a",
       "libpython": false
     },
     {
-      "name": "clinx-native-transport",
+      "name": "loop-native-transport",
       "sha256": "976598e0e6b7ee36c4d022d3a54b36a15d4046065eaf3e0fb191007a45f28c17",
       "libpython": false
     },
     {
-      "name": "clinx-node",
+      "name": "loop-node",
       "sha256": "03e7b163a1ba95807d68184c30d909039cf6b96cda20b9fe637d161e336a6ecf",
       "libpython": false
     },
     {
-      "name": "clinx-node-daemon",
+      "name": "loop-node-daemon",
       "sha256": "51372e9ec3836cfac7d169f8d6d9bf42bd00d2000afd26a8df9115ced960a673",
       "libpython": false
     },
     {
-      "name": "clinx-observer",
+      "name": "loop-observer",
       "sha256": "7ddd32601d4533acfcde178ec82d76732278abdff18788bf8825efd1e2f60b21",
       "libpython": false
     },
     {
-      "name": "clinx-owner-client",
+      "name": "loop-owner-client",
       "sha256": "bdf6a2c20b3795633b582d8c06d8216da90a02698e1568b5736eab192fb634ea",
       "libpython": false
     },
     {
-      "name": "clinx-provider",
+      "name": "loop-provider",
       "sha256": "831e6a405a38d6a1b9593cf0c2b9d4b7ebb40a2e2651b83f4ac3e5647474e7a3",
       "libpython": false
     },
     {
-      "name": "clinx-runtime",
+      "name": "loop-runtime",
       "sha256": "0f8dca63d5f7a6e370d64d0be572d461fb434535ac8430cc7496e888e74911fd",
       "libpython": false
     },
     {
-      "name": "clinx-source-audit",
+      "name": "loop-source-audit",
       "sha256": "6f23dd445815215f1267b5afd0b92a20266b01179e67770f100b672c8ad8ef28",
       "libpython": false
     },
     {
-      "name": "clinx-tunnel",
+      "name": "loop-tunnel",
       "sha256": "d612b1cd27a637216ad3777e0c3a645f53e3338210f68dd07c70270ffc22409c",
       "libpython": false
     }
@@ -307,7 +307,7 @@
     "Native macOS App/Swift build and signing",
     "Physical Mac to P620 new-artifact acceptance"
   ],
-  "evidence_directory": "/data/artifacts/clinx-compat-retirement-20261025",
+  "evidence_directory": "/data/artifacts/loop-compat-retirement-20261025",
   "evidence_sha256": {
     "local-test-preservation.json": "d014ffd16d82470e882bd687e8a9338bcce1fd638355dc19899b137fa0b53a64",
     "build-final.log": "9778f051d35e721dde5abe470baa3f05810c618f53aec196e6eeece14ad39794",
@@ -388,20 +388,20 @@
     "MonitorApp/Scripts/build-app.sh": "2380abfa9093396c1f08c4c8c7f3d6078380901f309d28be972f05a0541c3190",
     "architecture/native-runtime.json": "7fb209b5766e4cca112c401e753497ff1d89c3fb3a2b1eeb2ca519f96c8c3cf6",
     "architecture/python-sources.json": "29eef4ec85942c864e46ca4bbd533b68a080e215b4d70199673d6fbba0f4c7ed",
-    "bin/clinx": "3f440d26e2769aadbf06065df1c538a8b89ba088988e5fcf9de914481f290341",
-    "clinx/discovery/cli.py": "03b28276e0711a4bb23d8841922b61d10132cc2f15f0eb807f1081b584c8a381",
-    "clinx/discovery/pairing.py": "629521624132c70d27214abeed20508544f52c77b9ea2e888cf52fd1f981ef6f",
-    "clinx/discovery/transport.py": "1327d46bdb0f035cd95d32406e98ff7be703b7b56b836688adb81e6e0cbfd75e",
+    "bin/loop": "3f440d26e2769aadbf06065df1c538a8b89ba088988e5fcf9de914481f290341",
+    "loop/discovery/cli.py": "03b28276e0711a4bb23d8841922b61d10132cc2f15f0eb807f1081b584c8a381",
+    "loop/discovery/pairing.py": "629521624132c70d27214abeed20508544f52c77b9ea2e888cf52fd1f981ef6f",
+    "loop/discovery/transport.py": "1327d46bdb0f035cd95d32406e98ff7be703b7b56b836688adb81e6e0cbfd75e",
     "fixtures/runtime_compile_v1.json": "655ea45d14d40ba5dd1fc20089f394201598fd07efc57d823545aec0fc8c9fef",
     "fixtures/test_runtime_packages.py": "5f4af84eed5c0266f102d15b8da53db1387f788cb2ddba79d7e1c7c935d24c74",
     "fixtures/test_rust_device_cli.py": "10f2f8a3deb825043d8b190112017a251ecdc2848f5c2a8e99444fb98c021890",
     "fixtures/test_rust_device_config.py": "b6f019409410faf06127184948146f81258587fb0a30e28f82a1adb39ad72dba",
     "fixtures/test_rust_device_enrollment.py": "1539f8d124ecdc66cb6d6c5c0afc3c3e45d5bd80a9b3242ec8d9f6ee07719b1b",
     "fixtures/test_rust_node_router.py": "5e81616df2e0e596c16a61d0bdeb6f43551c26dd88402295a17d6aa936b82f86",
-    "kernel/src/bin/clinx-build.rs": "c2cc1cea7fe7fe1ac843c37f35249cb58adcaedcaeeb280698cf226678e84e75",
-    "kernel/src/bin/clinx-mcp.rs": "be8ef5302a05d543696d274459903235a46a394a68f60f124e61ae4fabb4b5d2",
-    "kernel/src/bin/clinx-node.rs": "5ce4394266816427f507e37dd8d92500747b6855e4e4c831b2f6275b55d07e0c",
-    "kernel/src/bin/clinx-observer.rs": "0e060c88319095cc7dc6b87d5ab30dae25c12e2cfaaf3cc8e5765d4c849c87d1",
+    "kernel/src/bin/loop-build.rs": "c2cc1cea7fe7fe1ac843c37f35249cb58adcaedcaeeb280698cf226678e84e75",
+    "kernel/src/bin/loop-mcp.rs": "be8ef5302a05d543696d274459903235a46a394a68f60f124e61ae4fabb4b5d2",
+    "kernel/src/bin/loop-node.rs": "5ce4394266816427f507e37dd8d92500747b6855e4e4c831b2f6275b55d07e0c",
+    "kernel/src/bin/loop-observer.rs": "0e060c88319095cc7dc6b87d5ab30dae25c12e2cfaaf3cc8e5765d4c849c87d1",
     "kernel/src/mcp.rs": "30ec23396923c0300288ffd6a5811dd294209a23a3be567038fc815f52a3a460",
     "kernel/src/observer_runtime.rs": "9dbf4df030e885c12d8e9ff39517cb78df810e45a9862bbbb2d21e2e8a45ee29",
     "kernel/src/observer_runtime/history_guard.rs": "c78abb64e78fc3cb73c537798def3c6b3d31782fc01ff1b76a62e5da6412164a",
@@ -417,7 +417,7 @@
     "scripts/install_rust_services.py": "1b1b75446cbe7c4ed47a7e743d9a72c470c547f5079887b0db4f5dd89194940a",
     "scripts/stage_rust_callers.py": "c1a1bf25fefd2e381df172367700d44b80bf5dcc8a017545d710a5e389fd1a2f",
     "scripts/stage_rust_release.py": "55c6665ed3a84eead8c15045a629a4ffdbd7fac087c0546e674da97972fc356d",
-    "systemd/clinx-observer-history-guard.service": "61e6e9990957c6e3a01510f5b452e9fbf2af02e7537b4894cdea12b134a9271c",
+    "systemd/loop-observer-history-guard.service": "61e6e9990957c6e3a01510f5b452e9fbf2af02e7537b4894cdea12b134a9271c",
     "tools/build/runtime_sources.py": "0d5c623c44725bc27f0563af25753333c85498ceb79cb78a04b389fe643031b2"
   },
   "subtask_source_snapshot_notes": {

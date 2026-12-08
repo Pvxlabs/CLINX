@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Verification-only capture harness.
 ///
-/// Enabled exclusively by the `CLINX_CAPTURE_DIR` environment variable, which is set by the
+/// Enabled exclusively by the `LOOP_CAPTURE_DIR` environment variable, which is set by the
 /// macOS acceptance run — never by the shipping app. It drives the window through the
 /// synthetic scenarios and writes one PNG per screen so the rendered UI can be compared with
 /// the Figma reference frames.
@@ -44,11 +44,11 @@ enum CaptureHarness {
     ]
 
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.environment["CLINX_CAPTURE_DIR"] != nil
+        ProcessInfo.processInfo.environment["LOOP_CAPTURE_DIR"] != nil
     }
 
     static func startIfEnabled(store: MonitorStore) {
-        guard let directory = ProcessInfo.processInfo.environment["CLINX_CAPTURE_DIR"] else { return }
+        guard let directory = ProcessInfo.processInfo.environment["LOOP_CAPTURE_DIR"] else { return }
         Task { @MainActor in
             await run(store: store, directory: URL(fileURLWithPath: directory))
         }
@@ -59,7 +59,7 @@ enum CaptureHarness {
         // Give the WindowGroup a moment to create and lay out its window.
         try? await Task.sleep(nanoseconds: 1_500_000_000)
 
-        let geometryOnly = ProcessInfo.processInfo.environment["CLINX_CAPTURE_GEOMETRY"] == "1"
+        let geometryOnly = ProcessInfo.processInfo.environment["LOOP_CAPTURE_GEOMETRY"] == "1"
         if geometryOnly, let window = mainWindow() {
             resize(window, to: specs[0])
             try? await Task.sleep(nanoseconds: 1_400_000_000)
@@ -72,7 +72,7 @@ enum CaptureHarness {
         for spec in selectedSpecs {
             apply(spec, store: store)
             guard let window = mainWindow() else {
-                NSLog("CLINX capture: no window available")
+                NSLog("LOOP capture: no window available")
                 break
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -89,12 +89,12 @@ enum CaptureHarness {
             await captureInteractions(store: store, directory: directory)
         }
         try? "complete".write(to: directory.appendingPathComponent("complete.txt"), atomically: true, encoding: .utf8)
-        NSLog("CLINX capture: complete")
+        NSLog("LOOP capture: complete")
         NSApp.terminate(nil)
     }
 
     private static func checkpoint(_ window: NSWindow, name: String, into directory: URL) async {
-        guard ProcessInfo.processInfo.environment["CLINX_CAPTURE_HOLD"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["LOOP_CAPTURE_HOLD"] == "1" else { return }
         try? "\(name)\n\(window.windowNumber)".write(
             to: directory.appendingPathComponent("ready.txt"), atomically: true, encoding: .utf8)
         let advance = directory.appendingPathComponent("continue.txt")
@@ -195,7 +195,7 @@ enum CaptureHarness {
                                    y: screen.visibleFrame.maxY - frame.height - 24)
         }
         window.setFrame(frame, display: true)
-        NSLog("CLINX capture: window frame \(Int(window.frame.width))x\(Int(window.frame.height))")
+        NSLog("LOOP capture: window frame \(Int(window.frame.width))x\(Int(window.frame.height))")
     }
 
     private static func capture(_ window: NSWindow, name: String, into directory: URL, settings: Bool) {
@@ -204,7 +204,7 @@ enum CaptureHarness {
             SettingsOpener.open()
             RunLoop.current.run(until: Date().addingTimeInterval(1.5))
             let described = NSApp.windows.map { "\($0.className)/title=\($0.title)/visible=\($0.isVisible)/key=\($0.isKeyWindow)" }
-            NSLog("CLINX capture windows: \(described.joined(separator: " | "))")
+            NSLog("LOOP capture windows: \(described.joined(separator: " | "))")
             target = NSApp.windows.first { $0.isVisible && $0 !== window && $0.contentView != nil } ?? window
         }
         guard let frameView = target.contentView?.superview ?? target.contentView else { return }
@@ -223,7 +223,7 @@ enum CaptureHarness {
         guard let data = rep.representation(using: .png, properties: [:]) else { return }
         let url = directory.appendingPathComponent("\(name).png")
         try? data.write(to: url)
-        NSLog("CLINX capture: wrote \(url.path)")
+        NSLog("LOOP capture: wrote \(url.path)")
         if settings, target !== window { target.orderOut(nil) }
     }
 
@@ -276,6 +276,6 @@ enum CaptureHarness {
         do {
             let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: directory.appendingPathComponent("\(name)-geometry.json"))
-        } catch { NSLog("CLINX geometry capture failed: \(error)") }
+        } catch { NSLog("LOOP geometry capture failed: \(error)") }
     }
 }

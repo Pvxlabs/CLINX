@@ -1,0 +1,9 @@
+# Companion to the full P1 Tunnel unit; read-only supervisor status, no PID assumption.
+[Unit]
+Description=Read-only LOOP P1 supervisor identity and advancing poll status
+After=loop-tunnel.service
+
+[Service]
+Type=oneshot
+ExecStart=@RELEASE@/loop-tunnel status --state-dir @HOME@/.local/state/loop/tunnel-reliability
+TimeoutStartSec=10s

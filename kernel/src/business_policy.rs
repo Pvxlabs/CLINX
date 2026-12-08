@@ -120,7 +120,7 @@ impl Store {
         if active != 0 || leases != 0 {
             return Err("POLICY_ACTIVE_EXECUTIONS_OR_LEASES".into());
         }
-        let result = json!({"contract":"CLINX_ADDITIVE_POLICY_V1","status":"POLICY_EXTENDED_NOT_ACTIVATED",
+        let result = json!({"contract":"LOOP_ADDITIVE_POLICY_V1","status":"POLICY_EXTENDED_NOT_ACTIVATED",
             "authority_id":self.identity,"operation_id":operation_id,"before":old_value,"after":next_value,
             "before_hash":expected_policy_hash,"after_hash":core::digest(&next_value)});
         let (position, previous) = tx

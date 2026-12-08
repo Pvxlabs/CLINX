@@ -1,0 +1,30 @@
+# LOOP unified task engine — user-level template.
+#
+# Install as ~/.config/systemd/user/loop-engine.service after copying the
+# built binary to ~/.local/bin/loop-engine (or change ExecStart).
+#
+# The engine binds 127.0.0.1:18788 and owns ~/.local/share/loop/engine.sqlite3.
+# Expose it to the macOS MonitorApp through Tailnet TLS, not a public listener:
+#   tailscale serve --bg --https=18789 http://127.0.0.1:18788
+[Unit]
+Description=LOOP unified task engine (P620 user session)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/loop-engine
+Environment="PATH=%h/.local/bin:%h/.nvm/versions/node/v24.19.0/bin:/usr/local/bin:/usr/bin:/bin"
+Environment=LOOP_ENGINE_PORT=18788
+Environment=LOOP_ENGINE_MAX_CONCURRENT=4
+Environment=LOOP_ENGINE_JITTER_MS=1500
+# Optional overrides (native `claude` is resolved automatically):
+# Environment=LOOP_ENGINE_CLAUDE_BIN=%h/.local/bin/claude
+# Environment=LOOP_ENGINE_AGY_BIN=%h/.local/bin/agy
+# Environment=LOOP_ENGINE_DB=%h/.local/share/loop/engine.sqlite3
+# EnvironmentFile=-%h/.config/loop/engine.env
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target

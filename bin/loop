@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+launcher_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$launcher_dir/.." && pwd)
+if [ "$#" -eq 0 ]; then
+    set -- devices
+fi
+runtime=${LOOP_DEVICE_BINARY:-}
+if [ -z "$runtime" ] && [ -n "${LOOP_NODE_BINARY:-}" ]; then
+    runtime="$(dirname -- "$LOOP_NODE_BINARY")/loop-device"
+fi
+if [ -z "$runtime" ] && [ -x "$repo_root/loop-device" ]; then
+    runtime="$repo_root/loop-device"
+fi
+if [ -z "$runtime" ]; then
+    runtime=$(command -v loop-device || true)
+fi
+if [ -z "$runtime" ] || [ ! -x "$runtime" ]; then
+    echo 'DEVICE_ERROR: RUST_DEVICE_BINARY_REQUIRED' >&2
+    exit 2
+fi
+exec "$runtime" --config "$repo_root/bridge.toml" "$@"

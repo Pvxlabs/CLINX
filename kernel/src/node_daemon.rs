@@ -386,11 +386,11 @@ impl Daemon {
     }
 }
 fn provider_program() -> Result<PathBuf> {
-    let explicit = std::env::var_os("CLINX_PROVIDER_BINARY").map(PathBuf::from);
+    let explicit = std::env::var_os("LOOP_PROVIDER_BINARY").map(PathBuf::from);
     let path = explicit.unwrap_or(
         std::env::current_exe()
             .map_err(|_| "RUST_PROVIDER_BINARY_REQUIRED")?
-            .with_file_name("clinx-provider"),
+            .with_file_name("loop-provider"),
     );
     if path.is_absolute() && path.is_file() {
         Ok(path)
@@ -665,7 +665,7 @@ impl Options {
     }
 }
 fn authority() -> Result<Option<UnixAuthority>> {
-    match std::env::var("CLINX_AUTHORITY")
+    match std::env::var("LOOP_AUTHORITY")
         .unwrap_or_else(|_| "python".into())
         .as_str()
     {
@@ -673,10 +673,10 @@ fn authority() -> Result<Option<UnixAuthority>> {
         "rust" => {
             let mut a = UnixAuthority {
                 endpoint: PathBuf::from(
-                    std::env::var("CLINX_RUST_SOCKET")
+                    std::env::var("LOOP_RUST_SOCKET")
                         .map_err(|_| "RUST_AUTHORITY_CONFIG_REQUIRED")?,
                 ),
-                uid: std::env::var("CLINX_RUST_UID")
+                uid: std::env::var("LOOP_RUST_UID")
                     .map_err(|_| "RUST_AUTHORITY_CONFIG_REQUIRED")?
                     .parse()
                     .map_err(|_| "RUST_AUTHORITY_CONFIG_REQUIRED")?,
@@ -698,34 +698,34 @@ fn source_config(
     managed: bool,
     a: &Option<UnixAuthority>,
 ) -> Result<Value> {
-    let executable = std::env::var_os("CLINX_NODE_BINARY")
+    let executable = std::env::var_os("LOOP_NODE_BINARY")
         .map(PathBuf::from)
         .unwrap_or(
             std::env::current_exe()
                 .map_err(|_| "RUST_NODE_BINARY_REQUIRED")?
-                .with_file_name("clinx-node"),
+                .with_file_name("loop-node"),
         );
     let auth = a
         .as_ref()
         .map(|a| json!({"endpoint":a.endpoint,"uid":a.uid,"timeout":10}))
         .unwrap_or(Value::Null);
-    let remote=std::env::var("CLINX_NATIVE_OBSERVER_TOKEN_FILE").ok().map(|p|json!({"credential_file":p,"port":std::env::var("CLINX_NATIVE_OBSERVER_PORT").ok().and_then(|s|s.parse::<u16>().ok()).unwrap_or(8766)})).unwrap_or(Value::Null);
+    let remote=std::env::var("LOOP_NATIVE_OBSERVER_TOKEN_FILE").ok().map(|p|json!({"credential_file":p,"port":std::env::var("LOOP_NATIVE_OBSERVER_PORT").ok().and_then(|s|s.parse::<u16>().ok()).unwrap_or(8766)})).unwrap_or(Value::Null);
     Ok(
-        json!({"native_home":native,"node_id":node,"owner_host":if crate::read_projection::truth(&owner){owner}else{node.clone()},"canonical_path":canonical,"provider_config":provider,"managed":managed,"authority":auth,"remote_native":remote,"native_observer_socket":std::env::var("CLINX_NATIVE_OBSERVER_SOCKET").ok(),"native_writer_observation":false,"probe_program":executable}),
+        json!({"native_home":native,"node_id":node,"owner_host":if crate::read_projection::truth(&owner){owner}else{node.clone()},"canonical_path":canonical,"provider_config":provider,"managed":managed,"authority":auth,"remote_native":remote,"native_observer_socket":std::env::var("LOOP_NATIVE_OBSERVER_SOCKET").ok(),"native_writer_observation":false,"probe_program":executable}),
     )
 }
 fn helper_main() -> Result<()> {
     let root = absolute(&env(
-        "CLINX_NODE_STATE",
+        "LOOP_NODE_STATE",
         home()
-            .join("Library/Application Support/CLINX Monitor/Devices")
+            .join("Library/Application Support/LOOP Monitor/Devices")
             .display()
             .to_string(),
     ))?;
     let health = absolute(&env(
-        "CLINX_NODE_HEALTH_STATE",
+        "LOOP_NODE_HEALTH_STATE",
         home()
-            .join("Library/Application Support/CLINX Monitor/Node")
+            .join("Library/Application Support/LOOP Monitor/Node")
             .display()
             .to_string(),
     ))?
@@ -736,7 +736,7 @@ fn helper_main() -> Result<()> {
         let host = hostname();
         let fallback = host.to_lowercase().chars().take(63).collect::<String>();
         let node = env(
-            "CLINX_NODE_ID",
+            "LOOP_NODE_ID",
             persisted
                 .as_ref()
                 .and_then(|v| v["node_id"].as_str())
@@ -759,7 +759,7 @@ fn helper_main() -> Result<()> {
             .filter(|s| !s.revoked && (s.read_sessions || s.execute_tasks))
             .ok_or("SHARING_AUTHORIZATION_REQUIRED")?;
         let native = absolute(&env(
-            "CLINX_NATIVE_HOME",
+            "LOOP_NATIVE_HOME",
             home().join(".codex").display().to_string(),
         ))?;
         config["native_home"] = json!(native);
@@ -853,11 +853,11 @@ fn helper_main() -> Result<()> {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| env("CLINX_NODE_BIND_ADDRESS", "0.0.0.0".into()));
+            .unwrap_or_else(|| env("LOOP_NODE_BIND_ADDRESS", "0.0.0.0".into()));
         let supplied_port = if crate::read_projection::truth(&config["port"]) {
             config["port"].clone()
         } else {
-            json!(env("CLINX_NODE_PORT", "8772".into()))
+            json!(env("LOOP_NODE_PORT", "8772".into()))
         };
         let port = if let Some(s) = supplied_port.as_str() {
             crate::python_numeric::integer_text(s)
@@ -967,7 +967,7 @@ fn centre_main(options: Options) -> Result<()> {
         let centre = options.required("centre")?;
         node_tls::peer(&root, centre)?;
         node_tls::endpoint(options.required("endpoint")?)?;
-        if std::env::var("CLINX_AUTHORITY").as_deref() == Ok("rust")
+        if std::env::var("LOOP_AUTHORITY").as_deref() == Ok("rust")
             && options.get("observation-canonical-db").is_some()
         {
             return Err("RUST_AUTHORITY_REQUIRES_REMOVAL_OF_LEGACY_CANONICAL_DB_ARGUMENTS".into());
@@ -984,7 +984,7 @@ fn centre_main(options: Options) -> Result<()> {
     if options.command != "serve" {
         return Err("NODE_COMMAND_INVALID".into());
     }
-    if std::env::var("CLINX_AUTHORITY").as_deref() == Ok("rust")
+    if std::env::var("LOOP_AUTHORITY").as_deref() == Ok("rust")
         && options.get("local-canonical-db").is_some()
     {
         return Err("RUST_AUTHORITY_REQUIRES_REMOVAL_OF_LEGACY_CANONICAL_DB_ARGUMENTS".into());
@@ -1222,7 +1222,7 @@ pub fn main_cli(args: Vec<String>) -> i32 {
     }
     if args.first().is_some_and(|v| v == "--help") {
         println!(
-            "clinx-node-daemon helper | --state PATH --node-id ID bootstrap|serve|share|configure-node|pair-listen|pair-connect"
+            "loop-node-daemon helper | --state PATH --node-id ID bootstrap|serve|share|configure-node|pair-listen|pair-connect"
         );
         return 0;
     }

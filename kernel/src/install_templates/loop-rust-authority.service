@@ -1,0 +1,29 @@
+[Unit]
+Description=LOOP sole Rust business authority (staged)
+After=network.target
+[Service]
+User=loop-authority
+Group=loop-authority
+SupplementaryGroups=loop-ipc loop-provider-ipc
+ExecStart=@RELEASE@/loop-runtime --state-dir @ROOT@/authority --socket @RUN@/authority.sock --policy @ROOT@/config/policy.json --caller-uid @API_UID@ --transport-uid @TRANSPORT_UID@
+BindReadOnlyPaths=@DESKTOP_PARENT@:/tmp/codex-daemon-@WORKER_UID@
+ReadWritePaths=@ROOT@/authority @RUN@
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0077
+KillMode=control-group
+Restart=on-failure
+RestartSec=3

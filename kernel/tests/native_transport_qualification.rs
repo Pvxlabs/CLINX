@@ -6,7 +6,7 @@ mod network;
 mod provider;
 #[path = "support/runtime_qualification.rs"]
 mod runtime;
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     discovery_identity,
     mcp_api::{Api, Config, NativeReads},
     node_api::{Config as NodeConfig, Node},
@@ -126,7 +126,7 @@ struct NodeEntry {
     config: NodeConfig,
 }
 impl NodeEntry {
-    fn call_result(&self, op: &str, args: Value) -> clinx_decision_kernel::mcp_api::ApiResult {
+    fn call_result(&self, op: &str, args: Value) -> loop_decision_kernel::mcp_api::ApiResult {
         Node {
             backend: Api {
                 authority: self.route.clone(),
@@ -244,30 +244,30 @@ impl Harness {
         }
     }
     fn mcp(&self, name: &str, args: Value) -> Value {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-mcp"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loop-mcp"))
             .arg("--config")
             .arg(self.r.temp.path().join("mcp.json"))
             .arg("--stdio")
-            .env("CLINX_RUST_SOCKET", &self.r.endpoint)
+            .env("LOOP_RUST_SOCKET", &self.r.endpoint)
             .env(
-                "CLINX_RUST_UID",
+                "LOOP_RUST_UID",
                 rustix::process::getuid().as_raw().to_string(),
             )
-            .env("CLINX_RUST_OBSERVATION_READS", "1")
+            .env("LOOP_RUST_OBSERVATION_READS", "1")
             .env(
-                "CLINX_OBSERVATION_STATE",
+                "LOOP_OBSERVATION_STATE",
                 self.r.temp.path().join("observation-state"),
             )
             .env(
-                "CLINX_OBSERVATION_DB",
+                "LOOP_OBSERVATION_DB",
                 self.r.temp.path().join("observations.sqlite3"),
             )
             .env(
-                "CLINX_OBSERVATION_REGISTRY",
+                "LOOP_OBSERVATION_REGISTRY",
                 self.r.temp.path().join("observation-registry.sqlite3"),
             )
-            .env("CLINX_OBSERVATION_USER_SCOPE", "fixture")
-            .env("CLINX_OBSERVATION_NODE_ID", "air")
+            .env("LOOP_OBSERVATION_USER_SCOPE", "fixture")
+            .env("LOOP_OBSERVATION_NODE_ID", "air")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -296,9 +296,9 @@ impl Harness {
         }
         if self.entry == Entry::Mcp {
             p["task_action"] = json!(if task.is_some() { "continue" } else { "create" });
-            let p = self.mcp("clinx_prepare_execution", p);
+            let p = self.mcp("loop_prepare_execution", p);
             self.mcp(
-                "clinx_start_execution",
+                "loop_start_execution",
                 json!({"prepared_execution_ref":p["prepared_execution_ref"],"approved":true}),
             )
         } else {
@@ -326,11 +326,11 @@ fn sequence(entry: Entry, routing: Routing) {
     h.tick();
     assert_eq!(h.r.status(&first)["status"], "SUCCEEDED");
     if entry == Entry::Mcp {
-        let observations = h.mcp("clinx_list_observations", json!({"limit":1}));
+        let observations = h.mcp("loop_list_observations", json!({"limit":1}));
         assert_eq!(observations["read_only"], true);
         assert_eq!(observations["items"], json!([]));
         let exact = h.mcp(
-            "clinx_get_context",
+            "loop_get_context",
             json!({"execution_ref":first["execution_ref"]}),
         );
         assert_eq!(exact["execution_ref"], first["execution_ref"]);
@@ -377,7 +377,7 @@ fn sequence(entry: Entry, routing: Routing) {
         json!({"prepared_execution_ref":lost["prepared_execution_ref"],"approved":true});
     match entry {
         Entry::Mcp => {
-            let duplicate = h.mcp("clinx_start_execution", duplicate_payload);
+            let duplicate = h.mcp("loop_start_execution", duplicate_payload);
             assert_eq!(duplicate, h.r.status(&lost));
             assert_eq!(duplicate["execution_ref"], lost["execution_ref"]);
             assert_eq!(h.state(|s| s.inputs.len()), 2);
@@ -400,7 +400,7 @@ fn sequence(entry: Entry, routing: Routing) {
     let cancel = json!({"execution_ref":running["execution_ref"],"approved":true});
     match entry {
         Entry::Mcp => {
-            h.mcp("clinx_cancel_execution", cancel);
+            h.mcp("loop_cancel_execution", cancel);
         }
         Entry::Node => {
             assert_eq!(
@@ -542,15 +542,13 @@ fn large_provider_evidence_lost_reply_restart_preserves_exact_checkpoint_without
         "observations":[{"endpoint":h.endpoint,"state":"idle","thread_id":status["thread_id"],
         "turn_id":status["native_turn_id"],"turn_status":"completed"}],"turn":turn});
     let mut wire = serde_json::to_vec(
-        &json!({"protocol_version":clinx_decision_kernel::authority_store::PROTOCOL,
+        &json!({"protocol_version":loop_decision_kernel::authority_store::PROTOCOL,
         "request_id":"large-lost-reply","operation":"business.observe_commit","payload":payload}),
     )
     .unwrap();
     wire.push(b'\n');
-    assert!(wire.len() > clinx_decision_kernel::MAX_FRAME_BYTES);
-    assert!(
-        wire.len() < clinx_decision_kernel::native_transport::MAX_PROVIDER_EVIDENCE_FRAME_BYTES
-    );
+    assert!(wire.len() > loop_decision_kernel::MAX_FRAME_BYTES);
+    assert!(wire.len() < loop_decision_kernel::native_transport::MAX_PROVIDER_EVIDENCE_FRAME_BYTES);
     // Send the entire authenticated request, then lose the reply. Only exact
     // status/receipt recovery may decide the outcome; never resend turn/start.
     let mut socket = UnixStream::connect(&h.r.endpoint).unwrap();
@@ -597,7 +595,7 @@ fn large_provider_evidence_lost_reply_restart_preserves_exact_checkpoint_without
 
 #[test]
 fn evidence_capacity_is_not_a_general_api_or_unbounded_transport_limit() {
-    use clinx_decision_kernel::{
+    use loop_decision_kernel::{
         MAX_FRAME_BYTES,
         native_transport::{MAX_PROVIDER_EVIDENCE_FRAME_BYTES, request_frame_limit},
     };
@@ -633,7 +631,7 @@ fn evidence_capacity_is_not_a_general_api_or_unbounded_transport_limit() {
     // Bypass client checks to prove the actual Authority still rejects an
     // oversized public operation even when sent by its Transport peer.
     let mut socket = UnixStream::connect(&h.r.endpoint).unwrap();
-    writeln!(socket,"{}",json!({"protocol_version":clinx_decision_kernel::authority_store::PROTOCOL,
+    writeln!(socket,"{}",json!({"protocol_version":loop_decision_kernel::authority_store::PROTOCOL,
         "request_id":"large-api","operation":"business.prepare","payload":{"prompt":"x".repeat(MAX_FRAME_BYTES)}})).unwrap();
     let mut response = String::new();
     BufReader::new(socket).read_line(&mut response).unwrap();

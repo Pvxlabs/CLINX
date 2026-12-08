@@ -3,19 +3,19 @@
 
 # 第二阶段：执行核心状态契约 v1
 
-状态：FROZEN；契约标识 `CLINX_EXECUTION_CORE_V1`，版本 `1.0.0`，2026-10-22 UTC。
+状态：FROZEN；契约标识 `LOOP_EXECUTION_CORE_V1`，版本 `1.0.0`，2026-10-22 UTC。
 冻结含义：本文、[转换表与 golden fixtures](../../fixtures/execution_core_v1.json)、
 [离线校验器](../../kernel/examples/check_execution_core_contract.rs) 共同定义规范；定向测试必须通过。
 这是后续实现的约束，不声称现行 V1 已实现所有 V2 原子性，也不授予执行权限。
 当前 V1 Owner/Finalizer/TaskRegistry 保持权威，shadow、runtime_control 和已有 Rust
 decision-kernel 均不因此获得生产权威。本阶段不启用它们，不实现或启动 Rust Runtime。
-CLINX 仅流通任务、关联证据、协调执行和交付；上游授权与下游系统权限、业务规则
+LOOP 仅流通任务、关联证据、协调执行和交付；上游授权与下游系统权限、业务规则
 保持原权威。`actor` 是内部职责标记，不是认证或授权凭证。
 
 ## 1. 独立任务与证据边界
 
-本阶段任务 `CLINX-STAGE2-STATE-CONTRACT-20261022`，直接用户开发指令授权。
-canonical repository `/home/pvxlabs/dev/clinx`，保留开始时全部 68 个 dirty/untracked
+本阶段任务 `LOOP-STAGE2-STATE-CONTRACT-20261022`，直接用户开发指令授权。
+canonical repository `/home/pvxlabs/dev/loop`，保留开始时全部 68 个 dirty/untracked
 文件；不新建 checkout，不 fetch/merge，不修改生产 DB、Provider、service 或 lease。
 复用现有任务协调渠道；本阶段不是新建一次托管 Provider 执行。
 2026-10-22 当前只读查询确认：P1 所记 `task_cc55f83e890646fc817215fe303365bb`
@@ -148,7 +148,7 @@ global_position 只是存储位置，不是跨流业务全序；occurred_at/reco
 本 family v1 的安全字段采用 closed vocabulary：未知 action/state/guard、major/minor/schema
 或未知控制字段 fail closed；补充诊断放 `extensions`，报告 NOT_COVERED，不能影响判定。
 规范的语义变更须升版本及新增正反 fixture；patch 只可修说明或不改语义的证据。
-既有 `V1*Observed`、`RUNTIME_WORKER_V1`、`CLINX_KERNEL_V1` family 不改字节、不换 hash，
+既有 `V1*Observed`、`RUNTIME_WORKER_V1`、`LOOP_KERNEL_V1` family 不改字节、不换 hash，
 按各自既有 reader/upcast 读取；不得把本表直接套在这些历史事件上。
 V1 `COMPLETED/IN_REVIEW` 映射 SUCCEEDED 仅在 exact 已提交 Finalizer decision 下成立；
 `TRANSPORT_UNCERTAIN` 映射 liveness UNKNOWN；`RECOVERY_REQUIRED` 永不映射 terminal。
@@ -166,7 +166,7 @@ runtime foundation `RELEASED` Attempt、`REGISTERED` worker 等仅是原 slice �
 | ADR-004 Failure/Retry、execution_owner.py `start` | pre-send error 与 sent-but-unanswered 容易混同 | 只有持久、精确 pre-dispatch proof 可证明 NOT_DISPATCHED；Owner 丢失拒绝第二 start |
 | HOST_EXECUTION_CONTRACT_V2 §错误、tool_delivery.py `admit/observe` | response snapshot 的 PENDING/SAFE_TO_CONTINUE 并非 ACK | 实际准入由 durable ledger 决定；Provider terminal 与 delivery 分开 |
 | TUNNEL_STAGE1_CLOSURE_20261022 §下一独立阶段 | 新 transport 代可能误建 Attempt | 复用其已确认事实与测试结论，不重跑 P1；transport 恢复不换业务身份/Owner/lease |
-| ADR-005 / clinx-v2-engineering-closure | 仓库已存在 Rust decision kernel 实验 | 保持 NON_AUTHORITATIVE；本次“第三阶段”是新的 Runtime 原型，不重启历史实验或声称从零开始 |
+| ADR-005 / loop-v2-engineering-closure | 仓库已存在 Rust decision kernel 实验 | 保持 NON_AUTHORITATIVE；本次“第三阶段”是新的 Runtime 原型，不重启历史实验或声称从零开始 |
 
 ## 9. 验收和后续边界
 
@@ -189,8 +189,8 @@ Runtime 实现通过。未决实现项：目标事务 bundle/独立 Attempt 调�
 
 ## 10. 本次冻结回执
 
-独立任务 `CLINX-STAGE2-STATE-CONTRACT-20261022`；本地新增四个文件，现行实现零修改。
-证据目录：`/lab/runtime-worktrees/p620/artifacts/clinx-state-contract-20261022T040337Z`。
+独立任务 `LOOP-STAGE2-STATE-CONTRACT-20261022`；本地新增四个文件，现行实现零修改。
+证据目录：`/lab/runtime-worktrees/p620/artifacts/loop-state-contract-20261022T040337Z`。
 `receipt.json` 固定四文件与阅读依据的 SHA-256、保护前后哈希、任务及清理归属。
 
 | 定向验证 | 结果 | 证据 |

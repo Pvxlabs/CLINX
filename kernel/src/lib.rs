@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
 
-pub const PROTOCOL_VERSION: &str = "CLINX_KERNEL_V1";
+pub const PROTOCOL_VERSION: &str = "LOOP_KERNEL_V1";
 pub const AUTHORITY: &str = "NON_AUTHORITATIVE";
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 pub const MAX_EVENTS: usize = 1_024;

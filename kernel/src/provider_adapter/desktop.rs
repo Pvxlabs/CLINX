@@ -272,7 +272,7 @@ impl ProviderAdapter for GeminiDesktopAdapter {
     /// handle is nominal and carries no provider-side session identity.
     fn create_session(
         &mut self,
-        clinx_session_id: &str,
+        loop_session_id: &str,
         _cwd: &str,
         _model: Option<&str>,
     ) -> Result<ProviderSessionRef> {
@@ -282,7 +282,7 @@ impl ProviderAdapter for GeminiDesktopAdapter {
         }
         self.generation += 1;
         let session = ProviderSessionRef {
-            clinx_session_id: clinx_session_id.to_owned(),
+            loop_session_id: loop_session_id.to_owned(),
             provider_id: self.profile.provider_id.clone(),
             provider_handle: format!("desktop:{}", self.profile.app_name),
             connection_generation: self.generation,
@@ -300,7 +300,7 @@ impl ProviderAdapter for GeminiDesktopAdapter {
         self.require_macos()?;
         self.generation += 1;
         let resumed = ProviderSessionRef {
-            clinx_session_id: session.clinx_session_id.clone(),
+            loop_session_id: session.loop_session_id.clone(),
             provider_id: session.provider_id.clone(),
             provider_handle: session.provider_handle.clone(),
             connection_generation: self.generation,
@@ -323,7 +323,7 @@ impl ProviderAdapter for GeminiDesktopAdapter {
             return Err("SESSION_IDENTITY_CONFLICT".into());
         }
         self.require_macos()?;
-        if ctx.session_id != session.clinx_session_id
+        if ctx.session_id != session.loop_session_id
             || ctx.connection_generation != session.connection_generation
         {
             return Err("OPERATION_CONTEXT_CONFLICT".into());

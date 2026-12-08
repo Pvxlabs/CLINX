@@ -1,5 +1,5 @@
 //! Assertion-preserving port of fixtures/test_rust_node_contract.py at 29f72a6.
-//! Real clinx-node child frames replace the retired in-process Python MCP factory.
+//! Real loop-node child frames replace the retired in-process Python MCP factory.
 #[path = "support/node_qualification.rs"]
 mod support;
 use serde_json::{Value, json};
@@ -19,9 +19,9 @@ impl Drop for ChildGuard {
     }
 }
 fn pipe(mut request: Value, mut reply: impl FnMut(&Value) -> Value) -> (Value, Vec<Value>) {
-    request["protocol"] = json!("CLINX_REQUEST_PIPE_V1");
+    request["protocol"] = json!("LOOP_REQUEST_PIPE_V1");
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+        Command::new(env!("CARGO_BIN_EXE_loop-node"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -238,7 +238,7 @@ fn canonical_adoption_readback_needs_no_api_side_provider_access() {
     let a = canonical();
     let id = &a["canonical_identity"];
     let (r, calls) = pipe(
-        json!({"mode":"api","config":config(),"operation":"clinx_adopt_conversation","arguments":{"host":"air","project":"project","thread_id":id["thread_id"],"exact_turn_id":"exact-predecessor","canonical_identity":id}}),
+        json!({"mode":"api","config":config(),"operation":"loop_adopt_conversation","arguments":{"host":"air","project":"project","thread_id":id["thread_id"],"exact_turn_id":"exact-predecessor","canonical_identity":id}}),
         |f| {
             assert_eq!(f["kind"], "authority");
             assert_eq!(f["operation"], "adopt");
@@ -318,15 +318,15 @@ fn native_mcp_never_falls_back_to_python_owner() {
     let path = t.path().join("mcp.json");
     std::fs::write(&path, config().to_string()).unwrap();
     for extra in [vec![], vec!["--own-executions"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_clinx-mcp"))
+        let output = Command::new(env!("CARGO_BIN_EXE_loop-mcp"))
             .args(["--stdio", "--config"])
             .arg(&path)
             .args(&extra)
             .env("PATH", "/no-python-or-other-runtime")
             .env("HOME", t.path())
-            .env("CLINX_AUTHORITY", "python")
-            .env_remove("CLINX_RUST_SOCKET")
-            .env_remove("CLINX_RUST_UID")
+            .env("LOOP_AUTHORITY", "python")
+            .env_remove("LOOP_RUST_SOCKET")
+            .env_remove("LOOP_RUST_UID")
             .output()
             .unwrap();
         assert!(!output.status.success());

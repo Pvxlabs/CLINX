@@ -1,10 +1,10 @@
 //! ProviderAdapter contract coverage using the scripted NDJSON fixture.
 //! No live provider CLI, socket, task state, or authority store is used; the
 //! fixture exercises the same trait surface real adapters must satisfy.
-use clinx_decision_kernel::provider_adapter::fixture::{
+use loop_decision_kernel::provider_adapter::fixture::{
     Fault, ScriptedCliAdapter, ScriptedTransport, classify_outcome, event_line, fixture_context,
 };
-use clinx_decision_kernel::provider_adapter::{
+use loop_decision_kernel::provider_adapter::{
     CapabilityState, Correlation, NormalizedEvent, Outcome, ProviderAdapter,
 };
 use serde_json::json;
@@ -12,8 +12,8 @@ use serde_json::json;
 fn session_and_ctx(
     adapter: &mut ScriptedCliAdapter,
 ) -> (
-    clinx_decision_kernel::provider_adapter::ProviderSessionRef,
-    clinx_decision_kernel::provider_adapter::OperationContext,
+    loop_decision_kernel::provider_adapter::ProviderSessionRef,
+    loop_decision_kernel::provider_adapter::OperationContext,
 ) {
     let caps = adapter.handshake().expect("handshake");
     assert_eq!(caps.state("turn.start"), CapabilityState::Supported);
@@ -24,7 +24,7 @@ fn session_and_ctx(
         CapabilityState::Unknown
     );
     let session = adapter
-        .create_session("clinx-sess-1", "/tmp/work", Some("model-x"))
+        .create_session("loop-sess-1", "/tmp/work", Some("model-x"))
         .expect("create_session");
     let ctx = fixture_context(&session, "op-1");
     (session, ctx)
@@ -41,18 +41,16 @@ fn handshake_reports_capabilities_without_fallback() {
 #[test]
 fn session_resume_bumps_generation_and_preserves_identity() {
     let mut adapter = ScriptedCliAdapter::new("fixture-cli", ScriptedTransport::new());
-    let first = adapter
-        .create_session("clinx-sess-1", "/tmp", None)
-        .unwrap();
+    let first = adapter.create_session("loop-sess-1", "/tmp", None).unwrap();
     let resumed = adapter.resume_session(&first).unwrap();
-    assert_eq!(resumed.clinx_session_id, first.clinx_session_id);
+    assert_eq!(resumed.loop_session_id, first.loop_session_id);
     assert_eq!(resumed.provider_handle, first.provider_handle);
     assert_eq!(
         resumed.connection_generation,
         first.connection_generation + 1
     );
     // A foreign provider handle is rejected.
-    let foreign = clinx_decision_kernel::provider_adapter::ProviderSessionRef {
+    let foreign = loop_decision_kernel::provider_adapter::ProviderSessionRef {
         provider_id: "other".into(),
         ..first.clone()
     };

@@ -31,7 +31,7 @@
 
 ## 诊断与恢复
 
-`CLINX_PROVIDER_DIAGNOSTIC_V1` 只投影结构字段：稳定 `code`、`category`、
+`LOOP_PROVIDER_DIAGNOSTIC_V1` 只投影结构字段：稳定 `code`、`category`、
 `request_stage`、数字 `rpc_code`、`provider_type`、`provider_code`、
 `codex_error_info`、合法 `http_status` 和 `message_redacted`。
 任意 message、additionalDetails、请求正文、headers、URL 和凭据不复制进公开诊断。
@@ -64,8 +64,8 @@ turn 为 `01a173b1-9d50-7d00-9d2b-18be5814bbf5`。
 
 | 模式 | 私有 execution | 精确 Provider turn | 读回 |
 | --- | --- | --- | --- |
-| Astra 客户端默认（发送时省略，实际 `high`） | `exec_53cb296500bf15995fd8a553debf3de6` | `01a173c7-95ee-70c2-a3c1-c0af95432972` | ACK、CONFIRMED、SUCCEEDED、`CLINX_MODEL_OK` |
-| Astra `xhigh` | `exec_46378178bfb915eb38296553beebae0d` | `01a173c8-08be-7011-8e50-1aefba8c9d06` | ACK、CONFIRMED、SUCCEEDED、`CLINX_MODEL_OK` |
+| Astra 客户端默认（发送时省略，实际 `high`） | `exec_53cb296500bf15995fd8a553debf3de6` | `01a173c7-95ee-70c2-a3c1-c0af95432972` | ACK、CONFIRMED、SUCCEEDED、`LOOP_MODEL_OK` |
+| Astra `xhigh` | `exec_46378178bfb915eb38296553beebae0d` | `01a173c8-08be-7011-8e50-1aefba8c9d06` | ACK、CONFIRMED、SUCCEEDED、`LOOP_MODEL_OK` |
 
 两个 execution 各发送一次。首次 ACK 后历史短暂未可见时只精确读回，没有再次发送。
 客户端配置默认为 `high`，覆盖模型目录中推荐的 `low`；二者不能混称为同一个默认值。
@@ -76,5 +76,5 @@ turn 为 `01a173b1-9d50-7d00-9d2b-18be5814bbf5`。
 真实设备派发不由本次 Linux 私有资格证明。
 
 本次独立源码快照和命令/回执保存在
-`/data/artifacts/clinx-model-20261025-01a173b7`；临时 Git 仓库和可再生 build 在任务结束回收，
+`/data/artifacts/loop-model-20261025-01a173b7`；临时 Git 仓库和可再生 build 在任务结束回收，
 保留 patch、源码归档、逐项日志、身份和发送回执。

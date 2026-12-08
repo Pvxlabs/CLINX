@@ -1,7 +1,7 @@
 //! Read-only tmux snapshot used to attribute a process to a session.
 //!
 //! Only `list-panes` is invoked. The observer never creates, renames, respawns
-//! or kills a tmux session; engine-owned sessions (`clx-*`) are excluded by the
+//! or kills a tmux session; engine-owned sessions (`loop-*`) are excluded by the
 //! registry rather than being touched here.
 
 use crate::engine::Result;

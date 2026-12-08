@@ -2,7 +2,7 @@
 //! transcript state machine and live Activity projection. The summary database
 //! is a temporary fixture; the host's live database is never opened here.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     EngineConfig, Store,
     external::{
         self,
@@ -59,7 +59,7 @@ fn insert_summary(
             rusqlite::params![
                 id,
                 "Tox-Escape-v1 Feasibility Analysis",
-                "[\"file:///work/dev/clinx\"]",
+                "[\"file:///work/dev/loop\"]",
                 status,
                 not_fully_idle,
                 killed,
@@ -87,7 +87,7 @@ fn current_proc(fds: Vec<PathBuf>) -> process::ProcInfo {
     let pid = std::process::id() as i32;
     let mut info = process::read_process(pid).expect("current process is readable");
     info.cmdline = vec!["/home/pvxlabs/.local/bin/agy.real".into()];
-    info.cwd = PathBuf::from("/work/dev/clinx");
+    info.cwd = PathBuf::from("/work/dev/loop");
     info.tty = Some("/dev/pts/14".into());
     info.fds = fds;
     info.environ.clear();
@@ -140,7 +140,7 @@ fn summaries_are_read_only_and_keep_the_previous_snapshot_under_lock() {
     let rows = agy::read_summaries(home).unwrap();
     let summary = rows.get(ID).unwrap();
     assert_eq!(summary.title, "Tox-Escape-v1 Feasibility Analysis");
-    assert_eq!(summary.workspace_uris, vec!["/work/dev/clinx"]);
+    assert_eq!(summary.workspace_uris, vec!["/work/dev/loop"]);
     assert_eq!(summary.status, "CASCADE_RUN_STATUS_IDLE");
     assert!(summary.not_fully_idle);
     assert!(!summary.killed);
@@ -280,43 +280,43 @@ fn discovery_locks_identity_by_fd_and_excludes_infrastructure_and_engine() {
     let external = fake_proc(
         4242,
         &["/home/pvxlabs/.local/bin/agy.real"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         vec![conversation_db(home, ID)],
     );
     let keeper = fake_proc(
         4243,
         &["/home/pvxlabs/.local/bin/agy.real", "agy-keeper"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         vec![conversation_db(home, OTHER)],
     );
     let mut owned = fake_proc(
         4244,
         &["/home/pvxlabs/.local/bin/agy.real"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         vec![conversation_db(home, OTHER)],
     );
-    owned.environ = vec![("CLINX_TASK_REF".into(), "tsk_managed".into())];
+    owned.environ = vec![("LOOP_TASK_REF".into(), "tsk_managed".into())];
     let found = agy::discover(&[external, keeper, owned], &panes, &parents, home);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].session_identity, ID);
     assert_eq!(found[0].provider, "agy");
-    assert_eq!(found[0].project, "clinx");
+    assert_eq!(found[0].project, "loop");
     assert_eq!(found[0].tmux_session.as_deref(), Some("ML-Colab"));
 
-    // An engine-owned clx-* pane is never proposed.
-    let clx_panes = vec![pane("clx-smoke-agy", 100)];
+    // An engine-owned loop-* pane is never proposed.
+    let loop_panes = vec![pane("loop-smoke-agy", 100)];
     let engine = fake_proc(
         4245,
         &["/home/pvxlabs/.local/bin/agy.real"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         vec![home.join("presence").join(format!("{ID}.lock"))],
     );
     let mut engine_parents = parents.clone();
     engine_parents.insert(4245, 100);
-    assert!(agy::discover(&[engine], &clx_panes, &engine_parents, home).is_empty());
+    assert!(agy::discover(&[engine], &loop_panes, &engine_parents, home).is_empty());
 
     // A process without an exact conversation descriptor is not guessed.
-    let vague = fake_proc(4246, &["agy.real"], "/work/dev/clinx", Vec::new());
+    let vague = fake_proc(4246, &["agy.real"], "/work/dev/loop", Vec::new());
     assert!(agy::discover(&[vague], &panes, &parents, home).is_empty());
 }
 
@@ -378,7 +378,7 @@ fn observer_projects_idle_cancelled_and_result_on_exit() {
     let task = store.get_task(&task_ref).unwrap().unwrap();
     assert_eq!(task.state, model::TASK_RUNNING);
     assert_eq!(task.stage, "IDLE");
-    assert_eq!(task.title, "clinx「ML-Colab · Agy」");
+    assert_eq!(task.title, "loop「ML-Colab · Agy」");
     assert!(
         store
             .recent_events(&task_ref, 50)
@@ -454,7 +454,7 @@ fn live_host_scan_discovers_external_claude_and_agy_only() {
             .tmux_session
             .as_deref()
             .unwrap_or("")
-            .starts_with("clx-")),
+            .starts_with("loop-")),
         "engine-owned session leaked: {sessions:?}"
     );
     assert!(
@@ -503,7 +503,7 @@ fn observer_completes_agy_only_after_the_process_is_gone() {
     let mut process = fake_proc(
         999_999,
         &["/home/pvxlabs/.local/bin/agy.real"],
-        "/work/dev/clinx",
+        "/work/dev/loop",
         vec![conversation_db(&home, ID)],
     );
     process.boot_id = "another-boot".into();

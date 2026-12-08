@@ -304,7 +304,7 @@ pub fn health(
         "systemctl".into(),
         "--user".into(),
         "show".into(),
-        "clinx-tunnel.service".into(),
+        "loop-tunnel.service".into(),
         "--property=ActiveState".into(),
         "--property=MainPID".into(),
     ])?;
@@ -363,7 +363,7 @@ pub fn evaluate(metrics: &str, now: f64, max_age: f64) -> bool {
         .filter(|line| re.is_match(line))
         .collect::<Vec<_>>()
         .join("\n");
-    clinx_decision_kernel::tunnel_supervisor::invoke(
+    loop_decision_kernel::tunnel_supervisor::invoke(
         "tunnel.poll",
         &json!({"metrics":rows,"now":now,"max_age":max_age}),
     )

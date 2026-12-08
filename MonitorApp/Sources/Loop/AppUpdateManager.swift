@@ -33,7 +33,7 @@ final class AppUpdateManager: ObservableObject {
          currentBuild: Int64? = nil) {
         self.serviceProvider = serviceProvider
         self.currentBuild = currentBuild ?? Self.bundleBuild()
-        self.currentCommit = Bundle.main.object(forInfoDictionaryKey: "CLINXBuildCommit") as? String
+        self.currentCommit = Bundle.main.object(forInfoDictionaryKey: "LOOPBuildCommit") as? String
     }
 
     /// Splash-safe start: one immediate silent check, then every 10 minutes.
@@ -93,12 +93,12 @@ final class AppUpdateManager: ObservableObject {
         let manager = FileManager.default
         // Fixed /tmp root per the release contract so the relay can sweep leftovers.
         let workDir = URL(fileURLWithPath: "/tmp", isDirectory: true)
-            .appendingPathComponent("clinx-update-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("loop-update-\(UUID().uuidString)", isDirectory: true)
         var keepWorkDir = false
         do {
             try manager.createDirectory(at: workDir, withIntermediateDirectories: true)
             guard let service = serviceProvider() else { throw UpdateError.unavailable }
-            let zipURL = workDir.appendingPathComponent("CLINX-Monitor.zip")
+            let zipURL = workDir.appendingPathComponent("Loop.zip")
             phase = .downloading
             try await service.downloadLatestApp(to: zipURL)
 
@@ -108,9 +108,7 @@ final class AppUpdateManager: ObservableObject {
             let extractDir = workDir.appendingPathComponent("extract", isDirectory: true)
             try manager.createDirectory(at: extractDir, withIntermediateDirectories: true)
             try Self.run("/usr/bin/ditto", ["-x", "-k", zipURL.path, extractDir.path])
-            let loopApp = extractDir.appendingPathComponent("Loop.app", isDirectory: true)
-            let legacyApp = extractDir.appendingPathComponent("CLINX.app", isDirectory: true)
-            let newApp = manager.fileExists(atPath: loopApp.path) ? loopApp : legacyApp
+            let newApp = extractDir.appendingPathComponent("Loop.app", isDirectory: true)
             guard manager.fileExists(atPath: newApp.path) else { throw UpdateError.invalidBundle }
             try Self.run("/usr/bin/xattr", ["-cr", newApp.path])
 
@@ -173,7 +171,7 @@ final class AppUpdateManager: ObservableObject {
     }
 
     private static func signingIdentity() -> String {
-        let identity = "CLINX Monitor Local Development"
+        let identity = "Loop Local Development"
         if capture("/usr/bin/security", ["find-certificate", "-c", identity]) != nil {
             return identity
         }
@@ -217,9 +215,6 @@ final class AppUpdateManager: ObservableObject {
 
     private static func replacementTarget() -> String {
         let bundle = Bundle.main.bundlePath
-        if bundle.hasSuffix("/CLINX.app") {
-            return (bundle as NSString).deletingLastPathComponent + "/Loop.app"
-        }
         return bundle.hasSuffix(".app") ? bundle : "/Applications/Loop.app"
     }
 
@@ -236,12 +231,11 @@ final class AppUpdateManager: ObservableObject {
     pid="$1"
     target="$2"
     new_app="$3"
-    legacy="$(dirname "$target")/CLINX.app"
     while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-    rm -rf "$target" "$legacy"
+    rm -rf "$target"
     mv "$new_app" "$target"
     /usr/bin/open "$target"
-    rm -rf /tmp/clinx-update-*
+    rm -rf /tmp/loop-update-*
     """
 }
 

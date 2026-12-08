@@ -3,33 +3,33 @@
 
 # Codex 原生对话互通
 
-CLINX 是互通层。当前授权主机、当前 Unix 用户的原生历史是读取 authority；没有 CLINX task/project registration 也可以读取。历史读取不授予 cwd 的执行权限。
+LOOP 是互通层。当前授权主机、当前 Unix 用户的原生历史是读取 authority；没有 LOOP task/project registration 也可以读取。历史读取不授予 cwd 的执行权限。
 
 ```python
 uri = "codex://threads/01a0fa4e-11e7-7540-91c8-1eee45d1a4d0?hostId=remote-ssh-discovered%3Ap620"
-clinx_get_context(codex_uri=uri, recent_turns=8, max_bytes=10000)
-clinx_get_status(codex_uri=uri)
-clinx_get_context(thread_id="01a0fa4e-11e7-7540-91c8-1eee45d1a4d0", host="p620")
+loop_get_context(codex_uri=uri, recent_turns=8, max_bytes=10000)
+loop_get_status(codex_uri=uri)
+loop_get_context(thread_id="01a0fa4e-11e7-7540-91c8-1eee45d1a4d0", host="p620")
 # 仅在用户明确要求关联后；不开始执行。
-clinx_adopt_conversation(codex_uri=uri)
+loop_adopt_conversation(codex_uri=uri)
 ```
 
-本轮对上面的 ORION URI 仅限读取；真实关联和执行验收使用隔离 thread。不要先调用 `clinx_find_task`，不要将 ID 放入 `query`。两个 native selector 互斥，不能与 task_ref/query 混用。execution_ref 可联合精确读取 selector，但必须属于该 thread。旧 status(execution_ref)、context(task_ref)、project+query 保留兼容。
+本轮对上面的 ORION URI 仅限读取；真实关联和执行验收使用隔离 thread。不要先调用 `loop_find_task`，不要将 ID 放入 `query`。两个 native selector 互斥，不能与 task_ref/query 混用。execution_ref 可联合精确读取 selector，但必须属于该 thread。旧 status(execution_ref)、context(task_ref)、project+query 保留兼容。
 
 ## URI 和路由
 
-执行准备支持原生对话优先：`clinx_prepare_execution(approved=True, codex_uri=uri, prompt=...)`
+执行准备支持原生对话优先：`loop_prepare_execution(approved=True, codex_uri=uri, prompt=...)`
 对精确 host/thread 校验后，关联原生对话或沿用其 canonical Task，再走已有 sealed policy continuation。
 即使传 `task_action="create"`，有 URI 也优先续用；已完成 Task 自动选择 reopen。
 URI 可与属于同一 thread 的 `task_ref` 联用以校验归属，不能与 fuzzy `query` 联用。
-活动 Provider Owner 或未结束的 CLINX Execution 拒绝新 preparation，不接管权限或历史。
+活动 Provider Owner 或未结束的 LOOP Execution 拒绝新 preparation，不接管权限或历史。
 历史 predecessor URI 返回 `THREAD_SUCCESSOR_REQUIRED`，不能静默续用另一个 successor。
 未纳管 native thread 只能按原生 workspace 权限关联；额外 Host 权限仍需单独 canonical reauthorization。
 
 新建请求未提供 URI 时创建新线程，不按相似标题或 summary 续用旧对话；活动重复和 worktree lease 仍阻止重复执行。
 已有显式 Task continuation 入口保持兼容。prepare/adopt/start/status 返回 `codex_uri`；历史 execution 返回其捕获的线程 URI。
 Monitor 现有详情区域显示可复制 URI 和“在 Codex 打开”链接，不把链接生成视为 Desktop 验收。
-只读 Observer 的 `CLINX_OBSERVER_CODEX_HOST_IDS` 显式映射来自部署配置，P620 unit 与 bridge 的
+只读 Observer 的 `LOOP_OBSERVER_CODEX_HOST_IDS` 显式映射来自部署配置，P620 unit 与 bridge 的
 `remote-ssh-discovered:p620` 一致；没有 route 配置时不推断跨机器地址。
 
 本次实际 Desktop 验收与边界见 [20261011 验收记录](NATIVE_DESKTOP_DISCOVERY_20261011.md)。
@@ -40,15 +40,15 @@ Monitor 现有详情区域显示可复制 URI 和“在 Codex 打开”链接，
 
 ## 只读来源和边界
 
-对 `state_5.sqlite.threads.id` 精确查询。默认 root 为当前用户 `~/.codex`，隔离环境可配置 app_server.native_home；URI 不能改变 root。SQLite 使用 mode=ro、query_only 和短事务，无初始化、迁移、全会话扫描或第二套 registry。CLINX 索引不可用不遮蔽可读 native history，关联状态另报 UNAVAILABLE。
+对 `state_5.sqlite.threads.id` 精确查询。默认 root 为当前用户 `~/.codex`，隔离环境可配置 app_server.native_home；URI 不能改变 root。SQLite 使用 mode=ro、query_only 和短事务，无初始化、迁移、全会话扫描或第二套 registry。LOOP 索引不可用不遮蔽可读 native history，关联状态另报 UNAVAILABLE。
 
 | 来源 | 边界 | 证据 |
 | --- | --- | --- |
 | CODEX_NATIVE_HISTORY | 现有 thread_history_1.sqlite；最多 20 turn；每 turn 最近 user/agent display item；250000 SQL VM steps；user content 最多 32 text parts | turn/status/time、projection offset、rollout size、不完整标志 |
 | CODEX_LOCAL_SESSION | 仅索引指向的 exact rollout；最多 128 KiB session header 验证；每页最多 512 KiB | scan byte budget、已知消息 turn/time、下一 cursor、不完整标志 |
-| CLINX_CHECKPOINT | 同 thread；anchor/execution_ref 必须匹配 turn/execution | checkpoint_ref、context_execution_ref、归属来源 |
+| LOOP_CHECKPOINT | 同 thread；anchor/execution_ref 必须匹配 turn/execution | checkpoint_ref、context_execution_ref、归属来源 |
 
-recent_turns=1..20，max_bytes=1024..128000。max_bytes 限制返回用户/助手正文总量，为两种角色分别保留预算；不等同于文件尾部 N 字节。大工具输出不会挤掉原生分页索引里的正文。Legacy 超大 record 无法在一页解析时保留不完整标志和向前翻页 cursor，不伪称没有历史。Cursor 绑定 host/thread/source，以 `clinx_get_context(..., cursor=next_cursor)` 继续。
+recent_turns=1..20，max_bytes=1024..128000。max_bytes 限制返回用户/助手正文总量，为两种角色分别保留预算；不等同于文件尾部 N 字节。大工具输出不会挤掉原生分页索引里的正文。Legacy 超大 record 无法在一页解析时保留不完整标志和向前翻页 cursor，不伪称没有历史。Cursor 绑定 host/thread/source，以 `loop_get_context(..., cursor=next_cursor)` 继续。
 
 显示字段只接受 userMessage、agentMessage 和 legacy 明确 user/assistant message；排除 analysis/reasoning channel/phase，不递归走工具、内部 summary 或任意 metadata。常见凭据格式脱敏。归档使用同一索引；active turn 的持久化事实与 live observation 分开。明确 execution_ref 的 pre-turn 失败不能借用线程上一轮正文。
 
@@ -56,7 +56,7 @@ Live reader 仅连接配置中的现存 Unix socket，不运行 proxy/daemon。O
 
 ## 显式纳管
 
-`clinx_adopt_conversation(thread_id|codex_uri, host?, project?, title?, summary?)` 复用 dispatcher.adopt_or_reuse_existing_conversation 与 registry.adopt_task 的原子存储。Native index 与 session header 身份必须一致；可用的 live session/cwd 事实也必须一致。保留 thread/session/name/cwd，沿用项目解析与 Git identity guard。受信开发根目录内未注册项目可以动态关联，无需逐线程修改配置。
+`loop_adopt_conversation(thread_id|codex_uri, host?, project?, title?, summary?)` 复用 dispatcher.adopt_or_reuse_existing_conversation 与 registry.adopt_task 的原子存储。Native index 与 session header 身份必须一致；可用的 live session/cwd 事实也必须一致。保留 thread/session/name/cwd，沿用项目解析与 Git identity guard。受信开发根目录内未注册项目可以动态关联，无需逐线程修改配置。
 
 不复制历史、不 fork、不伪造 execution、不调用 Linear。并发重复请求返回同一 task，task_created 只对真正创建者为 true。Active owner 可建立观察关联，返回 control_transferred=false、execution_started=false；不 resume/interrupt。续接仍需独立的当前用户请求，尊重权限、sealing、单 writer lease，不继承历史 prompt 授权。
 

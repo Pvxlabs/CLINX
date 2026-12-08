@@ -3,8 +3,8 @@
 
 # 原生任务流通
 
-CLINX 接收用户已授权的任务，路由到指定主机和原生 Codex 对话，关联输入与回执。
-普通原生转发不要求用户把 Desktop 的独占执行权交给 CLINX。
+LOOP 接收用户已授权的任务，路由到指定主机和原生 Codex 对话，关联输入与回执。
+普通原生转发不要求用户把 Desktop 的独占执行权交给 LOOP。
 
 ## 本次移除的派发门槛
 
@@ -13,7 +13,7 @@ CLINX 接收用户已授权的任务，路由到指定主机和原生 Codex 对�
 - Desktop 原生活动状态、其他 daemon 的 idle/unknown 副本：不作为普通输入的
   独占执行权否决。原生 `turn/start` 可以把并发到达的消息送入已有 Turn，回执明确
   `exclusive_writer=false`，不宣称新建或独占该 Turn。
-- 共享连接收到 Desktop 的审批、用户输入或动态工具请求：CLINX 不发送抢答的
+- 共享连接收到 Desktop 的审批、用户输入或动态工具请求：LOOP 不发送抢答的
   unsupported 错误，交给原生客户端处理。
 - 普通新建与续派使用 `NATIVE_FULL_ACCESS`；旧 `network_access` 参数仅为调用兼容，
   不再限制网络。续派沿用版本化策略转换，历史执行记录保持原样，详见下文。
@@ -63,7 +63,7 @@ prepare → start → input receipt → exact completion 路径连续两轮继�
 
 普通 Codex 任务采用 `NATIVE_FULL_ACCESS`，实际 `turn/start` 使用
 `sandboxPolicy={"type":"dangerFullAccess"}` 和 `approvalPolicy="never"`。
-CLINX 不注入可写目录白名单、网络禁用或额外审批。旧 `network_access`
+LOOP 不注入可写目录白名单、网络禁用或额外审批。旧 `network_access`
 参数仅为调用兼容，不再限制任务；新建和续派均默认完整访问。续派通过
 既有版本化策略转换移除旧限制，历史执行记录保持原样。原生服务若拒绝
 该配置，返回真实错误，不静默回退到 workspaceWrite。

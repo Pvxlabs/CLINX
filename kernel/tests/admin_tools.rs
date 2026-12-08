@@ -18,9 +18,9 @@ use std::{
 fn privileged_surface_rejects_other_services_shell_paths_and_unapproved_switches() {
     for args in [
         vec!["service", "restart", "orion-ops-surface.service"],
-        vec!["service", "restart", "clinx-rust-mcp@../../evil.service"],
-        vec!["service", "enable", "clinx-rust-authority.service"],
-        vec!["journal", "clinx-rust-centre.service", "2001"],
+        vec!["service", "restart", "loop-rust-mcp@../../evil.service"],
+        vec!["service", "enable", "loop-rust-authority.service"],
+        vec!["journal", "loop-rust-centre.service", "2001"],
         vec!["exec", "/bin/bash"],
         vec!["sql", "SELECT 1"],
         vec!["stage", "/etc", "1234567890123456789012345678901234567890"],
@@ -50,7 +50,7 @@ fn privileged_surface_rejects_other_services_shell_paths_and_unapproved_switches
         ],
         vec!["share", "--state", "user", "execute"],
         vec!["pair-listen", "--state", "/elsewhere"],
-        vec!["probe", "p620", "clinx", "--command", "/bin/sh"],
+        vec!["probe", "p620", "loop", "--command", "/bin/sh"],
     ] {
         assert_eq!(
             admin::validate(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_err(),
@@ -62,9 +62,9 @@ fn privileged_surface_rejects_other_services_shell_paths_and_unapproved_switches
         vec!["status"],
         vec!["nodes"],
         vec!["pair-listen"],
-        vec!["probe", "air.local", "clinx"],
+        vec!["probe", "air.local", "loop"],
         vec!["share", "air.local", "tinzleung", "execute"],
-        vec!["service", "restart", "clinx-rust-mcp@0-127.0.0.1.service"],
+        vec!["service", "restart", "loop-rust-mcp@0-127.0.0.1.service"],
         vec!["select", "rust-01234567890123456789", "--approved"],
         vec![
             "recover",
@@ -78,7 +78,7 @@ fn privileged_surface_rejects_other_services_shell_paths_and_unapproved_switches
 }
 #[test]
 fn recovery_reuses_only_trusted_provider_routes_never_host_execution() {
-    let args = admin::recovery_routes("ExecStart=/release/clinx-native-transport --socket /fixed --authority-uid 993 --host-config /host.json --provider-route air.local /run/air.sock --provider-gateway-uid 990").unwrap();
+    let args = admin::recovery_routes("ExecStart=/release/loop-native-transport --socket /fixed --authority-uid 993 --host-config /host.json --provider-route air.local /run/air.sock --provider-gateway-uid 990").unwrap();
     assert_eq!(
         args,
         [
@@ -123,7 +123,7 @@ fn root_control_rejects_operator_files_writable_paths_and_symlinks() {
 #[test]
 fn candidate_markers_never_execute_with_root_identity() {
     let c = build::marker_command(
-        Path::new("/candidate/clinx-node"),
+        Path::new("/candidate/loop-node"),
         "--network-contract",
         true,
     );
@@ -139,26 +139,26 @@ fn candidate_markers_never_execute_with_root_identity() {
             "/usr/bin/env",
             "-i",
             "PATH=/usr/bin:/bin",
-            "/candidate/clinx-node",
+            "/candidate/loop-node",
             "--network-contract"
         ]
     );
     let c = build::marker_command(
-        Path::new("/candidate/clinx-node"),
+        Path::new("/candidate/loop-node"),
         "--network-contract",
         false,
     );
-    assert_eq!(c.get_program(), "/candidate/clinx-node");
+    assert_eq!(c.get_program(), "/candidate/loop-node");
 }
 #[test]
 fn cli_rejects_unsafe_requests_before_any_privileged_operation() {
-    let out = Command::new(env!("CARGO_BIN_EXE_clinx-admin"))
+    let out = Command::new(env!("CARGO_BIN_EXE_loop-admin"))
         .args(["service", "restart", "ssh.service"])
         .output()
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("ADMIN_ARGUMENT_DENIED"));
-    let help = Command::new(env!("CARGO_BIN_EXE_clinx-admin"))
+    let help = Command::new(env!("CARGO_BIN_EXE_loop-admin"))
         .arg("--help")
         .output()
         .unwrap();
@@ -171,7 +171,7 @@ fn cli_rejects_unsafe_requests_before_any_privileged_operation() {
 
 #[test]
 fn bootstrap_shell_and_exact_sudo_policy_parse_with_system_validators() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/install-clinx-admin.sh");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/install-loop-admin.sh");
     assert!(
         Command::new("/bin/bash")
             .arg("-n")

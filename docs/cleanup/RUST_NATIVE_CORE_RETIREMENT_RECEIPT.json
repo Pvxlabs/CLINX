@@ -4,103 +4,103 @@
   "scope": "SOURCE_INTEGRATED_NOT_DEPLOYED",
   "deleted": [
     {
-      "path": "clinx/compat/__init__.py",
+      "path": "loop/compat/__init__.py",
       "lines": 1
     },
     {
-      "path": "clinx/compat/bridge.py",
+      "path": "loop/compat/bridge.py",
       "lines": 5556
     },
     {
-      "path": "clinx/compat/completion_runtime.py",
+      "path": "loop/compat/completion_runtime.py",
       "lines": 308
     },
     {
-      "path": "clinx/compat/consultations.py",
+      "path": "loop/compat/consultations.py",
       "lines": 192
     },
     {
-      "path": "clinx/compat/desktop_publication.py",
+      "path": "loop/compat/desktop_publication.py",
       "lines": 172
     },
     {
-      "path": "clinx/compat/domain/__init__.py",
+      "path": "loop/compat/domain/__init__.py",
       "lines": 6
     },
     {
-      "path": "clinx/compat/domain/_model.py",
+      "path": "loop/compat/domain/_model.py",
       "lines": 134
     },
     {
-      "path": "clinx/compat/domain/event.py",
+      "path": "loop/compat/domain/event.py",
       "lines": 75
     },
     {
-      "path": "clinx/compat/execution_liveness.py",
+      "path": "loop/compat/execution_liveness.py",
       "lines": 245
     },
     {
-      "path": "clinx/compat/historical_handoff.py",
+      "path": "loop/compat/historical_handoff.py",
       "lines": 138
     },
     {
-      "path": "clinx/compat/m9_integration.py",
+      "path": "loop/compat/m9_integration.py",
       "lines": 2786
     },
     {
-      "path": "clinx/compat/native_input_recovery.py",
+      "path": "loop/compat/native_input_recovery.py",
       "lines": 280
     },
     {
-      "path": "clinx/compat/native_lifecycle.py",
+      "path": "loop/compat/native_lifecycle.py",
       "lines": 83
     },
     {
-      "path": "clinx/compat/node_execution_adapter.py",
+      "path": "loop/compat/node_execution_adapter.py",
       "lines": 241
     },
     {
-      "path": "clinx/compat/prepared_requests.py",
+      "path": "loop/compat/prepared_requests.py",
       "lines": 142
     },
     {
-      "path": "clinx/compat/result_ingestion.py",
+      "path": "loop/compat/result_ingestion.py",
       "lines": 220
     },
     {
-      "path": "clinx/compat/shadow_ledger/__init__.py",
+      "path": "loop/compat/shadow_ledger/__init__.py",
       "lines": 21
     },
     {
-      "path": "clinx/compat/shadow_ledger/errors.py",
+      "path": "loop/compat/shadow_ledger/errors.py",
       "lines": 35
     },
     {
-      "path": "clinx/compat/shadow_ledger/models.py",
+      "path": "loop/compat/shadow_ledger/models.py",
       "lines": 132
     },
     {
-      "path": "clinx/compat/shadow_ledger/schema.py",
+      "path": "loop/compat/shadow_ledger/schema.py",
       "lines": 114
     },
     {
-      "path": "clinx/compat/shadow_ledger/store.py",
+      "path": "loop/compat/shadow_ledger/store.py",
       "lines": 453
     },
     {
-      "path": "clinx/compat/task_projection.py",
+      "path": "loop/compat/task_projection.py",
       "lines": 107
     },
     {
-      "path": "clinx/compat/task_registry.py",
+      "path": "loop/compat/task_registry.py",
       "lines": 4052
     },
     {
-      "path": "clinx/compat/thread_identity.py",
+      "path": "loop/compat/thread_identity.py",
       "lines": 380
     },
     {
-      "path": "clinx/compat/unstarted_recovery.py",
+      "path": "loop/compat/unstarted_recovery.py",
       "lines": 279
     },
     {
@@ -298,7 +298,7 @@
     "version": "rust-ac807acc082a51c8ec75",
     "status": "STAGED_IN_TASK_FIXTURE_ONLY"
   },
-  "evidence_directory": "/data/artifacts/clinx-core-retirement8-20261025/evidence",
+  "evidence_directory": "/data/artifacts/loop-core-retirement8-20261025/evidence",
   "physical_mac": {
     "lost_ack": {
       "task_ref": "task_116b816d70fc3132c0b27ddf4dffe81c",
@@ -310,19 +310,19 @@
       "resource_state": "RELEASED",
       "execution_result": {
         "outcome": "SUCCEEDED",
-        "response_text": "CLINX_MAC_LOST_ACK_RECOVERED",
+        "response_text": "LOOP_MAC_LOST_ACK_RECOVERED",
         "result_ref": "227ddd31971d51e1d61756ab3fa4418b1bc06ccd374edfb7c19a42220000c2bb"
       },
       "workspace_resolution": {
         "branch": "master",
-        "cwd": "/private/tmp/clinx8-mac-20261025/repository",
+        "cwd": "/private/tmp/loop8-mac-20261025/repository",
         "head": "9cb7c67b9737bc8a04e5b064cac72d7b9b526e8d",
         "observer_source": "CODEX_PROVIDER_COMMAND_EXEC",
         "observer_uid": 501,
-        "repository_common_dir": "/private/tmp/clinx8-mac-20261025/repository/.git",
+        "repository_common_dir": "/private/tmp/loop8-mac-20261025/repository/.git",
         "repository_identity": "git-common:16777232:395273805",
-        "repository_root": "/private/tmp/clinx8-mac-20261025/repository",
-        "worktree": "/private/tmp/clinx8-mac-20261025/repository/.git"
+        "repository_root": "/private/tmp/loop8-mac-20261025/repository",
+        "worktree": "/private/tmp/loop8-mac-20261025/repository/.git"
       }
     },
     "cancel": {
@@ -340,14 +340,14 @@
       },
       "workspace_resolution": {
         "branch": "master",
-        "cwd": "/private/tmp/clinx8-mac-20261025/repository",
+        "cwd": "/private/tmp/loop8-mac-20261025/repository",
         "head": "9cb7c67b9737bc8a04e5b064cac72d7b9b526e8d",
         "observer_source": "CODEX_PROVIDER_COMMAND_EXEC",
         "observer_uid": 501,
-        "repository_common_dir": "/private/tmp/clinx8-mac-20261025/repository/.git",
+        "repository_common_dir": "/private/tmp/loop8-mac-20261025/repository/.git",
         "repository_identity": "git-common:16777232:395273805",
-        "repository_root": "/private/tmp/clinx8-mac-20261025/repository",
-        "worktree": "/private/tmp/clinx8-mac-20261025/repository/.git"
+        "repository_root": "/private/tmp/loop8-mac-20261025/repository",
+        "worktree": "/private/tmp/loop8-mac-20261025/repository/.git"
       }
     },
     "canonical": {
@@ -360,19 +360,19 @@
       "resource_state": "RELEASED",
       "execution_result": {
         "outcome": "SUCCEEDED",
-        "response_text": "CLINX_CANONICAL_HANDOFF_RUST_OK",
+        "response_text": "LOOP_CANONICAL_HANDOFF_RUST_OK",
         "result_ref": "2e329ee29beb06c0272e58d058fbba47d7fbacafd3e3d94d2d319394f367547a"
       },
       "workspace_resolution": {
         "branch": "master",
-        "cwd": "/private/tmp/clinx8-mac-20261025/repository",
+        "cwd": "/private/tmp/loop8-mac-20261025/repository",
         "head": "9cb7c67b9737bc8a04e5b064cac72d7b9b526e8d",
         "observer_source": "CODEX_PROVIDER_COMMAND_EXEC",
         "observer_uid": 501,
-        "repository_common_dir": "/private/tmp/clinx8-mac-20261025/repository/.git",
+        "repository_common_dir": "/private/tmp/loop8-mac-20261025/repository/.git",
         "repository_identity": "git-common:16777232:395273805",
-        "repository_root": "/private/tmp/clinx8-mac-20261025/repository",
-        "worktree": "/private/tmp/clinx8-mac-20261025/repository/.git"
+        "repository_root": "/private/tmp/loop8-mac-20261025/repository",
+        "worktree": "/private/tmp/loop8-mac-20261025/repository/.git"
       }
     },
     "bundled_helper": {
@@ -385,19 +385,19 @@
       "resource_state": "RELEASED",
       "execution_result": {
         "outcome": "SUCCEEDED",
-        "response_text": "CLINX_BUNDLED_HELPER_RUST_OK",
+        "response_text": "LOOP_BUNDLED_HELPER_RUST_OK",
         "result_ref": "27cf68a496ffe5f1daa03947261b67f807d76067ceb0f37f0b50d4bc89199bfc"
       },
       "workspace_resolution": {
         "branch": "master",
-        "cwd": "/private/tmp/clinx8-mac-20261025/repository",
+        "cwd": "/private/tmp/loop8-mac-20261025/repository",
         "head": "9cb7c67b9737bc8a04e5b064cac72d7b9b526e8d",
         "observer_source": "CODEX_PROVIDER_COMMAND_EXEC",
         "observer_uid": 501,
-        "repository_common_dir": "/private/tmp/clinx8-mac-20261025/repository/.git",
+        "repository_common_dir": "/private/tmp/loop8-mac-20261025/repository/.git",
         "repository_identity": "git-common:16777232:395273805",
-        "repository_root": "/private/tmp/clinx8-mac-20261025/repository",
-        "worktree": "/private/tmp/clinx8-mac-20261025/repository/.git"
+        "repository_root": "/private/tmp/loop8-mac-20261025/repository",
+        "worktree": "/private/tmp/loop8-mac-20261025/repository/.git"
       }
     }
   },
@@ -416,7 +416,7 @@
             "content": [
               {
                 "type": "text",
-                "text": "Reply exactly CLINX_MAC_LOST_ACK_RECOVERED. Do not use tools or change files.",
+                "text": "Reply exactly LOOP_MAC_LOST_ACK_RECOVERED. Do not use tools or change files.",
                 "text_elements": []
               }
             ]

@@ -99,5 +99,5 @@ kernel/Cargo.toml --examples`，随后运行 `cargo test --locked --manifest-pat
 不能依据 Rust 已能运行就删除尚在验证接口差异的测试。
 
 回执：[RUST_NATIVE_QUALIFICATION_MIGRATION_RECEIPT.json](cleanup/RUST_NATIVE_QUALIFICATION_MIGRATION_RECEIPT.json)。
-本机证据：`/data/artifacts/clinx-native-qualification-20261025/`；保留原测试归档、源码 bundle、
+本机证据：`/data/artifacts/loop-native-qualification-20261025/`；保留原测试归档、源码 bundle、
 日志和摘要，提交后回收本轮临时 checkout、venv 与可再生编译输出。

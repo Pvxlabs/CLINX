@@ -51,16 +51,16 @@ bound to turn `01a16d10-783d-76a1-92fa-c56461f3056c` in the original thread.
 Business completion is not asserted by that running snapshot.
 
 Evidence, source patch, release manifest and exact MCP/native readbacks:
-`/lab/runtime-worktrees/p620/clinx-terminal-receipt-20261024T0834Z/`.
+`/lab/runtime-worktrees/p620/loop-terminal-receipt-20261024T0834Z/`.
 
 Status on 2026-10-24 (Asia/Shanghai): **production Rust authority PASS**.
 The selected immutable release is `rust-834b236abff41aa9e117`. The existing
-Tunnel launcher now forwards stdio to `/run/clinx-rust-api/mcp.sock`; Centre
+Tunnel launcher now forwards stdio to `/run/loop-rust-api/mcp.sock`; Centre
 publishes the Rust projection on `0.0.0.0:18773`. Python Owner PID 119760 exited
 after its exact active ORION turn completed. The old Owner, Dispatcher, Provider
 and Centre units are stopped and masked. No legacy history or Lease was imported.
 
-The source build used `/home/pvxlabs/dev/CLINX-RUST`, `codex/clinx-rust`, based
+The source build used `/home/pvxlabs/dev/LOOP-RUST`, `codex/loop-rust`, based
 on integration `a7c915a8df7e9585eac5d46c152306d98d6618b0` plus the recorded
 cutover patch. Final source integration and deployed file hashes are recorded in
 the cutover provenance receipt; the immutable release manifest retains its actual
@@ -68,9 +68,9 @@ build-time base HEAD. No push, reset, clean, stash or rollback implementation wa
 performed. Original Codex development-directory access is preserved.
 
 Current evidence root:
-`/lab/runtime-worktrees/p620/clinx-rust-business-20261022T165524Z/cutover-20261023T164657Z/`.
+`/lab/runtime-worktrees/p620/loop-rust-business-20261022T165524Z/cutover-20261023T164657Z/`.
 The independently fsynced retirement and switch receipts are also under
-`/var/lib/clinx-rust/migration-receipts/`.
+`/var/lib/loop-rust/migration-receipts/`.
 
 ## Task read capacity repair and paired deployment, 2026-10-24
 
@@ -112,7 +112,7 @@ Regression evidence includes a previously failing oversized-inventory case,
 and real Unix-socket qualification with SIGKILL/restart and idempotent terminal
 receipt readback. The qualification's disposable repository was removed.
 Evidence and reproducible socket qualifier:
-`/lab/runtime-worktrees/p620/clinx-read-capacity-20261024T094004Z/`.
+`/lab/runtime-worktrees/p620/loop-read-capacity-20261024T094004Z/`.
 
 The cloud MCP created and started one no-business-side-effects acceptance task:
 `task_c9ce01f157308efbf096cae627afab2c`, execution
@@ -120,7 +120,7 @@ The cloud MCP created and started one no-business-side-effects acceptance task:
 thread `01a16d58-570e-7da1-8f8e-ca23ecd2f0d7` and exactly one completed turn
 `01a16d58-5872-7ab1-8307-a775c0d49f81`. Its only items are the user message
 and final agent message. The exact marker is
-`CLINX_DESKTOP_CAPACITY_ACCEPTANCE_OK_20261024T095326Z`.
+`LOOP_DESKTOP_CAPACITY_ACCEPTANCE_OK_20261024T095326Z`.
 Rust confirms SUCCEEDED/ACKED/RELEASED, one terminal receipt and an unchanged
 full continuation checkpoint. Repeating the original preparation's start through
 local production MCP returns the same completed execution without a new turn.
@@ -135,7 +135,7 @@ was synthesized into the ledger. No business task was replayed and no Git commit
 or push was performed by this repair.
 
 Deployment, service/manifest readback and Desktop/native/terminal receipts:
-`/lab/runtime-worktrees/p620/clinx-read-capacity-deploy-20261024T095326Z/`.
+`/lab/runtime-worktrees/p620/loop-read-capacity-deploy-20261024T095326Z/`.
 
 ## One durable Rust authority
 
@@ -149,7 +149,7 @@ clientUserMessageId readback, cancellation, native observation, success/failure
 finalization, restart validation, and resource release. Linux BOOTTIME and boot
 identity fence lease evidence. Unknown delivery never authorizes replay or release.
 
-`authority_state.rs` adds an explicitly versioned `CLINX_PRE_SEND_CLOSURE_V1`
+`authority_state.rs` adds an explicitly versioned `LOOP_PRE_SEND_CLOSURE_V1`
 operation. It closes only the exact admission prefix with no native send or
 checkpoint. FAILED/CANCELLED, attempt terminal, allocation release, receipt,
 outbox and lease release commit together. It creates no synthetic native binding.
@@ -174,20 +174,20 @@ Unknown Host side effects remain HELD. A lost ACK does not authorize reexecution
 
 | Identity | UID | Responsibility |
 | --- | ---: | --- |
-| clinx-authority | 993 | Rust SQLite writer and authority socket |
-| clinx-api | 990 | Existing MCP and Centre adapters |
-| clinx-transport | 988 | Existing Provider transport and Host supervision |
+| loop-authority | 993 | Rust SQLite writer and authority socket |
+| loop-api | 990 | Existing MCP and Centre adapters |
+| loop-transport | 988 | Existing Provider transport and Host supervision |
 | pvxlabs | 1001 | Codex Provider and Host subprocesses using the original filesystem identity |
 
-Root-owned release, policy and service files are under `/var/lib/clinx-rust` and
+Root-owned release, policy and service files are under `/var/lib/loop-rust` and
 `/etc/systemd/system`. The only new business state is
-`/var/lib/clinx-rust/authority/authority.sqlite3`; it was initialized clean for production,
+`/var/lib/loop-rust/authority/authority.sqlite3`; it was initialized clean for production,
 with no legacy task, lease or running-ledger import. Candidate qualification
 ledgers were archived intact before initialization. Node identity, peer trust
 and sharing configuration were copied; legacy Node databases were not imported.
 
 The authority uses SO_PEERCRED for API/transport roles. Production mode rejects
-raw commit/claim/renew operations. `CLINX_AUTHORITY=rust` prohibits construction
+raw commit/claim/renew operations. `LOOP_AUTHORITY=rust` prohibits construction
 of a Python TaskRegistry writer and has no Python fallback.
 
 The production Rust dispatcher requires the separate Provider endpoint. The
@@ -205,9 +205,9 @@ transport's capability bounding set contains only SETUID/SETGID for this drop.
 The worker cannot open the state, authority socket, MCP entry socket, writer proc
 FDs or Docker socket; canonical-path and symlink-alias access both fail.
 
-The installed MCP socket activates the existing `mcp_server.py` as clinx-api.
+The installed MCP socket activates the existing `mcp_server.py` as loop-api.
 That installed release still uses its original Python stdio relay. Current source replaces
-it with Rust `clinx-mcp-relay`; see [the package layout](REPOSITORY_ARCHITECTURE.md).
+it with Rust `loop-mcp-relay`; see [the package layout](REPOSITORY_ARCHITECTURE.md).
 The source change has not been deployed.
 The Rust catalog includes target registration/revocation, policy control and Host
 request parameters, with matching public response schemas. The existing production
@@ -220,9 +220,9 @@ nor invokes the Python canonical lifecycle. The retired Python Centre no longer 
 
 ## Completed acceptance and evidence boundaries
 
-Evidence root: `/data/artifacts/clinx-rust-continuation-20261023T122057Z/`.
+Evidence root: `/data/artifacts/loop-rust-continuation-20261023T122057Z/`.
 The previous 27 Rust tests, 100 caller regressions, crash checks and 300-second
-scripted soak are retained under `clinx-rust-business-20261022T165524Z`; they were
+scripted soak are retained under `loop-rust-business-20261022T165524Z`; they were
 not blindly repeated. Added focused tests cover pre-send closure, unloaded
 terminal evidence, adoption/policy CAS, Host delivery, public MCP schemas and
 Centre projections. Actual subprocess SIGKILL checks cover pre-send atomicity.
@@ -230,7 +230,7 @@ Centre projections. Actual subprocess SIGKILL checks cover pre-send atomicity.
 Real Provider acceptance used native Codex models, not a scripted Provider:
 
 * Success and Host user_identity completed under the dedicated service identities;
-  Host stdout was `clinx-worker`, with a persisted native ACK and released allocation.
+  Host stdout was `loop-worker`, with a persisted native ACK and released allocation.
 * Cancellation committed CANCELLED/RELEASED on the original turn.
 * A real external interruption at the Provider, without a Rust cancellation
   request, produced FAILED/RELEASED through Rust's native failure Finalizer.
@@ -256,17 +256,17 @@ previously qualified 0.160 Provider image and retains both records.
 The physical kernel prerequisite passed with a real inherited writable FD and
 SIGSTOP process, exact cgroup.kill, waitpid/reaping, failed SIGCONT and denied path
 aliases. Deployed new-service isolation passed separately. Current FD inventory
-found only clinx-runtime holding the new authority DB/WAL/SHM for writing.
+found only loop-runtime holding the new authority DB/WAL/SHM for writing.
 **This does not claim that production legacy workers have been revoked.**
 
 Runtime-scoped rustfmt, locked offline clippy and relevant Python lint passed.
 Repository-wide cargo fmt still reports an unchanged import-order difference in
-`clinx-owner-client.rs`; that unrelated old client file was preserved.
+`loop-owner-client.rs`; that unrelated old client file was preserved.
 
 ## Exact identity and target closure, 2026-10-23
 
 Evidence root:
-`/lab/runtime-worktrees/p620/clinx-rust-business-20261022T165524Z/closure-20261023T141722Z`.
+`/lab/runtime-worktrees/p620/loop-rust-business-20261022T165524Z/closure-20261023T141722Z`.
 
 * `business_handoff.rs` implements exact predecessor checkpoints, once-only
   successor creation, atomic binding, lost-ACK recovery, and bounded abandonment
@@ -281,7 +281,7 @@ Evidence root:
 * Real Host execution `exec_46008eaab75a8fd455705a83c428093f` recovered the same
   thread `01a16941-f51e-7663-aeb7-aa98d5262f42` and turn
   `01a16942-0477-7f61-9bce-341e85b4b657`. One Host row is COMPLETED/DELIVERED,
-  stdout is `clinx-worker`, the exact predecessor token is retained, and the
+  stdout is `loop-worker`, the exact predecessor token is retained, and the
   allocation is RELEASED. The original timeout evidence remains intact;
   `real-successor-recovery-final.json` records the later success.
 * Provider and authority restart on the final release was followed by real
@@ -303,7 +303,7 @@ Evidence root:
   IPC error; the final Host result confirms that error is resolved.
 
 `qualify_rust_legacy_cgroup.py` placed an old-UID process holding a writable
-sentinel FD inside a child of the **actual live clinx.service cgroup**. Writes
+sentinel FD inside a child of the **actual live loop.service cgroup**. Writes
 still succeeded after SIGSTOP/SIGCONT and inode/path replacement. Only
 cgroup.kill and waitpid removed that ability; subsequent SIGCONT failed and
 old-UID opens of the new authority DB and a symlink alias were denied.
@@ -329,7 +329,7 @@ The remaining gates were closed in this cutover:
   qualification receipt were independently fsynced before cutting the remaining
   old control plane.
 * A stopped old-UID worker holding a writable sentinel FD was placed directly in
-  the actual production `clinx.service` cgroup. Its old FD remained writable after
+  the actual production `loop.service` cgroup. Its old FD remained writable after
   stop/resume and path replacement. All approved old service cgroups were then
   killed and reaped, not just a disposable child cgroup. The probe died by SIGKILL,
   waitpid completed, SIGCONT returned ESRCH, and both sentinels remained unchanged.
@@ -341,7 +341,7 @@ The remaining gates were closed in this cutover:
   Only the existing Tunnel was restored, with its old Provider dependency removed.
   The Rust units and MCP socket are included in multi-user.target for reboot startup.
 
-The external CLINX connector returned authority=RUST and completed real preparation,
+The external LOOP connector returned authority=RUST and completed real preparation,
 status and duplicate-start readback. A start ACK was deliberately discarded at the
 production MCP socket. Exact preparation readback located the same execution.
 SIGKILL of authority and Dispatcher recovered the original thread and turn; the
@@ -367,9 +367,9 @@ field was corrected and the new optional workspace field was supplied; crash sem
 were not changed or weakened.
 
 The only remaining client limitation is discovery in this existing chat: its loaded
-CLINX tool schema is the old native-only catalog. It omits Host parameters and policy/
+LOOP tool schema is the old native-only catalog. It omits Host parameters and policy/
 Git target tools even though live production tools/list exports them. Refresh or
-reconnect CLINX before invoking those new operations from this chat. One additional
+reconnect LOOP before invoking those new operations from this chat. One additional
 cloud request failed at https://chatgpt.com/backend-api/ps/mcp before a preparation
 commit was observed; it was not blindly replayed as an execution. Native production
 calls and exact readback through that connector passed. Full refreshed-chat discovery

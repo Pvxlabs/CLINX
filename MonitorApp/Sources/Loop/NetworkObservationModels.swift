@@ -145,7 +145,7 @@ struct ObservationActivityPage: Codable, Sendable {
 
 extension NetworkObservationServing {
     func observationActivity(_ id: String, cursor: String?) async throws -> ObservationActivityPage {
-        ObservationActivityPage(schemaVersion: "clinx-observation-v1", observationId: id,
+        ObservationActivityPage(schemaVersion: "loop-observation-v1", observationId: id,
             items: [], coverage: "UNAVAILABLE", nextCursor: nil, hasMore: false)
     }
 }

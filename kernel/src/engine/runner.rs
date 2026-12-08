@@ -62,7 +62,7 @@ pub fn run(
     let context = OperationContext {
         execution_id: execution_ref.to_owned(),
         attempt_id: "1".into(),
-        session_id: session.clinx_session_id.clone(),
+        session_id: session.loop_session_id.clone(),
         operation_id: execution_ref.to_owned(),
         connection_generation: session.connection_generation,
         assignment_id: None,

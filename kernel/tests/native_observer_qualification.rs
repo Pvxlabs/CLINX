@@ -2,12 +2,12 @@
 #[path = "support/observer_fixture.rs"]
 mod fixture;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use clinx_decision_kernel::{
+use fixture::{Callback, Server, http};
+use hmac::{Hmac, Mac};
+use loop_decision_kernel::{
     native_history, native_observer_bridge::Runtime, node_tls::Result, observation_runtime::Source,
     observation_source,
 };
-use fixture::{Callback, Server, http};
-use hmac::{Hmac, Mac};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -681,7 +681,7 @@ fn activity_cursor_codec_and_text_match_public_contract() {
 #[test]
 fn managed_context_requires_exact_provider_identity_and_projection_recheck() {
     let runtime = Runtime::default();
-    let mut item = json!({"node_id":"p620","project":"/approved","native_thread_id":TID,"task_ref":"task-exact","turn":{"execution_ref":"exec-exact","turn_id":"turn-exact"},"source":"CLINX_MANAGED","binding_evidence":"CANONICAL_ROUTE"});
+    let mut item = json!({"node_id":"p620","project":"/approved","native_thread_id":TID,"task_ref":"task-exact","turn":{"execution_ref":"exec-exact","turn_id":"turn-exact"},"source":"LOOP_MANAGED","binding_evidence":"CANONICAL_ROUTE"});
     let result = json!({"read_only":true,"thread_id":TID,"task_ref":"task-exact","execution_ref":"exec-exact","execution_turn_ref":"turn-exact","context_scope":"EXACT_EXECUTION_TURN"});
     let args = json!({"observation_id":"observation","runtime_host":"p620"});
     let mut calls = vec![];
@@ -695,7 +695,7 @@ fn managed_context_requires_exact_provider_identity_and_projection_recheck() {
             _ => panic!("unexpected {op}"),
         })
         .unwrap();
-    assert_eq!(out["schema_version"], "clinx-observation-v1");
+    assert_eq!(out["schema_version"], "loop-observation-v1");
     assert_eq!(calls.last().unwrap()["execution_ref"], "exec-exact");
     assert_eq!(calls.last().unwrap()["thread_id"], TID);
     for (key, value) in [
@@ -816,7 +816,7 @@ fn existing_unix_mcp_read_transport_checks_identity_and_public_errors() {
             invoke(
                 &runtime,
                 "monitor_mcp",
-                &json!({"endpoint":socket,"name":"clinx_create_task","arguments":{}})
+                &json!({"endpoint":socket,"name":"loop_create_task","arguments":{}})
             )
             .unwrap_err(),
             "OBSERVER_READ_ONLY"
@@ -824,7 +824,7 @@ fn existing_unix_mcp_read_transport_checks_identity_and_public_errors() {
         let r = invoke(
             &runtime,
             "monitor_mcp",
-            &json!({"endpoint":socket,"name":"clinx_list_observations","arguments":{"limit":1}}),
+            &json!({"endpoint":socket,"name":"loop_list_observations","arguments":{"limit":1}}),
         );
         if let Some(f) = fault {
             assert_eq!(
@@ -840,7 +840,7 @@ fn existing_unix_mcp_read_transport_checks_identity_and_public_errors() {
         }
         assert_eq!(
             handle.join().unwrap()["params"],
-            json!({"name":"clinx_list_observations","arguments":{"limit":1}})
+            json!({"name":"loop_list_observations","arguments":{"limit":1}})
         );
     }
 }
@@ -868,9 +868,9 @@ fn monitor_v1_projection_requires_live_rust_reads() {
     assert_eq!(
         calls,
         vec![
-            json!("clinx_get_capabilities"),
-            json!("clinx_list_observations"),
-            json!("clinx_list_observations")
+            json!("loop_get_capabilities"),
+            json!("loop_list_observations"),
+            json!("loop_list_observations")
         ]
     );
     assert_eq!(

@@ -9,7 +9,7 @@ use std::{
 
 #[test]
 fn compiler_capability_is_explicit_without_reading_config_or_state() {
-    let result = Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+    let result = Command::new(env!("CARGO_BIN_EXE_loop-node"))
         .arg("--config-compile-contract")
         .env_clear()
         .output()
@@ -32,7 +32,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 fn command(root: &Path, kind: &str, path: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+    Command::new(env!("CARGO_BIN_EXE_loop-node"))
         .args(["--compile-config", kind])
         .arg(path)
         .current_dir(root)
@@ -181,13 +181,13 @@ fn host_nonfinite_timeout_cannot_emit_an_unloadable_worker_config() {
         serde_json::from_str(include_str!("../../fixtures/runtime_compile_v1.json")).unwrap();
     let mut config = cases["cases"][0]["expected"]["host"].clone();
     assert!(
-        serde_json::from_value::<clinx_decision_kernel::host_executor::Config>(config.clone())
+        serde_json::from_value::<loop_decision_kernel::host_executor::Config>(config.clone())
             .is_ok()
     );
     config["max_timeout_seconds"] = Value::String("NONFINITE".into());
     for value in ["NaN", "Infinity"] {
         let wire = config.to_string().replace("\"NONFINITE\"", value);
-        match serde_json::from_str::<clinx_decision_kernel::host_executor::Config>(&wire) {
+        match serde_json::from_str::<loop_decision_kernel::host_executor::Config>(&wire) {
             Err(error) => assert!(error.is_syntax()),
             Ok(_) => panic!("runtime unexpectedly accepted nonfinite JSON"),
         }
@@ -201,12 +201,12 @@ fn mcp_nonfinite_timeout_cannot_emit_an_unloadable_provider_config() {
         serde_json::from_str(include_str!("../../fixtures/runtime_compile_v1.json")).unwrap();
     let mut config = cases["cases"][0]["expected"]["mcp"].clone();
     assert!(
-        serde_json::from_value::<clinx_decision_kernel::mcp_api::Config>(config.clone()).is_ok()
+        serde_json::from_value::<loop_decision_kernel::mcp_api::Config>(config.clone()).is_ok()
     );
     config["provider_timeout_seconds"] = Value::String("NONFINITE".into());
     for value in ["NaN", "Infinity"] {
         let wire = config.to_string().replace("\"NONFINITE\"", value);
-        match serde_json::from_str::<clinx_decision_kernel::mcp_api::Config>(&wire) {
+        match serde_json::from_str::<loop_decision_kernel::mcp_api::Config>(&wire) {
             Err(error) => assert!(error.is_syntax()),
             Ok(_) => panic!("runtime unexpectedly accepted nonfinite JSON"),
         }

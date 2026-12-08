@@ -5,13 +5,13 @@
 
 - **Status:** Accepted for the PVX-1806 foundation
 - **Date:** 2026-09-10
-- **Decision owners:** CLINX maintainers
+- **Decision owners:** LOOP maintainers
 - **Scope:** Internal, explicitly initialized runtime-control foundation
 - **Related decisions:** [ADR-001](./ADR-001-v2-architecture.md), [ADR-002](./ADR-002-shadow-event-ledger.md)
 
 ## 1. Decision
 
-CLINX will add a small, independent `runtime_control` persistence boundary for
+LOOP will add a small, independent `runtime_control` persistence boundary for
 durable worker ownership. It is a foundation for the V2 AI Engineering Control
 Plane, not a second authority for the V1 dispatcher. The foundation records
 explicit V2 registrations, fenced assignments, resource epochs, runtime event

@@ -9,9 +9,9 @@ model, HTTPS client, workspace tabs/split panes and UI. The Swift files in `docs
 Phase 0/1 handoff snapshot and are not the app build source.
 
 The [native runtime manifest](../architecture/native-runtime.json) declares three signed
-Rust helpers: `clinx-node`, `clinx-provider` and `clinx-node-daemon`. Swift discovery
-calls `clinx-node --discovery-gui` through bounded private pipes; `CLINXNodeService`
-execs `clinx-node-daemon helper`. The App contains no Python sources, interpreter
+Rust helpers: `loop-node`, `loop-provider` and `loop-node-daemon`. Swift discovery
+calls `loop-node --discovery-gui` through bounded private pipes; `LoopNodeService`
+execs `loop-node-daemon helper`. The App contains no Python sources, interpreter
 or OPAQUE wheel. Incremental builds remove the old build-owned runtime trees and
 preserve Swift assets. Device state remains in the original private state directory.
 See [the architecture boundary](../docs/REPOSITORY_ARCHITECTURE.md).
@@ -36,7 +36,7 @@ and notarization have not been performed.
 
 The window is a three-pane desktop shell — **Sidebar · Execution list · Inspector** — under
 one compact toolbar. The archived UI design report maps the screens to their Figma
-source (`CLINX Monitor UI/UX Redesign`, Figma Make file key `gjtQIi4778Yoh5cvRv5gwS`),
+source (`LOOP Monitor UI/UX Redesign`, Figma Make file key `gjtQIi4778Yoh5cvRv5gwS`),
 including tokens, metrics and the seven-state status system.
 
 Design authority and code authority are kept separate:
@@ -53,7 +53,7 @@ into the default Keychain, with private-key access limited to `/usr/bin/codesign
 It does not change system certificate trust. Temporary key material is removed.
 Keep this identity across rebuilds; do not replace the resulting signature with
 `codesign --sign -`. An existing development certificate can be selected through
-`CLINX_SIGNING_IDENTITY` (certificate common name).
+`LOOP_SIGNING_IDENTITY` (certificate common name).
 
 On the first launch after switching from ad-hoc signing, macOS may request access
 to the existing Observer credential. Choose **Always Allow** in that system dialog
@@ -136,13 +136,13 @@ not provider liveness or the generation time of the last message.
 
 See [the Activity contract](../docs/monitor/ACTIVITY_V1_SPEC.md) and
 [historical validation archive](../docs/README.md#历史资料恢复). The Observer unit exposes only the native state/history DB and WAL/SHM
-companions as read-only mounts. The companion `clinx-observer-history-guard.timer`
+companions as read-only mounts. The companion `loop-observer-history-guard.timer`
 checks their identities every five seconds and refreshes only an active standalone
 Observer when Codex replaces a file. Observer restart invalidates Activity cursors
-so the client reloads recovered feedback. The Provider and CLINX Core keep running.
+so the client reloads recovered feedback. The Provider and LOOP Core keep running.
 # Nearby devices and pairing
 
-Settings → **Devices** discovers CLINX hosts on the same local network. Select
+Settings → **Devices** discovers LOOP hosts on the same local network. Select
 **Pair…**, enter the code displayed by that host, and choose **Pair and connect**.
 After production OPAQUE authentication the App requests the host's explicitly
 shared read-only Observer configuration, verifies its health, and saves a
@@ -167,18 +167,18 @@ Host opt-in uses an owner-only (0600) JSON file, for example:
 {
   "share_read_only_observer": true,
   "endpoint": "https://your-host.your-tailnet.ts.net:8449",
-  "credential_file": "/home/your-user/.config/clinx-observer/observer.env"
+  "credential_file": "/home/your-user/.config/loop-observer/observer.env"
 }
 ```
 
-In the host's configured CLINX environment, run:
+In the host's configured LOOP environment, run:
 
 ```sh
-clinx pair accept --observer-config ~/.config/clinx-observer/monitor-pairing.json
+loop pair accept --observer-config ~/.config/loop-observer/monitor-pairing.json
 ```
 
 This displays a local one-use, 60-second code. Leave the process running for trusted
-reconnections, or use `clinx serve --observer-config …` after the pairing process
+reconnections, or use `loop serve --observer-config …` after the pairing process
 exits. Only one listener can own the device identity at a time. Later pairing needs
 a new local `pair accept` window. A normal listener without this option grants no
 Monitor access. Shared read-only bearer credentials are not per-peer revocable on
@@ -190,9 +190,9 @@ be reachable. Discovery does not cross routed VPN subnets. See
 [the implementation contract](../docs/monitor/LAN_PAIRING_SPEC.md) and
 [historical acceptance archive](../docs/README.md#历史资料恢复).
 
-Helper 执行业务 API 由同源码构建的 Rust `clinx-node` 承担，Provider 协议由
-`clinx-provider` 承担；两者在本机 Mac 架构编译、放入 `Contents/Helpers/` 并分别签名。
-`CLINXNodeService` 固定 bundle 内路径；缺失二进制时不回退到 Python 业务实现。
+Helper 执行业务 API 由同源码构建的 Rust `loop-node` 承担，Provider 协议由
+`loop-provider` 承担；两者在本机 Mac 架构编译、放入 `Contents/Helpers/` 并分别签名。
+`LoopNodeService` 固定 bundle 内路径；缺失二进制时不回退到 Python 业务实现。
 配对、mTLS、发现、观察和 Helper 装配均由 Rust 承担；Python 兼容源码已全部退役。
 当前边界见 [仓库架构](../docs/REPOSITORY_ARCHITECTURE.md)，验证与实机限制见
 [源码退役报告](../docs/RUST_PYTHON_RETIREMENT.md)。

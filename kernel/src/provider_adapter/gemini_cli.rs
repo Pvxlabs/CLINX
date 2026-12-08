@@ -323,7 +323,7 @@ impl ProviderAdapter for GeminiCliAdapter {
 
     fn create_session(
         &mut self,
-        clinx_session_id: &str,
+        loop_session_id: &str,
         cwd: &str,
         model: Option<&str>,
     ) -> Result<ProviderSessionRef> {
@@ -339,7 +339,7 @@ impl ProviderAdapter for GeminiCliAdapter {
         let handle = self.spawn_session(None, model)?;
         self.generation += 1;
         let session = ProviderSessionRef {
-            clinx_session_id: clinx_session_id.to_owned(),
+            loop_session_id: loop_session_id.to_owned(),
             provider_id: self.profile.provider_id.clone(),
             provider_handle: handle,
             connection_generation: self.generation,
@@ -362,7 +362,7 @@ impl ProviderAdapter for GeminiCliAdapter {
         }
         self.generation += 1;
         let resumed = ProviderSessionRef {
-            clinx_session_id: session.clinx_session_id.clone(),
+            loop_session_id: session.loop_session_id.clone(),
             provider_id: session.provider_id.clone(),
             provider_handle: session.provider_handle.clone(),
             connection_generation: self.generation,
@@ -382,7 +382,7 @@ impl ProviderAdapter for GeminiCliAdapter {
         if self.session.as_ref() != Some(session) {
             return Err("SESSION_IDENTITY_CONFLICT".into());
         }
-        if ctx.session_id != session.clinx_session_id
+        if ctx.session_id != session.loop_session_id
             || ctx.connection_generation != session.connection_generation
         {
             return Err("OPERATION_CONTEXT_CONFLICT".into());

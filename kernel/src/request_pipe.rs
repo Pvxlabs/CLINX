@@ -119,7 +119,7 @@ pub fn serve<I: BufRead, O: Write>(input: I, output: O) -> Result<(), String> {
     written
 }
 fn execute<I: BufRead, O: Write>(pipe: Rc<RefCell<Pipe<I, O>>>, r: Value) -> ApiResult {
-    if r["protocol"] != "CLINX_REQUEST_PIPE_V1" || !r["arguments"].is_object() {
+    if r["protocol"] != "LOOP_REQUEST_PIPE_V1" || !r["arguments"].is_object() {
         return Err("REQUEST_PIPE_INVALID".into());
     }
     let op = r["operation"].as_str().ok_or("REQUEST_PIPE_INVALID")?;
@@ -190,7 +190,7 @@ mod tests {
     use std::io::Cursor;
     #[test]
     fn retired_python_read_backend_is_rejected_without_callbacks() {
-        let request = json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"api_compat", "operation":"clinx_prepare_execution","arguments":{"approved":true,"prompt":"must not execute"}});
+        let request = json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"api_compat", "operation":"loop_prepare_execution","arguments":{"approved":true,"prompt":"must not execute"}});
         let mut input = serde_json::to_vec(&request).unwrap();
         input.push(b'\n');
         let mut output = Vec::new();
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(frames[0]["error"]["code"], "REQUEST_PIPE_INVALID");
     }
     fn run(reply: &str) -> Vec<Value> {
-        let request = json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"api","operation":"clinx_cancel_execution","arguments":{"execution_ref":"exec_exact","approved":true},"config":{"runtime_host":"air","provider_endpoint":"/unused","provider_timeout_seconds":1,"host_aliases":{},"codex_host_ids":{}}});
+        let request = json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"api","operation":"loop_cancel_execution","arguments":{"execution_ref":"exec_exact","approved":true},"config":{"runtime_host":"air","provider_endpoint":"/unused","provider_timeout_seconds":1,"host_aliases":{},"codex_host_ids":{}}});
         let mut input = serde_json::to_vec(&request).unwrap();
         input.push(b'\n');
         input.extend_from_slice(reply.as_bytes());

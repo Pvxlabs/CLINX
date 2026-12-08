@@ -38,8 +38,8 @@ wire 解码、bytes 绑定、SQLite snapshot context manager、锁内 GC finaliz
 
 ## 最后一个发布包 Python 维护实现退役
 
-新增 Rust `desktop_socket`，由 `clinx-provider --desktop-socket` 调用，原
-`clinx/provider/desktop_socket.py` 已删除。安装器直接通过既有 `runuser` 身份调用原生入口。
+新增 Rust `desktop_socket`，由 `loop-provider --desktop-socket` 调用，原
+`loop/provider/desktop_socket.py` 已删除。安装器直接通过既有 `runuser` 身份调用原生入口。
 
 保留原 socket 路径与 owner、Linux peer UID、精确 witness thread、socket device/inode、
 固定 alias、三类既有 ACL 主体和先 grant 后复查再 rename 的顺序。不会启动 Provider、
@@ -100,5 +100,5 @@ Python 字节占比 **29.4956% → 25.8685%**，`<5%` gate 仍为 NOT_MET。
 仓库内公开兼容层仍未达到足够薄的目标。
 
 机器回执：[RUST_QUALIFICATION_MIGRATION_RECEIPT.json](cleanup/RUST_QUALIFICATION_MIGRATION_RECEIPT.json)。
-本机证据目录：`/data/artifacts/clinx-qualification-runtime-20261025/`；保留日志、原测试归档和
+本机证据目录：`/data/artifacts/loop-qualification-runtime-20261025/`；保留日志、原测试归档和
 源码 bundle，结束时回收本轮临时 checkout、venv 和可再生编译输出。

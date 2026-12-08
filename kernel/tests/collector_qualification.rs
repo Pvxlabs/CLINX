@@ -1,7 +1,7 @@
 //! Collector checkpoints, spool and exact receipts on private real SQLite.
 #[path = "support/observation.rs"]
 mod support;
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     observation, observation_collector::Runtime, observation_runtime::Source, observation_source,
 };
 use rusqlite::{Connection, params};

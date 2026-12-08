@@ -2,7 +2,7 @@
 //!
 //! `agy` (Antigravity CLI) delivers camelCase hook payloads on stdin. The
 //! user-level `~/.gemini/config/hooks.json` entry appends each payload as one
-//! JSON line to `CLINX_HOOK_SINK`; this module tails that file incrementally
+//! JSON line to `LOOP_HOOK_SINK`; this module tails that file incrementally
 //! and parses `SessionStart` / `Stop` without blocking the runner.
 //!
 //! The `Stop` payload points at `transcript_full.jsonl`; the last
@@ -31,7 +31,7 @@ const TRANSCRIPT_TAIL_BYTES: u64 = 8 << 20;
 
 /// Location of an existing sink without creating or truncating it. A follow-up
 /// fast path keeps tailing the parent pane's sink because the pane environment
-/// (and therefore `CLINX_HOOK_SINK`) cannot be changed without a respawn.
+/// (and therefore `LOOP_HOOK_SINK`) cannot be changed without a respawn.
 pub fn existing_sink_path(root: &Path, task_ref: &str) -> PathBuf {
     root.join(task_ref).join("agy-hooks.ndjson")
 }

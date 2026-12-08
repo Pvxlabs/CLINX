@@ -1,5 +1,5 @@
 //! Opt-in local two-process Discovery qualification. Never a production entrypoint.
-//! Build: cargo build --example local_discovery_smoke --bin clinx-node
+//! Build: cargo build --example local_discovery_smoke --bin loop-node
 //! Run: target/debug/examples/local_discovery_smoke --lan
 //! --loopback exercises the same TLS/restart flow without multicast or LAN IO;
 //! the mdns_runtime private UDP wire tests qualify DNS-SD separately.

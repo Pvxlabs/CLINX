@@ -1,5 +1,5 @@
 //! Offline qualification of the frozen execution contract, without runtime IO.
-use clinx_decision_kernel::execution_core as core;
+use loop_decision_kernel::execution_core as core;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 

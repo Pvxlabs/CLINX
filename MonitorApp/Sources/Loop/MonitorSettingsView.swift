@@ -59,7 +59,7 @@ struct MonitorSettingsView: View {
         }
         .frame(width: 640)
         .background(SettingsWindowChrome())
-        .onReceive(NotificationCenter.default.publisher(for: .clinxOpenSSHSettings)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .loopOpenSSHSettings)) { _ in
             selectedTab = SettingsTab.ssh.rawValue
         }
     }

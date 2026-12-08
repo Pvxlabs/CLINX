@@ -36,7 +36,7 @@ impl Fixture {
         p
     }
     fn run(&self) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_clinx-build"))
+        Command::new(env!("CARGO_BIN_EXE_loop-build"))
             .arg("native-monitor-resources")
             .arg(&self.source)
             .arg(&self.resources)
@@ -66,7 +66,7 @@ fn current_app_closure_removes_retired_python_and_keeps_swift_assets() {
         "bridge.py",
         ".py",
         ".hidden.py",
-        "clinx/compat/task_registry.py",
+        "loop/compat/task_registry.py",
         "Discovery/bridge.py",
         "local_discovery/identity.py",
         "domain/event.py",
@@ -132,7 +132,7 @@ fn links_are_removed_without_mutating_external_targets_or_swift_links() {
     fs::create_dir(&external).unwrap();
     fs::write(external.join("keep.py"), b"outside").unwrap();
     fs::set_permissions(&external, fs::Permissions::from_mode(0o500)).unwrap();
-    for name in ["clinx", "DiscoveryRuntime", "bridge.py"] {
+    for name in ["loop", "DiscoveryRuntime", "bridge.py"] {
         symlink(&external, f.resources.join(name)).unwrap();
     }
     symlink(&external, f.resources.join("SwiftAssets")).unwrap();
@@ -142,7 +142,7 @@ fn links_are_removed_without_mutating_external_targets_or_swift_links() {
     let result = f.clean();
     assert_eq!(
         result["removed"],
-        json!(["DiscoveryRuntime", "bridge.py", "clinx"])
+        json!(["DiscoveryRuntime", "bridge.py", "loop"])
     );
     assert_eq!(fs::read(external.join("keep.py")).unwrap(), b"outside");
     assert_eq!(
@@ -202,7 +202,7 @@ fn resources_root_symlink_is_rejected_without_deleting_its_target() {
 fn invalid_or_python_bearing_manifest_fails_before_cleanup() {
     let f = Fixture::new();
     f.file("bridge.py", b"unchanged");
-    for raw in ["{broken".into(),json!({"schema":1,"device_runtime":"RUST_DEVICE_RUNTIME_V1","monitor_helpers":["clinx-node"],"monitor_python_sources":["bridge.py"],"monitor_python_dependencies":[]}).to_string()] {
+    for raw in ["{broken".into(),json!({"schema":1,"device_runtime":"RUST_DEVICE_RUNTIME_V1","monitor_helpers":["loop-node"],"monitor_python_sources":["bridge.py"],"monitor_python_dependencies":[]}).to_string()] {
         fs::write(f.source.join("architecture/native-runtime.json"),raw).unwrap();let result=f.run();assert!(!result.status.success());
         assert_eq!(fs::read(f.resources.join("bridge.py")).unwrap(),b"unchanged");assert!(!f.resources.join("python-sources.json").exists());
     }
@@ -212,7 +212,7 @@ fn invalid_or_python_bearing_manifest_fails_before_cleanup() {
 fn cargo_target_directory_preserves_explicit_environment_and_spaces() {
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("build products");
-    let result = Command::new(env!("CARGO_BIN_EXE_clinx-build"))
+    let result = Command::new(env!("CARGO_BIN_EXE_loop-build"))
         .arg("cargo-target-directory")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target)

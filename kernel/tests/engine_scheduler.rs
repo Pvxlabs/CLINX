@@ -1,6 +1,6 @@
 //! Parallel and serial scheduling against the scripted provider fixtures.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     EngineConfig, Store, scheduler::Scheduler, store::SubmitRequest,
 };
 use std::{
@@ -15,8 +15,8 @@ fn config(dir: &Path) -> EngineConfig {
     let mut config = EngineConfig::for_tests(
         dir.join("engine.sqlite3"),
         TOKEN,
-        env!("CARGO_BIN_EXE_clinx_claude_stream_fixture").into(),
-        env!("CARGO_BIN_EXE_clinx_stream_fixture").into(),
+        env!("CARGO_BIN_EXE_loop_claude_stream_fixture").into(),
+        env!("CARGO_BIN_EXE_loop_stream_fixture").into(),
     );
     config.claude_env = vec![("FIXTURE_STREAM_MODE".into(), "slow".into())];
     config.agy_env = vec![("FIXTURE_STREAM_MODE".into(), "slow".into())];

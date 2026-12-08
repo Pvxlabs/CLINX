@@ -179,7 +179,7 @@ pub fn discover(
         if process
             .environ
             .iter()
-            .any(|(key, _)| matches!(key.as_str(), "CLINX_TASK_REF" | "CLINX_TMUX_SESSION"))
+            .any(|(key, _)| matches!(key.as_str(), "LOOP_TASK_REF" | "LOOP_TMUX_SESSION"))
         {
             continue;
         }

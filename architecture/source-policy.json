@@ -3,28 +3,28 @@
  "baseline": "1340861e6e9956cdb21532031a542c0b86645178",
  "decision": "docs/architecture/ADR-007-rust-source-policy.md",
  "release_binaries": [
-  "clinx-runtime",
-  "clinx-mcp-relay",
-  "clinx-native-transport",
-  "clinx-provider",
-  "clinx-mcp",
-  "clinx-node",
-  "clinx-node-daemon",
-  "clinx-observer",
-  "clinx-device"
+  "loop-runtime",
+  "loop-mcp-relay",
+  "loop-native-transport",
+  "loop-provider",
+  "loop-mcp",
+  "loop-node",
+  "loop-node-daemon",
+  "loop-observer",
+  "loop-device"
  ],
  "standalone_binaries": [
-  "clinx-tunnel",
-  "clinx-engine"
+  "loop-tunnel",
+  "loop-engine"
  ],
  "sources": {
-  "scripts/install-clinx-admin.sh": {
+  "scripts/install-loop-admin.sh": {
    "role": "glue"
   },
   "MonitorApp/Package.swift": {
    "role": "ui"
   },
-  "MonitorApp/Scripts/CLINXNodeService": {
+  "MonitorApp/Scripts/LoopNodeService": {
    "role": "glue"
   },
   "MonitorApp/Scripts/build-app.sh": {
@@ -42,16 +42,16 @@
   "MonitorApp/Scripts/setup-local-signing.sh": {
    "role": "glue"
   },
-  "bin/clinx": {
+  "bin/loop": {
    "role": "glue"
   },
-  "bin/clinx-context-mcp": {
+  "bin/loop-context-mcp": {
    "role": "glue"
   },
-  "bin/clinx-node-centre": {
+  "bin/loop-node-centre": {
    "role": "glue"
   },
-  "bin/clinx-observer": {
+  "bin/loop-observer": {
    "role": "glue"
   },
   "fixtures/check_transport_profile.go": {
@@ -117,7 +117,7 @@
     "kernel/src/execution_core.rs"
    ]
   },
-  "kernel/src/bin/clinx-admin.rs": {
+  "kernel/src/bin/loop-admin.rs": {
    "role": "tool",
    "dependencies": [
     "kernel/src/admin_tools.rs",
@@ -125,41 +125,41 @@
     "kernel/src/install_tools.rs"
    ]
   },
-  "kernel/src/bin/clinx-build.rs": {
+  "kernel/src/bin/loop-build.rs": {
    "role": "tool",
    "dependencies": [
     "kernel/src/build_release.rs"
    ]
   },
-  "kernel/src/bin/clinx-device.rs": {
+  "kernel/src/bin/loop-device.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/discovery_cli.rs"
    ]
   },
-  "kernel/src/bin/clinx-diagnostics.rs": {
+  "kernel/src/bin/loop-diagnostics.rs": {
    "role": "tool",
    "dependencies": [
     "kernel/src/devops_command.rs",
     "kernel/src/diagnostics.rs"
    ]
   },
-  "kernel/src/bin/clinx-install.rs": {
+  "kernel/src/bin/loop-install.rs": {
    "role": "tool",
    "dependencies": [
     "kernel/src/devops_command.rs",
     "kernel/src/install_tools.rs"
    ]
   },
-  "kernel/src/bin/clinx-kernel-bench.rs": {
+  "kernel/src/bin/loop-kernel-bench.rs": {
    "role": "tool",
    "dependencies": []
   },
-  "kernel/src/bin/clinx-kernel-eval.rs": {
+  "kernel/src/bin/loop-kernel-eval.rs": {
    "role": "tool",
    "dependencies": []
   },
-  "kernel/src/bin/clinx-maintenance.rs": {
+  "kernel/src/bin/loop-maintenance.rs": {
    "role": "tool",
    "dependencies": [
     "kernel/src/authority_store.rs",
@@ -169,19 +169,19 @@
     "kernel/src/provider.rs"
    ]
   },
-  "kernel/src/bin/clinx-mcp-relay.rs": {
+  "kernel/src/bin/loop-mcp-relay.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/native_transport.rs"
    ]
   },
-  "kernel/src/bin/clinx-mcp.rs": {
+  "kernel/src/bin/loop-mcp.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/engine/mod.rs"
    ]
   },
-  "kernel/src/bin/clinx-native-transport.rs": {
+  "kernel/src/bin/loop-native-transport.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/host_executor.rs",
@@ -190,13 +190,13 @@
     "kernel/src/remote_provider.rs"
    ]
   },
-  "kernel/src/bin/clinx-node-daemon.rs": {
+  "kernel/src/bin/loop-node-daemon.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/node_daemon.rs"
    ]
   },
-  "kernel/src/bin/clinx-node.rs": {
+  "kernel/src/bin/loop-node.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/discovery_gui.rs",
@@ -207,18 +207,18 @@
     "kernel/src/runtime_config.rs"
    ]
   },
-  "kernel/src/bin/clinx-observer.rs": {
+  "kernel/src/bin/loop-observer.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/observation_runtime.rs",
     "kernel/src/observer_runtime.rs"
    ]
   },
-  "kernel/src/bin/clinx-owner-client.rs": {
+  "kernel/src/bin/loop-owner-client.rs": {
    "role": "tool",
    "dependencies": []
   },
-  "kernel/src/bin/clinx-provider.rs": {
+  "kernel/src/bin/loop-provider.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/desktop_socket.rs",
@@ -227,7 +227,7 @@
     "kernel/src/workspace_probe.rs"
    ]
   },
-  "kernel/src/bin/clinx-runtime.rs": {
+  "kernel/src/bin/loop-runtime.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/authority_store.rs",
@@ -235,13 +235,13 @@
     "kernel/src/native_transport.rs"
    ]
   },
-  "kernel/src/bin/clinx-source-audit.rs": {
+  "kernel/src/bin/loop-source-audit.rs": {
    "role": "tool",
    "dependencies": [
     "kernel/src/source_policy.rs"
    ]
   },
-  "kernel/src/bin/clinx-tunnel.rs": {
+  "kernel/src/bin/loop-tunnel.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/tunnel_runtime.rs"
@@ -1341,7 +1341,7 @@
   },
   "runtime/host_worker.c": {
    "role": "legacy_locked",
-   "sha256": "8936b0b9b7380bf6504718c66220bb1eb077f9c8fa70122a2e71e616244dbf59"
+   "sha256": "67454144f195a3918e2d694974826f1625a6cd8f90f8af3c1053ffde052b34d8"
   },
   "kernel/src/provider_adapter/claude_stream.rs": {
    "role": "runtime",
@@ -1383,7 +1383,7 @@
     "kernel/src/provider_adapter.rs"
    ]
   },
-  "kernel/src/bin/clinx_acp_fixture_agent.rs": {
+  "kernel/src/bin/loop_acp_fixture_agent.rs": {
    "role": "tool",
    "dependencies": []
   },
@@ -1395,7 +1395,7 @@
    "role": "runtime",
    "dependencies": []
   },
-  "kernel/src/bin/clinx_stream_fixture.rs": {
+  "kernel/src/bin/loop_stream_fixture.rs": {
    "role": "tool",
    "dependencies": []
   },
@@ -1573,14 +1573,14 @@
     "kernel/src/engine/mod.rs"
    ]
   },
-  "kernel/src/bin/clinx-engine.rs": {
+  "kernel/src/bin/loop-engine.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/engine/mod.rs",
     "kernel/src/observer_http.rs"
    ]
   },
-  "kernel/src/bin/clinx_claude_stream_fixture.rs": {
+  "kernel/src/bin/loop_claude_stream_fixture.rs": {
    "role": "tool",
    "dependencies": []
   },

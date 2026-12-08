@@ -1,6 +1,6 @@
 //! SQLite WAL store for tasks, executions and events.
 //!
-//! The engine is the only state-machine writer. `clinx-mcp` performs two short
+//! The engine is the only state-machine writer. `loop-mcp` performs two short
 //! cross-process writes (enqueue and cancel-request) in an IMMEDIATE
 //! transaction; WAL plus a five-second busy timeout serialize those.
 
@@ -233,7 +233,7 @@ const TMUX_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS tasks_tmux_session O
 
 fn db<T>(value: rusqlite::Result<T>) -> Result<T> {
     value.map_err(|error| {
-        eprintln!("clinx-engine store error: {error}");
+        eprintln!("loop-engine store error: {error}");
         "ENGINE_STORE_UNAVAILABLE".to_string()
     })
 }
@@ -249,7 +249,7 @@ fn store_write_error(error: rusqlite::Error, conflict: &str) -> String {
     {
         return conflict.to_owned();
     }
-    eprintln!("clinx-engine store error: {error}");
+    eprintln!("loop-engine store error: {error}");
     "ENGINE_STORE_UNAVAILABLE".to_string()
 }
 
@@ -1634,7 +1634,7 @@ impl Store {
     /// Latest managed task per `tmux_session` whose worker execution has already
     /// finished (`executions.state NOT IN ('STARTING','RUNNING')` and no `QUEUED`
     /// follow-up shares the session). Allows the external observer to track
-    /// manual interactive turns typed directly via `tmux attach` inside a `clx-*`
+    /// manual interactive turns typed directly via `tmux attach` inside a `loop-*`
     /// pane without creating a duplicate `tsk_ext_*` row.
     pub fn post_completion_tmux_tasks(&self) -> Result<Vec<PostCompletionTmuxTask>> {
         let connection = self.lock()?;
@@ -1648,7 +1648,7 @@ impl Store {
                AND e.state NOT IN ('STARTING','RUNNING') \
                AND e.provider_handle IS NOT NULL \
                AND e.provider_handle <> '' \
-               AND e.provider_handle NOT LIKE 'clx-%' \
+               AND e.provider_handle NOT LIKE 'loop-%' \
                AND NOT EXISTS ( \
                  SELECT 1 FROM tasks q \
                  WHERE q.tmux_session = t.tmux_session AND q.state = 'QUEUED' \
@@ -1681,7 +1681,7 @@ impl Store {
     }
 
     /// Toggle `tasks.state` when the operator runs a manual turn directly inside
-    /// a post-completion `clx-*` tmux pane. `executions.state` stays terminal so
+    /// a post-completion `loop-*` tmux pane. `executions.state` stays terminal so
     /// `recover_interrupted` and worker admission remain strictly unaffected.
     pub fn set_manual_tmux_state(
         &self,

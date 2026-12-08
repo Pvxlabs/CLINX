@@ -217,7 +217,7 @@ pub fn current_uid() -> u32 {
 }
 
 /// macOS/BSD stubs. The external observer is a Linux procfs projection; on
-/// other targets the scan is a clean no-op so `clinx-engine` runs without
+/// other targets the scan is a clean no-op so `loop-engine` runs without
 /// per-tick `/proc` read failures.
 #[cfg(not(target_os = "linux"))]
 mod platform {

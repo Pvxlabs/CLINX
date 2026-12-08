@@ -85,7 +85,7 @@
   "full_local_suite_outcome_changes": {},
   "mac_native_build_signing_physical_execution": "NOT_VERIFIED",
   "known_parallel_rust_failure": "WRITER_ALREADY_ACTIVE; original test unchanged; final complete serial run passed",
-  "evidence_directory": "/data/artifacts/clinx-node-api-rust-20261025",
+  "evidence_directory": "/data/artifacts/loop-node-api-rust-20261025",
   "remaining_python_runtime": [
     "Node/Discovery registration, trust, mTLS and Provider chunk protocol",
     "ObservationDirectory, monitoring projection, native history and association",

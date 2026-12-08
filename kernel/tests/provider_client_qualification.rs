@@ -1,7 +1,7 @@
 //! Provider request/evidence qualification migrated without weakening IO cases.
 #[path = "support/provider.rs"]
 mod support;
-use clinx_decision_kernel::provider_client::Runtime;
+use loop_decision_kernel::provider_client::Runtime;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -322,7 +322,7 @@ fn request_events_are_bounded_overflow_explicit_and_tools_unanswered() {
     assert_eq!(c.state["events"], json!(["event/6", "event/7"]));
     assert_eq!(
         c.call("drain", json!({"max_events":100,"timeout":0}))["value"],
-        json!([{"method":"clinx/observation_overflow","params":{"dropped":"bounded_event_buffer_exhausted"}}])
+        json!([{"method":"loop/observation_overflow","params":{"dropped":"bounded_event_buffer_exhausted"}}])
     );
     assert_eq!(c.io.sent.len(), 1);
 }

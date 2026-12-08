@@ -1232,7 +1232,7 @@ final class MonitorStore: ObservableObject {
             return
         }
         // If a newer follow-up turn joined the selected managed conversation thread
-        // (e.g. via clinx-mcp or follow-up submit), keep `selected` synced to the latest turn.
+        // (e.g. via loop-mcp or follow-up submit), keep `selected` synced to the latest turn.
         var targetExecution = selectedExecutionRef
         if let current = selected,
            !current.isExternalSession,
@@ -1349,17 +1349,17 @@ final class MonitorStore: ObservableObject {
         // A global observation-id order can otherwise let two busy nodes consume the
         // entire bounded window and starve another online node from the frozen UI.
         let discovery = try await service.observations(filters: ObservationFilters(), cursor: nil)
-        guard discovery.schemaVersion == "clinx-observation-v1" else { throw MonitorError.incompatibleSchema }
+        guard discovery.schemaVersion == "loop-observation-v1" else { throw MonitorError.incompatibleSchema }
         let nodes = (discovery.sources ?? []).filter { $0.coverage == "RECEIVED" }.map(\.nodeId)
         guard !nodes.isEmpty else { return discovery.items }
         var items: [NetworkObservation] = []
-        // An adopted thread has no CLINX execution identity. Read its exact native
+        // An adopted thread has no LOOP execution identity. Read its exact native
         // conversation even after completion, outside the bounded history window.
         for task in canonical where task.executionRef == nil {
             guard let identity = task.nativeConversation, nodes.contains(identity.nodeId) else { continue }
             var filters = ObservationFilters(); filters.node = identity.nodeId; filters.nativeThreadId = identity.threadId
             let page = try await service.observations(filters: filters, cursor: nil)
-            guard page.schemaVersion == "clinx-observation-v1" else { throw MonitorError.incompatibleSchema }
+            guard page.schemaVersion == "loop-observation-v1" else { throw MonitorError.incompatibleSchema }
             items.append(contentsOf: page.items.filter {
                 $0.nodeId == identity.nodeId && $0.provider == identity.provider && $0.nativeThreadId == identity.threadId
             })
@@ -1374,7 +1374,7 @@ final class MonitorStore: ObservableObject {
               for _ in 0..<20 {
                 var filters = ObservationFilters(); filters.node = node; filters.state = state
                 let page = try await service.observations(filters: filters, cursor: cursor)
-                guard page.schemaVersion == "clinx-observation-v1" else { throw MonitorError.incompatibleSchema }
+                guard page.schemaVersion == "loop-observation-v1" else { throw MonitorError.incompatibleSchema }
                 let existing = Set(nodeItems.map(\.observationId))
                 nodeItems.append(contentsOf: page.items.filter { !existing.contains($0.observationId) }
                     .prefix(max(0, perNodeLimit - nodeItems.count)))

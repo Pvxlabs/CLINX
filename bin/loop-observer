@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+launcher_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$launcher_dir/.." && pwd)
+observer=${LOOP_OBSERVER_BINARY:-$repo_root/loop-observer}
+if [ ! -x "$observer" ]; then
+    echo 'Set LOOP_OBSERVER_BINARY to the verified loop-observer release binary.' >&2
+    exit 1
+fi
+exec "$observer" "$@"

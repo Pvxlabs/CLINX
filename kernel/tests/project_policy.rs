@@ -124,7 +124,7 @@ fn project_rejects_document_language_dependency_and_target_drift() {
     );
     rejected(
         root,
-        "bin/clinx",
+        "bin/loop",
         b"#!/usr/bin/env python3\nprint('bad')\n",
         "SCRIPT_LANGUAGE_FORBIDDEN",
     );
@@ -169,7 +169,7 @@ fn project_rejects_document_language_dependency_and_target_drift() {
     manifest["release_binaries"]
         .as_array_mut()
         .unwrap()
-        .push(json!("clinx-build"));
+        .push(json!("loop-build"));
     rejected(
         root,
         "architecture/source-policy.json",
@@ -181,8 +181,8 @@ fn project_rejects_document_language_dependency_and_target_drift() {
         root,
         "MonitorApp/Scripts/build-app.sh",
         app.replace(
-            "for helper in clinx-provider clinx-node clinx-node-daemon;",
-            "for helper in clinx-provider clinx-node clinx-node-daemon clinx-build;",
+            "for helper in loop-provider loop-node loop-node-daemon;",
+            "for helper in loop-provider loop-node loop-node-daemon loop-build;",
         )
         .as_bytes(),
         "MONITOR_HELPER_BUILD_DRIFT",
@@ -281,7 +281,7 @@ fn artifact_checks_actual_bytes_members_native_format_and_dependencies() {
             .contains("PYTHON_IN_ARTIFACT")
     );
     fs::write(root.join("manifest.json"), manifest.to_string()).unwrap();
-    fs::write(root.join("clinx-runtime"), b"tampered").unwrap();
+    fs::write(root.join("loop-runtime"), b"tampered").unwrap();
     assert!(
         policy::artifact(&repo, root)
             .unwrap_err()
@@ -297,14 +297,14 @@ fn artifact_checks_actual_bytes_members_native_format_and_dependencies() {
             "PYTHON_LINKAGE_IN_ARTIFACT",
         ),
     ] {
-        fs::write(root.join("clinx-runtime"), bytes).unwrap();
+        fs::write(root.join("loop-runtime"), bytes).unwrap();
         let mut bad = manifest.clone();
-        bad["files"]["clinx-runtime"] = json!(format!("{:x}", Sha256::digest(bytes)));
+        bad["files"]["loop-runtime"] = json!(format!("{:x}", Sha256::digest(bytes)));
         fs::write(root.join("manifest.json"), bad.to_string()).unwrap();
         assert!(policy::artifact(&repo, root).unwrap_err().contains(error));
     }
-    fs::remove_file(root.join("clinx-runtime")).unwrap();
-    std::os::unix::fs::symlink("/bin/true", root.join("clinx-runtime")).unwrap();
+    fs::remove_file(root.join("loop-runtime")).unwrap();
+    std::os::unix::fs::symlink("/bin/true", root.join("loop-runtime")).unwrap();
     assert!(
         policy::artifact(&repo, root)
             .unwrap_err()
@@ -355,21 +355,21 @@ fn real_built_candidate_passes_existing_stage_and_artifact_gate() {
         ),
     ]);
     for (flag, binary) in [
-        ("--runtime-binary", env!("CARGO_BIN_EXE_clinx-runtime")),
-        ("--mcp-relay-binary", env!("CARGO_BIN_EXE_clinx-mcp-relay")),
+        ("--runtime-binary", env!("CARGO_BIN_EXE_loop-runtime")),
+        ("--mcp-relay-binary", env!("CARGO_BIN_EXE_loop-mcp-relay")),
         (
             "--native-transport-binary",
-            env!("CARGO_BIN_EXE_clinx-native-transport"),
+            env!("CARGO_BIN_EXE_loop-native-transport"),
         ),
-        ("--provider-binary", env!("CARGO_BIN_EXE_clinx-provider")),
-        ("--mcp-binary", env!("CARGO_BIN_EXE_clinx-mcp")),
-        ("--node-binary", env!("CARGO_BIN_EXE_clinx-node")),
+        ("--provider-binary", env!("CARGO_BIN_EXE_loop-provider")),
+        ("--mcp-binary", env!("CARGO_BIN_EXE_loop-mcp")),
+        ("--node-binary", env!("CARGO_BIN_EXE_loop-node")),
         (
             "--node-daemon-binary",
-            env!("CARGO_BIN_EXE_clinx-node-daemon"),
+            env!("CARGO_BIN_EXE_loop-node-daemon"),
         ),
-        ("--observer-binary", env!("CARGO_BIN_EXE_clinx-observer")),
-        ("--device-binary", env!("CARGO_BIN_EXE_clinx-device")),
+        ("--observer-binary", env!("CARGO_BIN_EXE_loop-observer")),
+        ("--device-binary", env!("CARGO_BIN_EXE_loop-device")),
     ] {
         options.insert(flag.into(), vec![binary.into()]);
     }
@@ -384,6 +384,6 @@ fn real_built_candidate_passes_existing_stage_and_artifact_gate() {
     let dir = Path::new(receipt["release"].as_str().unwrap());
     assert_eq!(policy::artifact(repo, dir).unwrap()["members"], 11);
     // New development tools must never enter the runtime candidate.
-    assert!(!dir.join("clinx-source-audit").exists());
-    assert!(!dir.join("clinx-build").exists());
+    assert!(!dir.join("loop-source-audit").exists());
+    assert!(!dir.join("loop-build").exists());
 }

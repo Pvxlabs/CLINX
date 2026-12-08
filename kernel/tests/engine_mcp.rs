@@ -1,7 +1,7 @@
 //! Engine MCP tool surface: six tools, validation, parent context,
 //! cancellation and blocking waits.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     Store,
     mcp_surface::Surface,
     model,
@@ -19,7 +19,7 @@ fn setup() -> (tempfile::TempDir, Arc<Store>, Surface) {
 
 #[test]
 fn registry_exposes_exactly_six_tools() {
-    let registry = clinx_decision_kernel::engine::mcp_surface::registry();
+    let registry = loop_decision_kernel::engine::mcp_surface::registry();
     let names = registry["tools"]
         .as_array()
         .unwrap()
@@ -29,19 +29,19 @@ fn registry_exposes_exactly_six_tools() {
     assert_eq!(
         names,
         vec![
-            "clinx_submit_task",
-            "clinx_list_tasks",
-            "clinx_get_task",
-            "clinx_get_events",
-            "clinx_wait_task",
-            "clinx_cancel_task"
+            "loop_submit_task",
+            "loop_list_tasks",
+            "loop_get_task",
+            "loop_get_events",
+            "loop_wait_task",
+            "loop_cancel_task"
         ]
     );
     let submit = registry["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "clinx_submit_task")
+        .find(|tool| tool["name"] == "loop_submit_task")
         .unwrap();
     assert_eq!(
         submit["inputSchema"]["properties"]["continue_session"]["type"],
@@ -55,7 +55,7 @@ fn registry_exposes_exactly_six_tools() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "clinx_wait_task")
+        .find(|tool| tool["name"] == "loop_wait_task")
         .unwrap();
     assert_eq!(wait["inputSchema"]["additionalProperties"], false);
     assert_eq!(
@@ -86,7 +86,7 @@ fn submit_list_get_events_cancel_roundtrip() {
     let workspace = dir.path().to_string_lossy().into_owned();
     let submitted = surface
         .invoke(
-            "clinx_submit_task",
+            "loop_submit_task",
             &json!({"provider": "agy", "workspace": workspace, "prompt": "map the api"}),
         )
         .unwrap();
@@ -96,27 +96,27 @@ fn submit_list_get_events_cancel_roundtrip() {
     assert_eq!(submitted["upstream_context_injected"], false);
 
     let listed = surface
-        .invoke("clinx_list_tasks", &json!({"state": "active"}))
+        .invoke("loop_list_tasks", &json!({"state": "active"}))
         .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["items"][0]["task_ref"], task_ref);
 
     let detail = surface
-        .invoke("clinx_get_task", &json!({"task_ref": task_ref}))
+        .invoke("loop_get_task", &json!({"task_ref": task_ref}))
         .unwrap();
     assert_eq!(detail["parent_task_id"], serde_json::Value::Null);
     assert_eq!(detail["result_text"], serde_json::Value::Null);
     assert_eq!(detail["execution"], serde_json::Value::Null);
 
     let events = surface
-        .invoke("clinx_get_events", &json!({"task_ref": task_ref}))
+        .invoke("loop_get_events", &json!({"task_ref": task_ref}))
         .unwrap();
     assert_eq!(events["items"][0]["kind"], "task.queued");
     assert!(events["items"][0]["cursor"].is_string());
 
     let cancelled = surface
         .invoke(
-            "clinx_cancel_task",
+            "loop_cancel_task",
             &json!({"task_ref": task_ref, "approved": true}),
         )
         .unwrap();
@@ -162,7 +162,7 @@ fn parent_task_context_and_full_result_are_returned() {
 
     let child = surface
         .invoke(
-            "clinx_submit_task",
+            "loop_submit_task",
             &json!({
                 "provider": "claude",
                 "workspace": workspace,
@@ -175,7 +175,7 @@ fn parent_task_context_and_full_result_are_returned() {
     assert_eq!(child["upstream_context_injected"], true);
 
     let detail = surface
-        .invoke("clinx_get_task", &json!({"task_ref": child["task_ref"]}))
+        .invoke("loop_get_task", &json!({"task_ref": child["task_ref"]}))
         .unwrap();
     assert_eq!(detail["parent_task_id"], parent.task_ref);
     let stored = store
@@ -192,7 +192,7 @@ fn invalid_arguments_are_rejected() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({"provider": "gpt", "workspace": workspace, "prompt": "x"}),
             )
             .unwrap_err(),
@@ -201,7 +201,7 @@ fn invalid_arguments_are_rejected() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({"provider": "claude", "workspace": "relative/path", "prompt": "x"}),
             )
             .unwrap_err(),
@@ -210,7 +210,7 @@ fn invalid_arguments_are_rejected() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({"provider": "claude", "workspace": workspace, "prompt": "   "}),
             )
             .unwrap_err(),
@@ -218,13 +218,13 @@ fn invalid_arguments_are_rejected() {
     );
     assert_eq!(
         surface
-            .invoke("clinx_cancel_task", &json!({"task_ref": "tsk_x"}))
+            .invoke("loop_cancel_task", &json!({"task_ref": "tsk_x"}))
             .unwrap_err(),
         "APPROVAL_REQUIRED"
     );
     assert_eq!(
         surface
-            .invoke("clinx_get_task", &json!({"task_ref": "tsk_missing"}))
+            .invoke("loop_get_task", &json!({"task_ref": "tsk_missing"}))
             .unwrap_err(),
         "TASK_NOT_FOUND"
     );
@@ -237,7 +237,7 @@ fn continue_session_validates_parent_and_provider() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({
                     "provider": "claude",
                     "workspace": workspace,
@@ -251,7 +251,7 @@ fn continue_session_validates_parent_and_provider() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({
                     "provider": "claude",
                     "workspace": workspace,
@@ -279,7 +279,7 @@ fn continue_session_validates_parent_and_provider() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({
                     "provider": "claude",
                     "workspace": workspace,
@@ -307,7 +307,7 @@ fn continue_session_validates_parent_and_provider() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_submit_task",
+                "loop_submit_task",
                 &json!({
                     "provider": "agy",
                     "workspace": workspace,
@@ -363,7 +363,7 @@ fn continue_session_submits_without_upstream_header() {
         .unwrap();
     let child = surface
         .invoke(
-            "clinx_submit_task",
+            "loop_submit_task",
             &json!({
                 "provider": "claude",
                 "workspace": workspace,
@@ -386,7 +386,7 @@ fn continue_session_submits_without_upstream_header() {
         Some("11111111-2222-4333-8444-555555555555")
     );
     let detail = surface
-        .invoke("clinx_get_task", &json!({"task_ref": child["task_ref"]}))
+        .invoke("loop_get_task", &json!({"task_ref": child["task_ref"]}))
         .unwrap();
     assert_eq!(detail["continue_session"], true);
 }
@@ -429,7 +429,7 @@ fn wait_task_returns_terminal_task_immediately() {
         .unwrap();
 
     let waited = surface
-        .invoke("clinx_wait_task", &json!({"task_ref": task_ref}))
+        .invoke("loop_wait_task", &json!({"task_ref": task_ref}))
         .unwrap();
     assert_eq!(waited["state"], "COMPLETED");
     assert_eq!(waited["result_text"], "already finished");
@@ -466,7 +466,7 @@ fn wait_task_wakes_when_background_thread_finishes() {
 
     let waited = surface
         .invoke(
-            "clinx_wait_task",
+            "loop_wait_task",
             &json!({"task_ref": task_ref, "timeout_s": 5, "poll_ms": 250}),
         )
         .unwrap();
@@ -486,7 +486,7 @@ fn wait_task_times_out_with_current_state() {
 
     let waited = surface
         .invoke(
-            "clinx_wait_task",
+            "loop_wait_task",
             &json!({"task_ref": task_ref, "timeout_s": 1, "poll_ms": 250}),
         )
         .unwrap();
@@ -502,7 +502,7 @@ fn wait_task_rejects_missing_task_and_out_of_range_options() {
     let workspace = dir.path().to_string_lossy().into_owned();
     assert_eq!(
         surface
-            .invoke("clinx_wait_task", &json!({"task_ref": "tsk_missing"}))
+            .invoke("loop_wait_task", &json!({"task_ref": "tsk_missing"}))
             .unwrap_err(),
         "TASK_NOT_FOUND"
     );
@@ -510,7 +510,7 @@ fn wait_task_rejects_missing_task_and_out_of_range_options() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_wait_task",
+                "loop_wait_task",
                 &json!({"task_ref": task_ref, "timeout_s": 0}),
             )
             .unwrap_err(),
@@ -519,7 +519,7 @@ fn wait_task_rejects_missing_task_and_out_of_range_options() {
     assert_eq!(
         surface
             .invoke(
-                "clinx_wait_task",
+                "loop_wait_task",
                 &json!({"task_ref": task_ref, "poll_ms": 100}),
             )
             .unwrap_err(),

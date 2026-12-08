@@ -1,11 +1,11 @@
 > 文档分类：HISTORICAL。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX 原生任务发现与打开修复
+# LOOP 原生任务发现与打开修复
 
-BASE_SHA: `6eb7620`。工作区：`/home/pvxlabs/dev/clinx-native-desktop-discovery-20261011`。
-仅修改 CLINX；共享服务和已安装 Monitor 未切换版本。
-证据目录：`/data/artifacts/clinx-native-desktop-discovery-20261011/`。
+BASE_SHA: `6eb7620`。工作区：`/home/pvxlabs/dev/loop-native-desktop-discovery-20261011`。
+仅修改 LOOP；共享服务和已安装 Monitor 未切换版本。
+证据目录：`/data/artifacts/loop-native-desktop-discovery-20261011/`。
 
 ## 实际协议和案例
 
@@ -14,7 +14,7 @@ Task `task_394bf0e47252483d91b22e68cb68820f`，
 thread `01a12b9a-7b35-79c3-a45b-2f34567291af`，
 turn `01a12b9a-7ddb-7640-a1b1-dc6e3d8b3288`。
 
-精确只读观察确认 dedicated `/run/user/1001/clinx-provider.sock` 为 `active/inProgress`，
+精确只读观察确认 dedicated `/run/user/1001/loop-provider.sock` 为 `active/inProgress`，
 Desktop `/home/pvxlabs/.codex/app-server-control/app-server-control.sock` 为 `notLoaded/interrupted`。
 后者是该 daemon 的局部加载/历史投影，不能否定活动 Owner，也不能成为抢占或新 turn 的理由。
 
@@ -22,7 +22,7 @@ Desktop `/home/pvxlabs/.codex/app-server-control/app-server-control.sock` 为 `n
 它不控制原生 `sourceKinds`，也不保证 Desktop 发现。新验收 thread 的实际 `source=vscode`；未伪造来源。
 `sessionStartSource` 的 `startup/clear` 同样不能替代可见性验收。
 `thread/list` 默认 interactive sources，可能受 cwd/modelProviders/sourceKinds/archived 等过滤。
-只读 CLINX observer 只允许 `useStateDbOnly=true` 列表，避免默认 rollout metadata repair。
+只读 LOOP observer 只允许 `useStateDbOnly=true` 列表，避免默认 rollout metadata repair。
 官方协议参考：[Codex App Server](https://learn.chatgpt.com/docs/app-server)。
 
 Desktop App 的 `list_threads` 返回案例，但 API inventory 不等于渲染验收。
@@ -40,7 +40,7 @@ Air 上实际注册的 `codex://` handler 为 `/Applications/ChatGPT.app`（当�
 - URI 优先不增加权限；原生 adoption 不安装 Host tools。必要 policy/tool successor 仍走既有 lineage，历史 URI 不静默重定向执行。
 - prepare/adopt/start/status 和 Observer 返回 canonical URI。历史 Execution 与 replay 使用捕获线程，不借用当前 Task successor。
 - 现有 Monitor Inspector 增加 URI 和打开链接；事件刷新保留该字段，旧 response 缺字段仍可解码。
-- 修正 offline adoption 用 CLINX `client_version=1.0.0-m6` 校验 Codex CLI 版本的错误；使用已验证原生 session 版本保存 provenance，续用仍校验真实 Provider。
+- 修正 offline adoption 用 LOOP `client_version=1.0.0-m6` 校验 Codex CLI 版本的错误；使用已验证原生 session 版本保存 provenance，续用仍校验真实 Provider。
 
 ## 验收
 
@@ -54,8 +54,8 @@ execution `exec_3f4bd4baf7254b3384b29020a4a4f896`，
 thread `01a12bb1-f6b4-7d01-9f9b-2b0e42f9308b`，
 turn `01a12bb1-f95b-7512-89f0-be64d9fb769f`。
 native result PASS，无工具调用；两个端点的只读 thread/list 均实际返回该 thread。
-`DESKTOP_NEW_VISIBLE_AND_OPEN=PASS`：Air 页面标题为 `CLINX Desktop native URI acceptance 20261011`，
-正文实际显示 `CLINX_EXECUTION_RESULT`、`STATUS=PASS` 和 `SUMMARY=CLINX native Desktop discovery acceptance`。
+`DESKTOP_NEW_VISIBLE_AND_OPEN=PASS`：Air 页面标题为 `LOOP Desktop native URI acceptance 20261011`，
+正文实际显示 `LOOP_EXECUTION_RESULT`、`STATUS=PASS` 和 `SUMMARY=LOOP native Desktop discovery acceptance`。
 
 真实隔离 native qualification：初次原生 thread + adoption + 两次带 URI 的 create-intent preparation，
 均沿用原 thread，并完成两个 PASS Execution。首次运行发现版本校验缺陷的失败日志保留，修复后的真实重跑 PASS。
@@ -71,6 +71,6 @@ Air 对本次 57 文件源码快照执行 `swift test --filter NativeURITests`�
 
 `DEV_IMPLEMENTATION=PASS`；上述真实 Desktop 发现/打开分别为 PASS。
 `SHARED_RUNTIME_ACTIVATION=NOT_RUN`；`INSTALLED_MONITOR_UPDATE=NOT_RUN`。
-没有重启 CLINX shared Provider/Owner/tunnel 或其他服务，没有更改当前活跃 Execution 权限或历史。
+没有重启 LOOP shared Provider/Owner/tunnel 或其他服务，没有更改当前活跃 Execution 权限或历史。
 本次未证明跨 daemon 实时事件订阅或流式展示；完整 URI 能导航不等于另一个 daemon 成为 Owner。
 此前用户无法发现任务的精确 Desktop filter/cache 原因仍 UNKNOWN，本次不声称改了上游筛选机制。

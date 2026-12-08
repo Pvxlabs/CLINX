@@ -11,7 +11,7 @@ use regex::Regex;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::LazyLock};
-pub const VERSION: &str = "clinx-observation-v1";
+pub const VERSION: &str = "loop-observation-v1";
 fn db<T>(v: rusqlite::Result<T>) -> Result<T> {
     v.map_err(|_| "OBSERVATION_UNAVAILABLE".into())
 }
@@ -155,7 +155,7 @@ pub fn validate(event: &Value, node: &str, scope: &Scope) -> Result<Value> {
     }
     let title = display(&event["title"], text(&thread))?;
     let title = title.lines().next().unwrap_or("");
-    let mut payload = json!({"observation_id":observation_id(node,&scope.user_scope,text(&provider),text(&thread)),"node_id":node,"user_scope":scope.user_scope,"provider":provider,"native_thread_id":thread,"project":project,"title":clean(&json!(title),100)?,"source":if truth(&task){"CLINX_MANAGED"}else{"CODEX_NATIVE"},"source_client":clean(&json!(display(&event["source_client"],"UNKNOWN")?),40)?,"task_ref":task,"binding_evidence":if truth(&task){"CANONICAL_ROUTE"}else{"THREAD_UNBOUND"},"source_generation":bounded(event.get("source_generation").unwrap_or(&json!("unknown")),false)?,"coverage":clean(&json!(display(&event["coverage"],"PARTIAL")?),80)?,"source_updated_at":clean(&json!(maybe(&event["source_updated_at"],"")),64)?,"turn":{"turn_id":bounded(&turn["turn_id"],true)?,"ordinal":ordinal,"native_state":history::normalize(&turn["native_state"]),"execution_ref":eref,"execution_state":canonical,"business_result":result,"result_processing":clean(&json!(display(&turn["result_processing"],"UNKNOWN")?),80)?,"started_at":clean(&json!(maybe(&turn["started_at"],"")),64)?,"completed_at":clean(&json!(maybe(&turn["completed_at"],"")),64)?,"progress":clean(&turn["progress"],1500)?,"summary":clean(&turn["summary"],3000)?,"artifacts":artifacts.iter().map(|v|clean(v,256)).collect::<Result<Vec<_>>>()?}});
+    let mut payload = json!({"observation_id":observation_id(node,&scope.user_scope,text(&provider),text(&thread)),"node_id":node,"user_scope":scope.user_scope,"provider":provider,"native_thread_id":thread,"project":project,"title":clean(&json!(title),100)?,"source":if truth(&task){"LOOP_MANAGED"}else{"CODEX_NATIVE"},"source_client":clean(&json!(display(&event["source_client"],"UNKNOWN")?),40)?,"task_ref":task,"binding_evidence":if truth(&task){"CANONICAL_ROUTE"}else{"THREAD_UNBOUND"},"source_generation":bounded(event.get("source_generation").unwrap_or(&json!("unknown")),false)?,"coverage":clean(&json!(display(&event["coverage"],"PARTIAL")?),80)?,"source_updated_at":clean(&json!(maybe(&event["source_updated_at"],"")),64)?,"turn":{"turn_id":bounded(&turn["turn_id"],true)?,"ordinal":ordinal,"native_state":history::normalize(&turn["native_state"]),"execution_ref":eref,"execution_state":canonical,"business_result":result,"result_processing":clean(&json!(display(&turn["result_processing"],"UNKNOWN")?),80)?,"started_at":clean(&json!(maybe(&turn["started_at"],"")),64)?,"completed_at":clean(&json!(maybe(&turn["completed_at"],"")),64)?,"progress":clean(&turn["progress"],1500)?,"summary":clean(&turn["summary"],3000)?,"artifacts":artifacts.iter().map(|v|clean(v,256)).collect::<Result<Vec<_>>>()?}});
     if event.get("native_admission").is_some() {
         payload["native_admission"] = json!({"has_user_event":admission["has_user_event"]==true,"user_message_observed":admission["user_message_observed"]==true,"created_at":clean(&json!(maybe(&admission["created_at"],"")),64)?,"archived":admission["archived"]==true});
     }
@@ -167,7 +167,7 @@ pub fn validate(event: &Value, node: &str, scope: &Scope) -> Result<Value> {
     }
     if turn.get("source").is_some() {
         payload["turn"]["source"] = json!(if truth(&payload["turn"]["execution_ref"]) {
-            "CLINX_MANAGED"
+            "LOOP_MANAGED"
         } else {
             "CODEX_NATIVE"
         });
@@ -344,7 +344,7 @@ pub fn accept(a: &Value) -> Result<Value> {
             }
             if truth(&prior["task_ref"]) && !truth(&payload["task_ref"]) {
                 payload["task_ref"] = prior["task_ref"].clone();
-                payload["source"] = json!("CLINX_MANAGED");
+                payload["source"] = json!("LOOP_MANAGED");
                 payload["binding_evidence"] = json!("CANONICAL_ROUTE");
             }
         }
@@ -628,7 +628,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Directory<'_, F> {
     fn project(&mut self, c: &Connection, p: &Value, received: f64) -> Result<Value> {
         let mut p = p.clone();
         p["turn"]["source"] = json!(if truth(&p["turn"]["execution_ref"]) {
-            "CLINX_MANAGED"
+            "LOOP_MANAGED"
         } else {
             "CODEX_NATIVE"
         });
@@ -773,7 +773,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Directory<'_, F> {
             "LIVE_PROVEN"
         });
         p["progress_percent"] = Value::Null;
-        p["control"] = json!({"node_id":p["node_id"],"native_thread_id":p["native_thread_id"],"task_ref":p["task_ref"],"execution_ref":t["execution_ref"],"entrypoint":if truth(&p["task_ref"]){"clinx_prepare_execution"}else{"clinx_adopt_conversation"},"enabled":enabled,"reason":reason,"allowed_actions":[]});
+        p["control"] = json!({"node_id":p["node_id"],"native_thread_id":p["native_thread_id"],"task_ref":p["task_ref"],"execution_ref":t["execution_ref"],"entrypoint":if truth(&p["task_ref"]){"loop_prepare_execution"}else{"loop_adopt_conversation"},"enabled":enabled,"reason":reason,"allowed_actions":[]});
         Ok(p)
     }
     fn list(&mut self, c: &Connection, r: &Value) -> Result<Value> {
@@ -846,7 +846,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Directory<'_, F> {
             {
                 continue;
             }
-            if truth(&r["kind"]) && (p["source"] == "CLINX_MANAGED") != (r["kind"] == "managed") {
+            if truth(&r["kind"]) && (p["source"] == "LOOP_MANAGED") != (r["kind"] == "managed") {
                 continue;
             }
             items.push(projected);
@@ -883,7 +883,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Directory<'_, F> {
             }
         }
         Ok(
-            json!({"schema_version":VERSION,"read_only":true,"items":items,"sources":sources,"next_cursor":if more{self.cursor(c,&filters,last,&Value::Null)?}else{Value::Null},"has_more":more,"coverage":{"codex_desktop":"PERSISTED_INDEX","codex_cli":"PERSISTED_INDEX","clinx":"CANONICAL_READ_ONLY","other_agents":"NOT_IMPLEMENTED","ephemeral_unpublished":"UNOBSERVABLE"},"retention_evicted":evicted,"observed_at":now()}),
+            json!({"schema_version":VERSION,"read_only":true,"items":items,"sources":sources,"next_cursor":if more{self.cursor(c,&filters,last,&Value::Null)?}else{Value::Null},"has_more":more,"coverage":{"codex_desktop":"PERSISTED_INDEX","codex_cli":"PERSISTED_INDEX","loop":"CANONICAL_READ_ONLY","other_agents":"NOT_IMPLEMENTED","ephemeral_unpublished":"UNOBSERVABLE"},"retention_evicted":evicted,"observed_at":now()}),
         )
     }
     fn detail(&mut self, c: &Connection, r: &Value) -> Result<Value> {
@@ -930,7 +930,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Directory<'_, F> {
             .map(|t| {
                 let mut p = parsed(t, "payload")?;
                 p["source"] = json!(if truth(&p["execution_ref"]) {
-                    "CLINX_MANAGED"
+                    "LOOP_MANAGED"
                 } else {
                     "CODEX_NATIVE"
                 });
@@ -973,7 +973,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Directory<'_, F> {
         for row in &page {
             let p = parsed(row, "payload")?;
             let t = &p["turn"];
-            items.push(json!({"event_id":format!("{}:{}",text(&row["stream"]),row["seq"]),"turn_id":t["turn_id"],"execution_ref":t["execution_ref"],"source_seq":row["seq"],"recorded_at":row["received"],"source":t.get("source").cloned().unwrap_or(json!(if truth(&t["execution_ref"]){"CLINX_MANAGED"}else{"CODEX_NATIVE"})),"provenance":{"node_id":row["node"],"stream_id":row["stream"],"seq":row["seq"],"digest":row["digest"]},"source_updated_at":p["source_updated_at"],"native_state":t["native_state"],"business_result":t["business_result"],"kind":if history::terminal(text(&t["native_state"]))||truth(&t["business_result"]){"result"}else{"progress"},"text":if truth(&t["summary"]){&t["summary"]}else{&t["progress"]},"artifacts":t["artifacts"]}));
+            items.push(json!({"event_id":format!("{}:{}",text(&row["stream"]),row["seq"]),"turn_id":t["turn_id"],"execution_ref":t["execution_ref"],"source_seq":row["seq"],"recorded_at":row["received"],"source":t.get("source").cloned().unwrap_or(json!(if truth(&t["execution_ref"]){"LOOP_MANAGED"}else{"CODEX_NATIVE"})),"provenance":{"node_id":row["node"],"stream_id":row["stream"],"seq":row["seq"],"digest":row["digest"]},"source_updated_at":p["source_updated_at"],"native_state":t["native_state"],"business_result":t["business_result"],"kind":if history::terminal(text(&t["native_state"]))||truth(&t["business_result"]){"result"}else{"progress"},"text":if truth(&t["summary"]){&t["summary"]}else{&t["progress"]},"artifacts":t["artifacts"]}));
         }
         self.detail(c, &json!({"observation_id":id,"limit":1}))?;
         let evicted = first(

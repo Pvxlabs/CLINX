@@ -230,7 +230,7 @@ impl Events {
     }
 }
 fn overflow() -> Value {
-    json!({"method":"clinx/observation_overflow","params":{"dropped":"bounded_event_buffer_exhausted"}})
+    json!({"method":"loop/observation_overflow","params":{"dropped":"bounded_event_buffer_exhausted"}})
 }
 fn guard(a: &Value, creation_consumed: &mut bool) -> std::result::Result<(), Fault> {
     let method = a["request"]["method"]
@@ -466,7 +466,7 @@ fn drain(
             events.received.clear();
             break;
         }
-        if !server_request && message["method"] == "clinx/observation_overflow" {
+        if !server_request && message["method"] == "loop/observation_overflow" {
             break;
         }
     }

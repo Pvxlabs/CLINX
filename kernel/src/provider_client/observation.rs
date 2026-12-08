@@ -460,7 +460,7 @@ impl<F: FnMut(&str, Value) -> Result<Value>> Reader<'_, F> {
     fn rpc(&mut self, method: &str, params: Value) -> std::result::Result<Value, Fault> {
         if self.a["native_transport"] == true {
             self.sequence += 1;
-            let a = json!({"request":{"id":format!("clinx-observation-{}",self.sequence),"method":method,"params":params},"timeout":3,"policy":{"read_only_observer":true}});
+            let a = json!({"request":{"id":format!("loop-observation-{}",self.sequence),"method":method,"params":params},"timeout":3,"policy":{"read_only_observer":true}});
             let mut events = Events {
                 methods: Vec::new(),
                 received: Vec::new(),

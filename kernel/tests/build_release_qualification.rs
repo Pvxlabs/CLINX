@@ -50,16 +50,16 @@ impl Stage {
         for name in [
             "host-worker",
             "deps/keep.dat",
-            "clinx-build",
-            "clinx-maintenance",
+            "loop-build",
+            "loop-maintenance",
             "bridge.py",
-            "clinx/compat/task_registry.py",
-            "control/clinx/compat/m9_integration.py",
+            "loop/compat/task_registry.py",
+            "control/loop/compat/m9_integration.py",
             "control/provider_adapters/codex.py",
             "provider/bin/codex",
             "deps/cryptography/x.py",
             "deps/cryptography-50.0.2.dist-info/METADATA",
-            "deps/_clinx_opaque/__init__.py",
+            "deps/loop_opaque/__init__.py",
             "deps/_cffi_backend.cpython-312-x86_64-linux-gnu.so",
             "deps/zeroconf/abc.py",
             "deps/bin/jsonschema",
@@ -68,8 +68,8 @@ impl Stage {
             "deps/httpx/client.py",
             "deps/httpx/__init__.py",
             "deps/httpx/_model.py",
-            "deps/clinx/host/host_executor.py",
-            "deps/site-packages/clinx/transport/rust_transport.py",
+            "deps/loop/host/host_executor.py",
+            "deps/site-packages/loop/transport/rust_transport.py",
             "deps/site-packages/task_registry.py",
             "deps/__pycache__/bridge.cpython-313.pyc",
             "deps/rust_workspace_probe.py",
@@ -128,7 +128,7 @@ impl Stage {
 }
 #[test]
 fn stage_runtime_directories_remain_readable_under_private_operator_umask() {
-    const CHILD: &str = "CLINX_TEST_PRIVATE_STAGE_UMASK";
+    const CHILD: &str = "LOOP_TEST_PRIVATE_STAGE_UMASK";
     if std::env::var_os(CHILD).is_none() {
         let result = Command::new("/bin/sh")
             .args(["-c", "umask 077; exec \"$1\" --exact stage_runtime_directories_remain_readable_under_private_operator_umask --nocapture", "fixture"])
@@ -149,8 +149,8 @@ fn stage_runtime_directories_remain_readable_under_private_operator_umask() {
     for path in [
         release.to_path_buf(),
         release.join("control"),
-        release.join("control/clinx"),
-        release.join("control/clinx/mcp"),
+        release.join("control/loop"),
+        release.join("control/loop/mcp"),
     ] {
         assert_eq!(
             fs::metadata(&path).unwrap().mode() & 0o777,
@@ -176,15 +176,15 @@ fn stage_exact_native_closure_drops_all_old_python_and_dev_tools() {
     );
     for old in [
         "deps",
-        "clinx",
+        "loop",
         "bridge.py",
-        "clinx-build",
-        "clinx-maintenance",
-        "control/clinx/compat",
-        "control/clinx/monitor",
-        "control/clinx/discovery",
-        "control/clinx/provider/desktop_socket.py",
-        "control/clinx/provider/rust_workspace_probe.py",
+        "loop-build",
+        "loop-maintenance",
+        "control/loop/compat",
+        "control/loop/monitor",
+        "control/loop/discovery",
+        "control/loop/provider/desktop_socket.py",
+        "control/loop/provider/rust_workspace_probe.py",
     ] {
         assert!(!release.join(old).exists());
     }
@@ -203,7 +203,7 @@ fn stage_exact_native_closure_drops_all_old_python_and_dev_tools() {
             .collect::<Vec<_>>(),
         vec!["--config-compile-contract"]
     );
-    assert!(release.join("control/clinx/mcp/registry.json").is_file());
+    assert!(release.join("control/loop/mcp/registry.json").is_file());
     assert_eq!(
         r["retired_files"]
             .as_array()
@@ -293,15 +293,15 @@ impl Cas {
         let temp = temp();
         let root = temp.path().join("root");
         fs::create_dir(&root).unwrap();
-        fs::write(root.join(".clinx-p1-fixture"), b"ISOLATED_CONFIG_ONLY\n").unwrap();
+        fs::write(root.join(".loop-p1-fixture"), b"ISOLATED_CONFIG_ONLY\n").unwrap();
         let capsule = temp.path().join("capsule");
         fs::create_dir_all(capsule.join("blobs")).unwrap();
         let unit = "/home/test/.config/systemd/user/";
         let mut changes = serde_json::Map::new();
         for (i, n) in [
-            "clinx-tunnel.service",
-            "clinx-tunnel-health.service",
-            "clinx-tunnel.service.d/99-p1-reliability.conf",
+            "loop-tunnel.service",
+            "loop-tunnel-health.service",
+            "loop-tunnel.service.d/99-p1-reliability.conf",
         ]
         .iter()
         .enumerate()
@@ -335,14 +335,14 @@ impl Cas {
                 json!({"before":before,"after":{"sha256":sha(after),"mode":0o644}}),
             );
         }
-        let guard = format!("{unit}clinx-tunnel.service.d/provider.conf");
+        let guard = format!("{unit}loop-tunnel.service.d/provider.conf");
         write(
             &cas::rooted(&root, &guard).unwrap(),
             b"provider unchanged",
             0o644,
         )
         .unwrap();
-        let plan = json!({"home":"/home/test","managed_paths":changes.keys().collect::<Vec<_>>(),"changes":changes,"guards":{&guard:state(&cas::rooted(&root,&guard).unwrap()).unwrap()},"directory_entries":{format!("{unit}clinx-tunnel.service.d"):["provider.conf"]}});
+        let plan = json!({"home":"/home/test","managed_paths":changes.keys().collect::<Vec<_>>(),"changes":changes,"guards":{&guard:state(&cas::rooted(&root,&guard).unwrap()).unwrap()},"directory_entries":{format!("{unit}loop-tunnel.service.d"):["provider.conf"]}});
         Self {
             temp,
             root,
@@ -452,7 +452,7 @@ fn config_cas_live_root_symlink_corrupt_blob_broad_scope_and_partial_switch() {
     f.plan["managed_paths"]
         .as_array_mut()
         .unwrap()
-        .push(json!("/home/test/.local/state/clinx/tasks.sqlite3"));
+        .push(json!("/home/test/.local/state/loop/tasks.sqlite3"));
     assert!(
         f.apply("forward")
             .unwrap_err()
@@ -799,7 +799,7 @@ fn candidate(root: &Path) -> PathBuf {
     )
     .unwrap();
     write(&root.join("upstream-source-files.json"), b"{}\n", 0o644).unwrap();
-    let m = json!({"schema":"CLINX_TRANSPORT_RUNTIME_CANDIDATE_V1","status":"BUILT_OFFLINE_NOT_DEPLOYED","upstream_commit":transport::COMMIT,"upstream_archive_sha256":transport::SOURCE_SHA,"go_archive_sha256":transport::GO_SHA,"entrypoint":transport::ENTRYPOINT,"upstream_patch":null,"embedded_codex":"NOT_LINKED","reproducible_across_source_paths":true,"transient_removed":true,"binary":{"sha256":digest(&root.join("tunnel-client-runtime")).unwrap()},"dependencies_sha256":digest(&root.join("dependencies.txt")).unwrap(),"builder_sha256":digest(&root.join("builder-source.py")).unwrap(),"source_files_manifest_sha256":digest(&root.join("upstream-source-files.json")).unwrap()});
+    let m = json!({"schema":"LOOP_TRANSPORT_RUNTIME_CANDIDATE_V1","status":"BUILT_OFFLINE_NOT_DEPLOYED","upstream_commit":transport::COMMIT,"upstream_archive_sha256":transport::SOURCE_SHA,"go_archive_sha256":transport::GO_SHA,"entrypoint":transport::ENTRYPOINT,"upstream_patch":null,"embedded_codex":"NOT_LINKED","reproducible_across_source_paths":true,"transient_removed":true,"binary":{"sha256":digest(&root.join("tunnel-client-runtime")).unwrap()},"dependencies_sha256":digest(&root.join("dependencies.txt")).unwrap(),"builder_sha256":digest(&root.join("builder-source.py")).unwrap(),"source_files_manifest_sha256":digest(&root.join("upstream-source-files.json")).unwrap()});
     let p = root.join("manifest.json");
     save(&p, &m).unwrap();
     p
@@ -841,11 +841,11 @@ fn native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_fil
     let t = temp();
     // Strip only fixture copies, exactly as shipping native artifacts; this
     // keeps deterministic gzip qualification independent of debug-info volume.
-    let supervisor = t.path().join("clinx-tunnel");
-    let builder = t.path().join("clinx-build");
+    let supervisor = t.path().join("loop-tunnel");
+    let builder = t.path().join("loop-build");
     for (original, copy) in [
-        (env!("CARGO_BIN_EXE_clinx-tunnel"), &supervisor),
-        (env!("CARGO_BIN_EXE_clinx-build"), &builder),
+        (env!("CARGO_BIN_EXE_loop-tunnel"), &supervisor),
+        (env!("CARGO_BIN_EXE_loop-build"), &builder),
     ] {
         fs::copy(original, copy).unwrap();
         assert!(
@@ -895,9 +895,9 @@ fn native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_fil
             .iter()
             .all(|p| p.extension().is_none_or(|e| e != "py"))
     );
-    assert!(m["files"].get("clinx-node").is_none());
+    assert!(m["files"].get("loop-node").is_none());
     assert_eq!(
-        m["files"]["clinx-tunnel"]["sha256"],
+        m["files"]["loop-tunnel"]["sha256"],
         digest(&supervisor).unwrap()
     );
     assert_eq!(
@@ -905,16 +905,16 @@ fn native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_fil
         "RUST_TUNNEL_SUPERVISOR_V1"
     );
     for (n, mode) in [
-        ("clinx-tunnel.service", "run"),
-        ("clinx-tunnel-health.service", "status"),
+        ("loop-tunnel.service", "run"),
+        ("loop-tunnel-health.service", "status"),
     ] {
         let unit = String::from_utf8(read(&release.join("units").join(n)).unwrap()).unwrap();
         let start = unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
-        assert!(start.contains(&format!("/clinx-tunnel {mode} --state-dir ")));
+        assert!(start.contains(&format!("/loop-tunnel {mode} --state-dir ")));
         assert!(!start.contains("python") && !start.contains('@'));
     }
     let unit =
-        String::from_utf8(read(&release.join("units/clinx-tunnel.service")).unwrap()).unwrap();
+        String::from_utf8(read(&release.join("units/loop-tunnel.service")).unwrap()).unwrap();
     assert!(unit.contains(&format!(
         "{}/tunnel-client-runtime run",
         m["install_path"].as_str().unwrap()
@@ -936,7 +936,7 @@ fn native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_fil
     );
     assert_eq!(plan["production_authorization"], "NOT_GRANTED");
     assert_eq!(read(&old).unwrap(), b"preserve installed full client");
-    let output = Command::new(release.join("clinx-tunnel"))
+    let output = Command::new(release.join("loop-tunnel"))
         .args(["status", "--state-dir"])
         .arg(t.path().join("unused"))
         .env_clear()
@@ -955,7 +955,7 @@ fn source_profiles_preserve_original_role_path_and_duplicate_guards() {
     let t = temp();
     let source = t.path();
     save(&source.join("architecture/runtime-data.json"), &json!([])).unwrap();
-    let good = json!({"path":"clinx/a.py","role":"COMPAT","profiles":["monitor"]});
+    let good = json!({"path":"loop/a.py","role":"COMPAT","profiles":["monitor"]});
     let cases = [
         (
             json!({"schema":2,"modules":[]}),
@@ -970,15 +970,15 @@ fn source_profiles_preserve_original_role_path_and_duplicate_guards() {
             "REGULAR_RELATIVE_PATH_REQUIRED",
         ),
         (
-            json!({"schema":1,"modules":[{"path":"clinx/a.rs","role":"DEAD","profiles":[]}]}),
+            json!({"schema":1,"modules":[{"path":"loop/a.rs","role":"DEAD","profiles":[]}]}),
             "INVALID_SOURCE_PATH",
         ),
         (
-            json!({"schema":1,"modules":[{"path":"clinx/a.py","role":"unknown","profiles":[]}]}),
+            json!({"schema":1,"modules":[{"path":"loop/a.py","role":"unknown","profiles":[]}]}),
             "UNKNOWN_SOURCE_ROLE",
         ),
         (
-            json!({"schema":1,"modules":[{"path":"clinx/a.py","role":"COMPAT","profiles":["other"]}]}),
+            json!({"schema":1,"modules":[{"path":"loop/a.py","role":"COMPAT","profiles":["other"]}]}),
             "UNKNOWN_SOURCE_PROFILE",
         ),
         (
@@ -986,11 +986,11 @@ fn source_profiles_preserve_original_role_path_and_duplicate_guards() {
             "NON_RUNTIME_SOURCE_IN_PACKAGE",
         ),
         (
-            json!({"schema":1,"modules":[{"path":"clinx/compat/a.py","role":"COMPAT","profiles":["monitor"]}]}),
+            json!({"schema":1,"modules":[{"path":"loop/compat/a.py","role":"COMPAT","profiles":["monitor"]}]}),
             "LEGACY_CORE_IN_RUNTIME_PACKAGE",
         ),
         (
-            json!({"schema":1,"modules":[{"path":"clinx/a.py","role":"ACTIVE_RUNTIME","profiles":["rust"]}]}),
+            json!({"schema":1,"modules":[{"path":"loop/a.py","role":"ACTIVE_RUNTIME","profiles":["rust"]}]}),
             "PYTHON_FREE_RUST_RELEASE_REQUIRED",
         ),
     ];
@@ -1017,7 +1017,7 @@ fn source_profiles_preserve_original_role_path_and_duplicate_guards() {
 fn cas_parent_escape_and_invalid_late_mode_fail_before_mutation() {
     let outside = tempfile::tempdir().unwrap();
     fs::write(
-        outside.path().join(".clinx-p1-fixture"),
+        outside.path().join(".loop-p1-fixture"),
         b"ISOLATED_CONFIG_ONLY\n",
     )
     .unwrap();
@@ -1049,7 +1049,7 @@ fn staged_real_node_uses_native_api_without_checkout_or_python_path() {
     use std::process::Stdio;
     let mut s = Stage::new();
     let native = s._temp.path().join("tested-node");
-    fs::copy(env!("CARGO_BIN_EXE_clinx-node"), &native).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_loop-node"), &native).unwrap();
     assert!(
         Command::new("strip")
             .arg("--strip-debug")
@@ -1062,9 +1062,9 @@ fn staged_real_node_uses_native_api_without_checkout_or_python_path() {
     s.o.0.insert("--node-binary".into(), vec![binary.into()]);
     let receipt = s.stage().unwrap();
     let release = Path::new(receipt["release"].as_str().unwrap());
-    let copied = release.join("clinx-node");
+    let copied = release.join("loop-node");
     assert_eq!(digest(&copied).unwrap(), digest(Path::new(binary)).unwrap());
-    let request = json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"api","operation":"clinx_get_capabilities","arguments":{},"config":{"runtime_host":"air","provider_endpoint":"/unconfigured-provider","provider_timeout_seconds":3,"host_aliases":{"air":["air"]},"codex_host_ids":{}}});
+    let request = json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"api","operation":"loop_get_capabilities","arguments":{},"config":{"runtime_host":"air","provider_endpoint":"/unconfigured-provider","provider_timeout_seconds":3,"host_aliases":{"air":["air"]},"codex_host_ids":{}}});
     let mut child = Command::new(&copied)
         .current_dir(release)
         .env_clear()
@@ -1096,21 +1096,21 @@ fn staged_real_node_uses_native_api_without_checkout_or_python_path() {
 fn all_nine_real_binaries_stage_with_exact_hashes_and_no_retired_runtime() {
     let mut s = Stage::new();
     let actual = [
-        ("--runtime-binary", env!("CARGO_BIN_EXE_clinx-runtime")),
-        ("--mcp-relay-binary", env!("CARGO_BIN_EXE_clinx-mcp-relay")),
+        ("--runtime-binary", env!("CARGO_BIN_EXE_loop-runtime")),
+        ("--mcp-relay-binary", env!("CARGO_BIN_EXE_loop-mcp-relay")),
         (
             "--native-transport-binary",
-            env!("CARGO_BIN_EXE_clinx-native-transport"),
+            env!("CARGO_BIN_EXE_loop-native-transport"),
         ),
-        ("--provider-binary", env!("CARGO_BIN_EXE_clinx-provider")),
-        ("--mcp-binary", env!("CARGO_BIN_EXE_clinx-mcp")),
-        ("--node-binary", env!("CARGO_BIN_EXE_clinx-node")),
+        ("--provider-binary", env!("CARGO_BIN_EXE_loop-provider")),
+        ("--mcp-binary", env!("CARGO_BIN_EXE_loop-mcp")),
+        ("--node-binary", env!("CARGO_BIN_EXE_loop-node")),
         (
             "--node-daemon-binary",
-            env!("CARGO_BIN_EXE_clinx-node-daemon"),
+            env!("CARGO_BIN_EXE_loop-node-daemon"),
         ),
-        ("--observer-binary", env!("CARGO_BIN_EXE_clinx-observer")),
-        ("--device-binary", env!("CARGO_BIN_EXE_clinx-device")),
+        ("--observer-binary", env!("CARGO_BIN_EXE_loop-observer")),
+        ("--device-binary", env!("CARGO_BIN_EXE_loop-device")),
     ];
     let before: BTreeMap<_, _> = actual
         .iter()
@@ -1182,12 +1182,12 @@ fn all_nine_real_binaries_stage_with_exact_hashes_and_no_retired_runtime() {
     assert_eq!(receipt["python_dependencies"], json!([]));
     for retired in [
         "deps",
-        "clinx",
+        "loop",
         "bridge.py",
-        "clinx-build",
-        "clinx-install",
-        "clinx-maintenance",
-        "control/clinx/compat",
+        "loop-build",
+        "loop-install",
+        "loop-maintenance",
+        "control/loop/compat",
     ] {
         assert!(!release.join(retired).exists());
     }
@@ -1197,8 +1197,8 @@ fn all_nine_real_binaries_stage_with_exact_hashes_and_no_retired_runtime() {
 fn current_monitor_script_uses_native_tool_without_python() {
     let script = fs::read_to_string(repo().join("MonitorApp/Scripts/build-app.sh")).unwrap();
     assert!(!script.contains("python3") && !script.contains("runtime_sources.py"));
-    assert!(script.contains("clinx-build\" native-monitor-resources"));
-    assert!(script.contains("for helper in clinx-provider clinx-node clinx-node-daemon;"));
+    assert!(script.contains("loop-build\" native-monitor-resources"));
+    assert!(script.contains("for helper in loop-provider loop-node loop-node-daemon;"));
 }
 
 #[test]
@@ -1209,7 +1209,7 @@ fn build_cli_help_and_privilege_gate_do_not_touch_any_installation() {
         "build-transport-runtime",
         "tunnel-cas",
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_clinx-build"))
+        let output = Command::new(env!("CARGO_BIN_EXE_loop-build"))
             .args([command, "--help"])
             .env_clear()
             .env("PATH", "/no-python")
@@ -1221,7 +1221,7 @@ fn build_cli_help_and_privilege_gate_do_not_touch_any_installation() {
         assert_eq!(help["deployment"], "NOT_PERFORMED_BY_BUILDERS");
     }
     if !rustix::process::geteuid().is_root() {
-        let output = Command::new(env!("CARGO_BIN_EXE_clinx-build"))
+        let output = Command::new(env!("CARGO_BIN_EXE_loop-build"))
             .arg("stage-rust-release")
             .output()
             .unwrap();

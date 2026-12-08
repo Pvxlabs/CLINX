@@ -1,20 +1,20 @@
 {
-  "schema": "CLINX_DEVICE_RUNTIME_MIGRATION_V1",
+  "schema": "LOOP_DEVICE_RUNTIME_MIGRATION_V1",
   "baseline": "da7fb7b2ad6835838a396ce9234f9665128bc127",
-  "artifact_root": "/data/artifacts/clinx-device-runtime-20261025",
+  "artifact_root": "/data/artifacts/loop-device-runtime-20261025",
   "rust_binaries": {
-    "clinx-kernel-bench": "9e6cf7034f5618d091fec2217006c0935cd98d4cd01dce0fea012975b31aea1e",
-    "clinx-kernel-eval": "51066cd8d689da2fdea88393715878b310ffc46a7d917534fb89ac9c03edf433",
-    "clinx-mcp": "4dc3cd3820d5040d952bbc6f79e477716f31b7ec3d88ee43ddc85efd378a578f",
-    "clinx-mcp-relay": "6edd6ba2cad51cc2e0af1913dde919aaf3a202b64a07d7476247a427aace2695",
-    "clinx-native-transport": "4014fd6fb00b17a535f968bd4ee8d3aa1726796fe3f97aee5dc85b5b69672465",
-    "clinx-node": "786d2d5a1a43eb0d0453ed0c43259c0a1bc87555f2e55fef663f212a931c320b",
-    "clinx-node-daemon": "60e39ff1b15a3ddf61c6a84cbd551f822cee065657b03e94c3b6106054bf6cd9",
-    "clinx-owner-client": "f7926bea480cfe4f406cf47d00c4aa919293d3809a40bd3da24e751060e5eb6e",
-    "clinx-provider": "4f4f3222823586a0328f1c493896223e9b4043f71b9f138a0da49d8a61a81c4f",
-    "clinx-runtime": "58726c1bfa44676576ae96ba84d04e11e6574a69cce346e79f9d822b14a7586b",
-    "clinx-source-audit": "3750cdaa8d9b258d5cd9baf754fbb2b7eb3741d975e63996ec9a7588d17c5f2c",
-    "clinx-tunnel": "2a98419b1a852994eac0a7b3646de233fe5883d4bad8f6ba6124d6b0e7b60989"
+    "loop-kernel-bench": "9e6cf7034f5618d091fec2217006c0935cd98d4cd01dce0fea012975b31aea1e",
+    "loop-kernel-eval": "51066cd8d689da2fdea88393715878b310ffc46a7d917534fb89ac9c03edf433",
+    "loop-mcp": "4dc3cd3820d5040d952bbc6f79e477716f31b7ec3d88ee43ddc85efd378a578f",
+    "loop-mcp-relay": "6edd6ba2cad51cc2e0af1913dde919aaf3a202b64a07d7476247a427aace2695",
+    "loop-native-transport": "4014fd6fb00b17a535f968bd4ee8d3aa1726796fe3f97aee5dc85b5b69672465",
+    "loop-node": "786d2d5a1a43eb0d0453ed0c43259c0a1bc87555f2e55fef663f212a931c320b",
+    "loop-node-daemon": "60e39ff1b15a3ddf61c6a84cbd551f822cee065657b03e94c3b6106054bf6cd9",
+    "loop-owner-client": "f7926bea480cfe4f406cf47d00c4aa919293d3809a40bd3da24e751060e5eb6e",
+    "loop-provider": "4f4f3222823586a0328f1c493896223e9b4043f71b9f138a0da49d8a61a81c4f",
+    "loop-runtime": "58726c1bfa44676576ae96ba84d04e11e6574a69cce346e79f9d822b14a7586b",
+    "loop-source-audit": "3750cdaa8d9b258d5cd9baf754fbb2b7eb3741d975e63996ec9a7588d17c5f2c",
+    "loop-tunnel": "2a98419b1a852994eac0a7b3646de233fe5883d4bad8f6ba6124d6b0e7b60989"
   },
   "rust_tests": 114,
   "tracked_fixture_counts": {
@@ -126,7 +126,7 @@
         "sha256": "9792dc8289343371d67ad81f6c6a7ad0e2f9f057f27900dfb0a6421326a0faab"
       },
       {
-        "path": "kernel/src/bin/clinx-runtime-lab.rs",
+        "path": "kernel/src/bin/loop-runtime-lab.rs",
         "lines": 64,
         "bytes": 2377,
         "sha256": "5997cc2b17f7f0079af7bb73b5c1902b3e112ba2b0418254778f9d4ac4cbbb0a"
@@ -201,7 +201,7 @@
     },
     "revision": "da7fb7b2ad6835838a396ce9234f9665128bc127",
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
@@ -265,7 +265,7 @@
     },
     "revision": null,
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
@@ -292,15 +292,15 @@
   "runtime_python_lines": {
     "before": 9150,
     "after": 8736,
-    "note": "Includes public compatibility and qualification interfaces under clinx; normal new Helper/Centre processes do not launch Python"
+    "note": "Includes public compatibility and qualification interfaces under loop; normal new Helper/Centre processes do not launch Python"
   },
   "native_monitor": {
     "python_files": 0,
     "python_interpreter": false,
     "helpers": [
-      "clinx-provider",
-      "clinx-node",
-      "clinx-node-daemon"
+      "loop-provider",
+      "loop-node",
+      "loop-node-daemon"
     ],
     "actual_launcher_fixture": "PASS",
     "macos_native_build": "NOT_VERIFIED"

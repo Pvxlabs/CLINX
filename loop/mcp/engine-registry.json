@@ -1,0 +1,137 @@
+{
+  "protocol": "2025-06-18",
+  "discover_protocol": "2026-07-28",
+  "server_name": "loop-engine",
+  "server_version": "0.1.0",
+  "instructions": "LOOP engine tools enqueue and observe local agent tasks on P620. Every task runs in an explicit absolute workspace with one of two providers: claude (native claude CLI, falling back to the claude-go wrapper) or agy (Antigravity CLI). Both providers use a native interactive tmux PTY by default; claude is followed through its JSONL transcript and agy through SessionStart/Stop hooks. Pass execution_mode=stdio to use the legacy headless adapter as a rollback path. Submission returns a task_ref plus tmux_session/attach_command when a session exists, and attach_ready reports whether it can be attached to now. At most four tasks run concurrently; tasks in the same workspace are serialized. Pass parent_task_id to hand an upstream task's result into the new prompt under an [Upstream Task Context: ...] header; add continue_session=true to follow up inside the terminal parent's native session instead (the upstream header is then only injected when a fresh conversation is unavoidable). Poll loop_get_task or loop_get_events for progress, or call loop_wait_task to block until the task reaches a terminal state without spending tokens on polling. Cancellation requires approved=true. This server is read-only apart from enqueue and cancel; it never returns provider credentials or raw tool output.",
+  "tools": [
+    {
+      "name": "loop_submit_task",
+      "description": "Enqueue one agent task. Returns immediately with a task_ref; execution starts when a slot and the workspace are free.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "provider": { "type": "string", "enum": ["claude", "agy"] },
+          "workspace": {
+            "type": "string",
+            "description": "Absolute path to an existing directory (repository or worktree)."
+          },
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 200000 },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional short structured title, e.g. 项目「主题」. Leading Markdown markers are stripped from a derived title when this is omitted."
+          },
+          "project": { "type": "string", "maxLength": 120 },
+          "model": { "type": "string", "maxLength": 120 },
+          "parent_task_id": {
+            "type": "string",
+            "pattern": "^tsk_[a-f0-9]{24}$",
+            "description": "Optional upstream task whose result is injected as context."
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["tmux", "stdio"],
+            "description": "Both providers default to tmux (native interactive PTY). Use stdio to keep the legacy headless adapter for rollback."
+          },
+          "tmux_tag": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,31}$",
+            "description": "Optional session tag; the tmux session becomes loop-<tag>."
+          },
+          "continue_session": {
+            "type": "boolean",
+            "default": false,
+            "description": "Follow up in the terminal parent_task_id's native provider session. Requires parent_task_id and the same provider. Reuses the parent tmux pane when it is still alive, otherwise resumes the recorded session id (claude --resume / agy --resume); only a fallback fresh session repeats the upstream context."
+          }
+        },
+        "required": ["provider", "workspace", "prompt"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_list_tasks",
+      "description": "List tasks by state page. active = QUEUED/RUNNING, recent = terminal, all = both.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": { "type": "string", "enum": ["active", "recent", "all"] },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "offset": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_get_task",
+      "description": "Read one task with its current execution, result text and parent task identity.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" }
+        },
+        "required": ["task_ref"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_get_events",
+      "description": "Page task events after an opaque cursor. Events carry kind, correlation and recorded time; oversized provider payloads are stored as a digest.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "after": { "type": "string", "maxLength": 64 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+        },
+        "required": ["task_ref"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_wait_task",
+      "description": "Block until one task reaches a terminal state (COMPLETED/FAILED/CANCELLED) or the timeout expires. Returns the same payload as loop_get_task plus timed_out and waited_ms.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600,
+            "default": 300,
+            "description": "Maximum seconds to wait for a terminal state."
+          },
+          "poll_ms": {
+            "type": "integer",
+            "minimum": 250,
+            "maximum": 5000,
+            "default": 1500,
+            "description": "Read-only re-check interval in milliseconds."
+          }
+        },
+        "required": ["task_ref"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_cancel_task",
+      "description": "Cancel a queued task immediately, or request cancellation of a running task. Requires approved=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "approved": { "type": "boolean", "const": true }
+        },
+        "required": ["task_ref", "approved"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+    }
+  ]
+}

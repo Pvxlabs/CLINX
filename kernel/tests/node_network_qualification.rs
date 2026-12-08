@@ -37,7 +37,7 @@ fn identity() -> Value {
 }
 #[test]
 fn release_node_identifies_its_network_contract() {
-    let result = Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+    let result = Command::new(env!("CARGO_BIN_EXE_loop-node"))
         .arg("--network-contract")
         .output()
         .unwrap();

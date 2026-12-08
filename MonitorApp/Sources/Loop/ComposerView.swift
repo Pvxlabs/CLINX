@@ -157,7 +157,7 @@ struct TaskComposerCard: View {
         .popover(isPresented: $customPathOpen, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("输入远端项目路径").font(DS.Font.bodyEmphasis)
-                TextField("/work/dev/clinx", text: $customPathInput)
+                TextField("/work/dev/loop", text: $customPathInput)
                     .textFieldStyle(.roundedBorder)
                     .font(DS.Font.mono(11.5))
                     .frame(width: 280)
@@ -517,7 +517,7 @@ struct TaskComposerCard: View {
     private func openSSHManagement() {
         UserDefaults.standard.set("SSH", forKey: "monitor.settingsTab")
         SettingsOpener.open()
-        NotificationCenter.default.post(name: .clinxOpenSSHSettings, object: nil)
+        NotificationCenter.default.post(name: .loopOpenSSHSettings, object: nil)
     }
 }
 

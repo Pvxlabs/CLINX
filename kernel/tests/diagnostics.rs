@@ -354,7 +354,7 @@ fn commands(file: &Path, base: &str) -> Vec<Vec<String>> {
             "systemctl".into(),
             "--user".into(),
             "show".into(),
-            "clinx-tunnel.service".into(),
+            "loop-tunnel.service".into(),
             "--property=ActiveState".into(),
             "--property=MainPID".into(),
         ],
@@ -466,7 +466,7 @@ fn health_invalid_state_or_max_age_never_runs_probe() {
 }
 #[test]
 fn cli_refuses_invalid_modes_before_reading_live_state() {
-    let bin = env!("CARGO_BIN_EXE_clinx-diagnostics");
+    let bin = env!("CARGO_BIN_EXE_loop-diagnostics");
     for args in [
         vec!["unknown"],
         vec!["embedded-bridge", "--unexpected", "x"],

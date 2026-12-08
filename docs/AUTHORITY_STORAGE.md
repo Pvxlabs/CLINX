@@ -4,13 +4,13 @@
 状态：CURRENT。验证：[Authority 回归](../kernel/tests/authority_store.rs)、
 [业务回归](../kernel/tests/business.rs)及[完整测试指南](TESTING.md)。
 
-当前实现是 [clinx-runtime](../kernel/src/bin/clinx-runtime.rs) 直接持有
+当前实现是 [loop-runtime](../kernel/src/bin/loop-runtime.rs) 直接持有
 [Store](../kernel/src/authority_store.rs) 的 SQLite 连接；`business` 通过该连接提交业务事务。
 状态目录包含 `authority.sqlite3`、SQLite WAL/SHM 和 writer lock；初始化与已有库打开
 明确区分。生产模式要求独立的非 root Authority、caller 和 Transport principal 及受控 policy。
 
 协议客户端只通过现有 Authority IPC 发送操作，不因 Owner 不可达而新建数据库或 fallback。
-`clinx-owner-client` 是保留的开发/兼容客户端，不是另一个 Owner；Python Owner 已不在当前源码。
+`loop-owner-client` 是保留的开发/兼容客户端，不是另一个 Owner；Python Owner 已不在当前源码。
 Node Registry、设备 trust、Collector 与观察库只拥有各自领域数据，不能提交 Task 业务状态。
 
 业务 mutation、command receipt、事件/projection/outbox 在已有事务边界提交；

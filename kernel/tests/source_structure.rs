@@ -3,7 +3,7 @@ use std::{fs, process::Command};
 #[test]
 fn native_source_check_rejects_python_reintroduction_and_bad_data() {
     let dir = tempfile::Builder::new()
-        .prefix("clinx-source-check-")
+        .prefix("loop-source-check-")
         .tempdir_in("/data/artifacts")
         .unwrap();
     let root = dir.path();
@@ -17,13 +17,13 @@ fn native_source_check_rejects_python_reintroduction_and_bad_data() {
     );
     fs::create_dir(root.join("architecture")).unwrap();
     let inventory =
-        json!({"schema":1,"modules":[{"path":"clinx/old.py","role":"DEAD","profiles":[]}]});
+        json!({"schema":1,"modules":[{"path":"loop/old.py","role":"DEAD","profiles":[]}]});
     fs::write(
         root.join("architecture/python-sources.json"),
         inventory.to_string(),
     )
     .unwrap();
-    let native = json!({"monitor_python_sources":[],"monitor_python_dependencies":[],"release_python_sources":[],"release_python_dependencies":[],"monitor_helpers":["clinx-provider","clinx-node","clinx-node-daemon"]});
+    let native = json!({"monitor_python_sources":[],"monitor_python_dependencies":[],"release_python_sources":[],"release_python_dependencies":[],"monitor_helpers":["loop-provider","loop-node","loop-node-daemon"]});
     fs::write(
         root.join("architecture/native-runtime.json"),
         native.to_string(),
@@ -31,7 +31,7 @@ fn native_source_check_rejects_python_reintroduction_and_bad_data() {
     .unwrap();
     fs::write(root.join("architecture/runtime-data.json"), "[]").unwrap();
     let run = || {
-        Command::new(env!("CARGO_BIN_EXE_clinx-source-audit"))
+        Command::new(env!("CARGO_BIN_EXE_loop-source-audit"))
             .arg("--check-structure")
             .current_dir(root)
             .output()
@@ -41,10 +41,10 @@ fn native_source_check_rejects_python_reintroduction_and_bad_data() {
     std::os::unix::fs::symlink("missing-target", root.join("dangling.py")).unwrap();
     assert!(!run().status.success());
     fs::remove_file(root.join("dangling.py")).unwrap();
-    fs::create_dir(root.join("clinx")).unwrap();
-    std::os::unix::fs::symlink("missing-target", root.join("clinx/old.py")).unwrap();
+    fs::create_dir(root.join("loop")).unwrap();
+    std::os::unix::fs::symlink("missing-target", root.join("loop/old.py")).unwrap();
     assert!(!run().status.success());
-    fs::remove_file(root.join("clinx/old.py")).unwrap();
+    fs::remove_file(root.join("loop/old.py")).unwrap();
 
     fs::write(root.join("new.py"), "pass\n").unwrap();
     let bad = run();

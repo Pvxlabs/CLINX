@@ -22,7 +22,7 @@ impl Fixture {
             root: p.join("root"),
             systemd: p.join("systemd"),
             tmpfiles: p.join("tmpfiles"),
-            run: p.join("run/clinx-rust"),
+            run: p.join("run/loop-rust"),
         };
         for d in [
             &layout.root,
@@ -38,7 +38,7 @@ impl Fixture {
             json!({"version":"candidate","files":{},"python_sources":[],"python_dependencies":[]});
         for (k, v) in [
             ("config_compiler", "RUST_CONFIG_COMPILER_V1"),
-            ("source_layout", "qualified-clinx-v1"),
+            ("source_layout", "qualified-loop-v1"),
             ("provider_exchange", "RUST_PROVIDER_V1"),
             ("observation_runtime", "RUST_OBSERVATION_V1"),
             ("client_runtime", "RUST_CLIENT_RUNTIME_V1"),
@@ -59,14 +59,14 @@ impl Fixture {
             manifest[k] = json!(v);
         }
         for name in [
-            "clinx-node",
-            "clinx-provider",
-            "clinx-mcp",
-            "clinx-node-daemon",
-            "clinx-observer",
-            "clinx-device",
-            "clinx-runtime",
-            "clinx-native-transport",
+            "loop-node",
+            "loop-provider",
+            "loop-mcp",
+            "loop-node-daemon",
+            "loop-observer",
+            "loop-device",
+            "loop-runtime",
+            "loop-native-transport",
             "host-worker",
         ] {
             fs::write(release.join(name), name).unwrap();
@@ -203,8 +203,8 @@ fn historical_units_preserve_identity_paths_and_privileges_without_python_enviro
     ))
     .unwrap();
     let vars = BTreeMap::from([
-        ("ROOT", "/var/lib/clinx-rust".into()),
-        ("RUN", "/run/clinx-rust".into()),
+        ("ROOT", "/var/lib/loop-rust".into()),
+        ("RUN", "/run/loop-rust".into()),
         ("RELEASE", "/release".into()),
         ("DESKTOP_PARENT", "/desktop".into()),
         ("WORKER_UID", "1200".into()),
@@ -264,20 +264,20 @@ fn release_requires_every_contract_and_immutable_file_before_install() {
     }
     f.manifest = original;
     f.save();
-    fs::write(f.release.join("clinx-node"), "drift").unwrap();
+    fs::write(f.release.join("loop-node"), "drift").unwrap();
     assert_eq!(
         validate_release(&f.release, uid(), false).unwrap_err(),
-        "RELEASE_CONTENT_MISMATCH:clinx-node"
+        "RELEASE_CONTENT_MISMATCH:loop-node"
     );
-    fs::write(f.release.join("clinx-node"), "clinx-node").unwrap();
+    fs::write(f.release.join("loop-node"), "loop-node").unwrap();
     fs::set_permissions(
-        f.release.join("clinx-node"),
+        f.release.join("loop-node"),
         fs::Permissions::from_mode(0o666),
     )
     .unwrap();
     assert!(validate_release(&f.release, uid(), true).is_err());
-    fs::remove_file(f.release.join("clinx-node")).unwrap();
-    symlink("clinx-provider", f.release.join("clinx-node")).unwrap();
+    fs::remove_file(f.release.join("loop-node")).unwrap();
+    symlink("loop-provider", f.release.join("loop-node")).unwrap();
     assert!(validate_release(&f.release, uid(), true).is_err());
     f.manifest["files"]["../outside"] = json!("bad");
     f.save();
@@ -293,7 +293,7 @@ fn configuration_retains_routes_and_host_commands_but_removes_legacy_state() {
     let c: toml::Value = toml::from_str(&cfg).unwrap();
     assert_eq!(
         c["app_server"]["local_socket"].as_str(),
-        Some("/run/clinx-rust-provider/provider.sock")
+        Some("/run/loop-rust-provider/provider.sock")
     );
     assert!(c["app_server"].get("native_socket").is_none());
     assert!(c["runtime"].get("task_db_path").is_none());
@@ -306,7 +306,7 @@ fn configuration_retains_routes_and_host_commands_but_removes_legacy_state() {
     );
     assert_eq!(
         p,
-        json!({"projects":[{"alias":"example","host":"p620","cwd":"/repo/Unicode-中"}],"workspaces":[{"host":"p620","root":"/projects","allow_existing_projects":true}],"endpoints":["/run/clinx-rust-provider/provider.sock"],"lease_ms":120000,"host_operations":[{"capability":"LOCAL_HOST_PROCESS","operation":"user_identity","operation_class":"READ_ONLY_HOST","target":""}]})
+        json!({"projects":[{"alias":"example","host":"p620","cwd":"/repo/Unicode-中"}],"workspaces":[{"host":"p620","root":"/projects","allow_existing_projects":true}],"endpoints":["/run/loop-rust-provider/provider.sock"],"lease_ms":120000,"host_operations":[{"capability":"LOCAL_HOST_PROCESS","operation":"user_identity","operation_class":"READ_ONLY_HOST","target":""}]})
     );
 }
 #[test]
@@ -374,7 +374,7 @@ fn callers_copy_exact_identity_without_database_or_service_activation() {
     assert_eq!(sys.commands.len(), 2);
     assert_eq!(sys.commands[1], vec!["systemctl", "daemon-reload"]);
     assert!(
-        !fs::read_to_string(f.layout.systemd.join("clinx-rust-mcp@.service"))
+        !fs::read_to_string(f.layout.systemd.join("loop-rust-mcp@.service"))
             .unwrap()
             .contains("PYTHON")
     );
@@ -417,7 +417,7 @@ fn compiled_config_conflict_and_compiler_failure_never_write_units() {
 }
 #[test]
 fn cli_help_is_root_and_config_free() {
-    let r = std::process::Command::new(env!("CARGO_BIN_EXE_clinx-install"))
+    let r = std::process::Command::new(env!("CARGO_BIN_EXE_loop-install"))
         .arg("--help")
         .env_clear()
         .output()
@@ -451,7 +451,7 @@ fn provisioning_preserves_existing_state_and_has_no_lifecycle_operation() {
     assert!(
         sys.commands
             .iter()
-            .all(|c| !c.iter().any(|s| s == "clinx-worker"))
+            .all(|c| !c.iter().any(|s| s == "loop-worker"))
     );
     fs::set_permissions(
         f.layout.root.join("authority"),

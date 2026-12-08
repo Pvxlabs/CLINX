@@ -21,7 +21,7 @@ sandbox = "workspace-write"
 approval = "never"
 
 [app_server]
-local_socket = "clinx-provider.sock"
+local_socket = "loop-provider.sock"
 # Existing Desktop daemon: exact read/idle-owner routing only; never auto-start.
 native_socket = "/home/pvxlabs/.codex/app-server-control/app-server-control.sock"
 # This is the configured remote transport only. Runtime/target host equality
@@ -39,7 +39,7 @@ client_version = "1.0.0-m6"
 [runtime]
 runtime_host = "p620"
 log_dir = "~/.local/state/linear-local-codex-bridge"
-task_db_path = "~/.local/state/clinx/tasks.sqlite3"
+task_db_path = "~/.local/state/loop/tasks.sqlite3"
 
 [host_executor]
 enabled = true
@@ -48,7 +48,7 @@ trusted_workspace_roots = ["/home/pvxlabs/dev", "/data/artifacts"]
 default_timeout_seconds = 30
 max_timeout_seconds = 120
 max_output_bytes = 65536
-services = ["clinx.service", "clinx-tunnel.service"]
+services = ["loop.service", "loop-tunnel.service"]
 
 [host_executor.ssh_target_commands.orion-core]
 operation_classes = ["PRODUCTION_READ_ONLY"]
@@ -87,7 +87,7 @@ dns_name = "example.com"
 url = "https://example.com"
 operation_classes = ["READ_ONLY_HOST"]
 
-# Dynamic project resolution is bounded to this workspace. CLINX has one
+# Dynamic project resolution is bounded to this workspace. LOOP has one
 # canonical source repository; retired qualification fixtures are not targets.
 [workspaces.p620]
 host = "p620"
@@ -105,13 +105,13 @@ repository_origin = "git@github.com:Pvxlabs/ORION.git"
 branch = "master"
 read_only = true
 
-# CLINX canonical runtime is self-hosted on P620 and tracked by the canonical
+# LOOP canonical runtime is self-hosted on P620 and tracked by the canonical
 # GitHub repository. Dispatch identity must match both checkout and origin.
-[projects.clinx]
-linear_name = "CLINX"
+[projects.loop]
+linear_name = "LOOP"
 workspace = "p620"
-cwd = "/home/pvxlabs/dev/clinx"
-repository_origin = "git@github.com:Pvxlabs/CLINX.git"
+cwd = "/home/pvxlabs/dev/loop"
+repository_origin = "git@github.com:Pvxlabs/LOOP.git"
 branch = "main"
 read_only = false
 unexpected_origin_policy = "FAIL"

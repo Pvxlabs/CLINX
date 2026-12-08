@@ -7,14 +7,14 @@
 
 ## 定位与实现选择
 
-README 和 EXECUTION_AUTHORITY 规定 CLINX 转发原生 Codex 消息，维护身份、去重、
+README 和 EXECUTION_AUTHORITY 规定 LOOP 转发原生 Codex 消息，维护身份、去重、
 Owner/lease 与回执；执行环境及其权限由原生 Codex 持有。
 此前建议给内嵌 Bridge 加 idle/ACK/fence/CAS 是保留第二套内嵌执行能力时的修复。
 本次选择复用同一上游 commit 已有的 `cmd/client-runtime`，无需修改上游或新增
 Codex 执行状态机。该入口不引入 Bridge/admin UI，仍使用相同 poll/MCP/metrics 包。
 
 边界是关闭 Tunnel 管理 UI 的可选 Codex 执行入口；不取消 MCP 转发，不限制经
-CLINX 转发给原生 Codex 的工作，不改 native sandbox/审批/模型策略或业务授权。
+LOOP 转发给原生 Codex 的工作，不改 native sandbox/审批/模型策略或业务授权。
 没有把 systemd、Git、数据库或生产权限检查加入任务转发的公开流程。
 
 源码及制品固定到 upstream `0f870e50a973fa820d4c409000059e181e8d242b`，
@@ -43,7 +43,7 @@ artifact 路径，不覆盖当前 `~/.local/bin/tunnel-client`。不传新参数
 
 ## 本次验证与证据
 
-根目录 `/data/artifacts/clinx-p1-transport-only-20261022T005407Z`：
+根目录 `/data/artifacts/loop-p1-transport-only-20261022T005407Z`：
 
 - `candidate-v2/manifest.json`：真实 upstream runtime，无 patch；二进制 SHA256
   `31f83c5cab00cdb17b594085706190106d174a88d49ea6e7edec8e3823183f9d`。

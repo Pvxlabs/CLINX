@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_ORIGINAL_URLLIB_CONNECTION_ORACLE_V1",
+  "schema": "LOOP_ORIGINAL_URLLIB_CONNECTION_ORACLE_V1",
   "baseline": "52f6ce9",
   "source": "fixtures/test_rust_device_cli.py::old_url_codec",
   "cases": [

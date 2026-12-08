@@ -16,9 +16,9 @@ Rust 继续保存唯一任务权威、发送许可、输入去重、Host 调用�
 任务策略，新任务使用原生默认策略。显式 `HOST_EXECUTOR` 及省略 surface 时由
 `requested_operations` 选择的 Host 路径，继续校验准确的 capability、class 和 scope。
 
-`clinx-provider --desktop-socket --socket <exact-path> --witness-thread-id <exact-id>`
+`loop-provider --desktop-socket --socket <exact-path> --witness-thread-id <exact-id>`
 通过现有聊天的精确 thread ID、socket inode 和内核 peer UID
-验证 Desktop 端点。`/run/clinx-rust-provider/provider.sock` 仅保留为历史账本使用的
+验证 Desktop 端点。`/run/loop-rust-provider/provider.sock` 仅保留为历史账本使用的
 逻辑 socket 别名，直接指向 Desktop socket，不运行中间 daemon 或执行代理。
 Socket 消失时明确失败；重新发布前必须再次验证准确身份，不扫描并选择其他 daemon。
 服务的 private `/tmp` 映射到同一 Desktop socket 目录，不再映射旧 Provider 目录。
@@ -41,7 +41,7 @@ Rust 核对精确 endpoint、turn、call、只读和无变更证据，保留原�
 ## 历史 Python Owner 路径
 
 普通原生任务的新建和续接统一连接 `app_server.native_socket`。
-CLINX 转交用户输入并跟踪原生 thread/turn，不另建一个专用 Provider writer。
+LOOP 转交用户输入并跟踪原生 thread/turn，不另建一个专用 Provider writer。
 `NATIVE_FULL_ACCESS` 保持 `dangerFullAccess`、`approvalPolicy=never`；
 不添加 writableRoots 或网络禁用配置。
 
@@ -50,7 +50,7 @@ CLINX 转交用户输入并跟踪原生 thread/turn，不另建一个专用 Prov
 thread/start。成功后只向返回的精确 thread 转交输入，确认原生 userMessage 的
 clientId、正文、item ID 和实际 turn ID，并记录 NATIVE_INPUT_FORWARDING 回执。
 Desktop 继续处理自己的 approvals、用户交互和工具请求。
-标题通过同一 Desktop 原生连接设置，不重复投递给要求 CLINX originator 的旧跨服务
+标题通过同一 Desktop 原生连接设置，不重复投递给要求 LOOP originator 的旧跨服务
 元数据 outbox；该 outbox 的历史身份校验保持不变。
 
 Desktop 未配置或不可用时明确报错，不回退至专用 Provider。
@@ -58,16 +58,16 @@ Desktop 未配置或不可用时明确报错，不回退至专用 Provider。
 报告 NATIVE_LEGACY_OWNER_NOT_RELEASED，不抢写锁、不复制会话、不新建分叉。
 历史 HOST_EXECUTOR 的专用动态工具执行契约保留；公开开发任务使用原生完整访问路径。
 
-部署切换 CLINX Execution Owner 及保留的 Linear 调度入口的已验证源码，支持通过
-`CLINX_EXECUTION_OWNER_RELEASE` 固定其独立版本，不改变共享 node-centre/MCP/Observer
+部署切换 LOOP Execution Owner 及保留的 Linear 调度入口的已验证源码，支持通过
+`LOOP_EXECUTION_OWNER_RELEASE` 固定其独立版本，不改变共享 node-centre/MCP/Observer
 版本。切换前让旧 Execution Owner 停止接收新请求并自然排空既有执行；不重启
 Desktop daemon 或专用 Provider，不中断它们的 turn。既有 Owner 的排空与
 thread/unsubscribe 后的原生卸载宽限期分别观察。
 
-验收需要从 CLINX 新建一个任务，证明 Desktop daemon 为实际执行服务，并在
+验收需要从 LOOP 新建一个任务，证明 Desktop daemon 为实际执行服务，并在
 实际 Desktop 中确认侧栏、正文和输入区域。API 查询到历史不能代替 UI 验收。
 
-原生输入的启动确认丢失时，不以缺少 CLINX turn ID 推断没有执行。Execution Owner
+原生输入的启动确认丢失时，不以缺少 LOOP turn ID 推断没有执行。Execution Owner
 仅对自己持有的 UNKNOWN 尝试进行有限只读对账，按原 sealed execution 生成的
 clientUserMessageId、完整输入正文、thread 和原生 item 精确恢复 turn 绑定，再交给
 原有 completion observer 收敛结果。没有精确输入证据则继续保留租约；不重发输入。

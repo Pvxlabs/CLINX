@@ -14,18 +14,18 @@
 相同输入两次构建应产生相同 release、manifest、回退 capsule 和 plan 哈希。
 
 最小 runtime 是未改动、已隔离验收的 `tunnel_reliability.py`，只依赖现存
-`/usr/bin/python3.12` 标准库；没有复制整个 CLINX、venv、MCP、Owner 或 Provider。
+`/usr/bin/python3.12` 标准库；没有复制整个 LOOP、venv、MCP、Owner 或 Provider。
 7 个归档成员为 supervisor、CAS 工具、policy、3 个配置文件和 manifest。
 依赖使用原位置，二进制哈希绑定并作为 CAS guard；并非自包含 OS 镜像。
 
 配置切换白名单恰为三项：
 
-1. `~/.config/systemd/user/clinx-tunnel.service`：完整 replacement unit，无 PartOf。
-2. `~/.config/systemd/user/clinx-tunnel-health.service`：完整只读 `status` unit。
-3. `~/.config/systemd/user/clinx-tunnel.service.d/99-p1-reliability.conf`：最终监督配置，
+1. `~/.config/systemd/user/loop-tunnel.service`：完整 replacement unit，无 PartOf。
+2. `~/.config/systemd/user/loop-tunnel-health.service`：完整只读 `status` unit。
+3. `~/.config/systemd/user/loop-tunnel.service.d/99-p1-reliability.conf`：最终监督配置，
    覆盖既有 90/95 的 Restart 设置；不修改 provider.conf。
 
-旧 `PartOf=clinx.service` 必须从完整 unit 源移除，不能靠 drop-in 空赋值消除。
+旧 `PartOf=loop.service` 必须从完整 unit 源移除，不能靠 drop-in 空赋值消除。
 canonical legacy unit 补上现有 provider Wants/After；P1 显式启用使用 `.service.in`
 渲染的完整 unit。历史 `.conf.example` 单独安装不足以构成发布方案。
 health 与新 supervisor MainPID 成对迁移，继续使用既有60s timer，不调用旧 MainPID
@@ -91,7 +91,7 @@ Provider的socket peer666683/cgroup，以及Desktop endpoint peer2191758/session
 只允许未来在admission排空、精确确认Bridge工作与Owner/Provider独立后回收同一
 消费者；不逐个kill/adopt，也不把共享 `.codex` 路径当成权威归属证明。
 
-本轮仍见ORION、HDL和本CLINX执行的3个活跃execution/lease。历史3个UNKNOWN在
+本轮仍见ORION、HDL和本LOOP执行的3个活跃execution/lease。历史3个UNKNOWN在
 execution_history已BLOCKED并released，failure_code分别NATIVE_ACTIVE_OWNER、
 TURN_NOT_DISPATCHED、NATIVE_SHARED_WRITER_NOT_QUALIFIED；ledger事实保留，需独立
 精确native复核，不能因stage或turn_id为空就推断安全重发。4个PENDING中3个对应

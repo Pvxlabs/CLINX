@@ -444,7 +444,7 @@ pub fn invoke(op: &str, a: &Value) -> Result<Value> {
                 return Err("INVALID_OBSERVER_CONFIGURATION".into());
             }
             let input = a["text"].as_str().ok_or("INVALID_OBSERVER_CONFIGURATION")?;
-            let re = Regex::new(r"(?m)^CLINX_OBSERVER_TOKEN=([A-Za-z0-9_-]{32,256})$").unwrap();
+            let re = Regex::new(r"(?m)^LOOP_OBSERVER_TOKEN=([A-Za-z0-9_-]{32,256})$").unwrap();
             let tokens = re.captures_iter(input).collect::<Vec<_>>();
             if tokens.len() != 1 {
                 return Err("INVALID_OBSERVER_CONFIGURATION".into());

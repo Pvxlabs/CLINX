@@ -4,7 +4,7 @@
 mod observation;
 #[path = "support/provider.rs"]
 mod provider;
-use clinx_decision_kernel::discovery_identity as identity;
+use loop_decision_kernel::discovery_identity as identity;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -84,16 +84,16 @@ impl Fixture {
             .extend(overrides.as_object().unwrap().clone());
         identity::write(&self.state, "node-config.json", &config).unwrap();
         let log = self.root.path().join("stderr");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"))
             .arg("helper")
             .env_clear()
             .env("HOME", self.root.path())
             .env("PATH", "/no-python")
-            .env("CLINX_NODE_STATE", &self.state)
-            .env("CLINX_NODE_HEALTH_STATE", self.root.path().join("health"))
-            .env("CLINX_NATIVE_HOME", native)
-            .env("CLINX_NODE_ID", "air")
-            .env("CLINX_NODE_PORT", "0")
+            .env("LOOP_NODE_STATE", &self.state)
+            .env("LOOP_NODE_HEALTH_STATE", self.root.path().join("health"))
+            .env("LOOP_NATIVE_HOME", native)
+            .env("LOOP_NODE_ID", "air")
+            .env("LOOP_NODE_PORT", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(fs::File::create(log).unwrap())
@@ -103,7 +103,7 @@ impl Fixture {
         Process { child, output }
     }
     fn serve_centre(&self) -> (Process, Value) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"))
             .arg("--state")
             .arg(self.root.path().join("centre"))
             .args([

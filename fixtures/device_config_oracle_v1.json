@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_ORIGINAL_BRIDGECONFIG_ORACLE_V1",
+  "schema": "LOOP_ORIGINAL_BRIDGECONFIG_ORACLE_V1",
   "baseline": "52f6ce9",
   "toml": "[linear]\nteam_id=\"t\"\ntrigger_label=\"go\"\ntodo_state=\"Todo\"\nrunning_state=\"Run\"\nreview_state=\"Review\"\n[runtime]\nruntime_host=\"Workstation-Air\"\n[app_server]\nlocal_socket=\"provider.sock\"\nnative_socket=\"~//native.sock\"\n[projects.z]\ncwd=\"link/../absent\"\nbranch=\"main\"\n[projects.a]\ncwd=\"a\"\nbranch=\"main\"\n[workspaces.\"ß\"]\nroot=\"link\"\nhost=\"AIR\"\ncodex_host_ids=[\"desktop-air\"]\n[workspaces.SS]\nroot=\"./new\"\nhost=\"imac\"\ncodex_host_ids=[\"desktop-air\"]\n",
   "native_load": {

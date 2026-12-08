@@ -49,14 +49,14 @@ pub fn build(
 }
 
 /// Always hand the child a PATH that can find `claude`/`agy` (unless the
-/// operator supplied an explicit PATH override) plus `CLINX_TASK_REF` so the
+/// operator supplied an explicit PATH override) plus `LOOP_TASK_REF` so the
 /// external CLI observer never re-adopts a managed stdio process.
 fn with_managed_env(env: &[(String, String)], path: &str, task_ref: &str) -> Vec<(String, String)> {
     let mut env = env.to_vec();
     if !env.iter().any(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
         env.push(("PATH".into(), path.to_owned()));
     }
-    env.retain(|(key, _)| key != "CLINX_TASK_REF");
-    env.push(("CLINX_TASK_REF".into(), task_ref.to_owned()));
+    env.retain(|(key, _)| key != "LOOP_TASK_REF");
+    env.push(("LOOP_TASK_REF".into(), task_ref.to_owned()));
     env
 }

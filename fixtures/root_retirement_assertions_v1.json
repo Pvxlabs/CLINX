@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_ROOT_PYTHON_RETIREMENT_V1",
+  "schema": "LOOP_ROOT_PYTHON_RETIREMENT_V1",
   "baseline_commit": "52f6ce9244baa1dcfb4a7b514f2ca9c569e67e12",
   "deleted_sources": [
     {
@@ -7,21 +7,21 @@
       "lines": 182,
       "bytes": 7639,
       "sha256": "c1a1bf25fefd2e381df172367700d44b80bf5dcc8a017545d710a5e389fd1a2f",
-      "replacement_or_retirement": "Rust clinx-install callers; frozen original units and private filesystem/command-boundary tests"
+      "replacement_or_retirement": "Rust loop-install callers; frozen original units and private filesystem/command-boundary tests"
     },
     {
       "path": "scripts/install_rust_services.py",
       "lines": 262,
       "bytes": 11106,
       "sha256": "1b1b75446cbe7c4ed47a7e743d9a72c470c547f5079887b0db4f5dd89194940a",
-      "replacement_or_retirement": "Rust clinx-install services; exact config compiler, manifest, units and no lifecycle activation"
+      "replacement_or_retirement": "Rust loop-install services; exact config compiler, manifest, units and no lifecycle activation"
     },
     {
       "path": "scripts/rust_authority_isolation.py",
       "lines": 240,
       "bytes": 10269,
       "sha256": "574420f47f2440a8ff592831b60705259494c72eeb8eeeaf60c10339eaeba1c7",
-      "replacement_or_retirement": "Provisioning migrated to clinx-install provision. Old whole-plane revoke/inspect targets retired Python unit/database inventory; historical exact source retained in baseline bundle, not current Authority control."
+      "replacement_or_retirement": "Provisioning migrated to loop-install provision. Old whole-plane revoke/inspect targets retired Python unit/database inventory; historical exact source retained in baseline bundle, not current Authority control."
     },
     {
       "path": "scripts/qualify_rust_physical_revocation.py",
@@ -35,7 +35,7 @@
       "lines": 164,
       "bytes": 6497,
       "sha256": "5a4a903b4075921da1fca391aadf704d485561c8f89c5edaec43a68fd9cfdaf3",
-      "replacement_or_retirement": "Requires live legacy clinx.service; readback confirms that service inactive/MainPID0. One-time migration proof preserved in Git and reports."
+      "replacement_or_retirement": "Requires live legacy loop.service; readback confirms that service inactive/MainPID0. One-time migration proof preserved in Git and reports."
     },
     {
       "path": "scripts/qualify_rust_service_isolation.py",
@@ -56,7 +56,7 @@
       "lines": 57,
       "bytes": 3166,
       "sha256": "35c1ca297600e4a27a8f7ff24fa20cbf9f1da32d9a4a1caa7edb65d68f8e6feb",
-      "replacement_or_retirement": "Rust clinx-source-audit --check-structure verifies complete Python retirement and runtime data, with negative fixture."
+      "replacement_or_retirement": "Rust loop-source-audit --check-structure verifies complete Python retirement and runtime data, with negative fixture."
     },
     {
       "path": "tools/qualification/relocate_tests.py",
@@ -73,7 +73,7 @@
       "replacement_or_retirement": "Historical Python-only qualification launcher. Current tests are tracked Rust; old test evidence recovered using matching Git source."
     },
     {
-      "path": "clinx/transport/tunnel_reliability.py",
+      "path": "loop/transport/tunnel_reliability.py",
       "lines": 200,
       "bytes": 8552,
       "sha256": "42cc0bf0f09acb14ca66cd3f3d801a79fab6793ccc81ee937f301954dcccdf42",
@@ -87,21 +87,21 @@
       "replacement_or_retirement": "Two original cases moved to native build-release and tunnel identity tests, including frozen Unicode identity hash."
     },
     {
-      "path": "clinx/__init__.py",
+      "path": "loop/__init__.py",
       "lines": 1,
       "bytes": 27,
       "sha256": "67c9be7c721a7018c7595120a319f7b9a2d18c40c1faea8625a7b46201b5d335",
       "replacement_or_retirement": "Empty Python package namespace with no remaining source consumers; retained JSON data has native include_str consumers."
     },
     {
-      "path": "clinx/mcp/__init__.py",
+      "path": "loop/mcp/__init__.py",
       "lines": 1,
       "bytes": 57,
       "sha256": "4a370372ae1e0fdbc6434ceedbb0e65f2d5e1ad9273b39ba77fff9574134ff16",
       "replacement_or_retirement": "Empty Python package namespace with no remaining source consumers; retained JSON data has native include_str consumers."
     },
     {
-      "path": "clinx/transport/__init__.py",
+      "path": "loop/transport/__init__.py",
       "lines": 1,
       "bytes": 63,
       "sha256": "39d79a556b6f247cbb756999aa0c336f01efa58703820677313372d23f3cd3d2",
@@ -644,7 +644,7 @@
             {
               "line": 30,
               "kind": "Assert",
-              "original": "assert 'clinx-node' not in manifest['files']",
+              "original": "assert 'loop-node' not in manifest['files']",
               "targets": [
                 "kernel/tests/build_release_qualification.rs::native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_file_cas"
               ]
@@ -652,7 +652,7 @@
             {
               "line": 31,
               "kind": "Assert",
-              "original": "assert manifest['files']['clinx-tunnel']['sha256'] == hashlib.sha256(BINARY.read_bytes()).hexdigest()",
+              "original": "assert manifest['files']['loop-tunnel']['sha256'] == hashlib.sha256(BINARY.read_bytes()).hexdigest()",
               "targets": [
                 "kernel/tests/build_release_qualification.rs::native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_file_cas"
               ]
@@ -692,7 +692,7 @@
             {
               "line": 36,
               "kind": "Assert",
-              "original": "assert '/clinx-tunnel ' + mode + ' --state-dir ' in start",
+              "original": "assert '/loop-tunnel ' + mode + ' --state-dir ' in start",
               "targets": [
                 "kernel/tests/build_release_qualification.rs::native_tunnel_package_reproducible_runtime_free_of_python_and_exact_three_file_cas"
               ]

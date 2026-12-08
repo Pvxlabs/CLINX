@@ -1,7 +1,7 @@
 > 文档分类：SUPERSEDED。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](../CONTRACTS.md)与[架构](../REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# ADR-002: CLINX V2 Shadow Event Ledger
+# ADR-002: LOOP V2 Shadow Event Ledger
 
 - **Status:** Accepted for PVX-1805 implementation
 - **Date:** 2026-09-10
@@ -10,7 +10,7 @@
 
 ## 1. Decision
 
-CLINX will add a durable shadow event ledger that records facts already
+LOOP will add a durable shadow event ledger that records facts already
 persisted by selected V1 `TaskRegistry` mutations. The ledger is evidence for
 contract validation, replay, and later migration design. It is not an execution
 state machine and cannot decide or change V1 outcomes.

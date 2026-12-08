@@ -174,13 +174,13 @@ impl ProviderAdapter for ScriptedCliAdapter {
 
     fn create_session(
         &mut self,
-        clinx_session_id: &str,
+        loop_session_id: &str,
         _cwd: &str,
         _model: Option<&str>,
     ) -> Result<ProviderSessionRef> {
         self.handshake()?;
         let session = ProviderSessionRef {
-            clinx_session_id: clinx_session_id.to_owned(),
+            loop_session_id: loop_session_id.to_owned(),
             provider_id: self.provider.clone(),
             provider_handle: format!("fixture-session-{}", self.transport.generation + 1),
             connection_generation: self.transport.generation + 1,
@@ -195,7 +195,7 @@ impl ProviderAdapter for ScriptedCliAdapter {
             return Err("SESSION_PROVIDER_CONFLICT".into());
         }
         let resumed = ProviderSessionRef {
-            clinx_session_id: session.clinx_session_id.clone(),
+            loop_session_id: session.loop_session_id.clone(),
             provider_id: session.provider_id.clone(),
             provider_handle: session.provider_handle.clone(),
             connection_generation: session.connection_generation + 1,
@@ -214,7 +214,7 @@ impl ProviderAdapter for ScriptedCliAdapter {
         if self.session.as_ref() != Some(session) {
             return Err("SESSION_IDENTITY_CONFLICT".into());
         }
-        if ctx.session_id != session.clinx_session_id
+        if ctx.session_id != session.loop_session_id
             || ctx.connection_generation != session.connection_generation
         {
             return Err("OPERATION_CONTEXT_CONFLICT".into());
@@ -354,7 +354,7 @@ pub fn fixture_context(session: &ProviderSessionRef, operation: &str) -> Operati
     OperationContext {
         execution_id: "exec-fixture".into(),
         attempt_id: "attempt-fixture".into(),
-        session_id: session.clinx_session_id.clone(),
+        session_id: session.loop_session_id.clone(),
         operation_id: operation.into(),
         connection_generation: session.connection_generation,
         assignment_id: None,

@@ -22,10 +22,10 @@
   绑定、校验以及 workflow schema/render 均进入 Rust。复用已有 Rust Host 渲染契约。
   私有 wire 保留 Python 宽整数、Unicode 数字、合法下划线、非有限浮点值与原异常类型；
   不改动已有任务准入规则。
-- **Tunnel**：独立 `clinx-tunnel` 完整执行 supervisor、flock、持久预算、LAUNCH_INTENT、
+- **Tunnel**：独立 `loop-tunnel` 完整执行 supervisor、flock、持久预算、LAUNCH_INTENT、
   子进程 session/group、TERM/KILL/drain、信号、健康探针总 deadline 与恢复循环。
   Python 文件仅保留原资格 API 的可注入时钟/进程 IO，CLI 直接 exec Rust；独立发布包
-  不再携带 Python supervisor 或 clinx-node。详见 [Tunnel 资格](RUST_TUNNEL_SUPERVISOR.md)。
+  不再携带 Python supervisor 或 loop-node。详见 [Tunnel 资格](RUST_TUNNEL_SUPERVISOR.md)。
 
 Task Authority、执行身份、并行任务、投递、ACK、幂等、取消、恢复和 metadata outbox
 仍使用已有 Rust 权威事务。没有新增审批/权限流程，没有使用节点自报成功替代 Provider 证据。
@@ -63,14 +63,14 @@ unlock 修复。SQLite 字段先于锁销毁；所有可失败初始化在结构
 
 原测试提取用于更细的差分，不替代完整历史套件。原 ConfigTests 仍有一个已退役
 ThreadRegistry 接口失败，未添加 shim；旧 Tunnel 发布测试仍停在既有 provider.service
-模板断言，未修改或 skip。首次整批 fixtures 因测试环境漏传 CLINX_TUNNEL_BINARY 导致
+模板断言，未修改或 skip。首次整批 fixtures 因测试环境漏传 LOOP_TUNNEL_BINARY 导致
 收集失败，补齐实际候选 binary 环境后通过；原错误日志保留。
 测试 wrapper 曾通过 relocation 的 bin symlink 写回源码目录；核对任务创建字节后已精确
 移除，迁至真正独立的 fixture-tools 目录；回执保留，其他 bin 文件未变。
 
 ## 固定规模口径
 
-新增只读 Rust `clinx-source-audit`，默认严格低于 5% 才退出 0，未达标退出 2。
+新增只读 Rust `loop-source-audit`，默认严格低于 5% 才退出 0，未达标退出 2。
 以 Python/Rust/Swift/Go/C/Shell 六语言物理字节统计全部 tracked 与非 ignored 新源码，
 包含资格测试和工具；没有调整 Linguist 或删除测试改变占比。GitHub 实时 Linguist
 百分比不是此本地回执的口径。工具同时输出物理行数与分类规模。
@@ -101,7 +101,7 @@ bootstrap；Node/Centre/Helper 的 Python CLI、配置与对象回调装配；Co
 精确历史产物维护，不进入运行包。全部职责见 [Python 运行边界](PYTHON_RUNTIME_BOUNDARIES.md)。
 这些未完成实现不能统称为纯 codec；原生 Mac 资格环境缺失也不能由 Linux fixture 替代。
 
-发布端要求 `thin_runtime=RUST_THIN_RUNTIME_V1` 和实测 `clinx-node --thin-runtime-contract`，
+发布端要求 `thin_runtime=RUST_THIN_RUNTIME_V1` 和实测 `loop-node --thin-runtime-contract`，
 独立 Tunnel 要求 `RUST_TUNNEL_SUPERVISOR_V1`。源码清单、安装器、App 与候选包同步校验。
-证据目录：`/data/artifacts/clinx-thin-runtime-20261025/`。
+证据目录：`/data/artifacts/loop-thin-runtime-20261025/`。
 [机器回执](cleanup/RUST_THIN_RUNTIME_MIGRATION_RECEIPT.json)包含规模、基线和验证范围。

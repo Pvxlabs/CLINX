@@ -3,7 +3,7 @@
 #[path = "support/provider.rs"]
 mod support;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_client,
     authority_store::PROTOCOL,
     node_provider,
@@ -175,7 +175,7 @@ fn authority_full_backlog_fails_before_send_with_bounded_wait() {
 #[test]
 fn writer_peer_credentials_failure_stays_unknown_without_initialization_or_fallback() {
     for peer_failure in [true, false] {
-        let runtime = clinx_decision_kernel::observation_runtime::Runtime::default();
+        let runtime = loop_decision_kernel::observation_runtime::Runtime::default();
         runtime.invoke("source_runtime.init", &json!({"config":{"native_home":"/nonexistent/qualification-native",
             "native_observer_socket":"/unused-qualification-socket","injected_probe":true,"injected_home":"/nonexistent/qualification-home"}}), |_,_|panic!()).unwrap();
         let mut calls = vec![];
@@ -399,12 +399,12 @@ fn packaged_provider(profile: &str) {
     let root = tempfile::tempdir().unwrap();
     let bundle = root.path().join("release");
     let binary = if profile == "rust" {
-        bundle.join("clinx-provider")
+        bundle.join("loop-provider")
     } else {
-        bundle.join("Contents/Helpers/clinx-provider")
+        bundle.join("Contents/Helpers/loop-provider")
     };
     fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_clinx-provider"), &binary).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_loop-provider"), &binary).unwrap();
     let repo = root.path().join("repo");
     fs::create_dir(&repo).unwrap();
     for args in [
@@ -502,7 +502,7 @@ fn packaged_provider(profile: &str) {
             if path.is_dir() {
                 native_only(&path);
             } else {
-                assert_eq!(path.file_name().unwrap(), "clinx-provider");
+                assert_eq!(path.file_name().unwrap(), "loop-provider");
             }
         }
     }

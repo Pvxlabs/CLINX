@@ -9,16 +9,16 @@ Rust 实现直接复用，没有重复实现业务状态机。
 
 ## 实际运行职责替代
 
-- `clinx-mcp` 的四个观察工具使用同进程 `observation_directory`，不再启动
-  `python -m clinx.monitor.observation_mcp --backend`。独立只读入口
-  `clinx-mcp --observations-only --stdio` 不要求 Authority 配置。
+- `loop-mcp` 的四个观察工具使用同进程 `observation_directory`，不再启动
+  `python -m loop.monitor.observation_mcp --backend`。独立只读入口
+  `loop-mcp --observations-only --stdio` 不要求 Authority 配置。
 - Directory 复用 Registry、scope、签名 cursor、paired mTLS 和原生历史契约。
   managed context 直接调用 Rust `mcp_api::Api`，精确关联 task/execution/thread/turn，
   不递归调用 MCP/Observer。TLS 只读分支不创建锁、不更新认证时间、不写身份文件。
-- `clinx-observer` 独立装配既有 HTTP、鉴权、查询投影、NativeCollector、Provider
+- `loop-observer` 独立装配既有 HTTP、鉴权、查询投影、NativeCollector、Provider
   和固定 loopback Desktop 读取。shell、Python 历史入口及 systemd 模板均指向该二进制。
   模板保留旧 socket 目录 bind，补齐读取已有 Unix socket 所需的 AF_UNIX。
-- `bin/clinx` 的正常 devices/pair/serve 直接执行 `clinx-device`。配置、选择、TTY/PIN、
+- `bin/loop` 的正常 devices/pair/serve 直接执行 `loop-device`。配置、选择、TTY/PIN、
   重连节流、Observer 私有配置读取及 URL codec 由 Rust 实现；GUI enrollment 返回值
   同样通过原有端点/token policy。807 个 URL 与原 urllib codec 对照一致。
 - 本轮修复了读取期间身份变化的实际缺口：重新校验本地 identity 和 Registry/peer
@@ -30,7 +30,7 @@ Rust 实现直接复用，没有重复实现业务状态机。
 
 ## 发布边界
 
-Rust release 声明的 CLINX Python 源码由 **51 文件 / 8,123 行 / 324,590 字节**
+Rust release 声明的 LOOP Python 源码由 **51 文件 / 8,123 行 / 324,590 字节**
 收紧为 **12 文件 / 1,671 行 / 67,535 字节**，移出 39 个模块。
 实际维护闭包的外部导入全部为 Python 标准库，无第三方 Python 依赖。
 
@@ -45,18 +45,18 @@ wheel 和安装元数据。新继承规则按 `native-runtime.json` 的明确名
 对该旧清单执行纯函数验证只保留 `host-worker`。未删除或改变已安装 release。
 未知外部 native 依赖仍保守保留，现役旧包中没有剩余的此类 deps。
 
-stager 新要求 `clinx-observer`、`clinx-device`，实际探测三项 marker：
+stager 新要求 `loop-observer`、`loop-device`，实际探测三项 marker：
 `RUST_OBSERVER_V1`、`RUST_DEVICE_CLI_V1`、`RUST_OBSERVATION_DIRECTORY_V1`。
 当前 Mac App 继续使用 Swift 和三个 Rust Helper，不包含 Python 源码/解释器/wheel。
 旧 monitor Python profile 仅用于公开 API 和旧包布局资格，正常 App builder 不调用它。
 
 ## 删除量与全仓规模
 
-**没有整文件删除。** `clinx/` 五个入口/实现文件删除旧代码 347 行、增加兼容入口 75 行，
+**没有整文件删除。** `loop/` 五个入口/实现文件删除旧代码 347 行、增加兼容入口 75 行，
 该组净减少 272 行。DEV_ONLY SPAKE2 CLI 仍有原资格用途，其 212 行移入资格工具；
 这部分没有被算作删除。新增回归同样计入全仓统计。
 
-固定六语言、包含测试/资格/工具的 `CLINX_SOURCE_SIZE_V1` 结果：
+固定六语言、包含测试/资格/工具的 `LOOP_SOURCE_SIZE_V1` 结果：
 
 | 语言 | 之前 文件 / 行 / 字节 | 之后 文件 / 行 / 字节 |
 | --- | ---: | ---: |
@@ -99,5 +99,5 @@ Python 净增 **714 行 / 37,964 字节**；占比 **29.2674% → 29.4956%**。
    擅自部署、重启生产或操作真实任务。
 
 机器证据见 [回执](cleanup/RUST_OBSERVER_RUNTIME_MIGRATION_RECEIPT.json)。本机日志与源码
-恢复包保存在 `/data/artifacts/clinx-observer-runtime-20261025/`；临时源码和可再生构建输出
+恢复包保存在 `/data/artifacts/loop-observer-runtime-20261025/`；临时源码和可再生构建输出
 在任务结束后回收。历史失败和未验证范围不会标为 PASS。

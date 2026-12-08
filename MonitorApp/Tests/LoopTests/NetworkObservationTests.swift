@@ -68,7 +68,7 @@ final class NetworkObservationModelTests: XCTestCase {
     }
     func testActivityPreservesEventAndRoundIdentities() throws {
         let data = Data(#"""
-        {"schema_version":"clinx-observation-v1","observation_id":"obs_fixture",
+        {"schema_version":"loop-observation-v1","observation_id":"obs_fixture",
          "items":[{"event_id":"stream:2","turn_id":"turn-a","execution_ref":null,
                    "source_seq":2,"recorded_at":100.5,"native_state":"RUNNING",
                    "business_result":null,"kind":"progress","text":"公开进度","artifacts":[]}],
@@ -164,7 +164,7 @@ private actor UnifiedProjectionService: ObserverServing, NetworkObservationServi
         let offset = Int(cursor ?? "0") ?? 0
         let page = paginated ? Array(candidates.dropFirst(offset).prefix(50)) : candidates
         let more = paginated && offset + page.count < candidates.count
-        return ObservationPage(schemaVersion: "clinx-observation-v1", items: page,
+        return ObservationPage(schemaVersion: "loop-observation-v1", items: page,
                         nextCursor: more ? String(offset + page.count) : nil, hasMore: more,
                         coverage: [:], retentionEvicted: 0,
                         sources: paginated ? [ObservationSource(nodeId: "p620", displayName: "P620",
@@ -242,7 +242,7 @@ final class UnifiedMonitorProjectionTests: XCTestCase {
         let item = try decoder.decode(NetworkObservation.self, from: JSONSerialization.data(withJSONObject: raw))
         let row = try XCTUnwrap(NetworkObservationAdapter.project([item], canonical: []).first)
         XCTAssertEqual(row.executionRef, "exec_rust")
-        XCTAssertEqual(row.state, "UNKNOWN", "A CLINX result must not invent a Codex terminal state")
+        XCTAssertEqual(row.state, "UNKNOWN", "A LOOP result must not invent a Codex terminal state")
         XCTAssertEqual(row.executionState, "SUCCEEDED")
         XCTAssertFalse(row.resultPassed)
         XCTAssertFalse(item.turn.isTerminal)
@@ -279,7 +279,7 @@ final class UnifiedMonitorProjectionTests: XCTestCase {
         await store.select(try XCTUnwrap(store.active.first).taskRef)
         XCTAssertEqual(store.selected?.hostText, "p620")
         XCTAssertEqual(store.selected?.observationId, items[0].observationId)
-        XCTAssertNil(store.selected?.executionRef, "A native content route must not fabricate a CLINX execution")
+        XCTAssertNil(store.selected?.executionRef, "A native content route must not fabricate a LOOP execution")
         let selected = try XCTUnwrap(store.selected)
         let restored = try JSONDecoder().decode(ObservedTask.self, from: JSONEncoder().encode(selected))
         XCTAssertEqual(restored.observationId, items[0].observationId)
@@ -450,7 +450,7 @@ final class UnifiedMonitorProjectionTests: XCTestCase {
         let terminal = try decoder.decode(NetworkObservation.self, from: JSONSerialization.data(withJSONObject: raw))
         let completed = try XCTUnwrap(NetworkObservationAdapter.project([terminal], canonical: []).first)
         XCTAssertEqual(completed.executionState, "SUCCEEDED")
-        XCTAssertEqual(completed.monitorStatus, .running, "CLINX finalization must not overwrite the Codex turn status")
+        XCTAssertEqual(completed.monitorStatus, .running, "LOOP finalization must not overwrite the Codex turn status")
         turn["native_state"] = "COMPLETED"; raw["turn"] = turn
         let nativeTerminal = try decoder.decode(NetworkObservation.self, from: JSONSerialization.data(withJSONObject: raw))
         XCTAssertEqual(NetworkObservationAdapter.project([nativeTerminal], canonical: []).first?.monitorStatus, .completed)
@@ -462,14 +462,14 @@ private actor NetworkGate: NetworkObservationServing {
     let first: ObservationDetail
     init(_ first: ObservationDetail) { self.first = first }
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
-        ObservationPage(schemaVersion: "clinx-observation-v1", items: [first.item],
+        ObservationPage(schemaVersion: "loop-observation-v1", items: [first.item],
                         nextCursor: nil, hasMore: false, coverage: [:], retentionEvicted: 0)
     }
     func observation(_ id: String, cursor: String?) async throws -> ObservationDetail {
         try await withCheckedThrowingContinuation { waiting[id] = $0 }
     }
     func observationContext(_ id: String, cursor: String?) async throws -> ObservationContext {
-        ObservationContext(schemaVersion: "clinx-observation-v1", contextStatus: "UNCACHED_CONTENT_UNAVAILABLE",
+        ObservationContext(schemaVersion: "loop-observation-v1", contextStatus: "UNCACHED_CONTENT_UNAVAILABLE",
                            lastUserIntent: nil, lastCodexResult: nil, nextCursor: nil)
     }
     func pending(_ id: String) -> Bool { waiting[id] != nil }
@@ -560,7 +560,7 @@ private actor RecordedNativeActivity: NetworkObservationServing {
     func observationActivity(_ id: String, cursor: String?) async throws -> ObservationActivityPage {
         requestedIDs.append(id)
         let older = cursor != nil
-        return ObservationActivityPage(schemaVersion: "clinx-observation-v1", observationId: id,
+        return ObservationActivityPage(schemaVersion: "loop-observation-v1", observationId: id,
             items: [ObservationActivityEntry(eventId: older ? "old" : "new", turnId: "native-turn",
                 executionRef: nil, sourceSeq: older ? 1 : 2, recordedAt: older ? 100 : 200,
                 nativeState: "COMPLETED", businessResult: nil, kind: "result",
@@ -569,7 +569,7 @@ private actor RecordedNativeActivity: NetworkObservationServing {
     }
     func observationContext(_ id: String, cursor: String?) async throws -> ObservationContext {
         requestedIDs.append(id)
-        return ObservationContext(schemaVersion: "clinx-observation-v1", contextStatus: "AVAILABLE",
+        return ObservationContext(schemaVersion: "loop-observation-v1", contextStatus: "AVAILABLE",
             lastUserIntent: "Original user request", lastCodexResult: cursor == nil ? "Full source response" : "Earlier source response",
             nextCursor: cursor == nil ? "earlier-context" : nil)
     }

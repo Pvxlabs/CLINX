@@ -6,7 +6,7 @@
   "mcp_server_migration": "NOT_IMPLEMENTED_THIS_BATCH",
   "deleted_files": [
     {
-      "path": "clinx/provider/rust_workspace_probe.py",
+      "path": "loop/provider/rust_workspace_probe.py",
       "lines": 137
     }
   ],
@@ -165,28 +165,28 @@
     }
   },
   "release_binaries": {
-    "clinx-runtime": {
+    "loop-runtime": {
       "sha256": "6cac92079e208cdf8c23b1021451cc1a472de0eaf1fa10e32003ac7469cb6442",
       "bytes": 4354200
     },
-    "clinx-mcp-relay": {
+    "loop-mcp-relay": {
       "sha256": "6397887f6d22d2f4923d407f44fc41f42374e97bb9982969b0f3c936b4e98200",
       "bytes": 525288
     },
-    "clinx-native-transport": {
+    "loop-native-transport": {
       "sha256": "ffe15d8de70a7234101f6de3f1b25d4a470e75569a39be2b6b3b50bba0c98e40",
       "bytes": 4174040
     },
-    "clinx-provider": {
+    "loop-provider": {
       "sha256": "beb504ea16126b1c94a6dfe4caf91dcb608d139d2f0aec0ca2af4722d436202e",
       "bytes": 1281400
     }
   },
-  "evidence_directory": "/data/artifacts/clinx-provider-rust-20261025",
+  "evidence_directory": "/data/artifacts/loop-provider-rust-20261025",
   "source_git_integration": "Git integration and live remote receipt recorded after commit in task git-integration.json",
   "remaining_runtime": [
     {
-      "path": "clinx/__init__.py",
+      "path": "loop/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -195,7 +195,7 @@
       "reason": "Package namespace; no startup side effects"
     },
     {
-      "path": "clinx/authority/__init__.py",
+      "path": "loop/authority/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -204,7 +204,7 @@
       "reason": "Current Python Rust IPC client and read/request mapping; target owner Rust"
     },
     {
-      "path": "clinx/authority/rust_authority.py",
+      "path": "loop/authority/rust_authority.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -213,7 +213,7 @@
       "reason": "Current Python Rust IPC client and read/request mapping; target owner Rust"
     },
     {
-      "path": "clinx/authority/rust_integration.py",
+      "path": "loop/authority/rust_integration.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -222,7 +222,7 @@
       "reason": "Python request/read mapping to Rust IPC, including canonical adoption; currently uses same-host Provider and Linux peer credentials"
     },
     {
-      "path": "clinx/authority/rust_reads.py",
+      "path": "loop/authority/rust_reads.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -231,7 +231,7 @@
       "reason": "Current Python Rust IPC client and read/request mapping; target owner Rust"
     },
     {
-      "path": "clinx/authority/rust_worker_identity.py",
+      "path": "loop/authority/rust_worker_identity.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -240,7 +240,7 @@
       "reason": "Current Python Rust IPC client and read/request mapping; target owner Rust"
     },
     {
-      "path": "clinx/contracts/__init__.py",
+      "path": "loop/contracts/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -249,7 +249,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/dispatch_errors.py",
+      "path": "loop/contracts/dispatch_errors.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -258,7 +258,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/execution_policy.py",
+      "path": "loop/contracts/execution_policy.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -267,7 +267,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/execution_semantics.py",
+      "path": "loop/contracts/execution_semantics.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -276,7 +276,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/runtime_config.py",
+      "path": "loop/contracts/runtime_config.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -285,7 +285,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/runtime_contracts.py",
+      "path": "loop/contracts/runtime_contracts.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -294,7 +294,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/thread_identity.py",
+      "path": "loop/contracts/thread_identity.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -303,7 +303,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/contracts/workspace_contract.py",
+      "path": "loop/contracts/workspace_contract.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -312,7 +312,7 @@
       "reason": "Shared Python contract/config validation still used at runtime; target owner Rust"
     },
     {
-      "path": "clinx/discovery/__init__.py",
+      "path": "loop/discovery/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -321,13 +321,13 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/cli.py",
+      "path": "loop/discovery/cli.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [],
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/discovery.py",
+      "path": "loop/discovery/discovery.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -336,7 +336,7 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/identity.py",
+      "path": "loop/discovery/identity.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -345,7 +345,7 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/monitor_helper.py",
+      "path": "loop/discovery/monitor_helper.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -354,7 +354,7 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/observer_bootstrap.py",
+      "path": "loop/discovery/observer_bootstrap.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -363,7 +363,7 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/pairing.py",
+      "path": "loop/discovery/pairing.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -372,7 +372,7 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/discovery/transport.py",
+      "path": "loop/discovery/transport.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -381,7 +381,7 @@
       "reason": "Current mDNS/pairing/device discovery; target owner Rust"
     },
     {
-      "path": "clinx/host/__init__.py",
+      "path": "loop/host/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -390,7 +390,7 @@
       "reason": "Current Host subprocess, operation and delivery implementation; target owner Rust"
     },
     {
-      "path": "clinx/host/derived_git_targets.py",
+      "path": "loop/host/derived_git_targets.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -399,7 +399,7 @@
       "reason": "Current Host subprocess, operation and delivery implementation; target owner Rust"
     },
     {
-      "path": "clinx/host/production_workflows.py",
+      "path": "loop/host/production_workflows.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -408,7 +408,7 @@
       "reason": "Current Host subprocess, operation and delivery implementation; target owner Rust"
     },
     {
-      "path": "clinx/mcp/__init__.py",
+      "path": "loop/mcp/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -417,7 +417,7 @@
       "reason": "Current Python MCP framing and schemas; target owner Rust"
     },
     {
-      "path": "clinx/mcp/consultation_schema.py",
+      "path": "loop/mcp/consultation_schema.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -426,7 +426,7 @@
       "reason": "Current Python MCP framing and schemas; target owner Rust"
     },
     {
-      "path": "clinx/mcp/mcp_server.py",
+      "path": "loop/mcp/mcp_server.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -435,7 +435,7 @@
       "reason": "Current Python MCP framing and schemas; target owner Rust"
     },
     {
-      "path": "clinx/mcp/rust_mcp.py",
+      "path": "loop/mcp/rust_mcp.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -444,7 +444,7 @@
       "reason": "Current Python MCP framing and schemas; target owner Rust"
     },
     {
-      "path": "clinx/monitor/__init__.py",
+      "path": "loop/monitor/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -453,7 +453,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/native_associations.py",
+      "path": "loop/monitor/native_associations.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -462,7 +462,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/native_observation_bridge.py",
+      "path": "loop/monitor/native_observation_bridge.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -471,7 +471,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/network_observation.py",
+      "path": "loop/monitor/network_observation.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -480,7 +480,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/observation_mcp.py",
+      "path": "loop/monitor/observation_mcp.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -489,7 +489,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/observation_source.py",
+      "path": "loop/monitor/observation_source.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -498,7 +498,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/observer_server.py",
+      "path": "loop/monitor/observer_server.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -507,7 +507,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/rust_monitor.py",
+      "path": "loop/monitor/rust_monitor.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -516,7 +516,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/monitor/rust_observation.py",
+      "path": "loop/monitor/rust_observation.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust"
@@ -524,7 +524,7 @@
       "reason": "Current monitoring projection and native observation implementation; target owner Rust"
     },
     {
-      "path": "clinx/nodes/__init__.py",
+      "path": "loop/nodes/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -533,7 +533,7 @@
       "reason": "Current node protocol/registration/routing and Helper entry; target owner Rust"
     },
     {
-      "path": "clinx/nodes/node_centre_entrypoint.py",
+      "path": "loop/nodes/node_centre_entrypoint.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust"
@@ -541,7 +541,7 @@
       "reason": "Centre entrypoint; wires reverse requests to Rust when Rust mode is enabled; retains existing pairing and approval boundary"
     },
     {
-      "path": "clinx/nodes/node_protocol.py",
+      "path": "loop/nodes/node_protocol.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -550,7 +550,7 @@
       "reason": "Current node protocol/registration/routing and Helper entry; target owner Rust"
     },
     {
-      "path": "clinx/nodes/node_runtime.py",
+      "path": "loop/nodes/node_runtime.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -559,7 +559,7 @@
       "reason": "Paired mTLS Node/Centre routing, including authenticated reverse Authority requests; no business state commit. Node runtime remains Python pending Rust port"
     },
     {
-      "path": "clinx/nodes/node_service_entrypoint.py",
+      "path": "loop/nodes/node_service_entrypoint.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "monitor"
@@ -567,16 +567,16 @@
       "reason": "Current node protocol/registration/routing and Helper entry; target owner Rust"
     },
     {
-      "path": "clinx/nodes/provider_relay.py",
+      "path": "loop/nodes/provider_relay.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
         "monitor"
       ],
-      "reason": "Paired mTLS chunk transport and current scope checks remain Python runtime; exact Provider method/input identity and workspace observations execute in Rust clinx-provider. Not a development-only tool."
+      "reason": "Paired mTLS chunk transport and current scope checks remain Python runtime; exact Provider method/input identity and workspace observations execute in Rust loop-provider. Not a development-only tool."
     },
     {
-      "path": "clinx/nodes/rust_node_adapter.py",
+      "path": "loop/nodes/rust_node_adapter.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -585,7 +585,7 @@
       "reason": "Node protocol mapping to Rust, including canonical identity and exact predecessor adoption; no local business state; cross-device Authority/Provider routing remains unimplemented"
     },
     {
-      "path": "clinx/provider/__init__.py",
+      "path": "loop/provider/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -594,7 +594,7 @@
       "reason": "Current Codex Provider protocol/native history/evidence reads; target owner Rust"
     },
     {
-      "path": "clinx/provider/app_server.py",
+      "path": "loop/provider/app_server.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -603,7 +603,7 @@
       "reason": "Current Codex Provider protocol/native history/evidence reads; target owner Rust"
     },
     {
-      "path": "clinx/provider/desktop_socket.py",
+      "path": "loop/provider/desktop_socket.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust"
@@ -611,7 +611,7 @@
       "reason": "Current Codex Provider protocol/native history/evidence reads; target owner Rust"
     },
     {
-      "path": "clinx/provider/liveness.py",
+      "path": "loop/provider/liveness.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -620,7 +620,7 @@
       "reason": "Current Codex Provider protocol/native history/evidence reads; target owner Rust"
     },
     {
-      "path": "clinx/provider/native_history.py",
+      "path": "loop/provider/native_history.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -629,7 +629,7 @@
       "reason": "Current Codex Provider protocol/native history/evidence reads; target owner Rust"
     },
     {
-      "path": "clinx/provider/native_provider.py",
+      "path": "loop/provider/native_provider.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -638,7 +638,7 @@
       "reason": "Python exact Provider evidence and cancellation reads; supports Authority-selected endpoints; still an ACTIVE_RUNTIME dependency"
     },
     {
-      "path": "clinx/provider/native_writer_probe.py",
+      "path": "loop/provider/native_writer_probe.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -647,7 +647,7 @@
       "reason": "Current Codex Provider protocol/native history/evidence reads; target owner Rust"
     },
     {
-      "path": "clinx/transport/__init__.py",
+      "path": "loop/transport/__init__.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",
@@ -656,13 +656,13 @@
       "reason": "Current transport and tunnel supervisor implementation; target owner Rust"
     },
     {
-      "path": "clinx/transport/tunnel_reliability.py",
+      "path": "loop/transport/tunnel_reliability.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [],
       "reason": "Current transport and tunnel supervisor implementation; target owner Rust"
     },
     {
-      "path": "clinx/contracts/host_config.py",
+      "path": "loop/contracts/host_config.py",
       "role": "ACTIVE_RUNTIME",
       "profiles": [
         "rust",

@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_DIAGNOSTICS_RETIREMENT_ASSERTIONS_V1",
+  "schema": "LOOP_DIAGNOSTICS_RETIREMENT_ASSERTIONS_V1",
   "baseline_commit": "52f6ce9244baa1dcfb4a7b514f2ca9c569e67e12",
   "source_files": [
     {

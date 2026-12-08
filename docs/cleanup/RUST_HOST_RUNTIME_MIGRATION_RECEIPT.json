@@ -1,27 +1,27 @@
 {
-  "schema": "CLINX_RUST_HOST_RUNTIME_MIGRATION_V1",
+  "schema": "LOOP_RUST_HOST_RUNTIME_MIGRATION_V1",
   "base_head": "ccd7e1897be92a4d7325b03fcd83860d61df619a",
   "scope": "Rust Host execution and exact Provider sessions; Python Dispatcher retirement",
   "status": "PASS_SCOPED_NOT_DEPLOYED",
   "python_below_25_percent": "NOT_ACHIEVED",
   "deleted_files": [
     {
-      "path": "clinx/host/host_executor.py",
+      "path": "loop/host/host_executor.py",
       "lines": 957,
       "bytes": 45004
     },
     {
-      "path": "clinx/host/rust_host.py",
+      "path": "loop/host/rust_host.py",
       "lines": 175,
       "bytes": 8824
     },
     {
-      "path": "clinx/host/tool_delivery.py",
+      "path": "loop/host/tool_delivery.py",
       "lines": 445,
       "bytes": 29411
     },
     {
-      "path": "clinx/transport/rust_transport.py",
+      "path": "loop/transport/rust_transport.py",
       "lines": 485,
       "bytes": 27638
     }
@@ -163,19 +163,19 @@
     "deployment": "NOT_PERFORMED"
   },
   "release_binaries": {
-    "clinx-runtime": {
+    "loop-runtime": {
       "sha256": "1ca7e6bab682c8fdcd0bbbd8bd3e845bb091fa068a84e7a950b57b6a8d192677",
       "bytes": 4353872
     },
-    "clinx-native-transport": {
+    "loop-native-transport": {
       "sha256": "fe613f9649030238e31ff84062b05fd6f7cb90ab57258399ba264050d7004d8e",
       "bytes": 4160088
     },
-    "clinx-mcp-relay": {
+    "loop-mcp-relay": {
       "sha256": "6397887f6d22d2f4923d407f44fc41f42374e97bb9982969b0f3c936b4e98200",
       "bytes": 525288
     }
   },
-  "evidence_directory": "/data/artifacts/clinx-host-rust-20261025",
+  "evidence_directory": "/data/artifacts/loop-host-rust-20261025",
   "source_git_integration": "recorded in task git-integration.json after commit; no production activation"
 }

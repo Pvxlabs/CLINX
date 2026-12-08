@@ -1,6 +1,6 @@
 //! Real isolated Authority/Transport children shared by qualification ports.
 #![allow(dead_code)]
-use clinx_decision_kernel::native_transport::{Authority, UnixAuthority};
+use loop_decision_kernel::native_transport::{Authority, UnixAuthority};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -35,7 +35,7 @@ pub fn git_repo(path: &std::path::Path) {
         vec!["init", "-q"],
         vec![
             "-c",
-            "user.name=CLINX Qualification",
+            "user.name=LOOP Qualification",
             "-c",
             "user.email=qualification@example.invalid",
             "commit",
@@ -145,7 +145,7 @@ impl Runtime {
         n
     }
     pub fn launch_authority(&self, init: bool) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_clinx-runtime"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_loop-runtime"));
         command
             .arg("--state-dir")
             .arg(self.temp.path().join("state"))
@@ -191,7 +191,7 @@ impl Runtime {
         self.launch_authority(false);
     }
     pub fn worker(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_clinx-native-transport"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_loop-native-transport"));
         command
             .arg("--socket")
             .arg(&self.endpoint)

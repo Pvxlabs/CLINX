@@ -162,48 +162,48 @@
     "runtime_python_added_diff_lines": 375
   },
   "binaries": {
-    "clinx-kernel-bench": {
+    "loop-kernel-bench": {
       "sha256": "c9de6403fade090bfa4d0f3cb35bb55171b4a3b064f7eaf46120523a5a4a2a88",
       "bytes": 1093056
     },
-    "clinx-kernel-eval": {
+    "loop-kernel-eval": {
       "sha256": "bb154d289e454a108ae9a5435b6c76dd5d111b3af79e2db7045675ce27f4253f",
       "bytes": 1320120
     },
-    "clinx-mcp": {
+    "loop-mcp": {
       "sha256": "6e6d23cd9c90b3bc61f0a4d6dbae5fa47ba198d8fd562faa79d4eec62c63e5fb",
       "bytes": 4195032
     },
-    "clinx-mcp-relay": {
+    "loop-mcp-relay": {
       "sha256": "d8f8f463419a57b75e1335ba656201a522ef46513406bd5aea96936bc13f4f4b",
       "bytes": 525248
     },
-    "clinx-native-transport": {
+    "loop-native-transport": {
       "sha256": "f9c1633236bba3bc1690cb98bb54e6c1dc69c5fc123b55bba89b35ec3d6c5ead",
       "bytes": 4373496
     },
-    "clinx-node": {
+    "loop-node": {
       "sha256": "72c77b3fd0a2a5a5c7a1019e2d0f4151129a3d7af39e5927afe079032fdd28b3",
       "bytes": 9430336
     },
-    "clinx-owner-client": {
+    "loop-owner-client": {
       "sha256": "3cbd0e7ca8849dcc011d280a3c3b19f5ab70bc60a324623397731a8d8374dbf5",
       "bytes": 621384
     },
-    "clinx-provider": {
+    "loop-provider": {
       "sha256": "d7062ed164f0c0b43636565ad095c066abcfd73f7acfe8d3545d327515fbbf92",
       "bytes": 1471376
     },
-    "clinx-runtime": {
+    "loop-runtime": {
       "sha256": "08f0fdb3f4893e3d2971ceaed79005eeca3708df113cfcf5ab4a13dafef42acb",
       "bytes": 4574344
     },
-    "clinx-runtime-lab": {
+    "loop-runtime-lab": {
       "sha256": "0f35f1099d4f7deaf5cbbef53cd549a06f4a633963de974b7ee65ec8b5cf6d9a",
       "bytes": 1466568
     }
   },
-  "evidence_root": "/data/artifacts/clinx-observation-rust-20261025",
+  "evidence_root": "/data/artifacts/loop-observation-rust-20261025",
   "remaining_python": [
     "Collector SQLite spool/outbox, checkpoint ACK and scheduling",
     "sample merge, historical canonical SQL seam and live writer probe",

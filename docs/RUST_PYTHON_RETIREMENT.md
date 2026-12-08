@@ -26,16 +26,16 @@
 | C | 1 / 50 / 2,345 | 1 / 50 / 2,345 |
 
 当前无需保留 Python 兼容包。原生运行入口、工具及客户端边界见
-[仓库架构](REPOSITORY_ARCHITECTURE.md)。`clinx/mcp/registry.json` 是 Rust 编译嵌入的协议数据，
+[仓库架构](REPOSITORY_ARCHITECTURE.md)。`loop/mcp/registry.json` 是 Rust 编译嵌入的协议数据，
 其目录不再是 Python 包。
 
 | 删除组 | 文件 / 行 | 替代或退役依据 |
 | --- | ---: | --- |
 | Authority/Provider/Host/契约及对应资格 | 32 / 4,093 | 已有原生 IPC、Provider 证据和配置契约；原断言转入 Rust；workspace 子进程也不再执行内嵌 Python |
 | Node/Discovery/观察及对应资格 | 28 / 4,699 | 原生配对、证书、mTLS、Node/Centre/Helper、Collector 和反向 Authority 路由；移除 writer probe 的 Python 注入分支 |
-| 发布构建/CAS/relay | 9 / 1,776 | `clinx-build` 接管当前构建与离线 CAS；仅支持旧平铺布局的 forwarding builder/deployer 明确退役 |
-| 安装器/Tunnel/历史工具及空包 | 19 / 1,706 | `clinx-install`、原生 supervisor 和结构检查；删除 Python callback 后端；一次性旧迁移场景保留历史证据 |
-| 被动诊断 | 3 / 253 | `clinx-diagnostics` 保留精确身份、只读探测、超时及 quiet→BLOCKED 语义 |
+| 发布构建/CAS/relay | 9 / 1,776 | `loop-build` 接管当前构建与离线 CAS；仅支持旧平铺布局的 forwarding builder/deployer 明确退役 |
+| 安装器/Tunnel/历史工具及空包 | 19 / 1,706 | `loop-install`、原生 supervisor 和结构检查；删除 Python callback 后端；一次性旧迁移场景保留历史证据 |
+| 被动诊断 | 3 / 253 | `loop-diagnostics` 保留精确身份、只读探测、超时及 quiet→BLOCKED 语义 |
 
 同时移除 Python requirements、Ruff/Mypy 配置、OPAQUE 的 PyO3/wheel 构建和绑定，
 以及已闭合的 embedded Bridge control Go 实验。OPAQUE 密码学实现和三个原有语义测试保留，
@@ -69,7 +69,7 @@ Rust 发布使用明确的九个运行二进制清单，仅允许继承原生 `h
 的 Python、`deps/` 或开发维护工具。实际二进制 marker、hash、精确文件集合与旧文件清除
 均有私有 staging 回归。状态保持 `STAGED_NOT_SELECTED`。
 
-Monitor 只携带 `clinx-provider`、`clinx-node`、`clinx-node-daemon` 及 Swift 资源。
+Monitor 只携带 `loop-provider`、`loop-node`、`loop-node-daemon` 及 Swift 资源。
 原生资源装配和旧目录残留清除有 Linux 回归；这不等于在 macOS 上完成 App 构建、签名或安装。
 
 传输构建保留既有固定源和 Go SHA，两个源码路径的构建结果必须一致。Tunnel release
@@ -133,7 +133,7 @@ collection ERROR。新增 **15 个模块级 collection ERROR** 来自退役的 P
 
 前轮记录的 215/42/118/2 与本轮基线的差异为两个旧 writer probe 用例仍断言
 `/usr/bin/python3 -I`；同基准源码使用本轮原生 binary 时实际调用
-`clinx-node --native-writer-probe`。原断言保留，原因与全部 nodeid 差异写入证据。
+`loop-node --native-writer-probe`。原断言保留，原因与全部 nodeid 差异写入证据。
 
 全仓库 `cargo fmt --check` 的七个既有文件差异与基准完全一致；正常 Clippy 与严格零告警
 不是同一结果，回执单列既有告警和本轮新增告警检查。
@@ -151,4 +151,4 @@ collection ERROR。新增 **15 个模块级 collection ERROR** 来自退役的 P
 忽略的旧测试、预存虚拟环境、已安装 release、数据库、凭据、回滚依赖和运行数据均保留。
 它们不再进入当前源码/发布清单。任务临时仓库与可再生构建目录在保存日志、hash、原始测试
 归档和 source bundle 后清理。证据根为
-`/data/artifacts/clinx-python-final-20261025`；历史源码可从基准 Git 提交或其 bundle 恢复。
+`/data/artifacts/loop-python-final-20261025`；历史源码可从基准 Git 提交或其 bundle 恢复。

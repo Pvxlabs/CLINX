@@ -136,7 +136,7 @@ impl DshSdkAdapter {
                 self.respond(&id, result)
             }
             "user-question/ask" => self.respond(&id, json!({"cancelled": true})),
-            _ => self.respond_error(&id, -32601, "CLINX_ADAPTER_METHOD_NOT_ADVERTISED"),
+            _ => self.respond_error(&id, -32601, "LOOP_ADAPTER_METHOD_NOT_ADVERTISED"),
         }
     }
 
@@ -424,9 +424,9 @@ impl DshSdkAdapter {
             _ => {
                 return child.send_line(
                     &json!({"jsonrpc":"2.0","id":id,
-                            "error":{"code":-32601,"message":"CLINX_ADAPTER_METHOD_NOT_ADVERTISED"}})
+                            "error":{"code":-32601,"message":"LOOP_ADAPTER_METHOD_NOT_ADVERTISED"}})
                     .to_string(),
-                )
+                );
             }
         };
         child.send_line(&json!({"jsonrpc":"2.0","id":id,"result":result}).to_string())
@@ -448,7 +448,7 @@ impl ProviderAdapter for DshSdkAdapter {
 
     fn create_session(
         &mut self,
-        clinx_session_id: &str,
+        loop_session_id: &str,
         _cwd: &str,
         _model: Option<&str>,
     ) -> Result<ProviderSessionRef> {
@@ -459,14 +459,14 @@ impl ProviderAdapter for DshSdkAdapter {
         // Client-chosen session id; the SDK creates the agent+session pair
         // lazily on first prompt. Probe with working-directory/get so an
         // invalid runtime fails here rather than mid-turn.
-        let handle = format!("clinx-dsh-{}", random_uuid()?);
+        let handle = format!("loop-dsh-{}", random_uuid()?);
         self.roundtrip(
             "session/working-directory/get",
             json!({"sessionId": handle}),
         )?;
         self.generation += 1;
         let session = ProviderSessionRef {
-            clinx_session_id: clinx_session_id.to_owned(),
+            loop_session_id: loop_session_id.to_owned(),
             provider_id: "deepseek-harness".into(),
             provider_handle: handle,
             connection_generation: self.generation,
@@ -492,7 +492,7 @@ impl ProviderAdapter for DshSdkAdapter {
         )?;
         self.generation += 1;
         let resumed = ProviderSessionRef {
-            clinx_session_id: session.clinx_session_id.clone(),
+            loop_session_id: session.loop_session_id.clone(),
             provider_id: session.provider_id.clone(),
             provider_handle: session.provider_handle.clone(),
             connection_generation: self.generation,
@@ -512,7 +512,7 @@ impl ProviderAdapter for DshSdkAdapter {
         if self.session.as_ref() != Some(session) {
             return Err("SESSION_IDENTITY_CONFLICT".into());
         }
-        if ctx.session_id != session.clinx_session_id
+        if ctx.session_id != session.loop_session_id
             || ctx.connection_generation != session.connection_generation
         {
             return Err("OPERATION_CONTEXT_CONFLICT".into());

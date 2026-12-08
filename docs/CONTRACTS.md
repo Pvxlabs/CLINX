@@ -6,7 +6,7 @@
 
 ## 契约地图
 
-`clinx_cancel_adoption(adoption_ref, approved=true)` 由本地 Authority API 撤销精确的
+`loop_cancel_adoption(adoption_ref, approved=true)` 由本地 Authority API 撤销精确的
 PENDING 登记，保存 CANCELLED 原记录和 `cancel_operation_id` 事务回执；不调用 Provider，
 不取消会话或修改 Task/Execution/lease。重复撤销返回同一终态；已 ADOPTED 的请求拒绝。
 撤销后的 begin/commit（包括已取 nonce 的迟到提交）返回 `ADOPTION_NOT_PENDING`，
@@ -36,13 +36,13 @@ Collector 的实时采样优先级只取最新 turn，旧未完成记录继续�
 | 边界 | 权威定义与实现 | 可重复回归 |
 | --- | --- | --- |
 | Task / Execution / Attempt / lease | [冻结状态契约](architecture/EXECUTION_CORE_STATE_CONTRACT_V1.md)、[golden fixture](../fixtures/execution_core_v1.json)、[execution_core](../kernel/src/execution_core.rs)、[business](../kernel/src/business.rs) | [执行核心](../kernel/tests/execution_core_qualification.rs)、[业务事务](../kernel/tests/business.rs) |
-| Authority / 持久化 / IPC | [存储边界](AUTHORITY_STORAGE.md)、[authority_store](../kernel/src/authority_store.rs)、[runtime](../kernel/src/bin/clinx-runtime.rs)、[UnixAuthority](../kernel/src/native_transport.rs) | [Authority](../kernel/tests/authority_store.rs)、[Native Transport](../kernel/tests/native_transport_qualification.rs) |
-| MCP | [嵌入目录](../clinx/mcp/registry.json)、[frame/profile](../kernel/src/mcp.rs)、[API 映射](../kernel/src/mcp_api.rs) | [MCP](../kernel/tests/mcp_retirement_qualification.rs)、[分页/上下文](../kernel/tests/workspace_routes.rs) |
+| Authority / 持久化 / IPC | [存储边界](AUTHORITY_STORAGE.md)、[authority_store](../kernel/src/authority_store.rs)、[runtime](../kernel/src/bin/loop-runtime.rs)、[UnixAuthority](../kernel/src/native_transport.rs) | [Authority](../kernel/tests/authority_store.rs)、[Native Transport](../kernel/tests/native_transport_qualification.rs) |
+| MCP | [嵌入目录](../loop/mcp/registry.json)、[frame/profile](../kernel/src/mcp.rs)、[API 映射](../kernel/src/mcp_api.rs) | [MCP](../kernel/tests/mcp_retirement_qualification.rs)、[分页/上下文](../kernel/tests/workspace_routes.rs) |
 | Provider / Codex | [模型选择与诊断](CODEX_MODEL_SELECTION.md)、[协议](../kernel/src/provider.rs)、[客户端](../kernel/src/provider_client.rs)、[精确历史](../kernel/src/native_history.rs) | [Provider](../kernel/tests/provider_runtime_qualification.rs)、[客户端](../kernel/tests/provider_client_qualification.rs) |
 | Host / 工具调用 | [host_executor](../kernel/src/host_executor.rs)、[host_transport](../kernel/src/host_transport.rs)、[兼容 fixture](../fixtures/host_execution_contract_v2.json) | [Host](../kernel/tests/host_runtime_qualification.rs) |
 | Node / Centre / Helper | [API](../kernel/src/node_api.rs)、[网络](../kernel/src/node_network.rs)、[scope](../kernel/src/node_scope.rs)、[gateway](../kernel/src/node_gateway.rs) | [Node 网络](../kernel/tests/node_network_qualification.rs)、[请求](../kernel/tests/node_requests.rs) |
 | Discovery / 设备认证 | [enrollment](../kernel/src/discovery_enrollment.rs)、[TLS](../kernel/src/node_tls.rs)、[OPAQUE](../native/opaque_pairing/src/lib.rs) | [Discovery](../kernel/tests/discovery_qualification.rs)、[设备](../kernel/tests/device_python_retirement_qualification.rs) |
-| Transport / relay / Tunnel | [native_transport](../kernel/src/native_transport.rs)、[relay](../kernel/src/bin/clinx-mcp-relay.rs)、[supervisor](../kernel/src/tunnel_supervisor.rs) | [relay](../kernel/tests/mcp_relay_retirement.rs)、[Tunnel](../kernel/tests/tunnel_runtime.rs) |
+| Transport / relay / Tunnel | [native_transport](../kernel/src/native_transport.rs)、[relay](../kernel/src/bin/loop-mcp-relay.rs)、[supervisor](../kernel/src/tunnel_supervisor.rs) | [relay](../kernel/tests/mcp_relay_retirement.rs)、[Tunnel](../kernel/tests/tunnel_runtime.rs) |
 | Collector / Observer / UI | [Collector](../kernel/src/observation_collector.rs)、[HTTP](../kernel/src/observer_http.rs)、[Observer schema](monitor/observer-v1.schema.json)、[Activity](monitor/ACTIVITY_V1_SPEC.md) | [Collector](../kernel/tests/collector_qualification.rs)、[Observer](../kernel/tests/observer_http_qualification.rs) |
 
 ## 状态的来源与直接映射
@@ -53,7 +53,7 @@ Collector 的实时采样优先级只取最新 turn，旧未完成记录继续�
 [历史展示模型](../MonitorApp/Sources/Loop/NetworkObservationModels.swift)与
 [Activity 视图](../MonitorApp/Sources/Loop/ObservationActivityView.swift)。
 
-Codex 原生任务以 exact thread/turn 的 Codex 状态为唯一展示来源；CLINX 不另定义任务状态机。
+Codex 原生任务以 exact thread/turn 的 Codex 状态为唯一展示来源；LOOP 不另定义任务状态机。
 当前 Codex TurnStatus 为 `inProgress / completed / interrupted / failed`，
 显示为 Running / Completed / Interrupted / Failed，仅作名称映射。原始原生状态保存在
 `turn.native_state`；interrupted 不改写成 CANCELLED。当前 UI 的颜色/图标分类可复用，
@@ -61,7 +61,7 @@ Codex 原生任务以 exact thread/turn 的 Codex 状态为唯一展示来源；
 
 ThreadStatus 的 `active / idle / notLoaded / systemError` 以及 activeFlags 的
 `waitingOnApproval / waitingOnUserInput` 是聊天及等待信息，不是 TurnStatus；
-不能把 idle/notLoaded 当作 completed，不能把等待授权推导为 CLINX BLOCKED。
+不能把 idle/notLoaded 当作 completed，不能把等待授权推导为 LOOP BLOCKED。
 当前观察目录尚未完整导出 activeFlags，不声称已经具备该细分展示。
 协议读取实现见 [Provider observation](../kernel/src/provider_client/observation.rs)，
 历史读取见 [native history](../kernel/src/native_history.rs)。
@@ -85,7 +85,7 @@ LIVE 要求在线节点、无身份冲突、精确 thread/turn、源证明年龄
 NOT_PROVEN 不改变 Codex 状态，也不授予重发、取消或释放 lease 的权限。
 `last_progress_at` 无独立进度时间证据时为空；源元数据更新和接收快照均不算执行进展。
 
-CLINX Authority 的 Task/Execution、dispatch/ACK、delivery、ResourceAllocation 继续按原契约
+LOOP Authority 的 Task/Execution、dispatch/ACK、delivery、ResourceAllocation 继续按原契约
 保存和恢复，不能覆盖 Codex 状态；UI 原生行单独保留 `executionState` 供诊断。
 Authority SUCCEEDED、原生 completed、业务 PASS、资源 RELEASED 是不同事实。
 v1 canonical-only 行保留兼容展示；存在同一执行的原生观察时原生状态优先，身份不变。
@@ -99,7 +99,7 @@ managed 原生历史暂缺时继续精确读取，只有 Codex 返回的匹配 t
 [projection](../kernel/src/observation.rs)、[Swift adapter](../MonitorApp/Sources/Loop/NetworkObservationAdapter.swift)。
 
 验证需覆盖 Codex 原生状态直接映射、观察过期不改变主状态/Active、断连不取消、
-原生与 CLINX 账本状态不同、精确身份与迟到回执，以及真实运行到终态转换。
+原生与 LOOP 账本状态不同、精确身份与迟到回执，以及真实运行到终态转换。
 本地回归与短观察窗口不等于长期生产稳定性验收。
 
 ## 身份、执行流与 ACK
@@ -108,7 +108,7 @@ Task 为长期任务身份；Execution 为一次有界执行。ConversationBindi
 Node/user/project/request、lease epoch 和 generation 必须按既有契约精确关联。
 公开调用使用 opaque reference，内部 identity 不能被 UI 的名称、最新结果或缓存观察替代。
 
-MCP 的 `clinx_prepare_execution` → `clinx_start_execution` 由当前目录声明输入 schema，
+MCP 的 `loop_prepare_execution` → `loop_start_execution` 由当前目录声明输入 schema，
 Authority 封存请求、去重并生成 Execution。Transport 从 Authority 领取原 dispatch、
 记录发送意图，Provider 返回 exact input/turn evidence 后才提交确认。
 普通 native forwarding 使用[原生访问配置](NATIVE_FULL_ACCESS.md)；Host capability
@@ -154,9 +154,9 @@ Tunnel 的原有快速恢复预算仍为 `max_restarts + 1` 代。显式策略
 
 ## 协议与兼容边界
 
-Authority 使用 `CLINX_RUST_AUTHORITY_V1`，core 事件使用 `CLINX_EXECUTION_CORE_V1` / `1.0.0`。
-冻结转换表不等于所有状态均已在每个设备路径验收。旧 `CLINX_KERNEL_V1` evaluator 的
-`NON_AUTHORITATIVE` 常量不代表当前 `clinx-runtime` 的 Authority 角色。
+Authority 使用 `LOOP_RUST_AUTHORITY_V1`，core 事件使用 `LOOP_EXECUTION_CORE_V1` / `1.0.0`。
+冻结转换表不等于所有状态均已在每个设备路径验收。旧 `LOOP_KERNEL_V1` evaluator 的
+`NON_AUTHORITATIVE` 常量不代表当前 `loop-runtime` 的 Authority 角色。
 IPC 本地 Unix socket 检查 path/peer UID，frame 有界；远程身份走配对 mTLS，不能把 Linux UID
 当成远端 Mac 的认证。MCP stdio 暴露不等于自动建立经认证的外网入口。
 
@@ -166,7 +166,7 @@ IPC 本地 Unix socket 检查 path/peer UID，frame 有界；远程身份走配�
 
 ## 离线策略维护契约
 
-`CLINX_ADDITIVE_POLICY_V1` 只通过显式维护 CLI 使用，未加入公开 MCP 或运行 IPC。
+`LOOP_ADDITIVE_POLICY_V1` 只通过显式维护 CLI 使用，未加入公开 MCP 或运行 IPC。
 `POLICY_EXTENDED_NOT_ACTIVATED` 表示策略及回执已持久化，不表示服务已选择它。
 `POLICY_CAS_CONFLICT`、`POLICY_AUTHORITY_CONFLICT`、`POLICY_EXISTING_ROUTE_CHANGED`
 和 `POLICY_ACTIVE_EXECUTIONS_OR_LEASES` 都拒绝变更；未知 ACK 按原 operation ID 读取。

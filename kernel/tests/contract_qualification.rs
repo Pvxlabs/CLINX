@@ -1,6 +1,6 @@
 //! Case-preserving migration of execution_contracts/runtime_config qualification.
 //! Expected identities, errors and JSON wire hashes are independent literals.
-use clinx_decision_kernel::{execution_contracts as execution, runtime_config};
+use loop_decision_kernel::{execution_contracts as execution, runtime_config};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -8,7 +8,7 @@ fn contract(op: &str, a: Value) -> Value {
     execution::command(op, &a).unwrap()
 }
 fn route(changes: Value) -> Value {
-    let mut a = json!({"host":"WORKSTATION-P620","surface":"codex_app_server","provider":"codex_app_server","transport":"local_stdio","workspace_alias":"p620","project_alias":"线程","worktree_key":"worktree:fixture","project_identity":"repo","conversation_binding":"UNBOUND","authority":"clinx_task_bounded","authority_scopes":["workspace_write"],"network_access":false});
+    let mut a = json!({"host":"WORKSTATION-P620","surface":"codex_app_server","provider":"codex_app_server","transport":"local_stdio","workspace_alias":"p620","project_alias":"线程","worktree_key":"worktree:fixture","project_identity":"repo","conversation_binding":"UNBOUND","authority":"loop_task_bounded","authority_scopes":["workspace_write"],"network_access":false});
     a.as_object_mut()
         .unwrap()
         .extend(changes.as_object().unwrap().clone());
@@ -59,7 +59,7 @@ fn canonical_route_roundtrip_and_one_way_verified_binding() {
     );
 }
 fn route_args() -> Value {
-    json!({"host":"WORKSTATION-P620","surface":"codex_app_server","provider":"codex_app_server","transport":"local_stdio","workspace_alias":"p620","project_alias":"线程","worktree_key":"worktree:fixture","project_identity":"repo","conversation_binding":"UNBOUND","authority":"clinx_task_bounded","authority_scopes":["workspace_write"],"network_access":false})
+    json!({"host":"WORKSTATION-P620","surface":"codex_app_server","provider":"codex_app_server","transport":"local_stdio","workspace_alias":"p620","project_alias":"线程","worktree_key":"worktree:fixture","project_identity":"repo","conversation_binding":"UNBOUND","authority":"loop_task_bounded","authority_scopes":["workspace_write"],"network_access":false})
 }
 macro_rules! mutated_route { ($name:ident,$section:expr,$key:expr,$value:expr) => { #[test] fn $name() {
     let mut raw=route(json!({}));raw[$section][$key]=json!($value);
@@ -282,7 +282,7 @@ fn order_and_path_io_preserve_existing_config() {
     std::fs::write(&path, body).unwrap();
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node"))
         .current_dir(root)
         .env_clear()
         .env("HOME", root)
@@ -290,7 +290,7 @@ fn order_and_path_io_preserve_existing_config() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(child.stdin.take().unwrap(),"{}",json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"config","operation":"native_load","arguments":{"path":path}})).unwrap();
+    writeln!(child.stdin.take().unwrap(),"{}",json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"config","operation":"native_load","arguments":{"path":path}})).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();

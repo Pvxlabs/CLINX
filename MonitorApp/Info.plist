@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleIdentifier</key><string>com.pvxlabs.clinx.monitor</string>
+    <key>CFBundleIdentifier</key><string>com.pvxlabs.loop</string>
     <key>CFBundleName</key><string>Loop</string>
     <key>CFBundleDisplayName</key><string>Loop</string>
     <key>CFBundleExecutable</key><string>Loop</string>
@@ -12,6 +12,6 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>Discover and pair with nearby Loop hosts to view their tasks.</string>
-    <key>NSBonjourServices</key><array><string>_clinx._tcp</string></array>
+    <key>NSBonjourServices</key><array><string>_loop._tcp</string></array>
     <key>CFBundleLocalizations</key><array><string>en</string></array>
 </dict></plist>

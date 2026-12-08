@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_NATIVE_QUALIFICATION_MIGRATION_RECEIPT_V1",
+  "schema": "LOOP_NATIVE_QUALIFICATION_MIGRATION_RECEIPT_V1",
   "baseline": "5c0107dc79447d49a25a5dd16e01083f37c65840",
   "verified_at_utc": "2026-10-25T10:06:23.139102+00:00",
   "status": "PASS_IMPLEMENTED_SCOPE_NOT_DEPLOYED",
@@ -59,7 +59,7 @@
     },
     "revision": "5c0107dc79447d49a25a5dd16e01083f37c65840",
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
@@ -118,7 +118,7 @@
     },
     "revision": null,
     "root_python": [],
-    "schema": "CLINX_SOURCE_SIZE_V1",
+    "schema": "LOOP_SOURCE_SIZE_V1",
     "scope": "all tracked and nonignored source; includes qualification and build tools; six-language physical bytes",
     "target_pass": false
   },
@@ -184,7 +184,7 @@
       "unchanged": true,
       "existing_files": [
         "kernel/src/authority_store.rs",
-        "kernel/src/bin/clinx-owner-client.rs",
+        "kernel/src/bin/loop-owner-client.rs",
         "kernel/src/node_network.rs",
         "kernel/src/remote_provider.rs",
         "kernel/src/request_pipe.rs",
@@ -219,7 +219,7 @@
     "Actual ACL/install/deployment actions; not executed"
   ],
   "deployment": false,
-  "artifact_directory": "/data/artifacts/clinx-native-qualification-20261025",
+  "artifact_directory": "/data/artifacts/loop-native-qualification-20261025",
   "remaining_python": {
     "COMPAT": {
       "bytes": 344469,

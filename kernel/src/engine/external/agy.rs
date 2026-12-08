@@ -73,7 +73,7 @@ fn engine_owned(process: &ProcInfo) -> bool {
     process
         .environ
         .iter()
-        .any(|(key, _)| matches!(key.as_str(), "CLINX_TASK_REF" | "CLINX_TMUX_SESSION"))
+        .any(|(key, _)| matches!(key.as_str(), "LOOP_TASK_REF" | "LOOP_TMUX_SESSION"))
 }
 
 /// `conversations/<uuid>.db` or `presence/<uuid>.lock` held by the process.
@@ -128,7 +128,7 @@ pub fn discover(
             continue;
         };
         let pane = super::tmux::owner_for(process.pid, panes, parents);
-        // Engine-owned tmux panes are always `clx-*`. Defense in depth: the
+        // Engine-owned tmux panes are always `loop-*`. Defense in depth: the
         // registry repeats this check, but discovery must never propose them.
         if pane
             .map(|pane| pane.session.starts_with(super::registry::SESSION_PREFIX))

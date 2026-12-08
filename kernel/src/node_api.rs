@@ -31,7 +31,7 @@ pub trait Backend {
 }
 impl<A: Authority, R: Reads> Backend for Api<A, R> {
     fn invoke(&mut self, method: &str, arguments: Value) -> ApiResult {
-        Api::invoke(self, &format!("clinx_{method}"), &arguments)
+        Api::invoke(self, &format!("loop_{method}"), &arguments)
     }
     fn task(&mut self, reference: Value) -> ApiResult {
         Api::task(self, &reference)

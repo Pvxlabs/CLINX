@@ -1,11 +1,11 @@
 {
-  "schema": "CLINX_NATIVE_CUTOVER_RECEIPT_V1",
+  "schema": "LOOP_NATIVE_CUTOVER_RECEIPT_V1",
   "checked_at": "2026-10-25T15:22:16.229291+00:00",
   "status": "DEPLOYED_VERIFIED_WITH_EXPLICIT_UNVERIFIED_SCOPES",
-  "evidence_root": "/data/artifacts/clinx-native-cutover-20261025",
+  "evidence_root": "/data/artifacts/loop-native-cutover-20261025",
   "requested_source": "f645055f10d45fb45c36e13817c29bfe814a30fe",
   "deployed_source": "1340861e6e9956cdb21532031a542c0b86645178",
-  "deployed_release": "/var/lib/clinx-rust/releases/rust-ec90ad3adc3aeb670904",
+  "deployed_release": "/var/lib/loop-rust/releases/rust-ec90ad3adc3aeb670904",
   "manifest_sha256": "c6ab21d102c515a6b0e445c35d5410efac6d7d8d0411d24291a42f95783a1591",
   "verified_file_count": 11,
   "python_sources_in_release": 0,
@@ -17,35 +17,35 @@
   "scoped_regression_passed": 37,
   "services": [
     {
-      "Id": "clinx-rust-authority.service",
+      "Id": "loop-rust-authority.service",
       "MainPID": "2394964",
       "NRestarts": "0",
       "ActiveState": "active",
       "SubState": "running"
     },
     {
-      "Id": "clinx-rust-dispatcher.service",
+      "Id": "loop-rust-dispatcher.service",
       "MainPID": "2395176",
       "NRestarts": "2",
       "ActiveState": "active",
       "SubState": "running"
     },
     {
-      "Id": "clinx-rust-centre.service",
+      "Id": "loop-rust-centre.service",
       "MainPID": "2395175",
       "NRestarts": "2",
       "ActiveState": "active",
       "SubState": "running"
     },
     {
-      "Id": "clinx-rust-mcp@134742-2395811-1001.service",
+      "Id": "loop-rust-mcp@134742-2395811-1001.service",
       "MainPID": "2395813",
       "NRestarts": "0",
       "ActiveState": "active",
       "SubState": "running"
     },
     {
-      "Id": "clinx-tunnel.service",
+      "Id": "loop-tunnel.service",
       "MainPID": "2318101",
       "NRestarts": "0",
       "ActiveState": "active",
@@ -130,7 +130,7 @@
     "python_business_fallback": false,
     "authority_owned_normal_state_commits": true,
     "original_local_files_verified": 294,
-    "root_backup_directory": "/var/lib/clinx-rust/migration-receipts/native-cutover-20261025"
+    "root_backup_directory": "/var/lib/loop-rust/migration-receipts/native-cutover-20261025"
   },
   "not_verified": {
     "physical_mac_provider_execution": "NOT_RUN; real observation uploads and ACK only",

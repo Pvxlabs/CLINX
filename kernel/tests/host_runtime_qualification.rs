@@ -53,7 +53,7 @@ impl State {
     fn tools(&self, tid: &str, turn: &Value) -> Vec<Value> {
         (0..self.calls).map(|i|json!({"id":format!("request-{}-{i}",turn["id"].as_str().unwrap()),"method":"item/tool/call",
             "params":{"threadId":tid,"turnId":turn["id"],"callId":format!("call-{}-{i}",turn["id"].as_str().unwrap()),
-            "namespace":"clinx","tool":"clinx_host_operation","arguments":self.operation}})).collect()
+            "namespace":"loop","tool":"loop_host_operation","arguments":self.operation}})).collect()
     }
     fn reply(&mut self, m: Value) -> Option<Vec<Value>> {
         if m.get("method").is_none() {
@@ -80,8 +80,8 @@ impl State {
             let mut item = m["result"].clone();
             item["id"] = p["callId"].clone();
             item["type"] = json!("dynamicToolCall");
-            item["namespace"] = json!("clinx");
-            item["tool"] = json!("clinx_host_operation");
+            item["namespace"] = json!("loop");
+            item["tool"] = json!("loop_host_operation");
             let items = turn["items"].as_array_mut().unwrap();
             if !items.iter().any(|i| i["id"] == item["id"]) {
                 items.push(item.clone());
@@ -120,7 +120,7 @@ impl State {
                 self.threads.insert(tid, value.clone());
                 assert_eq!(
                     p["dynamicTools"][0]["tools"][0]["name"],
-                    "clinx_host_operation"
+                    "loop_host_operation"
                 );
                 if self.lose_create {
                     return None;

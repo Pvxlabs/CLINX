@@ -16,14 +16,14 @@ Node/Centre/Helper 装配、Collector 探针及外层调度。代码与候选产
 - **DNS-SD**：Rust 拥有 IPv4 私网接口、UDP listener、PTR/SRV/TXT/A、候选索引和实际 TTL。
   有界解析拒绝压缩指针循环、截断、畸形记录及超限报文；未知 LAN presence 不授予信任。
   缺失记录主动解析，cache-flush 保留分包的一秒宽限；不以新的 PTR 公告续命旧证据。
-- **装配与调度**：`clinx-node-daemon` 直接装配 Helper/Centre、配置、Node Registry、Provider
+- **装配与调度**：`loop-node-daemon` 直接装配 Helper/Centre、配置、Node Registry、Provider
   relay、现有反向 Authority 路由、Collector 和外层 tick，处理信号与异常收尾。
   正常路径无 Python callback。每请求重读 trust/scope，精确绑定 node/user/project/request。
   参见 [Node daemon 契约](RUST_NODE_DAEMON.md)。
 - **Collector 探针**：正常 native/Provider/HTTP IO、精确 thread/turn/cwd 判定、10 秒/128 项
   cache 和固定 writer probe 由 Rust 执行。失败/未知证据保持 UNKNOWN；cache 绑定 project。
   原 native_writer_probe Python 实现也收敛为同一 Rust 探针调用，避免两套取证逻辑。
-- **Mac 入口与产物**：Swift 直接调用 `clinx-node --discovery-gui`，PIN 仍为独立 stdin 行；
+- **Mac 入口与产物**：Swift 直接调用 `loop-node --discovery-gui`，PIN 仍为独立 stdin 行；
   Helper launcher 直接 exec daemon。App 清单只含三个 Rust helper，不含 Python 源码、
   解释器、pip 依赖或 OPAQUE wheel。增量构建清除构建目录旧运行文件，保留 Swift 资产。
   原 `monitor` Python profile 只供旧 API/包布局资格使用，当前 App builder 不调用它。
@@ -42,7 +42,7 @@ Task Authority、并行执行、幂等、取消、未知 ACK、重启恢复和 m
 - `scripts/qualify_runtime_migration.py`
 - `scripts/qualify_rust_runtime.py`
 - `tools/qualification/runtime_lab/{__init__.py,reference.py,shadow_probe.rs}`
-- `kernel/src/bin/clinx-runtime-lab.rs`
+- `kernel/src/bin/loop-runtime-lab.rs`
 
 它们属于封闭的 NON_AUTHORITATIVE Stage3/P4/P5 资格链，依赖已不存在的
 `tests/test_rust_runtime_lab.py`、固定旧源码哈希及旧阶段回执，无当前入口或发布成员引用。
@@ -75,7 +75,7 @@ SHA/行数与引用证据保存在本轮回执；历史源码可从基线提交�
 2. `test_unknown_backend_version_fails_closed`
 3. `test_backend_status_does_not_claim_available_when_missing`
 
-它们只修改 `sys.modules['_clinx_opaque']`，故障注入不再触及真实 Rust 后端。
+它们只修改 `sys.modules['loop_opaque']`，故障注入不再触及真实 Rust 后端。
 原断言未改，结果保留；新的 Rust 后端故障测试验证替代后的失效边界。
 已有 fixture 仅更新新 binary/CLI 的测试输入和启动方式，原 assert AST 全部保留；
 另外增加当前包零 Python 源码和无 DiscoveryRuntime 断言。

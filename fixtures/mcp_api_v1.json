@@ -18,12 +18,12 @@
   "cases": [
     {
       "name": "prepare-new",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "new",
         "approved": true,
         "task_action": "create",
-        "project": "clinx"
+        "project": "loop"
       },
       "commands": [
         {
@@ -31,7 +31,7 @@
           "payload": {
             "prompt": "new",
             "approved": true,
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "task_ref": null,
             "title": "new",
@@ -47,7 +47,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "secret",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -65,7 +65,7 @@
         "prepared_execution_ref": "prepared_one",
         "task_ref": "task_one",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "host": "p620",
         "workspace_contract": {
           "cwd": "/workspace/repo",
@@ -80,7 +80,7 @@
     },
     {
       "name": "prepare-existing",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "continue",
         "task_ref": "task_one",
@@ -99,7 +99,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -123,7 +123,7 @@
           "payload": {
             "prompt": "continue",
             "approved": true,
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "task_ref": "task_one",
             "title": "continue",
@@ -141,7 +141,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "secret",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -171,7 +171,7 @@
         "prepared_execution_ref": "prepared_one",
         "task_ref": "task_one",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "host": "p620",
         "workspace_contract": {
           "cwd": "/workspace/repo",
@@ -186,11 +186,11 @@
     },
     {
       "name": "prepare-native",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "continue",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "execution_surface": "CODEX_NATIVE",
         "required_capabilities": [
           "INVALID_IGNORED"
@@ -209,7 +209,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -240,7 +240,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -264,7 +264,7 @@
           "payload": {
             "prompt": "continue",
             "approved": false,
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "task_ref": "task_one",
             "title": "continue",
@@ -282,7 +282,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "secret",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -312,7 +312,7 @@
         "prepared_execution_ref": "prepared_one",
         "task_ref": "task_one",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "host": "p620",
         "workspace_contract": {
           "cwd": "/workspace/repo",
@@ -327,7 +327,7 @@
     },
     {
       "name": "prepare-host",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "host",
         "task_ref": "task_one",
@@ -361,7 +361,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -385,7 +385,7 @@
           "payload": {
             "prompt": "host",
             "approved": false,
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "task_ref": "task_one",
             "title": "host",
@@ -413,7 +413,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "secret",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -443,7 +443,7 @@
         "prepared_execution_ref": "prepared_one",
         "task_ref": "task_one",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "host": "p620",
         "workspace_contract": {
           "cwd": "/workspace/repo",
@@ -458,7 +458,7 @@
     },
     {
       "name": "prepare-route-conflict",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "a",
         "task_ref": "task_one",
@@ -477,7 +477,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -502,7 +502,7 @@
     },
     {
       "name": "prepare-selector-conflict",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "a",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
@@ -514,7 +514,7 @@
     },
     {
       "name": "prepare-host-only",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "a",
         "task_ref": "task_one",
@@ -535,7 +535,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -560,7 +560,7 @@
     },
     {
       "name": "prepare-reasoning-conflict",
-      "tool": "clinx_prepare_execution",
+      "tool": "loop_prepare_execution",
       "arguments": {
         "prompt": "a",
         "task_ref": "task_one",
@@ -580,7 +580,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -605,7 +605,7 @@
     },
     {
       "name": "start-first",
-      "tool": "clinx_start_execution",
+      "tool": "loop_start_execution",
       "arguments": {
         "prepared_execution_ref": "prepared_one",
         "approved": true,
@@ -624,7 +624,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "do work",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -684,7 +684,7 @@
     },
     {
       "name": "start-duplicate",
-      "tool": "clinx_start_execution",
+      "tool": "loop_start_execution",
       "arguments": {
         "prepared_execution_ref": "prepared_one",
         "approved": true
@@ -701,7 +701,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "do work",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -750,7 +750,7 @@
     },
     {
       "name": "cancel",
-      "tool": "clinx_cancel_execution",
+      "tool": "loop_cancel_execution",
       "arguments": {
         "execution_ref": "exec_one",
         "approved": true
@@ -790,7 +790,7 @@
     },
     {
       "name": "cancel-ambiguous",
-      "tool": "clinx_cancel_execution",
+      "tool": "loop_cancel_execution",
       "arguments": {
         "execution_ref": "exec_one",
         "task_ref": "task_one"
@@ -801,7 +801,7 @@
     },
     {
       "name": "lost-ack",
-      "tool": "clinx_cancel_execution",
+      "tool": "loop_cancel_execution",
       "arguments": {
         "execution_ref": "exec_one",
         "approved": true
@@ -832,10 +832,10 @@
     },
     {
       "name": "adopt",
-      "tool": "clinx_adopt_conversation",
+      "tool": "loop_adopt_conversation",
       "arguments": {
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "exact_turn_id": "turn_old"
       },
       "commands": [
@@ -843,7 +843,7 @@
           "operation": "adopt",
           "payload": {
             "host": "p620",
-            "project": "clinx",
+            "project": "loop",
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "title": "Native Codex conversation",
             "workspace_contract": {
@@ -889,10 +889,10 @@
     },
     {
       "name": "adopt-canonical",
-      "tool": "clinx_adopt_conversation",
+      "tool": "loop_adopt_conversation",
       "arguments": {
         "thread_id": "12345678-1234-1234-1234-123456789abc",
-        "project": "clinx",
+        "project": "loop",
         "canonical_identity": {
           "cwd": "/workspace/sealed"
         },
@@ -903,7 +903,7 @@
           "operation": "adopt",
           "payload": {
             "host": "p620",
-            "project": "clinx",
+            "project": "loop",
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "title": "Native Codex conversation",
             "workspace_contract": {
@@ -940,7 +940,7 @@
     },
     {
       "name": "find-unicode",
-      "tool": "clinx_find_task",
+      "tool": "loop_find_task",
       "arguments": {
         "query": "STRASSE"
       },
@@ -957,7 +957,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -983,7 +983,7 @@
           {
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "host": "p620",
-            "project": "clinx",
+            "project": "loop",
             "title": "Straße task",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -1007,9 +1007,9 @@
     },
     {
       "name": "list",
-      "tool": "clinx_list_projects",
+      "tool": "loop_list_projects",
       "arguments": {
-        "query": "LINX"
+        "query": "OO"
       },
       "commands": [
         {
@@ -1018,7 +1018,7 @@
           "result": {
             "projects": [
               {
-                "alias": "clinx",
+                "alias": "loop",
                 "host": "p620",
                 "cwd": "/workspace"
               }
@@ -1030,7 +1030,7 @@
       "result": {
         "projects": [
           {
-            "project": "clinx",
+            "project": "loop",
             "cwd": "/workspace",
             "host": "p620"
           }
@@ -1040,7 +1040,7 @@
     },
     {
       "name": "capabilities",
-      "tool": "clinx_get_capabilities",
+      "tool": "loop_get_capabilities",
       "arguments": {},
       "commands": [],
       "reads": [],
@@ -1062,7 +1062,7 @@
     },
     {
       "name": "prepared",
-      "tool": "clinx_get_prepared_request",
+      "tool": "loop_get_prepared_request",
       "arguments": {
         "request_ref": "prepared_one"
       },
@@ -1078,7 +1078,7 @@
             "thread_id": "12345678-1234-1234-1234-123456789abc",
             "new_task": false,
             "prompt": "do work",
-            "project": "clinx",
+            "project": "loop",
             "host": "p620",
             "workspace_contract": {
               "cwd": "/workspace/repo",
@@ -1099,7 +1099,7 @@
         "task_ref": "task_one",
         "execution_ref": null,
         "target": {
-          "project": "clinx",
+          "project": "loop",
           "host": "p620",
           "workspace_contract": {
             "cwd": "/workspace/repo",
@@ -1115,7 +1115,7 @@
     },
     {
       "name": "prepared-policy",
-      "tool": "clinx_get_prepared_request",
+      "tool": "loop_get_prepared_request",
       "arguments": {
         "request_ref": "reauth_one"
       },
@@ -1151,7 +1151,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -1179,7 +1179,7 @@
         "request_state": "PREPARED",
         "task_ref": "task_one",
         "target": {
-          "project": "clinx",
+          "project": "loop",
           "host": "p620",
           "workspace_contract": {
             "cwd": "/workspace/repo",
@@ -1203,7 +1203,7 @@
     },
     {
       "name": "effective",
-      "tool": "clinx_get_effective_authority",
+      "tool": "loop_get_effective_authority",
       "arguments": {
         "task_ref": "task_one",
         "requested_operations": [
@@ -1223,7 +1223,7 @@
               "task_id": "task_one",
               "thread_id": "12345678-1234-1234-1234-123456789abc",
               "host": "p620",
-              "project": "clinx",
+              "project": "loop",
               "title": "Straße task",
               "workspace_contract": {
                 "cwd": "/workspace/repo",
@@ -1268,7 +1268,7 @@
     },
     {
       "name": "prepare-policy",
-      "tool": "clinx_prepare_policy_reauthorization",
+      "tool": "loop_prepare_policy_reauthorization",
       "arguments": {
         "task_ref": "task_one",
         "expected_policy_hash": "hash",
@@ -1321,7 +1321,7 @@
     },
     {
       "name": "apply-policy",
-      "tool": "clinx_apply_policy_reauthorization",
+      "tool": "loop_apply_policy_reauthorization",
       "arguments": {
         "prepared_reauthorization_ref": "reauth_one",
         "approved": true
@@ -1366,7 +1366,7 @@
     },
     {
       "name": "register",
-      "tool": "clinx_register_derived_git_target",
+      "tool": "loop_register_derived_git_target",
       "arguments": {
         "task_ref": "task_one",
         "path": "/a",
@@ -1398,7 +1398,7 @@
     },
     {
       "name": "revoke",
-      "tool": "clinx_revoke_derived_git_target",
+      "tool": "loop_revoke_derived_git_target",
       "arguments": {
         "task_ref": "task_one",
         "target": "target"
@@ -1423,7 +1423,7 @@
     },
     {
       "name": "status-task",
-      "tool": "clinx_get_status",
+      "tool": "loop_get_status",
       "arguments": {
         "task_ref": "task_one"
       },
@@ -1440,7 +1440,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -1464,7 +1464,7 @@
       "result": {
         "thread_id": "12345678-1234-1234-1234-123456789abc",
         "host": "p620",
-        "project": "clinx",
+        "project": "loop",
         "title": "Straße task",
         "workspace_contract": {
           "cwd": "/workspace/repo",
@@ -1485,7 +1485,7 @@
     },
     {
       "name": "status-execution",
-      "tool": "clinx_get_status",
+      "tool": "loop_get_status",
       "arguments": {
         "execution_ref": "exec_one"
       },
@@ -1558,7 +1558,7 @@
     },
     {
       "name": "context-exact",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "execution_ref": "exec_one"
       },
@@ -1592,7 +1592,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -1697,7 +1697,7 @@
         "queried_thread_id": "12345678-1234-1234-1234-123456789abc",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
         "host": "p620",
-        "project": "clinx",
+        "project": "loop",
         "task_ref": "task_one",
         "execution_ref": "exec_one",
         "execution_turn_ref": "turn_old",
@@ -1712,7 +1712,7 @@
         "task_current_projection": {
           "thread_id": "12345678-1234-1234-1234-123456789abc",
           "host": "p620",
-          "project": "clinx",
+          "project": "loop",
           "title": "Straße task",
           "workspace_contract": {
             "cwd": "/workspace/repo",
@@ -1803,7 +1803,7 @@
     },
     {
       "name": "context-thread",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "thread_id": "12345678-1234-1234-1234-123456789abc",
         "max_bytes": 1024
@@ -1821,7 +1821,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -1852,7 +1852,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -1923,7 +1923,7 @@
         "queried_thread_id": "12345678-1234-1234-1234-123456789abc",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
         "host": "p620",
-        "project": "clinx",
+        "project": "loop",
         "task_ref": "task_one",
         "execution_ref": null,
         "execution_turn_ref": null,
@@ -1936,7 +1936,7 @@
         "task_current_projection": {
           "thread_id": "12345678-1234-1234-1234-123456789abc",
           "host": "p620",
-          "project": "clinx",
+          "project": "loop",
           "title": "Straße task",
           "workspace_contract": {
             "cwd": "/workspace/repo",
@@ -2027,7 +2027,7 @@
     },
     {
       "name": "context-historical",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "execution_ref": "exec_one",
         "thread_id": "12345678-1234-1234-1234-123456789abc"
@@ -2062,7 +2062,7 @@
                 "task_id": "task_one",
                 "thread_id": "aaaaaaaa-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -2167,7 +2167,7 @@
         "queried_thread_id": "12345678-1234-1234-1234-123456789abc",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
         "host": "p620",
-        "project": "clinx",
+        "project": "loop",
         "task_ref": "task_one",
         "execution_ref": "exec_one",
         "execution_turn_ref": "turn_old",
@@ -2182,7 +2182,7 @@
         "task_current_projection": {
           "thread_id": "aaaaaaaa-1234-1234-1234-123456789abc",
           "host": "p620",
-          "project": "clinx",
+          "project": "loop",
           "title": "Straße task",
           "workspace_contract": {
             "cwd": "/workspace/repo",
@@ -2273,7 +2273,7 @@
     },
     {
       "name": "context-cursor",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "execution_ref": "exec_one",
         "cursor": "cursor"
@@ -2308,7 +2308,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -2333,7 +2333,7 @@
     },
     {
       "name": "context-bad-limit",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "execution_ref": "exec_one",
         "recent_turns": true
@@ -2344,7 +2344,7 @@
     },
     {
       "name": "context-wrong-thread",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "execution_ref": "exec_one",
         "thread_id": "aaaaaaaa-1234-1234-1234-123456789abc"
@@ -2379,7 +2379,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -2404,7 +2404,7 @@
     },
     {
       "name": "uri-host",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "codex_uri": "codex://threads/12345678-1234-1234-1234-123456789abc?hostId=mac-id"
       },
@@ -2421,7 +2421,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -2452,7 +2452,7 @@
                 "task_id": "task_one",
                 "thread_id": "12345678-1234-1234-1234-123456789abc",
                 "host": "p620",
-                "project": "clinx",
+                "project": "loop",
                 "title": "Straße task",
                 "workspace_contract": {
                   "cwd": "/workspace/repo",
@@ -2523,7 +2523,7 @@
         "queried_thread_id": "12345678-1234-1234-1234-123456789abc",
         "thread_id": "12345678-1234-1234-1234-123456789abc",
         "host": "p620",
-        "project": "clinx",
+        "project": "loop",
         "task_ref": "task_one",
         "execution_ref": null,
         "execution_turn_ref": null,
@@ -2536,7 +2536,7 @@
         "task_current_projection": {
           "thread_id": "12345678-1234-1234-1234-123456789abc",
           "host": "p620",
-          "project": "clinx",
+          "project": "loop",
           "title": "Straße task",
           "workspace_contract": {
             "cwd": "/workspace/repo",
@@ -2627,7 +2627,7 @@
     },
     {
       "name": "uri-unknown",
-      "tool": "clinx_get_context",
+      "tool": "loop_get_context",
       "arguments": {
         "codex_uri": "codex://threads/12345678-1234-1234-1234-123456789abc?hostId=missing"
       },

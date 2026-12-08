@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-pub const PROTOCOL: &str = "CLINX_RUST_AUTHORITY_V1";
+pub const PROTOCOL: &str = "LOOP_RUST_AUTHORITY_V1";
 const MAX_LEASE_MS: i64 = 120_000;
 type Result<T> = std::result::Result<T, String>;
 pub(crate) fn db(e: rusqlite::Error) -> String {

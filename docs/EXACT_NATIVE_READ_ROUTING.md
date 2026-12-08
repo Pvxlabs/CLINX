@@ -3,7 +3,7 @@
 
 # Exact native conversation reads
 
-When `CLINX_ENABLE_NODE_ROUTER=1` and `CLINX_OBSERVATION_REGISTRY` is configured,
+When `LOOP_ENABLE_NODE_ROUTER=1` and `LOOP_OBSERVATION_REGISTRY` is configured,
 MCP exact thread reads use that existing centre registry. This is the same
 registry used by node heartbeats and the observation directory. A missing
 configured file fails closed; it must not create a private replacement.
@@ -23,7 +23,7 @@ match can include partial coverage; its source node remains explicit.
 
 `THREAD_UNBOUND` with `provider_existence=CONFIRMED` and
 `context_status=AVAILABLE` means the native conversation was read successfully
-without a managed CLINX execution association. No adoption, provider start,
+without a managed LOOP execution association. No adoption, provider start,
 replay, task creation or lease acquisition is needed to read it.
 
 Regression: `tests/test_shared_read_registry.py` exercises the public MCP boundary,

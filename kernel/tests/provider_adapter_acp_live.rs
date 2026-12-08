@@ -1,10 +1,10 @@
 //! Live qualification for AcpAdapter against real ACP agents on P620.
 //!
-//! Opt-in: runs only when `CLINX_ACP_LIVE` names a provider
+//! Opt-in: runs only when `LOOP_ACP_LIVE` names a provider
 //! (`devin`, `agy`, or `gemini`) and spends real provider quota. Default
 //! `cargo test` runs skip it. Evidence class: LIVE_CLI_QUALIFICATION.
-use clinx_decision_kernel::provider_adapter::acp::{AcpAdapter, AcpAuth, AcpProfile};
-use clinx_decision_kernel::provider_adapter::{
+use loop_decision_kernel::provider_adapter::acp::{AcpAdapter, AcpAuth, AcpProfile};
+use loop_decision_kernel::provider_adapter::{
     CapabilityState, Outcome, PermissionPolicy, ProviderAdapter, ProviderSessionRef,
 };
 use serde_json::json;
@@ -44,7 +44,7 @@ fn profile_for(provider: &str, cwd: &std::path::Path) -> AcpProfile {
                 "--acp".to_owned(),
             ],
         ),
-        other => panic!("unknown CLINX_ACP_LIVE provider: {other}"),
+        other => panic!("unknown LOOP_ACP_LIVE provider: {other}"),
     };
     AcpProfile {
         provider_id: provider_id.into(),
@@ -65,11 +65,11 @@ fn profile_for(provider: &str, cwd: &std::path::Path) -> AcpProfile {
 fn ctx(
     session: &ProviderSessionRef,
     op: &str,
-) -> clinx_decision_kernel::provider_adapter::OperationContext {
-    clinx_decision_kernel::provider_adapter::OperationContext {
+) -> loop_decision_kernel::provider_adapter::OperationContext {
+    loop_decision_kernel::provider_adapter::OperationContext {
         execution_id: "exec-acp-live".into(),
         attempt_id: "attempt-acp-live".into(),
-        session_id: session.clinx_session_id.clone(),
+        session_id: session.loop_session_id.clone(),
         operation_id: op.into(),
         connection_generation: session.connection_generation,
         assignment_id: None,
@@ -79,9 +79,9 @@ fn ctx(
 fn observe_until_terminal(
     adapter: &mut AcpAdapter,
     session: &ProviderSessionRef,
-    c: &clinx_decision_kernel::provider_adapter::OperationContext,
+    c: &loop_decision_kernel::provider_adapter::OperationContext,
     budget: Duration,
-) -> Vec<clinx_decision_kernel::provider_adapter::NormalizedEvent> {
+) -> Vec<loop_decision_kernel::provider_adapter::NormalizedEvent> {
     let mut all = Vec::new();
     let deadline = Instant::now() + budget;
     loop {
@@ -102,11 +102,11 @@ fn observe_until_terminal(
 
 #[test]
 fn acp_live_qualification() {
-    let Ok(provider) = std::env::var("CLINX_ACP_LIVE") else {
-        eprintln!("SKIP: set CLINX_ACP_LIVE=devin|agy|gemini to run live ACP qualification");
+    let Ok(provider) = std::env::var("LOOP_ACP_LIVE") else {
+        eprintln!("SKIP: set LOOP_ACP_LIVE=devin|agy|gemini to run live ACP qualification");
         return;
     };
-    let work = std::env::temp_dir().join(format!("clinx-acp-live-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("loop-acp-live-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let mut adapter = AcpAdapter::new(profile_for(&provider, &work));
 
@@ -115,13 +115,13 @@ fn acp_live_qualification() {
     eprintln!("caps: {:?}", caps.provider_version);
 
     let session = adapter
-        .create_session("clinx-acp-live-sess", work.to_str().unwrap(), None)
+        .create_session("loop-acp-live-sess", work.to_str().unwrap(), None)
         .expect("create_session");
     assert!(!session.provider_handle.is_empty());
 
     let c1 = ctx(&session, "op-1");
     let outcome = adapter
-        .start_turn(&session, &c1, &json!("Reply with exactly: CLINX_ACP_OK"))
+        .start_turn(&session, &c1, &json!("Reply with exactly: LOOP_ACP_OK"))
         .unwrap();
     assert_eq!(outcome, Outcome::Accepted);
     let events = observe_until_terminal(&mut adapter, &session, &c1, Duration::from_secs(300));

@@ -1,21 +1,21 @@
 [package]
-name = "clinx-decision-kernel"
+name = "loop-decision-kernel"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 publish = false
 
 [lib]
-name = "clinx_decision_kernel"
+name = "loop_decision_kernel"
 path = "src/lib.rs"
 
 [[bin]]
-name = "clinx-kernel-eval"
-path = "src/bin/clinx-kernel-eval.rs"
+name = "loop-kernel-eval"
+path = "src/bin/loop-kernel-eval.rs"
 
 [[bin]]
-name = "clinx-kernel-bench"
-path = "src/bin/clinx-kernel-bench.rs"
+name = "loop-kernel-bench"
+path = "src/bin/loop-kernel-bench.rs"
 
 [dependencies]
 serde = { version = "1.0.219", features = ["derive"] }
@@ -37,7 +37,7 @@ x509-parser = { version = "=0.18.1", features = ["verify"] }
 hmac = "=0.12.1"
 signal-hook = "=0.3.18"
 
-clinx-opaque-core = { package = "clinx-opaque", path = "../native/opaque_pairing", default-features = false }
+loop-opaque-core = { package = "loop-opaque", path = "../native/opaque_pairing", default-features = false }
 rcgen = { version = "=0.14.7", features = ["zeroize"] }
 ring = "=0.17.14"
 time = "=0.3.55"

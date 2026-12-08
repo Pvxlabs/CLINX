@@ -1,7 +1,7 @@
 //! Real OPAQUE pairing, Rust Centre/Helper children and authenticated reverse IPC.
 #![allow(dead_code)]
 use super::runtime::{Runtime, eventually};
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     native_transport::{Authority, UnixAuthority},
     node_tls,
 };
@@ -72,7 +72,7 @@ impl Drop for Daemon {
     }
 }
 fn cli(root: &Path, node: &str, args: &[&str], input: Option<&str>) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"))
         .args(["--state", root.to_str().unwrap(), "--node-id", node])
         .args(args)
         .stdin(Stdio::piped())
@@ -111,7 +111,7 @@ impl Authority for Reverse {
             "centre",
             &self.endpoint,
             10.0,
-            &json!({"protocol_version":"clinx-node-v1","operation":"authority.request","node_id":"air",
+            &json!({"protocol_version":"loop-node-v1","operation":"authority.request","node_id":"air",
         "sharing_scope":self.scope,"request_id":id,"command":op,"payload":payload}),
         )?;
         if let Some(e) = r["error_code"].as_str() {
@@ -149,7 +149,7 @@ impl Paired {
         let air = root.join("air");
         let public = cli(&centre, "centre", &["bootstrap"], None);
         let node = cli(&air, "air", &["bootstrap"], None);
-        let mut pair = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"));
+        let mut pair = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"));
         pair.arg("--state").arg(&centre).args([
             "--node-id",
             "centre",
@@ -201,7 +201,7 @@ impl Paired {
         }
         let registry = root.join("registry.sqlite3");
         let gateway = root.join("g.sock");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"));
         command
             .arg("--state")
             .arg(&centre)
@@ -211,10 +211,10 @@ impl Paired {
             .arg(&gateway)
             .arg("--provider-transport-uid")
             .arg(rustix::process::getuid().as_raw().to_string())
-            .env("CLINX_AUTHORITY", "rust")
-            .env("CLINX_RUST_SOCKET", &r.endpoint)
+            .env("LOOP_AUTHORITY", "rust")
+            .env("LOOP_RUST_SOCKET", &r.endpoint)
             .env(
-                "CLINX_RUST_UID",
+                "LOOP_RUST_UID",
                 rustix::process::getuid().as_raw().to_string(),
             );
         let (centre_child, ready) = Daemon::launch(command, root.join("centre.log"));
@@ -245,21 +245,18 @@ impl Paired {
             .unwrap()
             .execute_batch("CREATE TABLE threads(id TEXT,cwd TEXT,rollout_path TEXT);")
             .unwrap();
-        let mut helper = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"));
+        let mut helper = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"));
         helper
             .arg("helper")
-            .env("CLINX_NODE_STATE", &air)
-            .env("CLINX_NODE_HEALTH_STATE", root.join("health"))
-            .env("CLINX_NATIVE_HOME", native)
-            .env("CLINX_NODE_PORT", "0")
-            .env("CLINX_NODE_BINARY", env!("CARGO_BIN_EXE_clinx-node"))
-            .env(
-                "CLINX_PROVIDER_BINARY",
-                env!("CARGO_BIN_EXE_clinx-provider"),
-            );
+            .env("LOOP_NODE_STATE", &air)
+            .env("LOOP_NODE_HEALTH_STATE", root.join("health"))
+            .env("LOOP_NATIVE_HOME", native)
+            .env("LOOP_NODE_PORT", "0")
+            .env("LOOP_NODE_BINARY", env!("CARGO_BIN_EXE_loop-node"))
+            .env("LOOP_PROVIDER_BINARY", env!("CARGO_BIN_EXE_loop-provider"));
         let (helper_child, ready) = Daemon::launch(helper, root.join("helper.log"));
         assert_eq!(ready["runtime"], "RUST_NODE_DAEMON_V1");
-        let db = clinx_decision_kernel::node_registry::Registry::default();
+        let db = loop_decision_kernel::node_registry::Registry::default();
         db.invoke("registry.init", &json!({"path":registry}))
             .unwrap();
         let record = eventually(

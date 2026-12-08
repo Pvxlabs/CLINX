@@ -43,7 +43,7 @@ struct NativeIo {
     child: bool,
 }
 fn child(op: &str, a: &Value) -> Result<Value> {
-    let mut p = Command::new(env!("CARGO_BIN_EXE_clinx-maintenance"))
+    let mut p = Command::new(env!("CARGO_BIN_EXE_loop-maintenance"))
         .arg(op)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -133,7 +133,7 @@ impl Fixture {
         fs::create_dir(&release).unwrap();
         fs::write(
             release.join("manifest.json"),
-            json!({"source_layout":"qualified-clinx-v1"}).to_string(),
+            json!({"source_layout":"qualified-loop-v1"}).to_string(),
         )
         .unwrap();
         let output = root.join("transfer.json");
@@ -159,7 +159,7 @@ impl Fixture {
                 "initialize" => {
                     assert_eq!(
                         m["params"]["clientInfo"]["name"],
-                        "clinx-exact-native-transfer"
+                        "loop-exact-native-transfer"
                     );
                     json!({"serverInfo":{"name":"fixture"}})
                 }
@@ -205,7 +205,7 @@ impl Fixture {
                 "initialize" => {
                     assert_eq!(
                         m["params"]["clientInfo"]["name"],
-                        "clinx-exact-native-import"
+                        "loop-exact-native-import"
                     );
                     json!({})
                 }
@@ -542,7 +542,7 @@ fn exact_provider_history_keeps_existing_hundred_page_contract() {
 }
 #[test]
 fn help_needs_no_root_identity_or_config_and_documents_required_home() {
-    let output = Command::new(env!("CARGO_BIN_EXE_clinx-maintenance"))
+    let output = Command::new(env!("CARGO_BIN_EXE_loop-maintenance"))
         .arg("--help")
         .env("PATH", "/no-runtime-tools")
         .output()
@@ -556,7 +556,7 @@ fn help_needs_no_root_identity_or_config_and_documents_required_home() {
         "--release",
         "--output",
         "--destination-home",
-        "clinx-authority",
+        "loop-authority",
         "mcp-runtime.json",
     ] {
         assert!(text.contains(required));

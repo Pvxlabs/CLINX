@@ -72,7 +72,7 @@ fn exited_leader_with_descendant_holding_stdout_obeys_deadline_and_private_clean
         .collect();
     assert_eq!(pids.len(), 2);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while clinx_decision_kernel::tunnel_supervisor::invoke(
+    while loop_decision_kernel::tunnel_supervisor::invoke(
         "tunnel.group_live",
         &serde_json::json!({"pgid":pids[0]}),
     )
@@ -86,7 +86,7 @@ fn exited_leader_with_descendant_holding_stdout_obeys_deadline_and_private_clean
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
-        clinx_decision_kernel::tunnel_supervisor::process_start(&serde_json::json!(pids[1]))
+        loop_decision_kernel::tunnel_supervisor::process_start(&serde_json::json!(pids[1]))
             .is_none()
     );
     assert!(bystander.0.try_wait().unwrap().is_none());

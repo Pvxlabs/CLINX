@@ -55,7 +55,7 @@ provider_session、resource_allocation、runtime_worker、task、workspace 共 1
 - Rust node status/cancel 校验完整 host/project/thread/turn selector；历史 execution 按自身
   receipt 读取，不拿当前 Task 的 successor thread 替代。只有 Rust 确认 CANCELLED + RELEASED
   才报告取消完成。增加与 Helper 生命周期一致的无副作用 `close()`。
-- 两台 Mac 只读 SQLite 检查都没有 `clinx_execution_owners` 表，也没有 `v2_` 表。
+- 两台 Mac 只读 SQLite 检查都没有 `loop_execution_owners` 表，也没有 `v2_` 表。
   iMac：executions 0、execution_history 1、native_task_bindings 1；
   Air：executions 1、execution_history 3、无 native_task_bindings 表。
   **记录数不证明执行活性**，本轮没有修改或恢复这些记录。
@@ -127,8 +127,8 @@ Authority 为 `rust-73ad2dc733578a1e8947`，Dispatcher 为 `rust-c09215686ef963f
 Centre 为 `rust-6c0ba78d0ba4d7960131`，Observer 为 `rust-b2169586d3fb0d74e810`。
 四份 manifest 均已只读核对并保存 SHA；源码变化不等于这些产物已更新。
 
-证据目录：`/lab/runtime-worktrees/p620/clinx-cleanup4-20261024T1253Z`。
+证据目录：`/lab/runtime-worktrees/p620/loop-cleanup4-20261024T1253Z`。
 保留原测试 124 个文件的 SHA/压缩快照、前后 XML、所有失败日志、完整引用清单生成器、
 产物/设备验证脚本、包哈希、运行读回及 Git receipt。任务结束清除专属可再生 venv、
 Cargo target、复制源码/包与临时状态；Git fixture 位于任务专属
-`/data/artifacts/clinx-cleanup4-20261024T1253Z`，不保留额外 checkout。
+`/data/artifacts/loop-cleanup4-20261024T1253Z`，不保留额外 checkout。

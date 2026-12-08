@@ -2,8 +2,8 @@
 #[path = "support/observation.rs"]
 mod support;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use clinx_decision_kernel::{native_history, node_registry::Registry};
 use hmac::{Hmac, Mac};
+use loop_decision_kernel::{native_history, node_registry::Registry};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -437,7 +437,7 @@ fn copied_node_identity_never_proves_running_or_enables_control() {
     let d = Directory::new();
     let mut e = event(1, TID, "turn-1", 1);
     e["turn"]["native_state"] = json!("RUNNING");
-    e["turn"]["live_observation"] = json!({"thread_id":TID,"turn_id":"turn-1","observed_at":clinx_decision_kernel::read_projection::now(),"liveness":"LIVE"});
+    e["turn"]["live_observation"] = json!({"thread_id":TID,"turn_id":"turn-1","observed_at":loop_decision_kernel::read_projection::now(),"liveness":"LIVE"});
     d.accept("air", "one", json!([e])).unwrap();
     d.scopes.borrow_mut().insert("imac".into(), scope());
     d.registry
@@ -468,7 +468,7 @@ fn receipt_freshness_never_extends_source_liveness_or_implies_completion() {
         let d = Directory::new();
         let mut e = event(1, TID, "turn-1", 1);
         e["turn"]["native_state"] = json!("RUNNING");
-        let at = clinx_decision_kernel::read_projection::now() - age;
+        let at = loop_decision_kernel::read_projection::now() - age;
         e["turn"]["live_observation"] =
             json!({"thread_id":TID,"turn_id":"turn-1","observed_at":at,"liveness":"LIVE"});
         d.accept("air", "stream", json!([e])).unwrap();
@@ -491,7 +491,7 @@ fn receipt_freshness_never_extends_source_liveness_or_implies_completion() {
         );
     }
     for state in ["DISCONNECTED", "TIMED_OUT"] {
-        assert!(!clinx_decision_kernel::native_history::terminal(state));
+        assert!(!loop_decision_kernel::native_history::terminal(state));
     }
 }
 
@@ -505,7 +505,7 @@ fn canonical_terminal_is_independent_of_the_reported_codex_state() {
         e["turn"]["execution_ref"] = json!("exec-one");
         e["turn"]["execution_state"] = json!(state);
         e["turn"]["native_state"] = json!("RUNNING");
-        e["turn"]["live_observation"] = json!({"thread_id":TID,"turn_id":"turn-1","observed_at":clinx_decision_kernel::read_projection::now(),"liveness":"LIVE"});
+        e["turn"]["live_observation"] = json!({"thread_id":TID,"turn_id":"turn-1","observed_at":loop_decision_kernel::read_projection::now(),"liveness":"LIVE"});
         d.accept("air", "stream", json!([e])).unwrap();
         let p = d.read("list", json!({})).unwrap()["items"][0].clone();
         assert_eq!(p["turn"]["execution_state"], state);
@@ -517,7 +517,7 @@ fn canonical_terminal_is_independent_of_the_reported_codex_state() {
 }
 #[test]
 fn release_observation_marker_and_invalid_unicode_cursor_fail_promptly() {
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_clinx-node"))
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_loop-node"))
         .arg("--observation-contract")
         .env_clear()
         .stdout(std::process::Stdio::piped())

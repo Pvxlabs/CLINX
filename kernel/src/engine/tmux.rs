@@ -1,11 +1,11 @@
 //! tmux lifecycle for the native interactive `claude` PTY.
 //!
 //! Every target is addressed with tmux's exact-match form `=<name>:` so a
-//! session named `clx-abc` can never resolve to `clx-abc-2`. Sessions are
+//! session named `loop-abc` can never resolve to `loop-abc-2`. Sessions are
 //! pre-created at submit time so a client can attach before execution starts;
 //! the scheduler replaces the placeholder pane with `respawn-pane -k`.
 //!
-//! The reaper only ever considers `clx-*` sessions and honours `@clx_keep=1`.
+//! The reaper only ever considers `loop-*` sessions and honours `@loop_keep=1`.
 
 use crate::engine::{EngineConfig, Result, model, store::Store};
 use regex::Regex;
@@ -23,12 +23,12 @@ use std::{
     time::Duration,
 };
 
-pub const SESSION_PREFIX: &str = "clx-";
-pub const OWNER: &str = "clinx-engine";
-pub const OPT_TASK_REF: &str = "@clx_task_ref";
-pub const OPT_OWNER: &str = "@clx_owner";
-pub const OPT_CREATED_AT: &str = "@clx_created_at";
-pub const OPT_KEEP: &str = "@clx_keep";
+pub const SESSION_PREFIX: &str = "loop-";
+pub const OWNER: &str = "loop-engine";
+pub const OPT_TASK_REF: &str = "@loop_task_ref";
+pub const OPT_OWNER: &str = "@loop_owner";
+pub const OPT_CREATED_AT: &str = "@loop_created_at";
+pub const OPT_KEEP: &str = "@loop_keep";
 
 const TAG_PATTERN: &str = r"^[a-z][a-z0-9-]{1,31}$";
 
@@ -46,7 +46,7 @@ pub fn validate_tag(tag: &str) -> Result<()> {
     Ok(())
 }
 
-/// `clx-<first 12 hex chars of the task ref>` or `clx-<tag>`.
+/// `loop-<first 12 hex chars of the task ref>` or `loop-<tag>`.
 pub fn session_name(task_ref: &str, tag: Option<&str>) -> Result<String> {
     if let Some(tag) = tag {
         validate_tag(tag)?;
@@ -206,7 +206,7 @@ pub fn ensure_placeholder(
     Ok(Placeholder::Created)
 }
 
-/// Mouse-wheel scrolling inside `clx-*` sessions.
+/// Mouse-wheel scrolling inside `loop-*` sessions.
 ///
 /// The observed root cause of "agy cannot scroll in tmux": the global default
 /// is `mouse off` (no `~/.tmux.conf` on this host), while `agy` neither enables
@@ -429,7 +429,7 @@ pub fn write_prompt(dir: &Path, task_ref: &str, prompt: &str) -> Result<PathBuf>
 
 /// Inject a prepared prompt file into the pane after the TUI is ready.
 pub fn inject_prompt(bin: &str, name: &str, task_ref: &str, path: &Path) -> Result<()> {
-    let buffer = format!("clx-{}", &task_ref[..task_ref.len().min(18)]);
+    let buffer = format!("loop-{}", &task_ref[..task_ref.len().min(18)]);
     load_buffer(bin, &buffer, path)?;
     paste_buffer(bin, &buffer, name)?;
     send_enter(bin, name)
@@ -444,8 +444,8 @@ pub struct SessionInfo {
     pub keep: bool,
 }
 
-const SESSION_FORMAT: &str = "#{session_name}\t#{@clx_task_ref}\t#{@clx_owner}\t\
-                             #{@clx_created_at}\t#{@clx_keep}";
+const SESSION_FORMAT: &str = "#{session_name}\t#{@loop_task_ref}\t#{@loop_owner}\t\
+                             #{@loop_created_at}\t#{@loop_keep}";
 
 pub fn list_sessions(bin: &str) -> Result<Vec<SessionInfo>> {
     let args = vec!["list-sessions".into(), "-F".into(), SESSION_FORMAT.into()];
@@ -486,7 +486,7 @@ fn pool_age(created_at: Option<&str>, now: u64) -> Option<u64> {
 }
 
 /// Pure retention decision, kept separate so the policy is testable without a
-/// live tmux server. Only `clx-*` names can ever be returned.
+/// live tmux server. Only `loop-*` names can ever be returned.
 pub fn plan(
     sessions: &[SessionInfo],
     tasks: &[crate::engine::store::TmuxTaskRow],
@@ -550,7 +550,7 @@ pub fn reap(bin: &str, store: &Store, keep_s: u64, orphan_keep_s: u64) -> Result
     let victims = plan(&sessions, &tasks, model::unix_now(), keep_s, orphan_keep_s);
     for name in &victims {
         if let Err(error) = kill_session(bin, name) {
-            eprintln!("clinx-engine reaper: {name}: {error}");
+            eprintln!("loop-engine reaper: {name}: {error}");
         }
     }
     Ok(victims)
@@ -570,7 +570,7 @@ pub fn spawn_reaper(store: Arc<Store>, config: Arc<EngineConfig>, stop: Arc<Atom
                 return;
             }
             if let Err(error) = reap(&bin, &store, keep_s, orphan_keep_s) {
-                eprintln!("clinx-engine reaper: {error}");
+                eprintln!("loop-engine reaper: {error}");
             }
             for _ in 0..600 {
                 if stop.load(Ordering::Acquire) {
@@ -617,13 +617,13 @@ impl Runtime {
             return Ok(false);
         }
         let mut env = self.env.clone();
-        env.push(("CLINX_TASK_REF".into(), task_ref.to_owned()));
-        env.push(("CLINX_TMUX_SESSION".into(), session.to_owned()));
+        env.push(("LOOP_TASK_REF".into(), task_ref.to_owned()));
+        env.push(("LOOP_TMUX_SESSION".into(), session.to_owned()));
         ensure_placeholder(&self.bin, session, task_ref, &env)?;
         Ok(true)
     }
 
-    /// Best-effort projection for `clinx_get_task`.
+    /// Best-effort projection for `loop_get_task`.
     pub fn inspect(&self, session: &str) -> serde_json::Value {
         if !self.enabled {
             return json!({"alive": false, "error": "TMUX_UNAVAILABLE"});

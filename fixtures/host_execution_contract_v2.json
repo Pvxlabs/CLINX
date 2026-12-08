@@ -1938,15 +1938,15 @@
         "target": ""
       },
       "arguments": {
-        "name": ".clinx-host-executor-fixture"
+        "name": ".loop-host-executor-fixture"
       },
       "expected": {
         "argv": [
           "touch",
           "--",
-          "${ROOT}/.clinx-host-executor-fixture"
+          "${ROOT}/.loop-host-executor-fixture"
         ],
-        "target": ".clinx-host-executor-fixture",
+        "target": ".loop-host-executor-fixture",
         "mutating": true,
         "resource": null,
         "cwd": "${ROOT}"
@@ -1960,16 +1960,16 @@
         "target": ""
       },
       "arguments": {
-        "name": ".clinx-host-executor-fixture"
+        "name": ".loop-host-executor-fixture"
       },
       "expected": {
         "argv": [
           "rm",
           "-f",
           "--",
-          "${ROOT}/.clinx-host-executor-fixture"
+          "${ROOT}/.loop-host-executor-fixture"
         ],
-        "target": ".clinx-host-executor-fixture",
+        "target": ".loop-host-executor-fixture",
         "mutating": true,
         "resource": null,
         "cwd": "${ROOT}"

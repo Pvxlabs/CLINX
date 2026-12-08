@@ -1,6 +1,6 @@
 //! Frozen original urllib/BridgeConfig oracles and actual native CLI processes.
 //! All state is disposable; no LAN discovery, deployed Helper or task is touched.
-use clinx_decision_kernel::discovery_bootstrap;
+use loop_decision_kernel::discovery_bootstrap;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -32,7 +32,7 @@ fn run(mut command: Command, input: &[u8]) -> Output {
     child.wait_with_output().unwrap()
 }
 fn node(root: &Path, arguments: &[&str], input: &Value) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_clinx-node"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_loop-node"));
     c.args(arguments)
         .current_dir(root)
         .env_clear()
@@ -45,7 +45,7 @@ fn config(root: &Path, op: &str, arguments: Value) -> Value {
     let output = node(
         root,
         &[],
-        &json!({"protocol":"CLINX_REQUEST_PIPE_V1","mode":"config","operation":op,"arguments":arguments}),
+        &json!({"protocol":"LOOP_REQUEST_PIPE_V1","mode":"config","operation":op,"arguments":arguments}),
     );
     assert!(
         output.status.success(),
@@ -108,7 +108,7 @@ fn native_toml_preserves_original_bridge_config_symlinks_order_and_aliases() {
 fn native_gui_private_pipe_is_bounded_python_free_and_forget_idempotent() {
     let t = tempfile::tempdir().unwrap();
     for wire in ["[]\n".to_owned(), format!("{}\n", "x".repeat(4097))] {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_clinx-node"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loop-node"));
         c.arg("--discovery-gui")
             .env_clear()
             .env("HOME", t.path())
@@ -122,7 +122,7 @@ fn native_gui_private_pipe_is_bounded_python_free_and_forget_idempotent() {
         );
     }
     for _ in 0..2 {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_clinx-node"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loop-node"));
         c.arg("--discovery-gui")
             .env_clear()
             .env("HOME", t.path())
@@ -138,7 +138,7 @@ fn native_gui_private_pipe_is_bounded_python_free_and_forget_idempotent() {
     let peers: Value = serde_json::from_slice(
         &fs::read(
             t.path()
-                .join("Library/Application Support/CLINX Monitor/Devices/peers.json"),
+                .join("Library/Application Support/LOOP Monitor/Devices/peers.json"),
         )
         .unwrap(),
     )
@@ -149,12 +149,12 @@ fn launcher() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("bin/clinx")
+        .join("bin/loop")
 }
 #[test]
 fn native_device_cli_and_shell_launcher_require_no_python_and_keep_exact_arguments() {
     let t = tempfile::tempdir().unwrap();
-    let binary = env!("CARGO_BIN_EXE_clinx-device");
+    let binary = env!("CARGO_BIN_EXE_loop-device");
     let mut c = Command::new(binary);
     c.arg("--device-cli-contract");
     let o = run(c, b"");
@@ -163,8 +163,8 @@ fn native_device_cli_and_shell_launcher_require_no_python_and_keep_exact_argumen
     let mut c = Command::new(launcher());
     c.arg("--help")
         .current_dir(t.path())
-        .env("CLINX_DEVICE_BINARY", binary)
-        .env("CLINX_PYTHON", "/absent-python");
+        .env("LOOP_DEVICE_BINARY", binary)
+        .env("LOOP_PYTHON", "/absent-python");
     let o = run(c, b"");
     assert!(o.status.success());
     assert!(
@@ -186,8 +186,8 @@ fn native_device_cli_and_shell_launcher_require_no_python_and_keep_exact_argumen
         "--json",
     ])
     .current_dir(t.path())
-    .env("CLINX_DEVICE_BINARY", &recorder)
-    .env("CLINX_PYTHON", "/absent-python");
+    .env("LOOP_DEVICE_BINARY", &recorder)
+    .env("LOOP_PYTHON", "/absent-python");
     let o = run(c, b"");
     assert!(o.status.success());
     let args = o
@@ -240,7 +240,7 @@ fn native_cli_rejects_every_original_invalid_input_before_state_or_network() {
             "SECURITY_BLOCKER_DEV_ONLY",
         ),
     ] {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_clinx-device"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loop-device"));
         c.arg("--config")
             .arg(t.path().join("missing.toml"))
             .args(args)
@@ -258,8 +258,8 @@ fn native_cli_rejects_every_original_invalid_input_before_state_or_network() {
     let mut c = Command::new(launcher());
     c.args(["devices", "--allow-dev-pairing", "--state-dir"])
         .arg(&state)
-        .env("CLINX_DEVICE_BINARY", env!("CARGO_BIN_EXE_clinx-device"))
-        .env("CLINX_PYTHON", "/absent-python");
+        .env("LOOP_DEVICE_BINARY", env!("CARGO_BIN_EXE_loop-device"))
+        .env("LOOP_PYTHON", "/absent-python");
     let o = run(c, b"");
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(o.stderr, b"DEVICE_ERROR: SECURITY_BLOCKER_DEV_ONLY\n");
@@ -269,7 +269,7 @@ fn native_cli_rejects_every_original_invalid_input_before_state_or_network() {
     missing
         .args(["devices", "--state-dir"])
         .arg(&state)
-        .env("CLINX_DEVICE_BINARY", t.path().join("absent-native-device"));
+        .env("LOOP_DEVICE_BINARY", t.path().join("absent-native-device"));
     let output = run(missing, b"");
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
@@ -307,13 +307,13 @@ fn pairing_terminal_cancellation_restores_every_original_termios_field() {
         .unwrap();
     let before = rustix::termios::tcgetattr(&slave).unwrap();
     let t = tempfile::tempdir().unwrap();
-    let mut bootstrap = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"));
+    let mut bootstrap = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"));
     bootstrap
         .arg("--state")
         .arg(t.path().join("device"))
         .args(["--node-id", "air", "bootstrap"]);
     assert!(run(bootstrap, b"").status.success());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_clinx-node-daemon"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loop-node-daemon"))
         .arg("--state")
         .arg(t.path().join("device"))
         .args([

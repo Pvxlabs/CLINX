@@ -186,7 +186,7 @@ struct SSHSettingsView: View {
                 .font(DS.Font.bodyEmphasis)
                 .foregroundStyle(DS.Palette.textPrimary)
             checkLine("SSH 免密连通", ok: probe.sshReachable)
-            checkLine("远端 Loop 引擎与 MCP（clinx-engine / clinx-mcp）", ok: probe.mcpReady && probe.engineReady)
+            checkLine("远端 Loop 引擎与 MCP（loop-engine / loop-mcp）", ok: probe.mcpReady && probe.engineReady)
             checkLine("tmux 交互会话支持", ok: probe.tmuxReady)
             checkLine(
                 probe.availableCLIs.isEmpty

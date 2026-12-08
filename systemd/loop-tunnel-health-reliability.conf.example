@@ -1,0 +1,6 @@
+# Companion to loop-tunnel-reliability.conf.example. NOT INSTALLED.
+# The old MainPID check expects tunnel-client itself; the new MainPID is the supervisor.
+# Deploy only with the paired full-unit/CAS package from loop-build build-tunnel-release.
+[Service]
+ExecStart=
+ExecStart=/RELEASE/loop-tunnel status --state-dir %h/.local/state/loop/tunnel-reliability

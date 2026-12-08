@@ -241,12 +241,12 @@ impl<A: Authority, R: Reads> Api<A, R> {
             return Err("CALL_ARGUMENT_INVALID".into());
         }
         match name {
-            "clinx_get_capabilities" => Ok(
+            "loop_get_capabilities" => Ok(
                 json!({"authority":"RUST","capabilities":["prepare","start","cancel","receipt_readback","native_result","native_adoption","policy_reauthorization"],"legacy_history":false,"host_tools":true,"read_only":true}),
             ),
-            "clinx_prepare_execution" => self.prepare(a),
-            "clinx_start_execution" => self.start(a),
-            "clinx_cancel_execution" => {
+            "loop_prepare_execution" => self.prepare(a),
+            "loop_start_execution" => self.start(a),
+            "loop_cancel_execution" => {
                 if !truth(&a["execution_ref"])
                     || nonnull(a, "task_ref")
                     || nonnull(a, "native_turn_id")
@@ -255,12 +255,12 @@ impl<A: Authority, R: Reads> Api<A, R> {
                 }
                 self.call("cancel",json!({"execution_ref":a["execution_ref"],"approved":default(a,"approved",json!(false))}))
             }
-            "clinx_adopt_conversation" => self.adopt(a),
-            "clinx_cancel_adoption" => self.call(
+            "loop_adopt_conversation" => self.adopt(a),
+            "loop_cancel_adoption" => self.call(
                 "cancel_adoption",
                 json!({"adoption_ref":a["adoption_ref"],"approved":default(a,"approved",json!(false))}),
             ),
-            "clinx_find_task" => {
+            "loop_find_task" => {
                 let rows = self
                     .tasks()?
                     .into_iter()
@@ -285,7 +285,7 @@ impl<A: Authority, R: Reads> Api<A, R> {
                     .collect::<Vec<_>>();
                 Ok(json!({"tasks":rows,"read_only":true}))
             }
-            "clinx_list_projects" => {
+            "loop_list_projects" => {
                 let p = self.call("list_projects", json!({}))?;
                 let rows = p["projects"]
                     .as_array()
@@ -305,8 +305,8 @@ impl<A: Authority, R: Reads> Api<A, R> {
                     .collect::<Vec<_>>();
                 Ok(json!({"projects":rows,"read_only":true}))
             }
-            "clinx_get_prepared_request" => self.prepared(a),
-            "clinx_get_effective_authority" => {
+            "loop_get_prepared_request" => self.prepared(a),
+            "loop_get_effective_authority" => {
                 required(a, &["task_ref"])?;
                 let e = self.call("effective_policy", json!({"task_ref":a["task_ref"]}))?;
                 if nonnull(a, "requested_operations") && !a["requested_operations"].is_array() {
@@ -326,7 +326,7 @@ impl<A: Authority, R: Reads> Api<A, R> {
                     json!({"task_ref":a["task_ref"],"future_execution_policy":e["task"]["execution_policy"],"policy_hash":e["task"]["policy_hash"],"effective_authority":{"authority":"RUST","operation_scopes":scopes,"denied_scopes":e["denied_scopes"]},"requirements_evaluated":nonnull(a,"requested_operations"),"requirements_covered":if nonnull(a,"requested_operations"){json!(missing.is_empty())}else{Value::Null},"missing_operations":missing,"read_only":true}),
                 )
             }
-            "clinx_prepare_policy_reauthorization" => {
+            "loop_prepare_policy_reauthorization" => {
                 required(
                     a,
                     &[
@@ -343,21 +343,21 @@ impl<A: Authority, R: Reads> Api<A, R> {
                 let r=self.call("prepare_policy",json!({"approved":default(a,"approved",json!(false)),"task_ref":a["task_ref"],"expected_policy_hash":a["expected_policy_hash"],"target_policy":policy,"reason":a["reason"]}))?;
                 Ok(policy_result(&r))
             }
-            "clinx_apply_policy_reauthorization" => {
+            "loop_apply_policy_reauthorization" => {
                 required(a, &["prepared_reauthorization_ref"])?;
                 let r=self.call("apply_policy",json!({"prepared_reauthorization_ref":a["prepared_reauthorization_ref"],"approved":default(a,"approved",json!(false)),"expected_request_hash":a["expected_request_hash"],"expected_task_ref":a["expected_task_ref"]}))?;
                 Ok(policy_result(&r))
             }
-            "clinx_register_derived_git_target" => {
+            "loop_register_derived_git_target" => {
                 required(a, &["task_ref", "path", "ownership_evidence"])?;
                 self.call("register_git_target",json!({"approved":default(a,"approved",json!(false)),"task_ref":a["task_ref"],"path":a["path"],"ownership_evidence":a["ownership_evidence"],"creation_host_execution_ref":a["creation_host_execution_ref"]}))
             }
-            "clinx_revoke_derived_git_target" => {
+            "loop_revoke_derived_git_target" => {
                 required(a, &["task_ref", "target"])?;
                 self.call("revoke_git_target",json!({"approved":default(a,"approved",json!(false)),"task_ref":a["task_ref"],"target":a["target"]}))
             }
-            "clinx_get_status" => self.read(a, false),
-            "clinx_get_context" => self.read(a, true),
+            "loop_get_status" => self.read(a, false),
+            "loop_get_context" => self.read(a, true),
             _ => Err("UNKNOWN_TOOL".into()),
         }
     }
@@ -1001,8 +1001,8 @@ pub fn host_readback(mut r: Value, turn: &Value) -> Value {
     let mut rows = vec![];
     for item in turn["items"].as_array().into_iter().flatten() {
         if item["type"] != "dynamicToolCall"
-            || item["namespace"] != "clinx"
-            || item["tool"] != "clinx_host_operation"
+            || item["namespace"] != "loop"
+            || item["tool"] != "loop_host_operation"
         {
             continue;
         }
@@ -1191,7 +1191,7 @@ fn desktop(
     budget: usize,
     cursor: Option<&str>,
 ) -> Result<Value> {
-    let credential = std::env::var("CLINX_NATIVE_OBSERVER_TOKEN_FILE")
+    let credential = std::env::var("LOOP_NATIVE_OBSERVER_TOKEN_FILE")
         .map_err(|_| "NATIVE_OBSERVER_NOT_CONFIGURED")?;
     let token = std::fs::read_to_string(credential).map_err(|_| "NATIVE_OBSERVER_UNAVAILABLE")?;
     let token = token.trim();
@@ -1470,7 +1470,7 @@ mod tests {
     }
     #[test]
     fn host_receipt_reconciliation_does_not_undo_rust_terminal_state() {
-        let turn = json!({"items":[{"type":"dynamicToolCall","namespace":"clinx","tool":"clinx_host_operation","id":"call","success":true,"contentItems":[{"text":"{\"reconciliation_required\":true,\"error\":\"ACK_LOST\"}"}]}]});
+        let turn = json!({"items":[{"type":"dynamicToolCall","namespace":"loop","tool":"loop_host_operation","id":"call","success":true,"contentItems":[{"text":"{\"reconciliation_required\":true,\"error\":\"ACK_LOST\"}"}]}]});
         let active = host_readback(json!({"resource_state":"HELD"}), &turn);
         assert_eq!(active["reconciliation_required"], true);
         let terminal = host_readback(

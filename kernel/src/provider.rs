@@ -102,7 +102,7 @@ pub fn error_diagnostic(code: &str, stage: &str, remote: &Value) -> Value {
     // its diagnostic rather than trusting arbitrary serialized fields.
     if code.len() <= 4096
         && let Ok(v) = serde_json::from_str::<Value>(code)
-        && v["contract"] == "CLINX_PROVIDER_DIAGNOSTIC_V1"
+        && v["contract"] == "LOOP_PROVIDER_DIAGNOSTIC_V1"
     {
         let safe_code = token(&v["code"]);
         let remote = json!({"code":v["rpc_code"],"type":token(&v["provider_type"]),
@@ -190,7 +190,7 @@ pub fn error_diagnostic(code: &str, stage: &str, remote: &Value) -> Value {
         _ if code == "PROVIDER_UNAVAILABLE" || code == "PROVIDER_DELIVERY_UNKNOWN" => "NETWORK",
         _ => "UNKNOWN",
     };
-    json!({"contract":"CLINX_PROVIDER_DIAGNOSTIC_V1","code":code,"category":category,"request_stage":stage,
+    json!({"contract":"LOOP_PROVIDER_DIAGNOSTIC_V1","code":code,"category":category,"request_stage":stage,
         "rpc_code":remote["code"].as_i64(),"provider_type":provider_type,
         "provider_code":provider_code,"codex_error_info":token(&json!(variant)),
         "http_status":status,"message_redacted":!remote["message"].is_null(),
@@ -491,7 +491,7 @@ impl Client {
             return Err("PROVIDER_HANDSHAKE_INVALID".into());
         }
         if initialize {
-            client.request("initialize", json!({"clientInfo":{"name":"clinx-rust-transport","title":"CLINX Rust Transport","version":"1"},"capabilities":{"experimentalApi":true}}))?;
+            client.request("initialize", json!({"clientInfo":{"name":"loop-rust-transport","title":"LOOP Rust Transport","version":"1"},"capabilities":{"experimentalApi":true}}))?;
             client.send(&json!({"method":"initialized"}), Instant::now() + timeout)?;
         }
         Ok(client)
@@ -667,7 +667,7 @@ impl Client {
     ) -> Result<Value> {
         self.last_error = None;
         self.sequence += 1;
-        let id = json!(format!("clinx-rust-{}", self.sequence));
+        let id = json!(format!("loop-rust-{}", self.sequence));
         let deadline = Instant::now() + self.timeout;
         self.send(&json!({"id":id,"method":method,"params":params}), deadline)?;
         // Unsolicited native approvals/tool requests belong to Desktop. Never
@@ -846,7 +846,7 @@ mod tests {
     }
     #[test]
     fn websocket_fragment_ping_identity_and_unsolicited_requests() {
-        let path = std::env::temp_dir().join(format!("clinx-ws-{}.sock", std::process::id()));
+        let path = std::env::temp_dir().join(format!("loop-ws-{}.sock", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();

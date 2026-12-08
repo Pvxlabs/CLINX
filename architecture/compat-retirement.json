@@ -70,7 +70,7 @@
   ],
   "node_contract_original_cases": 24,
   "policy_profile": {
-    "entrypoint": "clinx-mcp --policy-maintenance --config <compiled mcp-runtime.json> --stdio",
+    "entrypoint": "loop-mcp --policy-maintenance --config <compiled mcp-runtime.json> --stdio",
     "read_config": "Install/build generated JSON only; retired Python entrypoint had accepted TOML",
     "scope": "Same existing Authority policy CAS; four tools; exact keys and mandatory approval/review hash/task; no observation/execution/recovery worker",
     "bug_fix": "Baseline declared four tools but exposed only prepare/apply; both read review tools now actually available",
@@ -118,7 +118,7 @@
     "config-compile-receipt.json": "cf8129e24e2434fc1de052ff9e0ebf229f2efd3dda14f9f6c2d3a8740fa2726d",
     "mcp-retirement-impact-map.json": "fc789eb8d2b91500f23cb2063b4615f347e2ff1a19502f92fbec8952198b7578"
   },
-  "evidence_directory": "/data/artifacts/clinx-compat-retirement-20261025",
+  "evidence_directory": "/data/artifacts/loop-compat-retirement-20261025",
   "mcp_historical_retirement_impact": {
     "baseline": "29f72a6",
     "source_file": "kernel/tests/mcp_retirement_qualification.rs",
@@ -187,7 +187,7 @@
         "original_id": "test_rust_native_routing::test_managed_historical_read_uses_exact_turn_despite_changed_native_cwd",
         "before": {
           "status": "failure",
-          "message": "ModuleNotFoundError: No module named 'clinx.transport.rust_transport'"
+          "message": "ModuleNotFoundError: No module named 'loop.transport.rust_transport'"
         },
         "after_original_python": "UNCHANGED_SOURCE_IMPORT_UNAVAILABLE",
         "classification": "RUST_REPLACEMENT_PASS_ORIGINAL_FAILED_BEFORE",
@@ -253,7 +253,7 @@
         "original_id": "test_rust_native_routing::test_transport_sends_to_observed_native_cwd_and_preserves_prompt",
         "before": {
           "status": "failure",
-          "message": "ImportError: cannot import name 'rust_transport' from 'clinx.transport' (/data/artifacts/cr25l/tests/../clinx/transport/__init__.py)"
+          "message": "ImportError: cannot import name 'rust_transport' from 'loop.transport' (/data/artifacts/cr25l/tests/../loop/transport/__init__.py)"
         },
         "after_original_python": "UNCHANGED_SOURCE_IMPORT_UNAVAILABLE",
         "classification": "RUST_REPLACEMENT_PASS_ORIGINAL_FAILED_BEFORE",
@@ -543,7 +543,7 @@
         },
         "after_original_python": {
           "status": "failure",
-          "message": "AssertionError: 'MCP_SERVER=BLOCKED' not found in \"/usr/bin/python3.12: can't open file '/data/artifacts/cr25a_local/clinx/mcp/mcp_server.py': [Errno 2] No such file or directory\\n\""
+          "message": "AssertionError: 'MCP_SERVER=BLOCKED' not found in \"/usr/bin/python3.12: can't open file '/data/artifacts/cr25a_local/loop/mcp/mcp_server.py': [Errno 2] No such file or directory\\n\""
         },
         "classification": "RUST_EQUIVALENT_PASS",
         "rust_test": "kernel/tests/mcp_retirement_qualification.rs::missing_config_is_stderr_only_failclosed_for_native_entrypoint",
@@ -749,7 +749,7 @@
       }
     ],
     "retirement_evidence": {
-      "prompt_functions_before_callers": "29f72a6:clinx/contracts/workspace_contract.py:75:def reject_unstructured_workspace(prompt):\n29f72a6:clinx/contracts/workspace_contract.py:83:def workspace_from_prompt(prompt):",
+      "prompt_functions_before_callers": "29f72a6:loop/contracts/workspace_contract.py:75:def reject_unstructured_workspace(prompt):\n29f72a6:loop/contracts/workspace_contract.py:83:def workspace_from_prompt(prompt):",
       "mcp_api_before_after_identical_sha256": "a05c713e79e0d91975163b9169fd7e8c6bd469df72f591c5a73d783342f1c2f0",
       "registry_before_after_identical_sha256": "d4d8d9d3bd7d8af74dcc1fe26787e66dbfa8faa1f4adcf8d4fc48ab7e4065e8c",
       "registry_semantics": "Do not put routing requirements only in prompt. Native exact thread uses live native cwd; explicit workspace_contract can otherwise supply absolute cwd.",
@@ -765,43 +765,43 @@
   },
   "deleted_python": [
     {
-      "path": "clinx/contracts/workspace_contract.py",
+      "path": "loop/contracts/workspace_contract.py",
       "lines": 143,
       "bytes": 5671,
       "sha256": "cbf3e5a22a758b5cda7379b1da562f870886346bd30f1e57234d10126811b0f2"
     },
     {
-      "path": "clinx/discovery/monitor_helper.py",
+      "path": "loop/discovery/monitor_helper.py",
       "lines": 17,
       "bytes": 436,
       "sha256": "517a8b64e3217013ee0e4823a074c6530e432e943bcc09a89cb9f522ff984c49"
     },
     {
-      "path": "clinx/mcp/mcp_server.py",
+      "path": "loop/mcp/mcp_server.py",
       "lines": 389,
       "bytes": 19464,
       "sha256": "57a8ce463407985d83ccb51ae4c70723aac9dabbc8092c949ccf2d54b1e72a14"
     },
     {
-      "path": "clinx/monitor/native_associations.py",
+      "path": "loop/monitor/native_associations.py",
       "lines": 26,
       "bytes": 539,
       "sha256": "1dbc2011f6d7ae64cfea5df373b09c0f96035b0b702b7f9d7f1f7ce0b321d107"
     },
     {
-      "path": "clinx/monitor/observation_mcp.py",
+      "path": "loop/monitor/observation_mcp.py",
       "lines": 30,
       "bytes": 1262,
       "sha256": "0f17258a9e80dc467522a4973ec52390ec26a3b51f09a8d019409fea0c3202c4"
     },
     {
-      "path": "clinx/monitor/rust_monitor.py",
+      "path": "loop/monitor/rust_monitor.py",
       "lines": 170,
       "bytes": 5407,
       "sha256": "bf38b9abb91ba6d3078ff39747852d9c4de92e51b25226721ad516b375b0c7a9"
     },
     {
-      "path": "clinx/provider/liveness.py",
+      "path": "loop/provider/liveness.py",
       "lines": 16,
       "bytes": 753,
       "sha256": "b3a6e73e0c6e9e6eee9ffc6cf8551bd116f42f24a5addadf713b4bd0f5b87e95"

@@ -4,7 +4,7 @@ import SwiftUI
 //
 // Figma source of truth: "Design Principles" 04 (shape + label + color), the "Components"
 // page (status system) and the "Developer Handoff" page (Status mapping — observer → UI)
-// of `CLINX Monitor UI/UX Redesign`.
+// of `LOOP Monitor UI/UX Redesign`.
 //
 // One execution-state system is shared by row, pill, sidebar and inspector. Every state carries
 // a unique glyph so state never depends on colour alone.
@@ -398,7 +398,7 @@ struct TimelineItem: Identifiable, Equatable {
 /// Observer event kinds → human timeline titles.
 ///
 /// The Observer wire model deliberately carries no event payload, so a timeline row shows
-/// the canonical event reference as mono metadata instead of free text (docs/CLINX_MONITOR.md
+/// the canonical event reference as mono metadata instead of free text (docs/LOOP_MONITOR.md
 /// forbids exposing raw stdout/stderr/argv/reasoning).
 enum EventPresentation {
     static func kind(for observerKind: String) -> TimelineKind {

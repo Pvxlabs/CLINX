@@ -7,7 +7,7 @@
 2026-10-02 已实现正式重新授权、参数化 workflow 和同一 Task 的 Provider 合约绑定；
 是否已激活及生产验收结果以当前 acceptance receipt 为准。下文保留 2026-10-01 的设计与验证历史。
 
-2026-10-01。本次为本地源码修复，不代表 CLINX 运行态已经升级或 ORION application 已部署。
+2026-10-01。本次为本地源码修复，不代表 LOOP 运行态已经升级或 ORION application 已部署。
 
 ## 已实现的开发默认值
 
@@ -20,7 +20,7 @@ Host 权限。`build_execution_policy`、`build_development_policy`、prepare �
 原生路径不注入 Host-only 指令、不注册 Host 动态工具、不依赖 `development_command`
 的 argv 白名单或 HostExecutor 的 PATH。Codex sandbox、approval、网络边界和宿主 OS
 限制仍然有效；原生工具受阻时必须报告阻塞，不能改走其他通道。native prompt 保留
-`CLINX_EXECUTION_RESULT` 结果格式和禁止嵌套 execution 的说明。
+`LOOP_EXECUTION_RESULT` 结果格式和禁止嵌套 execution 的说明。
 受管 native 执行沿用已有的精确 task/execution/thread/turn 结果收尾机制；监听完成事件
 不需要 Host handler，结果解析、证据和租约释放仍由原机制决定，不能仅凭 Provider 完成记 PASS。
 
@@ -31,7 +31,7 @@ policy、route、lease、target 和 operation 校验。开发权限不包含生�
 
 ## 长期职责
 
-- CLINX：一次性任务目标授权、身份与租约、启动/恢复、进度与证据。
+- LOOP：一次性任务目标授权、身份与租约、启动/恢复、进度与证据。
 - Codex：在批准的原生 workspace 中读取、编辑和运行开发工具。
 - 部署器：校验制品 SHA/摘要、参数、plan、迁移、依赖、幂等性和恢复条件。
 
@@ -47,7 +47,7 @@ controller adoption 完成不能当作 application deploy 完成。
 ## 2026-10-01 历史状态：当时无正式接口
 
 源码核查：`mcp_server.py` 的正式工具只有 prepare/start/cancel 及上下文查询；
-`ClinxIntegration.prepare_execution` 拒绝覆盖 sealed policy；
+`LoopIntegration.prepare_execution` 拒绝覆盖 sealed policy；
 `TaskRegistry.update_routing_identity` 保持 surface/authority 等字段不可变。
 `TaskDispatcher.migrate_provider_thread` 仅支持 `DYNAMIC_TOOL_SCHEMA_UPGRADE`，
 不是 policy 重新授权；它现在也必须具有现存的显式 Host policy。
@@ -77,7 +77,7 @@ python3 -m pytest -q tests/test_native_workspace_policy.py tests/test_bridge.py 
   tests/test_m9.py tests/test_m12.py tests/test_m13.py tests/test_m13b.py tests/test_m13c.py \
   tests/test_pvx1812_completion.py tests/test_tool_delivery.py tests/test_pvx1807_remediation.py tests/test_provider_adapters.py
 python3 -m pytest -q tests/test_m5.py tests/test_m7.py tests/test_m8.py tests/test_m10.py tests/test_m11.py
-CLINX_LIVE_DELIVERY_ACCEPTANCE=0 python3 -m pytest -q
+LOOP_LIVE_DELIVERY_ACCEPTANCE=0 python3 -m pytest -q
 git diff --check
 ```
 
@@ -92,4 +92,4 @@ git diff --check
 旧 sealed policy continuation/reopen、未授权生产拒绝、能力/实际 route 一致、无 Host-only prompt，
 以及 native 自动收尾与精确身份校验。已有 Host 安全负向测试和结果投递不重放回归继续保留。
 真实受管 Provider、生产工作流、ORION application 发布和生产权限均未验证。
-本次不重启服务、不推送、不部署 CLINX、不修改 `bridge.toml` 权限或 Monitor 工作。
+本次不重启服务、不推送、不部署 LOOP、不修改 `bridge.toml` 权限或 Monitor 工作。

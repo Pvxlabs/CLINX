@@ -251,7 +251,7 @@ fn client_id(thread: &str, key: &str) -> String {
     ];
     let mut hash = Sha1::new();
     hash.update(namespace);
-    hash.update(format!("clinx-native-input:{thread}:{key}"));
+    hash.update(format!("loop-native-input:{thread}:{key}"));
     let mut bytes: [u8; 20] = hash.finalize().into();
     bytes[6] = (bytes[6] & 15) | 0x50;
     bytes[8] = (bytes[8] & 63) | 0x80;

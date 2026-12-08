@@ -1,74 +1,74 @@
 {
-  "schema": "CLINX_NODE_DISCOVERY_ASSERTION_MIGRATION_V1",
+  "schema": "LOOP_NODE_DISCOVERY_ASSERTION_MIGRATION_V1",
   "baseline": "52f6ce9",
   "source_files": [
     {
-      "path": "clinx/discovery/__init__.py",
+      "path": "loop/discovery/__init__.py",
       "sha256": "15f14c863835e00638e6d309c0dbf22052f629f73b2e22e754bd6bdaa53a0be9",
       "lines": 6
     },
     {
-      "path": "clinx/discovery/cli.py",
+      "path": "loop/discovery/cli.py",
       "sha256": "03b28276e0711a4bb23d8841922b61d10132cc2f15f0eb807f1081b584c8a381",
       "lines": 66
     },
     {
-      "path": "clinx/discovery/discovery.py",
+      "path": "loop/discovery/discovery.py",
       "sha256": "899ccca398a10a5a675916a5cf443846b1a69fba309e673e0ebc6008d8d27417",
       "lines": 253
     },
     {
-      "path": "clinx/discovery/identity.py",
+      "path": "loop/discovery/identity.py",
       "sha256": "e7021d8c5ef648ab9f24e548693079533578a2fb962052a69a47e3bfd5221552",
       "lines": 222
     },
     {
-      "path": "clinx/discovery/observer_bootstrap.py",
+      "path": "loop/discovery/observer_bootstrap.py",
       "sha256": "9ab188a2557163e3a3ae410b4227e7cc76edc2c0f2069b75b0ade07a1e6080d2",
       "lines": 20
     },
     {
-      "path": "clinx/discovery/pairing.py",
+      "path": "loop/discovery/pairing.py",
       "sha256": "629521624132c70d27214abeed20508544f52c77b9ea2e888cf52fd1f981ef6f",
       "lines": 229
     },
     {
-      "path": "clinx/discovery/transport.py",
+      "path": "loop/discovery/transport.py",
       "sha256": "1327d46bdb0f035cd95d32406e98ff7be703b7b56b836688adb81e6e0cbfd75e",
       "lines": 221
     },
     {
-      "path": "clinx/nodes/__init__.py",
+      "path": "loop/nodes/__init__.py",
       "sha256": "4db173bc54caaac2ac23b62cd836caf9e9be9ad4910c36a68c13c1ab7b82852f",
       "lines": 1
     },
     {
-      "path": "clinx/nodes/network_worker.py",
+      "path": "loop/nodes/network_worker.py",
       "sha256": "e2632d49c17d9b86dee23a973ba11b3180a473e797cee17569b1d2badc97edce",
       "lines": 160
     },
     {
-      "path": "clinx/nodes/node_centre_entrypoint.py",
+      "path": "loop/nodes/node_centre_entrypoint.py",
       "sha256": "7775afb875e34d6f1cd1e550d003aae402ddde622a525c8078057b195e4ec251",
       "lines": 33
     },
     {
-      "path": "clinx/nodes/node_protocol.py",
+      "path": "loop/nodes/node_protocol.py",
       "sha256": "627f1b22f14b6a3630c9d33bbcee3da185fe2d82b647ef68b6f0a7a2ab5117a7",
       "lines": 734
     },
     {
-      "path": "clinx/nodes/node_runtime.py",
+      "path": "loop/nodes/node_runtime.py",
       "sha256": "eaa4e6b1d033321277e4ffb657800860ff594092a6e5b8b26a3aa2d04874d570",
       "lines": 273
     },
     {
-      "path": "clinx/nodes/provider_relay.py",
+      "path": "loop/nodes/provider_relay.py",
       "sha256": "b5049265d71d9fc3af496c59a0ed6326b8cdbfab397a40e291a1a01999d957f9",
       "lines": 154
     },
     {
-      "path": "clinx/nodes/rust_node_adapter.py",
+      "path": "loop/nodes/rust_node_adapter.py",
       "sha256": "652155647e10b78496ec1a5fffe01366e869ec9e9fb1f309a4d87033387a8c7c",
       "lines": 64
     }
@@ -1434,7 +1434,7 @@
             },
             {
               "line": 84,
-              "original": "assert hashlib.sha256(binary.read_bytes()).digest() == hashlib.sha256((binaries/'clinx-node').read_bytes()).digest()",
+              "original": "assert hashlib.sha256(binary.read_bytes()).digest() == hashlib.sha256((binaries/'loop-node').read_bytes()).digest()",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {
@@ -1884,7 +1884,7 @@
             },
             {
               "line": 87,
-              "original": "assert receipt[\"required_helpers\"] == [\"clinx-provider\", \"clinx-node\", \"clinx-node-daemon\"]",
+              "original": "assert receipt[\"required_helpers\"] == [\"loop-provider\", \"loop-node\", \"loop-node-daemon\"]",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {
@@ -2012,7 +2012,7 @@
           "line": 111,
           "parameters": [],
           "status": "RETIRED_PYTHON_OBJECT_CONTRACT",
-          "reason": "Retired Python centre entrypoint and monkeypatched ROOT locator have no callers. Native packaged CLINXNodeService resolves the explicit three sibling Helper executables and is launched/restarted in an actual App layout.",
+          "reason": "Retired Python centre entrypoint and monkeypatched ROOT locator have no callers. Native packaged LoopNodeService resolves the explicit three sibling Helper executables and is launched/restarted in an actual App layout.",
           "targets": [
             {
               "path": "kernel/tests/node_python_retirement_qualification.rs",
@@ -2025,7 +2025,7 @@
               "line": 119,
               "original": "assert entrypoint.daemon_binary() == str(binary)",
               "status": "RETIRED_PYTHON_OBJECT_CONTRACT",
-              "reason": "Retired Python centre entrypoint and monkeypatched ROOT locator have no callers. Native packaged CLINXNodeService resolves the explicit three sibling Helper executables and is launched/restarted in an actual App layout.",
+              "reason": "Retired Python centre entrypoint and monkeypatched ROOT locator have no callers. Native packaged LoopNodeService resolves the explicit three sibling Helper executables and is launched/restarted in an actual App layout.",
               "targets": [
                 {
                   "path": "kernel/tests/node_python_retirement_qualification.rs",
@@ -2038,7 +2038,7 @@
               "line": 121,
               "original": "pytest.raises(RuntimeError, match=\"RUST_NODE_DAEMON_REQUIRED\")",
               "status": "RETIRED_PYTHON_OBJECT_CONTRACT",
-              "reason": "Retired Python centre entrypoint and monkeypatched ROOT locator have no callers. Native packaged CLINXNodeService resolves the explicit three sibling Helper executables and is launched/restarted in an actual App layout.",
+              "reason": "Retired Python centre entrypoint and monkeypatched ROOT locator have no callers. Native packaged LoopNodeService resolves the explicit three sibling Helper executables and is launched/restarted in an actual App layout.",
               "targets": [
                 {
                   "path": "kernel/tests/node_python_retirement_qualification.rs",
@@ -2754,7 +2754,7 @@
             },
             {
               "line": 96,
-              "original": "assert names == {\"clinx_list_observations\", \"clinx_get_observation\", \"clinx_get_observation_context\", \"clinx_get_observation_activity\"}",
+              "original": "assert names == {\"loop_list_observations\", \"loop_get_observation\", \"loop_get_observation_context\", \"loop_get_observation_activity\"}",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {
@@ -2913,7 +2913,7 @@
             },
             {
               "line": 124,
-              "original": "assert api.call(\"clinx_list_observations\")[\"structuredContent\"][\"items\"] == []",
+              "original": "assert api.call(\"loop_list_observations\")[\"structuredContent\"][\"items\"] == []",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {
@@ -3070,7 +3070,7 @@
           "assertions": [
             {
               "line": 269,
-              "original": "assert {\"clinx_get_context\", \"clinx_get_observation_context\"} <= tools",
+              "original": "assert {\"loop_get_context\", \"loop_get_observation_context\"} <= tools",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {
@@ -3082,7 +3082,7 @@
             },
             {
               "line": 272,
-              "original": "assert api.call(\"clinx_get_observation\", dict(observation_id=observation))[\"structuredContent\"][\"item\"][\"task_ref\"] == \"task-exact\"",
+              "original": "assert api.call(\"loop_get_observation\", dict(observation_id=observation))[\"structuredContent\"][\"item\"][\"task_ref\"] == \"task-exact\"",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {
@@ -3094,7 +3094,7 @@
             },
             {
               "line": 273,
-              "original": "assert api.call(\"clinx_get_observation_activity\", dict(observation_id=observation))[\"structuredContent\"][\"read_only\"]",
+              "original": "assert api.call(\"loop_get_observation_activity\", dict(observation_id=observation))[\"structuredContent\"][\"read_only\"]",
               "status": "SEMANTIC_OBLIGATION_PRESERVED",
               "targets": [
                 {

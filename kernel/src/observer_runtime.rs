@@ -66,37 +66,37 @@ pub struct Observer {
 }
 impl Observer {
     pub fn from_env() -> Result<Arc<Self>> {
-        let token = env("CLINX_OBSERVER_TOKEN");
+        let token = env("LOOP_OBSERVER_TOKEN");
         if !token_valid(&token) {
             return Err(
-                "CLINX_OBSERVER_TOKEN must be a 32..256 character URL-safe credential".into(),
+                "LOOP_OBSERVER_TOKEN must be a 32..256 character URL-safe credential".into(),
             );
         }
-        let hosts: Value = serde_json::from_str(&std::env::var("CLINX_OBSERVER_CODEX_HOST_IDS").unwrap_or_else(|_| "{}".into()))
-            .map_err(|_| "CLINX_OBSERVER_CODEX_HOST_IDS must map canonical hosts to configured Desktop host IDs")?;
+        let hosts: Value = serde_json::from_str(&std::env::var("LOOP_OBSERVER_CODEX_HOST_IDS").unwrap_or_else(|_| "{}".into()))
+            .map_err(|_| "LOOP_OBSERVER_CODEX_HOST_IDS must map canonical hosts to configured Desktop host IDs")?;
         if !hosts.as_object().is_some_and(|m| {
             m.values()
                 .all(|v| v.as_str().is_some_and(|s| HOST.is_match(s)))
         }) {
-            return Err("CLINX_OBSERVER_CODEX_HOST_IDS must map canonical hosts to configured Desktop host IDs".into());
+            return Err("LOOP_OBSERVER_CODEX_HOST_IDS must map canonical hosts to configured Desktop host IDs".into());
         }
-        let port = std::env::var("CLINX_OBSERVER_PORT").unwrap_or_else(|_| "8766".into());
+        let port = std::env::var("LOOP_OBSERVER_PORT").unwrap_or_else(|_| "8766".into());
         let port = crate::python_numeric::integer_text(&port)
             .map_err(|_| "OBSERVER_HTTP_BIND_FAILED")?
             .parse::<u16>()
             .map_err(|_| "OBSERVER_HTTP_BIND_FAILED")?;
-        let path = env("CLINX_OBSERVER_DB");
-        let endpoint = env("CLINX_OBSERVER_RUST_MCP");
+        let path = env("LOOP_OBSERVER_DB");
+        let endpoint = env("LOOP_OBSERVER_RUST_MCP");
         if !truth(&endpoint) && !truth(&path) {
-            return Err("CLINX_OBSERVER_DB must identify the existing canonical registry".into());
+            return Err("LOOP_OBSERVER_DB must identify the existing canonical registry".into());
         }
         let home = std::env::var("HOME").map_err(|_| "NATIVE_INDEX_UNAVAILABLE")?;
         Self::new(
             json!({
                 "credential":token,"path":path,"mcp":endpoint,"codex_host_ids":hosts,
-                "port":port,"audit_methods":std::env::var("CLINX_OBSERVER_AUDIT_METHODS").ok().as_deref()==Some("1"),
+                "port":port,"audit_methods":std::env::var("LOOP_OBSERVER_AUDIT_METHODS").ok().as_deref()==Some("1"),
                 "native_home":Path::new(&home).join(".codex"),
-                "native_observer_socket":env("CLINX_NATIVE_OBSERVER_SOCKET"),
+                "native_observer_socket":env("LOOP_NATIVE_OBSERVER_SOCKET"),
                 "probe_program":std::env::current_exe().ok(),
             }),
             Directory::from_env()?,
@@ -184,7 +184,7 @@ impl Observer {
                         Path::new(text(&a["endpoint"])),
                         Duration::from_secs(3),
                     )?;
-                    client.request("initialize",json!({"clientInfo":{"name":"clinx-native-observer","title":"CLINX read-only Observer","version":"1"},"capabilities":{"experimentalApi":true}}))?;
+                    client.request("initialize",json!({"clientInfo":{"name":"loop-native-observer","title":"LOOP read-only Observer","version":"1"},"capabilities":{"experimentalApi":true}}))?;
                     client.send_message(&json!({"method":"initialized"}))?;
                     let result = client.request(
                         "thread/read",
@@ -280,10 +280,10 @@ impl Observer {
             "store" => self.store(method, args),
             "network" if truth(&self.config["mcp"]) => self.mcp(
                 match method {
-                    "list" => "clinx_list_observations",
-                    "detail" => "clinx_get_observation",
-                    "context" => "clinx_get_observation_context",
-                    "activity" => "clinx_get_observation_activity",
+                    "list" => "loop_list_observations",
+                    "detail" => "loop_get_observation",
+                    "context" => "loop_get_observation_context",
+                    "activity" => "loop_get_observation_activity",
                     _ => return Err("OBSERVER_READ_ONLY".into()),
                 },
                 args,
@@ -365,7 +365,7 @@ fn fault(target: &str, code: &str) -> Value {
 
 pub fn desktop_read_remote(args: &Value) -> Result<Value> {
     let mut a = args.clone();
-    a["credential"] = env("CLINX_NATIVE_OBSERVER_TOKEN_FILE");
+    a["credential"] = env("LOOP_NATIVE_OBSERVER_TOKEN_FILE");
     native_observer_bridge::Runtime::default().invoke("native_observer.desktop_read", &a, |op,a| {
         if op != "desktop.http" { return Err("NATIVE_OBSERVER_CALLBACK_INVALID".into()); }
         let mut query = json!({"context":if truth(&a["context"]){1}else{0},"recent_turns":a.get("recent_turns").cloned().unwrap_or(json!(8)),"max_bytes":a.get("max_bytes").cloned().unwrap_or(json!(32000))});

@@ -1,17 +1,17 @@
 > 文档分类：SUPERSEDED。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](../CONTRACTS.md)与[架构](../REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# ADR-001: CLINX V2 Architecture Baseline
+# ADR-001: LOOP V2 Architecture Baseline
 
 - **Status:** Accepted as architecture baseline
 - **Date:** 2026-09-10
-- **Decision owners:** CLINX maintainers
+- **Decision owners:** LOOP maintainers
 - **Scope:** Architecture and migration direction only
-- **Related review:** [CLINX V2 Architecture Review](./v2-review.md)
+- **Related review:** [LOOP V2 Architecture Review](./v2-review.md)
 
 ## 1. Decision
 
-CLINX will evolve into an:
+LOOP will evolve into an:
 
 ```text
 AI Engineering Control Plane
@@ -23,7 +23,7 @@ It will not remain merely a:
 coding agent dispatcher
 ```
 
-The V2 architecture will preserve CLINX V1's identity, policy, evidence, host-execution, finalization, and public-boundary safeguards while changing the durable unit of execution ownership.
+The V2 architecture will preserve LOOP V1's identity, policy, evidence, host-execution, finalization, and public-boundary safeguards while changing the durable unit of execution ownership.
 
 The core lifecycle will be modeled as:
 
@@ -113,7 +113,7 @@ This decision addresses the V1 limitations that prevent reliable long-running co
 | Attribute | Decision |
 |---|---|
 | **Responsibility** | Encapsulates provider-specific state such as session, thread, turn, conversation, resume token, capability snapshot, provider version, and event cursor. |
-| **Ownership** | Owned by the provider adapter. Core services reference it through opaque CLINX identifiers. |
+| **Ownership** | Owned by the provider adapter. Core services reference it through opaque LOOP identifiers. |
 | **Lifecycle authority** | The provider adapter creates, binds, resumes, pauses, migrates, marks unavailable, and closes sessions under an attempt command. |
 | **Persistence requirement** | Durable. Provider continuity and correlation metadata must survive control-plane and worker restarts, with sensitive fields restricted from public projections. |
 
@@ -396,7 +396,7 @@ Candidate Rust runtime-kernel responsibilities are:
 - worker supervisor;
 - event engine.
 
-This ADR does not commit CLINX to a Rust production migration. Rust adoption requires prototype validation of:
+This ADR does not commit LOOP to a Rust production migration. Rust adoption requires prototype validation of:
 
 - deterministic transition behavior and idempotency;
 - crash and restart recovery;
@@ -433,8 +433,8 @@ The prototype must validate a stable language-neutral contract. Production migra
 
 This ADR does **not**:
 
-- replace CLINX V1 immediately;
-- rewrite all CLINX code;
+- replace LOOP V1 immediately;
+- rewrite all LOOP code;
 - introduce a Rust production runtime;
 - change existing MCP contracts;
 - change existing qualification requirements;

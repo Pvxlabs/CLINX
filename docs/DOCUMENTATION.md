@@ -1,7 +1,7 @@
 # 文档标准与维护规则
 
 用途：统一文档权威、证据和维护方式。适用范围：全部版本控制文档与新增报告。
-状态：CURRENT。验证：`clinx-source-audit --check-project`；人工核对事实与命令副作用。
+状态：CURRENT。验证：`loop-source-audit --check-project`；人工核对事实与命令副作用。
 
 ## 单一事实定义
 

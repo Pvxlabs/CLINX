@@ -66,8 +66,8 @@
     }
   },
   "deleted_files": [
-    "clinx/mcp/consultation_schema.py",
-    "clinx/mcp/rust_mcp.py"
+    "loop/mcp/consultation_schema.py",
+    "loop/mcp/rust_mcp.py"
   ],
   "deleted_file_lines": 111,
   "python_net_lines": -911,
@@ -143,12 +143,12 @@
     "database_modified": false,
     "real_tasks_operated": false
   },
-  "evidence": "/data/artifacts/clinx-mcp-rust-20261025",
+  "evidence": "/data/artifacts/loop-mcp-rust-20261025",
   "build_hashes": {
-    "clinx-native-transport": "cd4956ed23fe2fd8241e57123e1d076a63d3e30478f24c2464cfab779f6260d3",
-    "clinx-mcp-relay": "c7f7af33c79090deeba511fd3a0361124078e63b73db70201e619f4b925b65f1",
-    "clinx-runtime": "433c33bfcce5436c5ae74348d2a04a5079327f1473c9f0bcc9d06845de6d0c0f",
-    "clinx-mcp": "ab51117f209e6cbe2bbb156c01ec8481c7ac8a3cfa36d8cb1e667d5931c0ae32",
-    "clinx-provider": "379907e773866456e0ecc348e587e66fa9fdb4e80f8486f93bd7cc6580ba1512"
+    "loop-native-transport": "cd4956ed23fe2fd8241e57123e1d076a63d3e30478f24c2464cfab779f6260d3",
+    "loop-mcp-relay": "c7f7af33c79090deeba511fd3a0361124078e63b73db70201e619f4b925b65f1",
+    "loop-runtime": "433c33bfcce5436c5ae74348d2a04a5079327f1473c9f0bcc9d06845de6d0c0f",
+    "loop-mcp": "ab51117f209e6cbe2bbb156c01ec8481c7ac8a3cfa36d8cb1e667d5931c0ae32",
+    "loop-provider": "379907e773866456e0ecc348e587e66fa9fdb4e80f8486f93bd7cc6580ba1512"
   }
 }

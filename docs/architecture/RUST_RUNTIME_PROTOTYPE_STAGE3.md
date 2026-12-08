@@ -5,10 +5,10 @@
 
 # 第三阶段：隔离 Rust Runtime 原型
 
-任务：`CLINX-STAGE3-RUST-RUNTIME-20261022`。
+任务：`LOOP-STAGE3-RUST-RUNTIME-20261022`。
 现有协调任务：`task_23207b6af2084484ab2c53d4f842b8b0`，
-标题 `CLINX P3 Rust Runtime Prototype`；复用其既有 workspace lease，未创建第二个托管执行。
-冻结语义唯一来源：`CLINX_EXECUTION_CORE_V1 / 1.0.0` 的文档、35 个 golden fixtures 和
+标题 `LOOP P3 Rust Runtime Prototype`；复用其既有 workspace lease，未创建第二个托管执行。
+冻结语义唯一来源：`LOOP_EXECUTION_CORE_V1 / 1.0.0` 的文档、35 个 golden fixtures 和
 Python 校验器。四个 P2 文件与 P2 回执中的 SHA-256 一致，没有修改 V1 或历史 family。
 
 实现状态：`PROTOTYPE_QUALIFIED`，`NON_AUTHORITATIVE`，`NOT_DEPLOYED`。
@@ -17,7 +17,7 @@ Python 继续协调；没有任何现行 runtime/Owner/Finalizer/TaskRegistry �
 ## 实现与输入可信边界
 
 复用 `kernel/Cargo.toml`，增加 `execution_core.rs`、`runtime_lab.rs` 和
-`clinx-runtime-lab` binary。原 `CLINX_KERNEL_V1` 和 `RUNTIME_WORKER_V1` reader 保留；
+`loop-runtime-lab` binary。原 `LOOP_KERNEL_V1` 和 `RUNTIME_WORKER_V1` reader 保留；
 没有新 Cargo 项目、新依赖、checkout 或数据库 migration。
 `serde_json` 仅增加既有 `float_roundtrip` feature：定向差分先证明默认浮点解析造成
 合法 payload hash 不匹配，再修解析并增加 256 个固定种子回归样本。新 canonical writer
@@ -42,11 +42,11 @@ fencing、incarnation、sequence 和 hash；它不认证这些事实的来源，
 非有限数和非法 frame fail closed。
 
 ```json
-{"protocol_version":"CLINX_RUNTIME_LAB_V1","request_id":"unique-durable-command-id","operation":"inspect","payload":{}}
+{"protocol_version":"LOOP_RUNTIME_LAB_V1","request_id":"unique-durable-command-id","operation":"inspect","payload":{}}
 ```
 
-输出保留相同 `request_id`，固定 `protocol_version=CLINX_RUNTIME_LAB_V1`、
-`contract_family=CLINX_EXECUTION_CORE_V1`、`contract_version=1.0.0`、
+输出保留相同 `request_id`，固定 `protocol_version=LOOP_RUNTIME_LAB_V1`、
+`contract_family=LOOP_EXECUTION_CORE_V1`、`contract_version=1.0.0`、
 `authority=NON_AUTHORITATIVE`，结果放在 `result`。
 `APPLY` 只表示本地原型接纳，绝不是执行许可。`extensions` 的诊断语义为 `NOT_COVERED`；
 不改变判断，但仍纳入原事件完整性 hash。
@@ -99,7 +99,7 @@ state/event/本地 receipt 的提交单元是一条 journal frame；它不是生
 部分 terminal bundle、hash/顺序/身份损坏 REJECT；dispatch/ACK/观察/结果证据不足保留
 `HOLD_UNKNOWN`。`RECOVERY_REQUIRED` 不变成终态或资源可用证明。
 
-测试专用 `CLINX_RUNTIME_LAB_CRASH` 可在原型子进程的下列点 `exit(86)`：
+测试专用 `LOOP_RUNTIME_LAB_CRASH` 可在原型子进程的下列点 `exit(86)`：
 
 | 窗口 | 重启证据 |
 |---|---|
@@ -118,7 +118,7 @@ state/event/本地 receipt 的提交单元是一条 journal frame；它不是生
 
 ```sh
 python3 scripts/qualify_rust_runtime.py \
-  --output /lab/runtime-worktrees/p620/artifacts/clinx-runtime-qualification-UNIQUE
+  --output /lab/runtime-worktrees/p620/artifacts/loop-runtime-qualification-UNIQUE
 ```
 
 脚本只运行冻结 CLI、本阶段 Python 差分测试、Rust library 单元测试和 fmt/clippy/Ruff；
@@ -129,14 +129,14 @@ python3 scripts/qualify_rust_runtime.py \
 已构建 binary 可手动启动：
 
 ```sh
-/path/to/qualification/bin/clinx-runtime-lab --lab-dir /path/to/NEW-lab-journal --init
+/path/to/qualification/bin/loop-runtime-lab --lab-dir /path/to/NEW-lab-journal --init
 ```
 
 输入上面的 inspect NDJSON 即可回读。省略 `--init` 重开同一个 lab journal。
 `runtime_lab.reference.run` 是有超时的一次性 Python 子进程协调入口；失败不自动重试。
 
 本次证据目录：
-`/lab/runtime-worktrees/p620/artifacts/clinx-rust-runtime-20261022T042100Z`。
+`/lab/runtime-worktrees/p620/artifacts/loop-rust-runtime-20261022T042100Z`。
 
 | 定向 gate | 结果 |
 |---|---|

@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class TypographyTests: XCTestCase {
     func testPreferencesPersistSeparatelyAndResetWithoutTouchingOtherSettings() throws {
-        let suite = "CLINXMonitorTests.typography.\(UUID().uuidString)"
+        let suite = "LOOPMonitorTests.typography.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("https://unchanged.example", forKey: "monitor.observerEndpoint")
@@ -56,7 +56,7 @@ final class TypographyTests: XCTestCase {
     }
 
     func testPersistedInterfaceSizeAffectsFontTokensAtRenderTime() throws {
-        let suite = "CLINXMonitorTests.typography-render.\(UUID().uuidString)"
+        let suite = "LOOPMonitorTests.typography-render.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = TypographyPreferences(store: defaults)

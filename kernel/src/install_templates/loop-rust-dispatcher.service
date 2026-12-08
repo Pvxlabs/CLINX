@@ -1,0 +1,35 @@
+[Unit]
+Description=LOOP Rust native and Host execution transport
+After=loop-rust-authority.service
+Requires=loop-rust-authority.service
+[Service]
+User=loop-transport
+Group=loop-transport
+SupplementaryGroups=loop-ipc
+Environment=LOOP_AUTHORITY=rust
+Environment=LOOP_RUST_SOCKET=@RUN@/authority.sock
+Environment=LOOP_RUST_UID=@AUTHORITY_UID@
+Environment=LOOP_RUST_NATIVE_TRANSPORT=@RELEASE@/loop-native-transport
+Environment=LOOP_RUST_WORKER_LAUNCHER=@RELEASE@/host-worker
+ExecStart=@RELEASE@/loop-native-transport --socket @RUN@/authority.sock --authority-uid @AUTHORITY_UID@ --host-config @ROOT@/config/host-runtime.json
+BindReadOnlyPaths=@DESKTOP_PARENT@:/tmp/codex-daemon-@WORKER_UID@
+ReadWritePaths=@ROOT@/transport
+InaccessiblePaths=@ROOT@/authority @RUN@-api /run/user/1001 -/run/docker.sock -/run/containerd
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+
+ProtectSystem=no
+ProtectHome=no
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0077
+KillMode=control-group
+Restart=on-failure
+RestartSec=3

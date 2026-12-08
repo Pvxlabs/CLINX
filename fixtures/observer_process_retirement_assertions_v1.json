@@ -1,5 +1,5 @@
 {
-  "schema": "CLINX_OBSERVER_PROCESS_RETIREMENT_ASSERTIONS_V1",
+  "schema": "LOOP_OBSERVER_PROCESS_RETIREMENT_ASSERTIONS_V1",
   "baseline_commit": "52f6ce9244baa1dcfb4a7b514f2ca9c569e67e12",
   "original_source": {
     "path": "fixtures/test_rust_observer_runtime.py",
@@ -136,7 +136,7 @@
       "source": "fixtures/test_rust_observer_runtime.py",
       "function": "test_bad_configuration_never_initializes_source",
       "parameterization": [
-        "pytest.mark.parametrize(\n    \"values,error\",\n    [\n        ({\"CLINX_OBSERVER_TOKEN\": \"bad\"}, \"CLINX_OBSERVER_TOKEN\"),\n        ({\"CLINX_OBSERVER_CODEX_HOST_IDS\": \"[]\"}, \"CLINX_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"CLINX_OBSERVER_CODEX_HOST_IDS\": '{\"p620\":\"host/name\"}'}, \"CLINX_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"CLINX_OBSERVER_PORT\": \"65536\"}, \"OBSERVER_HTTP_BIND_FAILED\"),\n    ],\n)"
+        "pytest.mark.parametrize(\n    \"values,error\",\n    [\n        ({\"LOOP_OBSERVER_TOKEN\": \"bad\"}, \"LOOP_OBSERVER_TOKEN\"),\n        ({\"LOOP_OBSERVER_CODEX_HOST_IDS\": \"[]\"}, \"LOOP_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"LOOP_OBSERVER_CODEX_HOST_IDS\": '{\"p620\":\"host/name\"}'}, \"LOOP_OBSERVER_CODEX_HOST_IDS\"),\n        ({\"LOOP_OBSERVER_PORT\": \"65536\"}, \"OBSERVER_HTTP_BIND_FAILED\"),\n    ],\n)"
       ],
       "rust_targets": [
         "kernel/tests/observer_process_retirement_qualification.rs::invalid_token_never_initializes_source",
@@ -464,7 +464,7 @@
         },
         {
           "line": 291,
-          "original": "assert name in {\"clinx_get_capabilities\", \"clinx_list_observations\"}",
+          "original": "assert name in {\"loop_get_capabilities\", \"loop_list_observations\"}",
           "rust_targets": [
             "kernel/tests/observer_process_retirement_qualification.rs::monitor_reuses_mcp_read_transport_without_historical_database"
           ]

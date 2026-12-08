@@ -1,5 +1,5 @@
 //! Offline routing changes retain the existing writer, command chain and tasks.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Role},
     execution_core,
@@ -13,12 +13,12 @@ fn fixture() -> (tempfile::TempDir, Store, Policy, Policy) {
         .tempdir()
         .unwrap();
     let root = d.path().canonicalize().unwrap();
-    let old: Policy = serde_json::from_value(json!({"projects":[{"alias":"clinx","host":"p620","cwd":Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()}],"endpoints":["/old.sock"],"lease_ms":120000,"host_operations":[],"derived_git_roots":[]})).unwrap();
+    let old: Policy = serde_json::from_value(json!({"projects":[{"alias":"loop","host":"p620","cwd":Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()}],"endpoints":["/old.sock"],"lease_ms":120000,"host_operations":[],"derived_git_roots":[]})).unwrap();
     let mut v = serde_json::to_value(&old).unwrap();
     v["projects"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"alias":"clinx","host":"air","cwd":"/only-on-air/clinx"}));
+        .push(json!({"alias":"loop","host":"air","cwd":"/only-on-air/loop"}));
     v["endpoints"] = json!(["/old.sock", "/air.sock"]);
     v["provider_routes"] = json!({"p620":["/old.sock"],"air":["/air.sock"]});
     let next = serde_json::from_value(v).unwrap();
@@ -110,7 +110,7 @@ fn wrong_authority_stale_cas_and_nonadditive_changes_leave_policy_unchanged() {
 fn active_execution_blocks_extension_then_terminal_cancel_preserves_rows() {
     let (d, mut s, old, next) = fixture();
     let id = s.identity.clone();
-    let p = s.business(Role::Api,&old,"prepare","prepare",&json!({"prompt":"fixture","title":"fixture","host":"p620","project":"clinx","approved":true})).unwrap();
+    let p = s.business(Role::Api,&old,"prepare","prepare",&json!({"prompt":"fixture","title":"fixture","host":"p620","project":"loop","approved":true})).unwrap();
     let e = s
         .business(
             Role::Api,
@@ -204,7 +204,7 @@ fn cli_requires_approval_and_owner_writer_lock() {
         "--operation-id".into(),
         "cli".into(),
     ];
-    let output = Command::new(env!("CARGO_BIN_EXE_clinx-maintenance"))
+    let output = Command::new(env!("CARGO_BIN_EXE_loop-maintenance"))
         .args(&args)
         .output()
         .unwrap();
@@ -213,7 +213,7 @@ fn cli_requires_approval_and_owner_writer_lock() {
         String::from_utf8_lossy(&output.stderr)
             .contains("APPROVED_EXACT_POLICY_ARGUMENTS_REQUIRED")
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_clinx-maintenance"))
+    let output = Command::new(env!("CARGO_BIN_EXE_loop-maintenance"))
         .args(&args)
         .arg("--approved")
         .output()
@@ -221,7 +221,7 @@ fn cli_requires_approval_and_owner_writer_lock() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("WRITER_ALREADY_ACTIVE"));
     drop(s);
-    let output = Command::new(env!("CARGO_BIN_EXE_clinx-maintenance"))
+    let output = Command::new(env!("CARGO_BIN_EXE_loop-maintenance"))
         .args(&args)
         .arg("--approved")
         .output()

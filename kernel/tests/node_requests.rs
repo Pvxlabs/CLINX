@@ -1,6 +1,6 @@
 //! Node ownership and request receipts survive the same atomic transaction as
 //! task admission; no network claim can submit Transport evidence.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Project, Role},
 };
@@ -42,7 +42,7 @@ fn call(s: &mut Store, r: &Value) -> Result<Value, String> {
 
 #[test]
 fn scoped_admission_cancel_receipts_restart_and_conflicts() {
-    let root = std::env::temp_dir().join(format!("clinx-node-requests-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("loop-node-requests-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     let mut s = Store::open(&root, true).unwrap();
@@ -181,7 +181,7 @@ fn scoped_admission_cancel_receipts_restart_and_conflicts() {
 fn node_owner_and_receipt_commit_together_at_fault_boundaries() {
     for point in ["BEFORE_BUSINESS_COMMIT", "AFTER_BUSINESS_COMMIT"] {
         let root =
-            std::env::temp_dir().join(format!("clinx-node-fault-{}-{point}", std::process::id()));
+            std::env::temp_dir().join(format!("loop-node-fault-{}-{point}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let mut s = Store::open(&root, true).unwrap();

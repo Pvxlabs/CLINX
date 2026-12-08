@@ -7,7 +7,7 @@
 [第四轮清理](RUST_MIGRATION_CLEANUP_PHASE4.md)。以下为本轮当时的独立基线和结果。
 
 基准 `efd14cd2e0c2811f5276358cbcc73532ff2f23c0`，canonical 仓库
-`/home/pvxlabs/dev/clinx`，分支 `main`。开始时受控工作区干净；本地忽略的 `tests/`
+`/home/pvxlabs/dev/loop`，分支 `main`。开始时受控工作区干净；本地忽略的 `tests/`
 129 个文件保持原字节、原断言。没有部署、重启现役服务、修改已安装 Mac App/配置、
 操作现役任务或写生产数据库。
 
@@ -28,8 +28,8 @@
 | `codex_prompt`、`write_dispatch_record`、`wait_for_codex_result`、`is_git_repo`、Linear `doctor` | 退役调用链的专用实现与工具，无现役调用方 |
 | CLI `run` / `once` / `doctor` | 删除命令注册和启动尾部，README 不再指导启动旧轮询服务 |
 | `native_input_recovery`、Bridge reconciliation | 移除第二轮已删除的 Authority token/submit 和 borrowed transaction 分支；保留普通兼容事务、原生输入精确读回与原有 completion 路径 |
-| `bin/clinx`、`local_discovery.cli` | `devices/pair/serve` 直接走发现入口，配置读取来自 `runtime_config`；其他明确的本地兼容命令才延迟导入 Bridge |
-| `bin/clinx-context-mcp` | 保留原有环境清理边界，改为执行现有 `rust_stdio.py`，连接 `/run/clinx-rust-api/mcp.sock`；不再默认构造 Python 后端 |
+| `bin/loop`、`local_discovery.cli` | `devices/pair/serve` 直接走发现入口，配置读取来自 `runtime_config`；其他明确的本地兼容命令才延迟导入 Bridge |
+| `bin/loop-context-mcp` | 保留原有环境清理边界，改为执行现有 `rust_stdio.py`，连接 `/run/loop-rust-api/mcp.sock`；不再默认构造 Python 后端 |
 
 本轮的源码 MCP 启动器没有被所检查的现役服务或 Codex MCP 配置引用。验证使用临时 launcher
 和 relay stub，没有通过它连接生产 socket。既有 `TaskDispatcher`、Registry、M9 和设备恢复
@@ -96,7 +96,7 @@ NRestarts=1 没有增加。旧 Python 服务仍 masked/inactive。源码 HEAD �
 iMac Helper PID `26275`、Air Helper PID `76622`，实际入口均为已安装 App 的
 `node_service_entrypoint.py --node-service`。前轮核对 iMac `execute_tasks=true`、Air false，
 两台都有本地执行配置且 DB 无实验 Authority/runtime/fence schema。本轮额外确认 iMac
-进程没有 `CLINX_AUTHORITY`、`CLINX_RUST_SOCKET`、`CLINX_RUST_UID`；已安装的
+进程没有 `LOOP_AUTHORITY`、`LOOP_RUST_SOCKET`、`LOOP_RUST_UID`；已安装的
 `rust_integration.enabled()` 默认 Python，adapter 的该分支创建 Registry/TaskDispatcher/M9。
 iMac 当前观察到 degraded / OFFLINE_BUFFERING，这不是正在成功处理业务的证明。
 
@@ -119,7 +119,7 @@ iMac 当前观察到 degraded / OFFLINE_BUFFERING，这不是正在成功处理�
 | 验证 | 状态 / 结果 |
 | --- | --- |
 | 新输出目录 Rust Core / 集成测试 | PASS：21 library + 25 integration；locked/offline |
-| 新输出目录 Rust release build | PASS：`clinx-runtime` SHA256 `56070e5b96f35e8951d34e80f5aec430fb79e423b17043177dfeacc373caa68c` |
+| 新输出目录 Rust release build | PASS：`loop-runtime` SHA256 `56070e5b96f35e8951d34e80f5aec430fb79e423b17043177dfeacc373caa68c` |
 | 独立 Rust 源码包 MCP catalog / 配置 / Host 身份 / 导入 | PASS；不导入旧核心；原请求/路由测试 36/36 PASS |
 | 实际新 Rust binary + 独立包调用链 | PASS：MCP→IPC prepare/start/status、scripted Provider 完成、重复 start 同 execution、排队取消释放分配、丢 ACK 后 fixture 进程终止/重开并精确读回不重放；两个执行意图仅两次 native input |
 | release staging 和 Monitor 增量复制 | PASS：完整源码刷新、retired 文件排除、native/deps hash、manifest integrity、base drift 拒绝和 Swift/DiscoveryRuntime 资源保留 |
@@ -139,8 +139,8 @@ prompt/旧 CLI 预期而变化，其他节点结果保持不变。pytest/unittes
 修改测试或当前业务逻辑隐藏。精确节点与原因保存在 `regression-delta-final.json`，原始 XML
 和失败日志一并保留。测试文件没有删改或加 skip。
 
-证据目录：`/lab/runtime-worktrees/p620/clinx-cleanup3-20261024T1210Z`。
+证据目录：`/lab/runtime-worktrees/p620/loop-cleanup3-20261024T1210Z`。
 保留前后 XML、完整失败日志、测试 SHA、引用生成器、产物验证脚本、包 SHA、运行读回和最终
 Git receipt；删除任务专属可再生源码副本、venv、Cargo target、临时包和 fixture 状态。
-隔离 Git fixture 位于 `/data/artifacts/clinx-cleanup3-20261024T1210Z`，执行后已清理。
+隔离 Git fixture 位于 `/data/artifacts/loop-cleanup3-20261024T1210Z`，执行后已清理。
 Air 临时源码和构建目录已清理，其独立日志/receipt 保留，未改动已安装 App。

@@ -11,8 +11,8 @@ if [ -e "$capture_dir/ready.txt" ] || [ -e "$capture_dir/complete.txt" ]; then
 fi
 ./Scripts/build-app.sh
 codesign --force --sign - '.build/Loop.app'
-open -n '.build/Loop.app' --env CLINX_CAPTURE_DIR="$capture_dir" \
-    --env CLINX_CAPTURE_GEOMETRY=1 --env CLINX_CAPTURE_HOLD=1
+open -n '.build/Loop.app' --env LOOP_CAPTURE_DIR="$capture_dir" \
+    --env LOOP_CAPTURE_GEOMETRY=1 --env LOOP_CAPTURE_HOLD=1
 last_name=""
 attempts=0
 while [ ! -e "$capture_dir/complete.txt" ]; do

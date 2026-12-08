@@ -1,7 +1,7 @@
 //! Store-level guarantees: migration, queue ordering, cursor shape, atomic
 //! claim and upstream context injection.
 
-use clinx_decision_kernel::engine::{
+use loop_decision_kernel::engine::{
     Store, model, projection,
     store::{ExternalSessionWrite, Finish, SubmitRequest},
 };
@@ -16,7 +16,7 @@ fn submit(
     workspace: &std::path::Path,
     prompt: &str,
     parent: Option<&str>,
-) -> clinx_decision_kernel::engine::model::TaskRow {
+) -> loop_decision_kernel::engine::model::TaskRow {
     store
         .submit(SubmitRequest {
             provider: "claude".into(),
@@ -52,8 +52,8 @@ fn configured_host_is_written_to_managed_and_external_rows() {
         .upsert_external_session(&ExternalSessionWrite {
             provider: "claude".into(),
             session_identity: "389a204d-9d59-476c-bce5-5c52c4a7ff8f".into(),
-            project: "clinx".into(),
-            workspace: "/work/dev/clinx".into(),
+            project: "loop".into(),
+            workspace: "/work/dev/loop".into(),
             title: "external".into(),
             tmux_session: None,
             tty: None,
@@ -223,7 +223,7 @@ fn submit_continue(
     parent: &str,
     provider: &str,
     execution_mode: Option<&str>,
-) -> Result<clinx_decision_kernel::engine::model::TaskRow, String> {
+) -> Result<loop_decision_kernel::engine::model::TaskRow, String> {
     store.submit(SubmitRequest {
         provider: provider.into(),
         workspace: workspace.to_string_lossy().into_owned(),
@@ -368,7 +368,7 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
 
     let parent_from_event = submit(&store, dir.path(), "tmux parent", None);
     store
-        .retarget_tmux_session(&parent_from_event.task_ref, "clx-tmux-parent")
+        .retarget_tmux_session(&parent_from_event.task_ref, "loop-tmux-parent")
         .unwrap();
     assert!(
         store
@@ -379,10 +379,10 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
         .mark_tmux_running(
             &parent_from_event.task_ref,
             "exe_tmux",
-            "clx-tmux-parent",
+            "loop-tmux-parent",
             Some("%1"),
             Some(42),
-            "clx-tmux-parent",
+            "loop-tmux-parent",
         )
         .unwrap();
     store
@@ -421,5 +421,5 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
         from_event.parent_session_id.as_deref(),
         Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
     );
-    assert_eq!(from_event.tmux_session.as_deref(), Some("clx-tmux-parent"));
+    assert_eq!(from_event.tmux_session.as_deref(), Some("loop-tmux-parent"));
 }

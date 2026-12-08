@@ -5,7 +5,7 @@ mod node;
 mod observation;
 #[path = "support/provider.rs"]
 mod provider;
-use clinx_decision_kernel::{discovery_identity as identity, node_registry::Registry};
+use loop_decision_kernel::{discovery_identity as identity, node_registry::Registry};
 use observation::{Native, TID, snapshot};
 use serde_json::{Value, json};
 use std::{
@@ -214,7 +214,7 @@ fn managed_inventory_uses_native_http_private_credential_and_scope() {
 #[test]
 fn native_writer_rejects_foreign_home_and_injected_io_always_uses_native_program() {
     let t = tempfile::tempdir().unwrap();
-    let output=Command::new(env!("CARGO_BIN_EXE_clinx-node")).arg("--native-writer-probe").arg(json!({"root":t.path().join("foreign"),"thread_id":TID,"turn_id":"exact","project":"/approved"}).to_string()).output().unwrap();
+    let output=Command::new(env!("CARGO_BIN_EXE_loop-node")).arg("--native-writer-probe").arg(json!({"root":t.path().join("foreign"),"thread_id":TID,"turn_id":"exact","project":"/approved"}).to_string()).output().unwrap();
     assert!(output.status.success());
     let proof: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(proof["liveness"], "UNKNOWN");
@@ -234,7 +234,7 @@ fn native_writer_rejects_foreign_home_and_injected_io_always_uses_native_program
                 let a = &e["arguments"];
                 let argv = a["command"].as_array().unwrap();
                 assert_eq!(argv.len(), 3);
-                assert_eq!(argv[0], env!("CARGO_BIN_EXE_clinx-node"));
+                assert_eq!(argv[0], env!("CARGO_BIN_EXE_loop-node"));
                 assert_eq!(argv[1], "--native-writer-probe");
                 let request: Value = serde_json::from_str(argv[2].as_str().unwrap()).unwrap();
                 assert_eq!(request["thread_id"], TID);
@@ -245,7 +245,7 @@ fn native_writer_rejects_foreign_home_and_injected_io_always_uses_native_program
             _ => panic!("{e}"),
         })
     });
-    w.call("source_runtime.init",json!({"config":{"native_home":t.path().join("foreign"),"injected_probe":true,"injected_home":t.path(),"native_observer_socket":"/fixture","probe_program":env!("CARGO_BIN_EXE_clinx-node"),"injected_legacy_script":"/must-not-execute.py"}})).unwrap();
+    w.call("source_runtime.init",json!({"config":{"native_home":t.path().join("foreign"),"injected_probe":true,"injected_home":t.path(),"native_observer_socket":"/fixture","probe_program":env!("CARGO_BIN_EXE_loop-node"),"injected_legacy_script":"/must-not-execute.py"}})).unwrap();
     let r = w
         .call(
             "source_runtime.writer_probe",
@@ -285,7 +285,7 @@ impl Local {
         )
         .unwrap();
         let db = root.path().join("observations.db");
-        clinx_decision_kernel::observation::init(&db).unwrap();
+        loop_decision_kernel::observation::init(&db).unwrap();
         let f = Self {
             root,
             native,
@@ -301,21 +301,21 @@ impl Local {
         f
     }
     fn accept(&self, events: Value) {
-        clinx_decision_kernel::observation::accept(&json!({"path":self.db,"node":"air","scope":observation::scope(),"request":{"stream_id":"fixture","events":events}})).unwrap();
+        loop_decision_kernel::observation::accept(&json!({"path":self.db,"node":"air","scope":observation::scope(),"request":{"stream_id":"fixture","events":events}})).unwrap();
     }
     fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_clinx-mcp"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_loop-mcp"));
         c.arg("--stdio")
             .env_clear()
             .env("HOME", self.root.path())
             .env("LANG", "C.UTF-8")
             .env("PATH", "/no-python-may-be-started")
-            .env("CLINX_OBSERVATION_STATE", &self.state)
-            .env("CLINX_OBSERVATION_REGISTRY", &self.registry)
-            .env("CLINX_OBSERVATION_DB", &self.db)
-            .env("CLINX_OBSERVATION_NATIVE_HOME", &self.native.root)
-            .env("CLINX_OBSERVATION_NODE_ID", "air")
-            .env("CLINX_OBSERVATION_USER_SCOPE", "alice");
+            .env("LOOP_OBSERVATION_STATE", &self.state)
+            .env("LOOP_OBSERVATION_REGISTRY", &self.registry)
+            .env("LOOP_OBSERVATION_DB", &self.db)
+            .env("LOOP_OBSERVATION_NATIVE_HOME", &self.native.root)
+            .env("LOOP_OBSERVATION_NODE_ID", "air")
+            .env("LOOP_OBSERVATION_USER_SCOPE", "alice");
         c
     }
     fn mcp(&self) -> Mcp {
@@ -436,7 +436,7 @@ fn actual_mcp_four_tools_read_exact_private_history_without_python_or_state_writ
     assert!(api.request("initialize", json!({}))["result"]["protocolVersion"].is_string());
     let tools = api.request("tools/list", json!({}))["result"]["tools"].clone();
     let registry: Value =
-        serde_json::from_str(include_str!("../../clinx/mcp/registry.json")).unwrap();
+        serde_json::from_str(include_str!("../../loop/mcp/registry.json")).unwrap();
     assert_eq!(tools, registry["observations"]);
     let names = tools
         .as_array()
@@ -447,31 +447,28 @@ fn actual_mcp_four_tools_read_exact_private_history_without_python_or_state_writ
     assert_eq!(
         names,
         std::collections::BTreeSet::from([
-            "clinx_list_observations",
-            "clinx_get_observation",
-            "clinx_get_observation_context",
-            "clinx_get_observation_activity"
+            "loop_list_observations",
+            "loop_get_observation",
+            "loop_get_observation_context",
+            "loop_get_observation_activity"
         ])
     );
-    let listed = api.call("clinx_list_observations", json!({}))["structuredContent"].clone();
+    let listed = api.call("loop_list_observations", json!({}))["structuredContent"].clone();
     assert_eq!(listed["read_only"], true);
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     let id = &listed["items"][0]["observation_id"];
     let detail =
-        api.call("clinx_get_observation", json!({"observation_id":id}))["structuredContent"]
-            .clone();
+        api.call("loop_get_observation", json!({"observation_id":id}))["structuredContent"].clone();
     assert_eq!(detail["item"]["native_thread_id"], TID);
     assert_eq!(detail["read_only"], true);
-    let context = api.call(
-        "clinx_get_observation_context",
-        json!({"observation_id":id}),
-    )["structuredContent"]
-        .clone();
+    let context =
+        api.call("loop_get_observation_context", json!({"observation_id":id}))["structuredContent"]
+            .clone();
     assert_eq!(context["last_codex_result"], "Answer 2");
     assert_eq!(context["read_only"], true);
     assert!(!context.to_string().contains("NEVER_"));
     let activity = api.call(
-        "clinx_get_observation_activity",
+        "loop_get_observation_activity",
         json!({"observation_id":id}),
     )["structuredContent"]
         .clone();
@@ -481,7 +478,7 @@ fn actual_mcp_four_tools_read_exact_private_history_without_python_or_state_writ
     assert_eq!(
         api.request(
             "tools/call",
-            json!({"name":"clinx_start_execution","arguments":{}})
+            json!({"name":"loop_start_execution","arguments":{}})
         )["error"]["code"],
         -32602
     );
@@ -493,23 +490,23 @@ fn actual_mcp_four_tools_read_exact_private_history_without_python_or_state_writ
 fn actual_mcp_rechecks_revocation_and_cursor_binding_without_restart() {
     let f = Local::new();
     let mut api = f.mcp();
-    let listed = api.call("clinx_list_observations", json!({}))["structuredContent"].clone();
+    let listed = api.call("loop_list_observations", json!({}))["structuredContent"].clone();
     let id = &listed["items"][0]["observation_id"];
     let detail = api.call(
-        "clinx_get_observation",
+        "loop_get_observation",
         json!({"observation_id":id,"limit":1}),
     )["structuredContent"]
         .clone();
     assert!(detail["next_cursor"].is_string());
     grant(&f.state, "air", true);
     let result = api.call(
-        "clinx_get_observation",
+        "loop_get_observation",
         json!({"observation_id":id,"cursor":detail["next_cursor"]}),
     );
     assert_eq!(result["isError"], true);
     assert_eq!(result["structuredContent"]["read_only"], true);
     assert_eq!(
-        api.call("clinx_list_observations", json!({}))["structuredContent"]["items"],
+        api.call("loop_list_observations", json!({}))["structuredContent"]["items"],
         json!([])
     );
 }
@@ -518,9 +515,9 @@ fn actual_mcp_restart_preserves_exact_cursor_and_missing_state_never_bootstraps(
     let f = Local::new();
     let (id, page) = {
         let mut api = f.mcp();
-        let id=api.call("clinx_list_observations",json!({}))["structuredContent"]["items"][0]["observation_id"].clone();
+        let id=api.call("loop_list_observations",json!({}))["structuredContent"]["items"][0]["observation_id"].clone();
         let page = api.call(
-            "clinx_get_observation",
+            "loop_get_observation",
             json!({"observation_id":id,"limit":1}),
         )["structuredContent"]
             .clone();
@@ -529,7 +526,7 @@ fn actual_mcp_restart_preserves_exact_cursor_and_missing_state_never_bootstraps(
     {
         let mut api = f.mcp();
         let older = api.call(
-            "clinx_get_observation",
+            "loop_get_observation",
             json!({"observation_id":id,"limit":1,"cursor":page["next_cursor"]}),
         )["structuredContent"]
             .clone();
@@ -539,7 +536,7 @@ fn actual_mcp_restart_preserves_exact_cursor_and_missing_state_never_bootstraps(
     let out = f
         .command()
         .arg("--observations-only")
-        .env("CLINX_OBSERVATION_STATE", &missing)
+        .env("LOOP_OBSERVATION_STATE", &missing)
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -548,7 +545,7 @@ fn actual_mcp_restart_preserves_exact_cursor_and_missing_state_never_bootstraps(
 }
 
 fn accept_at(path: &Path, events: Value) {
-    clinx_decision_kernel::observation::accept(&json!({"path":path,"node":"air","scope":observation::scope(),"request":{"stream_id":"fixture","events":events}})).unwrap();
+    loop_decision_kernel::observation::accept(&json!({"path":path,"node":"air","scope":observation::scope(),"request":{"stream_id":"fixture","events":events}})).unwrap();
 }
 fn managed_event(seq: u64, turn: &str, ordinal: u64, execution: &str) -> Value {
     let mut e = observation::event(seq, TID, turn, ordinal);
@@ -655,39 +652,35 @@ fn actual_normal_mcp_managed_context_rechecks_all_four_original_identity_cases()
         command
             .arg("--config")
             .arg(&config)
-            .env("CLINX_RUST_SOCKET", &authority.path)
+            .env("LOOP_RUST_SOCKET", &authority.path)
             .env(
-                "CLINX_RUST_UID",
+                "LOOP_RUST_UID",
                 rustix::process::getuid().as_raw().to_string(),
             )
-            .env("CLINX_RUST_OBSERVATION_READS", "1")
-            .env("CLINX_MCP_BINARY", "/must-not-recurse")
-            .env("CLINX_OBSERVER_PORT", "0");
+            .env("LOOP_RUST_OBSERVATION_READS", "1")
+            .env("LOOP_MCP_BINARY", "/must-not-recurse")
+            .env("LOOP_OBSERVER_PORT", "0");
         {
             let mut api = Mcp::new(command, f.root.path().join("mcp.log"));
             let tools = api.request("tools/list", json!({}))["result"]["tools"].clone();
-            for name in ["clinx_get_context", "clinx_get_observation_context"] {
+            for name in ["loop_get_context", "loop_get_observation_context"] {
                 assert!(tools.as_array().unwrap().iter().any(|v| v["name"] == name));
             }
-            let listed =
-                api.call("clinx_list_observations", json!({}))["structuredContent"].clone();
+            let listed = api.call("loop_list_observations", json!({}))["structuredContent"].clone();
             let id = &listed["items"][0]["observation_id"];
             assert_eq!(
-                api.call("clinx_get_observation", json!({"observation_id":id}))["structuredContent"]
+                api.call("loop_get_observation", json!({"observation_id":id}))["structuredContent"]
                     ["item"]["task_ref"],
                 "task-exact"
             );
             assert_eq!(
                 api.call(
-                    "clinx_get_observation_activity",
+                    "loop_get_observation_activity",
                     json!({"observation_id":id})
                 )["structuredContent"]["read_only"],
                 true
             );
-            let result = api.call(
-                "clinx_get_observation_context",
-                json!({"observation_id":id}),
-            );
+            let result = api.call("loop_get_observation_context", json!({"observation_id":id}));
             if change == "none" {
                 let c = &result["structuredContent"];
                 assert_eq!(result["isError"], false);
@@ -762,7 +755,7 @@ fn actual_mcp_paired_context_rechecks_all_five_original_scope_identity_cases() {
         let centre = f.root.path().join("centre");
         let centre_identity = identity::open(&centre, "centre", None).unwrap();
         let air_identity = identity::read(&f.state, "identity.json").unwrap().unwrap();
-        let runtime = clinx_decision_kernel::discovery_state::Runtime::default();
+        let runtime = loop_decision_kernel::discovery_state::Runtime::default();
         for (root, peer) in [(&centre, &air_identity), (&f.state, &centre_identity)] {
             runtime.invoke("discovery.peers.trust",&json!({"root":root,"public":identity::public_record(peer).unwrap(),"certificate":peer["certificate"],"security_status":"OPAQUE_V1","pairing_protocol":"OPAQUE-3DH-RISTRETTO255-SHA512-ARGON2I-v1","fresh_pairing":true}),|_,_|panic!()).unwrap();
         }
@@ -819,20 +812,17 @@ fn actual_mcp_paired_context_rechecks_all_five_original_scope_identity_cases() {
         let before = snapshot(&f.state);
         let mut cmd = f.command();
         cmd.arg("--observations-only")
-            .env("CLINX_OBSERVATION_NODE_ID", "centre")
+            .env("LOOP_OBSERVATION_NODE_ID", "centre")
             .env(
-                "CLINX_OBSERVATION_NATIVE_HOME",
+                "LOOP_OBSERVATION_NATIVE_HOME",
                 f.root.path().join("no-native-history"),
             );
         {
             let mut api = Mcp::new(cmd, f.root.path().join("mcp.log"));
-            let id = api.call("clinx_list_observations", json!({}))["structuredContent"]["items"]
-                [0]["observation_id"]
+            let id = api.call("loop_list_observations", json!({}))["structuredContent"]["items"][0]
+                ["observation_id"]
                 .clone();
-            let result = api.call(
-                "clinx_get_observation_context",
-                json!({"observation_id":id}),
-            );
+            let result = api.call("loop_get_observation_context", json!({"observation_id":id}));
             if change == "none" {
                 assert_eq!(result["isError"], false);
                 assert_eq!(

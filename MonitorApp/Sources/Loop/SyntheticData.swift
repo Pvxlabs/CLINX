@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Synthetic acceptance data
 //
-// Figma source of truth: `src/monitor/data.ts` in `CLINX Monitor UI/UX Redesign`.
+// Figma source of truth: `src/monitor/data.ts` in `LOOP Monitor UI/UX Redesign`.
 // The scenario names, task set, blockers and timelines mirror that fixture so the synthetic
 // acceptance screenshots can be compared against the design frame by frame.
 //
@@ -254,14 +254,14 @@ enum SyntheticTasks {
     }
 
     private static func blockedToolNamespace(_ now: Date) -> ObservedTask {
-        make(taskRef: "task_4c01d8f77a", executionRef: "exec_4c01d8f77a", title: "CLINX Monitor Phase 2",
-             project: "CLINX", host: "p620", state: "BLOCKED", stage: "PROVIDER_DELIVERY",
+        make(taskRef: "task_4c01d8f77a", executionRef: "exec_4c01d8f77a", title: "LOOP Monitor Phase 2",
+             project: "LOOP", host: "p620", state: "BLOCKED", stage: "PROVIDER_DELIVERY",
              executionState: "BLOCKED", activity: "COMPLETED", startedMinutesAgo: 18,
              lastProgressMinutesAgo: 6, provider: "codex",
              phases: [phase("p1", "Plan", "COMPLETED", done: 4, total: 4),
                       phase("p2", "Provider delivery", "BLOCKED", done: nil, total: nil)],
              blocker: Blocker(code: "E_TOOL_NAMESPACE",
-                              message: "Unsupported dynamic tool namespace: clinx"),
+                              message: "Unsupported dynamic tool namespace: loop"),
              events: Array(Fixture.chain(execution: "exec_4c01d8f77a", startedMinutesAgo: 18).prefix(3))
                  + [Fixture.event("evt_error_1", "V1TerminalStateObserved", execution: "exec_4c01d8f77a", minutesAgo: 6, ordinal: 6)],
              operations: [], finalResult: nil, codexRunning: false, now: now)
@@ -269,7 +269,7 @@ enum SyntheticTasks {
 
     private static func runningImplementation(_ now: Date) -> ObservedTask {
         make(taskRef: "task_91ad0c3e55", executionRef: "exec_91ad0c3e55",
-             title: "Migrate worker queue to durable streams", project: "CLINX", host: "p620",
+             title: "Migrate worker queue to durable streams", project: "LOOP", host: "p620",
              state: "CODEX_RUNNING", stage: "IMPLEMENTATION", executionState: "CODEX_RUNNING",
              activity: "CODEX_RUNNING", startedMinutesAgo: 42, lastProgressMinutesAgo: 0, provider: "codex",
              phases: [phase("p1", "Plan", "COMPLETED", done: 4, total: 4),
@@ -292,7 +292,7 @@ enum SyntheticTasks {
 
     private static func blockedRateLimit(_ now: Date) -> ObservedTask {
         make(taskRef: "task_2bd4f61e08", executionRef: "exec_2bd4f61e08",
-             title: "Refactor provider adapter retries into policy module", project: "CLINX",
+             title: "Refactor provider adapter retries into policy module", project: "LOOP",
              host: "p620", state: "BLOCKED", stage: "WAITING_PROVIDER", executionState: "BLOCKED",
              activity: "IDLE", startedMinutesAgo: 27, lastProgressMinutesAgo: 11, provider: "claude",
              phases: [], blocker: Blocker(code: "E_PROVIDER_429",
@@ -331,13 +331,13 @@ enum SyntheticTasks {
 
     private static func completedAudit(_ now: Date) -> ObservedTask {
         completed(taskRef: "task_19fe2033ab", executionRef: "exec_19fe2033ab", title: "Nightly dependency audit",
-                  project: "CLINX", host: "p620", stage: "DONE", startedMinutesAgo: 140,
+                  project: "LOOP", host: "p620", stage: "DONE", startedMinutesAgo: 140,
                   lastProgressMinutesAgo: 120, provider: "codex", done: 6, total: 6, now: now)
     }
 
     private static func completedReleaseNotes(_ now: Date) -> ObservedTask {
         completed(taskRef: "task_0d9c8b7a65", executionRef: "exec_0d9c8b7a65",
-                  title: "Generate CLINX release notes 0.14", project: "CLINX", host: "m2-build",
+                  title: "Generate LOOP release notes 0.14", project: "LOOP", host: "m2-build",
                   stage: "DONE", startedMinutesAgo: 190, lastProgressMinutesAgo: 180,
                   provider: "claude", done: 3, total: 3, now: now)
     }

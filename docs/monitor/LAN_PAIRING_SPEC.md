@@ -7,7 +7,7 @@ Status: implementation contract, 2026-10-02.
 
 ## Objective and scope
 
-Settings → Devices discovers nearby CLINX hosts, pairs using the existing production
+Settings → Devices discovers nearby LOOP hosts, pairs using the existing production
 OPAQUE protocol, obtains an explicitly shared read-only Observer connection, verifies
 it, and displays real tasks without manually entering an address or bearer token.
 User confirmed the complete flow in this conversation. Existing main-window geometry,
@@ -21,7 +21,7 @@ Activity performance, local archives, manual connection and execution semantics 
 - M3 / PVX-1877: Devices settings, pairing sheet, connection validation and recovery.
 - M4 / PVX-1878: signed App, real iMac/P620 discovery/pair/relaunch and screenshots.
 
-Linear milestone: CLINX Monitor — 局域网发现、配对与只读连接, in CLINX V2.
+Linear milestone: LOOP Monitor — 局域网发现、配对与只读连接, in LOOP V2.
 Complete and validate each phase before advancing. No commit/push until requested.
 
 ## UX contract
@@ -79,6 +79,6 @@ Complete and validate each phase before advancing. No commit/push until requeste
 
 ## Explicit exclusions
 
-New execution permissions; CLINX Core/ORION changes; public discovery; relay/mesh;
+New execution permissions; LOOP Core/ORION changes; public discovery; relay/mesh;
 new cryptographic algorithms; broad UI redesign; remote automated pairing-window opening
 from an unauthenticated client; revoking other Macs' shared Observer bearer copies.

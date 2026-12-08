@@ -6,7 +6,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub const FAMILY: &str = "CLINX_EXECUTION_CORE_V1";
+pub const FAMILY: &str = "LOOP_EXECUTION_CORE_V1";
 pub const VERSION: &str = "1.0.0";
 pub const CONTRACT_BYTES: &str = include_str!("../../fixtures/execution_core_v1.json");
 pub fn contract() -> &'static Value {

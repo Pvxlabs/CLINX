@@ -29,7 +29,7 @@ Discovery 和监督策略的实际实现迁入 Rust；不重复前轮 handoff �
   请求开始发送后不重试。
 - Tunnel 恢复预算、LAUNCH_INTENT 重启检查、当前健康、恢复决策和 fsync 回执迁 Rust。
   Python 保留 owned-process/信号/HTTP IO，进程组 drain 的操作循环尚未迁移。
-- 删除 `clinx/host/derived_git_targets.py`，现役实现为 Rust business_targets/Host。
+- 删除 `loop/host/derived_git_targets.py`，现役实现为 Rust business_targets/Host。
   删除 native_provider 的 `new_desktop_client`、`select_writer_client`、
   `select_execution_client`、`cancel_native_turn`、`archived_upstream_failure`。
   最后一个是没有当前调用的 archive 特例，不能称作已完成 Rust 等价迁移。
@@ -43,7 +43,7 @@ Authority 的 Task/Execution、任务并行、身份、投递、ACK、幂等、�
 统一源码 manifest 已更新全部新增测试与实际职责；DEAD 文件无发布 profile。
 Rust release、caller/installer、Monitor 与 Tunnel 候选包要求
 `client_runtime=RUST_CLIENT_RUNTIME_V1`，打包实际执行
-`clinx-node --client-runtime-contract`。Tunnel 独立包同时携带已校验的 Node binary。
+`loop-node --client-runtime-contract`。Tunnel 独立包同时携带已校验的 Node binary。
 配置编译器增加 `--node-binary`；安装器使用已校验 release 的 binary 解析身份。
 两种运行包的所有导入可解析，源码根目录仍为 0 个 Python 模块。
 
@@ -61,7 +61,7 @@ Rust release、caller/installer、Monitor 与 Tunnel 候选包要求
   前后均 **295 PASS / 31 FAIL / 104 ERROR / 2 原有 SKIP**。
   124 个本地 test/support 文件 SHA 不变，14 个既有 tracked fixture 的 assert AST 不变。
 - **PASS**：Python E9/F、结构/import/profile、Shell syntax、diff whitespace。
-- **PASS**：独立 Tunnel 候选包在无 checkout import、无 CLINX_NODE_BINARY 环境下启动，
+- **PASS**：独立 Tunnel 候选包在无 checkout import、无 LOOP_NODE_BINARY 环境下启动，
   使用包内 Rust binary，对私有 `/usr/bin/true` fixture 精确消耗 2 次启动预算后 HOLD；只读 status 返回非健康。
 - **BLOCKED_EXISTING**：严格 Clippy 仍为相同 10 项历史诊断；17 项新增诊断均已修复。
   完整历史测试仍有已退役模块导入、旧 CLI/发布布局、隔离环境无 systemd 用户总线，
@@ -100,7 +100,7 @@ ProcessStdio/LocalStdio/SSHStdio 与必要 WebSocket base 有 4 个原样 PASS �
 Python 初次 enrollment、HTTP/mDNS 生命周期、进程 IO 与配置/公开客户端参数 API 均明确仍在运行，
 不称为已完成全量退役。
 
-证据：`/data/artifacts/clinx-runtime-convergence-20261025/`。
+证据：`/data/artifacts/loop-runtime-convergence-20261025/`。
 [机器回执](cleanup/RUST_CLIENT_RUNTIME_MIGRATION_RECEIPT.json)记录基线、规模、测试与服务证据。
 任务独占源码副本、私有测试状态和可再生构建按 workspace policy 回收；日志、原测试归档、
 源码 bundle/patch、产物摘要与 Git 推送回执保留。

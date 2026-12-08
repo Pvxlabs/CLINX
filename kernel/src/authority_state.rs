@@ -42,7 +42,7 @@ impl State {
             if !core::keys(
                 p,
                 "contract execution_id attempt_id allocation_id outcome reason authority_id command_id cancel_requested",
-            ) || p["contract"] != "CLINX_PRE_SEND_CLOSURE_V1"
+            ) || p["contract"] != "LOOP_PRE_SEND_CLOSURE_V1"
                 || p["command_id"] != req.request_id
                 || !matches!(p["outcome"].as_str(), Some("FAILED" | "CANCELLED"))
                 || (p["outcome"] == "CANCELLED" && p["cancel_requested"] != true)
@@ -94,7 +94,7 @@ impl State {
         }
         self.closure = Some(p.clone());
         Ok((
-            json!({"verdict":"APPLY", "contract":"CLINX_PRE_SEND_CLOSURE_V1", "snapshot":self.snapshot()}),
+            json!({"verdict":"APPLY", "contract":"LOOP_PRE_SEND_CLOSURE_V1", "snapshot":self.snapshot()}),
             true,
         ))
     }

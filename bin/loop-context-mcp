@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+launcher_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$launcher_dir/.." && pwd)
+
+# The relay forwards bytes only. Build the Rust binary or select an immutable
+# installed release explicitly; source checkout changes never select production.
+relay="${LOOP_MCP_RELAY:-$repo_root/kernel/target/release/loop-mcp-relay}"
+if [ ! -x "$relay" ]; then
+    echo 'Build loop-mcp-relay or set LOOP_MCP_RELAY to the tested release binary.' >&2
+    exit 1
+fi
+exec /usr/bin/env -i \
+  "HOME=${HOME:-/home/pvxlabs}" \
+  PATH=/usr/bin:/bin \
+  "LANG=${LANG:-C.UTF-8}" \
+  "LC_ALL=${LC_ALL:-C.UTF-8}" \
+  "$relay" "$@"

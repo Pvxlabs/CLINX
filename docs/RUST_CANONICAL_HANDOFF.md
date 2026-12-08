@@ -48,7 +48,7 @@ canonical `prepare` 必须看到 ADOPTED；PENDING 时返回 `CANONICAL_ADOPTION
 
 ## 验证与边界
 
-证据目录：`/lab/runtime-worktrees/p620/clinx-compat-retirement6-20261024`。
+证据目录：`/lab/runtime-worktrees/p620/loop-compat-retirement6-20261024`。
 所有新状态、Git fixture、配对身份及 Provider fixture 都属于任务临时目录。
 
 | 项目 | 结果 |
@@ -101,7 +101,7 @@ python -B -m pytest -p no:cacheprovider -o pythonpath=. fixtures/test_rust_node_
    不导入旧 Python 的 active execution、lease、completion/result ingestion、cancel、
    未确认投递或 metadata outbox。不能用接管一个 native thread 的证明释放这些旧状态。
 
-因此 `clinx/compat/bridge.py`、`task_registry.py`、`m9_integration.py` 及其 completion、
+因此 `loop/compat/bridge.py`、`task_registry.py`、`m9_integration.py` 及其 completion、
 prepared request、恢复和 outbox 依赖仍有运行职责。本轮删除文件数为 **0**；三份核心仍为
 **12,394 行**。发布清单更新了新契约的分类说明，但没有假删 Monitor 所需依赖。
 Rust release 继续不携带 COMPAT；Mac 包彻底排除旧核心这一验收项仍为 BLOCKED。

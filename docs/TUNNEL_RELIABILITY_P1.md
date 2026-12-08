@@ -1,7 +1,7 @@
 > 文档分类：HISTORICAL。本页保留原日期、实现阶段、验收结果与失败记录；旧命令和路径仅适用于原基准。
 > 当前源码定义见[当前契约](CONTRACTS.md)与[架构](REPOSITORY_ARCHITECTURE.md)，不得据本页推断当前部署或重新引入旧实现。
 
-# CLINX 分阶段可靠性改进：P1 Tunnel Reliability
+# LOOP 分阶段可靠性改进：P1 Tunnel Reliability
 
 状态：源码实现与隔离资格验证；**NOT_DEPLOYED**。没有安装 unit/drop-in、
 修改 profile/凭据/运行配置、重启生产 Tunnel 或执行 Owner。P2、P3 未实施。
@@ -27,8 +27,8 @@ systemd 退出监督；不能把两种故障合并成同一根因。
 没有取得上游实现源码或双方连接级 trace；本 P1 为已证实的恢复缺口提供 containment，
 不宣称消除了网络故障，也不通过改语言解释网络/协议问题。
 
-线程已有证据：`/data/artifacts/clinx-p9-tunnel-20261021T182554Z/`。
-本轮资格证据：`/data/artifacts/clinx-tunnel-p1-20261021T183708Z/`。
+线程已有证据：`/data/artifacts/loop-p9-tunnel-20261021T182554Z/`。
+本轮资格证据：`/data/artifacts/loop-tunnel-p1-20261021T183708Z/`。
 
 ## 实现与权威边界
 
@@ -107,13 +107,13 @@ session/process group。没有 systemctl 操作、数据库依赖、任务 RPC�
 Fixture teardown 直接关闭测试端点，保留未知数据库事实，不伪造终态来排空。
 
 其他覆盖：无效/重复/未来指标、probe 总超时、锁冲突、持久预算、旧状态不确定、
-PID 重用、稳定窗口、只清理自有进程组；独立 `clinx-p1-fixture-*` transient systemd
+PID 重用、稳定窗口、只清理自有进程组；独立 `loop-p1-fixture-*` transient systemd
 unit 验证 exit 78 与 `RestartPreventExitStatus`，不操作任何生产 unit。
 
 回归命令（临时 fixtures 必须位于任务证据目录）：
 
 ```sh
-CLINX_P1_EVIDENCE=/data/artifacts/<task> python3 -m pytest -q \
+LOOP_P1_EVIDENCE=/data/artifacts/<task> python3 -m pytest -q \
   tests/test_tunnel_reliability.py tests/test_tunnel_reliability_wire.py \
   tests/test_execution_owner.py tests/test_execution_owner_routing.py \
   tests/test_native_input_recovery.py tests/test_native_input_forwarding.py \

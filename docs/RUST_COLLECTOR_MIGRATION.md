@@ -31,7 +31,7 @@ Python `ObservationCollector`/`CodexObservationSource` 保留调用接口与现�
 `native_history.py` 中失去调用者的历史 SQL budget helper 与 readonly reexport 已删除。
 
 release/caller/installer/Monitor manifest 增加 `collector_runtime=RUST_COLLECTOR_V1`；staging
-和 Mac build 实际执行 `clinx-node --collector-contract`，拒绝旧二进制与新调用端混装。
+和 Mac build 实际执行 `loop-node --collector-contract`，拒绝旧二进制与新调用端混装。
 两种 profile 继续拒绝旧 COMPAT 核心，保留必要 Python 协议客户端。
 
 ## 验证
@@ -47,7 +47,7 @@ release/caller/installer/Monitor manifest 增加 `collector_runtime=RUST_COLLECT
 - strict Clippy 仍受相同 10 项历史诊断阻塞；无新增诊断。
 - macOS 原生 build/signing 与本轮产物物理跨设备闭环未验证；Linux fixture 不代替实机验收。
 
-最初定向测试遗漏 CLINX_TEST_RUST_BIN_DIR，导致 2 项启动环境错误；修正后通过。该失败日志
+最初定向测试遗漏 LOOP_TEST_RUST_BIN_DIR，导致 2 项启动环境错误；修正后通过。该失败日志
 意外包含进程环境，已移除敏感环境内容；后续测试使用白名单环境。日志没有进入 Git。
 
 ## 规模及剩余边界
@@ -70,6 +70,6 @@ release/caller/installer/Monitor manifest 增加 `collector_runtime=RUST_COLLECT
 Discovery/enrollment 和入口 supervision。开发、构建、资格与维护工具继续保留；仍承担核心
 职责的 Python 不改标成工具。完整源码分类以 architecture/python-sources.json 为准。
 
-证据：`/data/artifacts/clinx-collector-rust-20261025/`；机器回执见
+证据：`/data/artifacts/loop-collector-rust-20261025/`；机器回执见
 [验证回执](cleanup/RUST_COLLECTOR_MIGRATION_RECEIPT.json)。本轮不部署、不重启服务、
 不访问生产数据库或真实任务；临时构建与数据库按任务所有权回收，保留日志/测试/源码恢复包。

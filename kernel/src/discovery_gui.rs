@@ -176,7 +176,7 @@ pub fn serve<R: BufRead, W: Write>(
 
 pub fn main_cli() -> i32 {
     let root = match crate::runtime_config::expanduser(Path::new(
-        "~/Library/Application Support/CLINX Monitor/Devices",
+        "~/Library/Application Support/LOOP Monitor/Devices",
     )) {
         Ok(root) => root,
         Err(_) => {

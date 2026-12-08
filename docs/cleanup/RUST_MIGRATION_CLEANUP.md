@@ -7,9 +7,9 @@
 > runtime_control 和 Provider 实验实现，并完成两台 Mac 的临时源码验证；当前清单和
 > 兼容阻塞见[第二轮记录](RUST_MIGRATION_CLEANUP_PHASE2.md)。下文的“保留”状态仅适用于第一轮。
 
-本次在 canonical `/home/pvxlabs/dev/clinx` 的 `main` 上清理，基准为
+本次在 canonical `/home/pvxlabs/dev/loop` 的 `main` 上清理，基准为
 `af9c263757684270c8e38c325c19a612bd780a9e`。开始时 Git 工作区干净；已有忽略的
-本地测试保持原文件、原断言及原失败。没有创建新 CLINX 仓库，没有部署、重启现役服务、
+本地测试保持原文件、原断言及原失败。没有创建新 LOOP 仓库，没有部署、重启现役服务、
 操作现役任务或写生产数据库。2026-10-24 19:16（UTC+8）读回的现役服务 PID 与开始时一致。
 
 安全可实施的清理与源码提交完成；**整包删除全部 Python 历史实现仍为 BLOCKED**。
@@ -20,12 +20,12 @@ macOS 原生 build、签名和实际设备运行为 **未验证**；Linux 上的
 
 | 组件 | 本次实际入口/状态 |
 | --- | --- |
-| Rust Authority | `rust-73ad2dc733578a1e8947/clinx-runtime`，PID `1023787`，active，`NRestarts=0` |
+| Rust Authority | `rust-73ad2dc733578a1e8947/loop-runtime`，PID `1023787`，active，`NRestarts=0` |
 | Dispatcher | `rust-c09215686ef963f9067f/control/rust_transport.py`，PID `1024186`，active |
 | Centre | `rust-6c0ba78d0ba4d7960131/control/node_centre_entrypoint.py --rust-projection`，PID `1024191`，active |
 | Observer | `rust-b2169586d3fb0d74e810/control/observer_server.py`，PID `775202`，active |
 | Tunnel | 已安装 `tunnel-reliability-p1-14ebcc77d24f3838d50d`，PID `3901220`，active |
-| 旧 Python 服务 | `clinx.service`、`clinx-execution-owner.service`、`clinx-provider.service`、`clinx-node-centre.service` 均 masked |
+| 旧 Python 服务 | `loop.service`、`loop-execution-owner.service`、`loop-provider.service`、`loop-node-centre.service` 均 masked |
 | 独立 Rust Provider unit | inactive，入口 `/usr/bin/true`；执行仍使用现有 Desktop daemon |
 | 实时 MCP | 仅执行 `initialize`、`tools/list`，读到 19 个工具；没有 prepare/start/cancel/ACK 操作 |
 
@@ -45,14 +45,14 @@ Python 条件导入、Swift 符号和文件字面量是保守引用；没有把�
 
 | 文件 | 删除依据 |
 | --- | --- |
-| `bin/clinx-execution-owner` | 已退役 Python Owner 的启动器；现役服务已 masked |
+| `bin/loop-execution-owner` | 已退役 Python Owner 的启动器；现役服务已 masked |
 | `rust_provider_socket.py` | 旧独立 Provider 的 socket 等待器，无源码、服务或测试调用 |
 | `scripts/qualify_execution_owner.py` | 仅资格验证旧 Python Owner；无代码调用，且仍会在 `~/dev` 创建旧实验仓库 |
-| `systemd/clinx.service` | 已退役 Python Dispatcher 的源码 unit |
-| `systemd/clinx-execution-owner.service` | 已退役 Python Owner 的源码 unit |
-| `systemd/clinx-provider.service` | 已退役独立 Provider 的源码 unit |
-| `systemd/clinx-provider.conf` | 已退役 Provider 的依赖 drop-in |
-| `systemd/clinx-node-centre.service` | 已替换的 Python canonical-db Centre unit |
+| `systemd/loop.service` | 已退役 Python Dispatcher 的源码 unit |
+| `systemd/loop-execution-owner.service` | 已退役 Python Owner 的源码 unit |
+| `systemd/loop-provider.service` | 已退役独立 Provider 的源码 unit |
+| `systemd/loop-provider.conf` | 已退役 Provider 的依赖 drop-in |
+| `systemd/loop-node-centre.service` | 已替换的 Python canonical-db Centre unit |
 
 还删除了 `bridge.run_codex` / `CodexRunResult`、三个无引用私有 helper，以及独立 Provider
 的旧 release bootstrap 打包分支。Tunnel 源码模板移除了对已退役 Provider unit 的依赖。
@@ -113,7 +113,7 @@ Python 仓库净减 106 行；最大的收敛发生在发布边界，Rust releas
 | --- | --- |
 | Rust Core `cargo test --lib --locked --offline` | PASS，21/21 |
 | Rust business/native routing/authority store/workspace integration | PASS，25/25，临时状态 |
-| `cargo build --release --locked --offline --bin clinx-runtime` | PASS；未安装 |
+| `cargo build --release --locked --offline --bin loop-runtime` | PASS；未安装 |
 | 18 个 Python 回归模块的相同前后基线 | 282 PASS、16 既有失败、44 subtests PASS；前后结果多重集相同，本地测试文件字节未改 |
 | 全仓库 Python 收集 | 前后均 1,967 个测试，相同节点集合 |
 | 不含旧业务模块的独立 Rust Python 包 | PASS：全部模块导入、配置解析、Host 身份算法和 MCP catalog |
@@ -134,7 +134,7 @@ Python 仓库净减 106 行；最大的收敛发生在发布边界，Rust releas
 
 - `bridge.py`、`task_registry.py`、`m9_integration.py`：Helper 的
   `node_service_entrypoint.py → CanonicalNodeExecutionAdapter.from_config` 在本地执行配置下
-  仍创建 `TaskRegistry`、`TaskDispatcher` 与 `ClinxIntegration`。没有该设备配置和实机
+  仍创建 `TaskRegistry`、`TaskDispatcher` 与 `LoopIntegration`。没有该设备配置和实机
   验证，整包删除会改变其 task/并行/投递/恢复语义。不能根据 P620 已切 Rust 推断设备也已切换。
 - `execution_owner.py`：上述兼容实现仍使用其 `owner_caller`、client 和恢复接口；完整服务实现
   还有本地 Owner 回归/资格依赖。源码启动 unit 已移除，整个文件排除在 Rust release 外。
@@ -145,14 +145,14 @@ Python 仓库净减 106 行；最大的收敛发生在发布边界，Rust releas
   契约，标为 TEST；不作为生产构建依赖、不进入两个源码发布集合。
 - Rust `runtime_lab::State`：`authority_state.rs` 仍直接使用它承载存储状态；不是仅凭目录名
   就能删的旧实验。`lib.rs` 的协议/解析也被现役 Authority 使用。旧 client/eval/bench 二进制
-  只作兼容/测试，生产构建显式选 `--bin clinx-runtime`。未发现有证据可删的 Cargo dependency。
+  只作兼容/测试，生产构建显式选 `--bin loop-runtime`。未发现有证据可删的 Cargo dependency。
 
 完整移除剩余 Python 业务实现需要先收敛 macOS 本地执行契约，并更新对应历史测试目标；这超出
 本次保持已有语义的安全删除范围。本次提交完成了可证明安全的实际清理，不把这些阻塞记为 PASS。
 
 ## 证据与恢复
 
-外部证据：`/lab/runtime-worktrees/p620/clinx-cleanup-20261024/`。
+外部证据：`/lab/runtime-worktrees/p620/loop-cleanup-20261024/`。
 保留基准 tracked SHA/行数清单、runtime manifest/argv、引用生成脚本、before/after XML/log、
 结果比较、规模清单、打包/发布器 fixture 检查脚本与回执。临时源码副本、测试状态、venv 和
 Cargo build 输出在验证后移除。删除的源码可从本提交父版本恢复；不依赖第二个 checkout。

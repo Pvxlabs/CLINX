@@ -26,22 +26,22 @@ fn required(name: &str) -> Result<String> {
 }
 impl Directory {
     pub fn from_env() -> Result<Option<Self>> {
-        let Some(db) = std::env::var("CLINX_OBSERVATION_DB")
+        let Some(db) = std::env::var("LOOP_OBSERVATION_DB")
             .ok()
             .filter(|s| !s.is_empty())
         else {
             return Ok(None);
         };
-        let native = std::env::var("CLINX_OBSERVATION_NATIVE_HOME")
+        let native = std::env::var("LOOP_OBSERVATION_NATIVE_HOME")
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "~/.codex".into());
         Self::new(
-            json!({"path":db,"state":required("CLINX_OBSERVATION_STATE")?,
-            "registry":required("CLINX_OBSERVATION_REGISTRY")?,
-            "user_scope":required("CLINX_OBSERVATION_USER_SCOPE")?,
-            "node_id":std::env::var("CLINX_OBSERVATION_NODE_ID").ok(),
-            "native_home":native,"canonical_path":std::env::var("CLINX_CANONICAL_TASK_DB").ok()}),
+            json!({"path":db,"state":required("LOOP_OBSERVATION_STATE")?,
+            "registry":required("LOOP_OBSERVATION_REGISTRY")?,
+            "user_scope":required("LOOP_OBSERVATION_USER_SCOPE")?,
+            "node_id":std::env::var("LOOP_OBSERVATION_NODE_ID").ok(),
+            "native_home":native,"canonical_path":std::env::var("LOOP_CANONICAL_TASK_DB").ok()}),
         )
         .map(Some)
     }
@@ -188,8 +188,8 @@ impl Directory {
     }
     fn exact_context(&self, config: &mcp_api::Config, args: Value) -> Result<Value> {
         let mut authority = UnixAuthority {
-            endpoint: PathBuf::from(required("CLINX_RUST_SOCKET")?),
-            uid: required("CLINX_RUST_UID")?
+            endpoint: PathBuf::from(required("LOOP_RUST_SOCKET")?),
+            uid: required("LOOP_RUST_UID")?
                 .parse()
                 .map_err(|_| "RUST_AUTHORITY_CONFIG_REQUIRED")?,
         };
@@ -201,7 +201,7 @@ impl Directory {
             reads: mcp_api::NativeReads(config.clone()),
             config: config.clone(),
         };
-        api.invoke("clinx_get_context", &args)
+        api.invoke("loop_get_context", &args)
             .map(crate::mcp::public_json)
             .map_err(|e| e.code)
     }
@@ -210,10 +210,10 @@ impl Directory {
             return Err("INVALID_OBSERVATION_QUERY".into());
         }
         let method = match method {
-            "clinx_list_observations" => "list",
-            "clinx_get_observation" => "detail",
-            "clinx_get_observation_context" => "context",
-            "clinx_get_observation_activity" => "activity",
+            "loop_list_observations" => "list",
+            "loop_get_observation" => "detail",
+            "loop_get_observation_context" => "context",
+            "loop_get_observation_activity" => "activity",
             method => method,
         };
         if !["list", "detail", "context", "activity", "scope"].contains(&method) {

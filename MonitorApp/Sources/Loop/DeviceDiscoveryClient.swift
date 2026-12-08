@@ -26,14 +26,14 @@ enum DeviceConnectionError: Error, LocalizedError {
     case runtimeUnavailable, timeout, failed(String)
     var errorDescription: String? {
         switch self {
-        case .runtimeUnavailable: return "The device pairing helper is unavailable. Reinstall CLINX Monitor."
+        case .runtimeUnavailable: return "The device pairing helper is unavailable. Reinstall LOOP Monitor."
         case .timeout: return "The device did not respond in time. Check that it is online and try again."
         case .failed(let code):
             switch code {
             case "DEVICE_OFFLINE", "DEVICE_UNREACHABLE": return "This device is offline. Connect both devices to the same local network and try again."
             case "IDENTITY_MISMATCH": return "This device’s identity has changed. Verify the device before pairing again."
             case "OBSERVER_SHARING_UNAVAILABLE": return "The device is paired, but Monitor sharing is not enabled on it yet. Enable sharing on that device, then connect again."
-            case "PRODUCTION_PAKE_UNAVAILABLE", "PRODUCTION_PAKE_VERSION_MISMATCH": return "The secure pairing runtime is unavailable. Reinstall CLINX Monitor."
+            case "PRODUCTION_PAKE_UNAVAILABLE", "PRODUCTION_PAKE_VERSION_MISMATCH": return "The secure pairing runtime is unavailable. Reinstall LOOP Monitor."
             case "REMOTE_REQUEST_REJECTED", "INVALID_PAIRING_CODE": return "Pairing was not accepted. Open a new pairing window on the other device and enter its four-digit code."
             default: return "Could not connect to this device. Check its pairing window and local network, then try again."
             }
@@ -68,7 +68,7 @@ private final class DiscoveryProcess: @unchecked Sendable {
 
     func run(operation: String, nodeID: String?, pin: String) throws -> DeviceResponse {
         let runtime = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/clinx-node")
+            .appendingPathComponent("Contents/Helpers/loop-node")
         guard FileManager.default.isExecutableFile(atPath: runtime.path)
         else { throw DeviceConnectionError.runtimeUnavailable }
         let input = Pipe(), output = Pipe()

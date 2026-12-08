@@ -1,7 +1,7 @@
 //! Candidate de-duplication and the three exclusion layers.
 //!
 //! Discovery is allowed to be broad; this module is the policy boundary. A
-//! candidate is dropped when it belongs to an engine-owned `clx-*` session, is
+//! candidate is dropped when it belongs to an engine-owned `loop-*` session, is
 //! the live PID of a managed execution, or is CLI infrastructure rather than a
 //! user session.
 
@@ -37,7 +37,7 @@ pub struct Candidate {
     pub source: CandidateSource,
 }
 
-pub const SESSION_PREFIX: &str = "clx-";
+pub const SESSION_PREFIX: &str = "loop-";
 
 const INFRASTRUCTURE: [&str; 8] = [
     "claude-router",
@@ -146,7 +146,7 @@ mod tests {
     fn infrastructure_and_engine_sessions_are_excluded() {
         let mut router = candidate("a", 10, None);
         router.cmdline = vec!["/home/x/.local/bin/claude-router".into()];
-        let engine = candidate("b", 11, Some("clx-abc"));
+        let engine = candidate("b", 11, Some("loop-abc"));
         let managed = candidate("c", 12, Some("dev"));
         let kept = candidate("d", 13, Some("dev"));
         let sessions = HashSet::from(["managed-by-tag".to_owned()]);

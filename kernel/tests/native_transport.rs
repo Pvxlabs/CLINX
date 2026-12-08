@@ -1,6 +1,6 @@
 //! Real Store transactions with deterministic Provider protocol faults. No
 //! production services, tasks, databases or installed native history are used.
-use clinx_decision_kernel::{
+use loop_decision_kernel::{
     authority_store::Store,
     business::{Policy, Project, Role},
     native_transport::{Authority, NativeTransport, Providers},
@@ -115,7 +115,7 @@ impl Provider for Connection {
                 let end = (start + p["limit"].as_u64().unwrap() as usize).min(s.turns.len());
                 let page = json!({"data":s.turns[start..end],"nextCursor":if end < s.turns.len() {json!(end.to_string())}else{Value::Null}});
                 if serde_json::to_vec(&page).unwrap().len()
-                    > clinx_decision_kernel::provider::MAX_MESSAGE
+                    > loop_decision_kernel::provider::MAX_MESSAGE
                 {
                     return Err("PROVIDER_MESSAGE_TOO_LARGE".into());
                 }
@@ -155,7 +155,7 @@ impl Provider for Connection {
     }
 }
 fn environment(name: &str) -> (PathBuf, Api, Factory) {
-    let path = std::env::temp_dir().join(format!("clinx-native-{name}-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("loop-native-{name}-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     let policy = Policy {
@@ -231,7 +231,7 @@ fn recovery_reads_one_complete_turn_without_loading_oversized_neighbor_history()
         }
         assert!(
             serde_json::to_vec(&state.turns).unwrap().len()
-                > clinx_decision_kernel::provider::MAX_MESSAGE
+                > loop_decision_kernel::provider::MAX_MESSAGE
         );
         exact
     };
@@ -489,7 +489,7 @@ fn concurrent_worker_cannot_reuse_another_workers_cached_send_permit() {
     impl Authority for Competitor {
         fn call(&mut self, op: &str, p: Value, id: &str) -> Result<Value> {
             if op == "authorize_send" {
-                let competing_id = clinx_decision_kernel::native_transport::stable_id(
+                let competing_id = loop_decision_kernel::native_transport::stable_id(
                     "authorize_send",
                     p["execution_ref"].as_str().unwrap(),
                 );
@@ -644,7 +644,7 @@ fn provider_terminal_error_is_durable_structural_and_redacted() {
 }
 #[test]
 fn capability_values_are_model_specific_native_ids_and_diagnostics_do_not_guess_from_400() {
-    use clinx_decision_kernel::provider::{error_diagnostic, validate_model_selection};
+    use loop_decision_kernel::provider::{error_diagnostic, validate_model_selection};
     let catalog = json!({"data":[{"id":"picker-entry","model":"native-model","displayName":"Friendly Name",
         "supportedReasoningEfforts":[{"reasoningEffort":"ultra"}],"defaultReasoningEffort":"ultra"}]});
     assert_eq!(

@@ -40,7 +40,7 @@
         "caller_approval": "NOT_OBSERVED",
         "correlation": {
           "request_ref": "prepared_4eeeec1558de42a0b067e198a077998f",
-          "tool": "clinx_start_execution",
+          "tool": "loop_start_execution",
           "task_ref": "task_e7f16a8e7d604ba78200b07605ce3547",
           "execution_ref": "exec_4eeeec1558de42a0b067e198a077998f",
           "request_hash": "82a6b8afcb4531106ec8d5fc3484c341bd881525fe63dd7bba24ba0259097b9f"
@@ -73,5 +73,5 @@
     "release_safe": 0,
     "observations_json": "[]"
   },
-  "policy": "{\"business_action_authority\":false,\"contract\":\"CLINX_EXECUTION_POLICY_V1\",\"execution_surface\":\"SANDBOX_WORKSPACE\",\"host_executor_default\":false,\"operation_classes\":[],\"production_mutation_intent\":false,\"required_capabilities\":[]}"
+  "policy": "{\"business_action_authority\":false,\"contract\":\"LOOP_EXECUTION_POLICY_V1\",\"execution_surface\":\"SANDBOX_WORKSPACE\",\"host_executor_default\":false,\"operation_classes\":[],\"production_mutation_intent\":false,\"required_capabilities\":[]}"
 }
