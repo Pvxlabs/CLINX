@@ -159,13 +159,13 @@ hostname（小写、去掉 `.local` 等域名后缀，`iMac.local` → `imac`）
 `host=<host>`。模板 `/work/dev/clinx/launchd/com.pvxlabs.clinx.engine.plist`
 固定 `CLINX_ENGINE_HOST=imac`。
 
-构建并安装（macOS 上同样使用 `CARGO_TARGET_DIR` 指向 `/work/cache` 以外的
-本机缓存目录）：
+构建并安装（macOS 上同样使用外置 `CARGO_TARGET_DIR` 指向本机缓存目录，避免污染仓库工作树）：
 
 ```sh
-cargo build --locked --manifest-path kernel/Cargo.toml --bins
-install -m 0755 kernel/target/debug/clinx-engine ~/.local/bin/clinx-engine
-install -m 0755 kernel/target/debug/clinx-mcp    ~/.local/bin/clinx-mcp
+CARGO_TARGET_DIR="$HOME/Library/Caches/clinx-target" \
+  cargo build --locked --release --manifest-path kernel/Cargo.toml --bin clinx-engine --bin clinx-mcp
+install -m 0755 "$HOME/Library/Caches/clinx-target/release/clinx-engine" ~/.local/bin/clinx-engine
+install -m 0755 "$HOME/Library/Caches/clinx-target/release/clinx-mcp"    ~/.local/bin/clinx-mcp
 ```
 
 launchd 用户级启动（`@HOME@` 会替换为当前用户家目录）：

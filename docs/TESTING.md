@@ -124,7 +124,7 @@ runner CPU，耗尽生产的 5 秒 frame deadline。测试内部的并发请求�
 ```sh
 cargo test --locked --manifest-path kernel/Cargo.toml --lib platform::tests
 sh MonitorApp/Scripts/build-app.sh
-codesign --verify --deep --strict MonitorApp/.build/CLINX.app
+codesign --verify --deep --strict MonitorApp/.build/Loop.app
 ```
 
 `platform::tests` 检查 Unix/TCP/UDP socket 的 close-on-exec 和两种阻塞模式。

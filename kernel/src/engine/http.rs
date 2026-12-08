@@ -6,8 +6,7 @@
 //! shares one server-side archive preference.
 
 use crate::engine::{
-    Result, Store,
-    model, projection,
+    Result, Store, model, projection,
     store::{ArchiveWrite, ArchivedTaskRow},
 };
 use serde_json::{Value, json};
@@ -127,9 +126,7 @@ fn archive_task_ref(value: &Value) -> std::result::Result<&str, (u16, &'static s
     Ok(value)
 }
 
-fn archive_identifier(
-    value: &Value,
-) -> std::result::Result<Option<String>, (u16, &'static str)> {
+fn archive_identifier(value: &Value) -> std::result::Result<Option<String>, (u16, &'static str)> {
     match value {
         Value::Null => Ok(None),
         Value::String(value) if !value.is_empty() && value.len() <= 128 => {
@@ -154,9 +151,7 @@ fn archive_title(value: &Value) -> std::result::Result<&str, (u16, &'static str)
     Ok(value)
 }
 
-fn archive_timestamp(
-    value: &Value,
-) -> std::result::Result<Option<String>, (u16, &'static str)> {
+fn archive_timestamp(value: &Value) -> std::result::Result<Option<String>, (u16, &'static str)> {
     match value {
         Value::Null => Ok(None),
         Value::String(value) if !value.is_empty() && value.len() <= 64 => {
@@ -236,7 +231,10 @@ fn events(
     now: &str,
 ) -> std::result::Result<Value, (u16, &'static str)> {
     let task_ref = task_ref(arguments)?;
-    let after = match arguments["after"].as_str().filter(|value| !value.is_empty()) {
+    let after = match arguments["after"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+    {
         Some(cursor) => projection::parse_cursor(&task_ref, cursor).map_err(|code| {
             if code == "CURSOR_RESET_REQUIRED" {
                 (409, "CURSOR_RESET_REQUIRED")
@@ -249,7 +247,9 @@ fn events(
     let (rows, has_more) = store
         .events_after(&task_ref, after, PAGE)
         .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
-    Ok(projection::event_page(&task_ref, &rows, has_more, now, true))
+    Ok(projection::event_page(
+        &task_ref, &rows, has_more, now, true,
+    ))
 }
 
 fn activity(
@@ -282,7 +282,14 @@ fn activity(
     let started = execution.is_some() || task.started_at.is_some();
     if execution.is_none() {
         return Ok(projection::activity_page(
-            &task, execution_ref, started, &[], now, None, None, false,
+            &task,
+            execution_ref,
+            started,
+            &[],
+            now,
+            None,
+            None,
+            false,
         ));
     }
     let (events, next_cursor, older_cursor, has_more) = if let Some(after) = after {
@@ -372,7 +379,9 @@ mod tests {
         sync::{Arc, atomic::AtomicU64},
     };
 
-    fn engine_callback(dir: &Path) -> impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static {
+    fn engine_callback(
+        dir: &Path,
+    ) -> impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static {
         let store = Arc::new(Store::open(&dir.join("archive.sqlite3")).unwrap());
         engine_callback_with(store)
     }
@@ -380,10 +389,18 @@ mod tests {
     fn engine_callback_with(
         store: Arc<Store>,
     ) -> impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static {
-        callback(store, "archive_token_xxxxxxxxxxxxxxxx".into(), Arc::new(AtomicU64::new(1)))
+        callback(
+            store,
+            "archive_token_xxxxxxxxxxxxxxxx".into(),
+            Arc::new(AtomicU64::new(1)),
+        )
     }
 
-    fn write_call(call: &impl Fn(&str, Value) -> Result<Value>, method: &str, args: Value) -> Value {
+    fn write_call(
+        call: &impl Fn(&str, Value) -> Result<Value>,
+        method: &str,
+        args: Value,
+    ) -> Value {
         call(
             "observer_http.write",
             json!({"target":"store","method":method,"arguments":args}),

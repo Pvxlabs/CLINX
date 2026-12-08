@@ -62,11 +62,13 @@ fn run() -> Result<()> {
 
     let store = Arc::new(Store::open(&config.db_path)?.with_host(config.host.clone()));
     let recovered = store.recover_interrupted()?;
+    let pruned = store.prune_managed_events().unwrap_or(0);
     eprintln!(
-        "clinx-engine: db={} schema={} recovered={}",
+        "clinx-engine: db={} schema={} recovered={} pruned_events={}",
         config.db_path.display(),
         store.schema_version()?,
-        recovered
+        recovered,
+        pruned
     );
 
     let config = Arc::new(config);
@@ -114,10 +116,7 @@ fn run() -> Result<()> {
 fn check_providers(config: &EngineConfig) -> Result<()> {
     let path = config.child_path();
     let mut ok = true;
-    for (name, binary) in [
-        ("claude", &config.claude_bin),
-        ("agy", &config.agy_bin),
-    ] {
+    for (name, binary) in [("claude", &config.claude_bin), ("agy", &config.agy_bin)] {
         match std::process::Command::new(binary)
             .arg("--version")
             .env("PATH", &path)

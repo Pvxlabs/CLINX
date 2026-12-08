@@ -50,8 +50,8 @@ Collector 的实时采样优先级只取最新 turn，旧未完成记录继续�
 历史展示直接保留 Codex 原文；Recorded updates 是已接收的 observation 快照，
 不是 Codex Desktop 的完整聊天视图。Swift 只做有界页的去重、Markdown 预解析与懒布局，
 不新增历史权威或改写 Rust 的事件/回执。实现见
-[历史展示模型](../MonitorApp/Sources/CLINXMonitor/NetworkObservationModels.swift)与
-[Activity 视图](../MonitorApp/Sources/CLINXMonitor/ObservationActivityView.swift)。
+[历史展示模型](../MonitorApp/Sources/Loop/NetworkObservationModels.swift)与
+[Activity 视图](../MonitorApp/Sources/Loop/ObservationActivityView.swift)。
 
 Codex 原生任务以 exact thread/turn 的 Codex 状态为唯一展示来源；CLINX 不另定义任务状态机。
 当前 Codex TurnStatus 为 `inProgress / completed / interrupted / failed`，
@@ -96,7 +96,7 @@ cursor 一起持久化，轮换实时/历史优先级，防止历史积压拖延
 managed 原生历史暂缺时继续精确读取，只有 Codex 返回的匹配 turn 状态才补全原生状态，
 不能从 canonical RUNNING 或 writer LIVE 推导 Codex TurnStatus。源码见
 [source](../kernel/src/observation_source.rs)、[collector](../kernel/src/observation_collector.rs)、
-[projection](../kernel/src/observation.rs)、[Swift adapter](../MonitorApp/Sources/CLINXMonitor/NetworkObservationAdapter.swift)。
+[projection](../kernel/src/observation.rs)、[Swift adapter](../MonitorApp/Sources/Loop/NetworkObservationAdapter.swift)。
 
 验证需覆盖 Codex 原生状态直接映射、观察过期不改变主状态/Active、断连不取消、
 原生与 CLINX 账本状态不同、精确身份与迟到回执，以及真实运行到终态转换。

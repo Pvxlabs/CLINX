@@ -5,8 +5,9 @@ use crate::{
     engine::{
         EngineConfig, Result, Store,
         model::{self, TaskRow},
+        providers,
         store::Finish,
-        providers, tmux_runner,
+        tmux_runner,
     },
     provider_adapter::{Correlation, NormalizedEvent, OperationContext},
 };
@@ -32,7 +33,12 @@ enum Terminal {
     },
 }
 
-pub fn run(store: &Store, config: &EngineConfig, task: &TaskRow, execution_ref: &str) -> Result<()> {
+pub fn run(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution_ref: &str,
+) -> Result<()> {
     let effective = store.refresh_effective_prompt(&task.task_ref)?;
     if task.execution_mode == model::MODE_TMUX {
         return tmux_runner::run(store, config, task, execution_ref, &effective);
@@ -149,6 +155,9 @@ pub(super) fn persist_event(
     event: &NormalizedEvent,
 ) {
     let kind = normalize_kind(&event.kind);
+    if kind == "provider.system.thinking_tokens" {
+        return;
+    }
     let correlation = match event.correlation {
         Correlation::Exact => "exact",
         Correlation::Unknown => "unknown",
@@ -189,7 +198,10 @@ fn classify(provider: &str, payload: &Value) -> Terminal {
             }
         } else {
             Terminal::Failed {
-                code: format!("PROVIDER_{}", if status.is_empty() { "ERROR" } else { status }),
+                code: format!(
+                    "PROVIDER_{}",
+                    if status.is_empty() { "ERROR" } else { status }
+                ),
                 message: result["error"]
                     .as_str()
                     .map(str::to_owned)

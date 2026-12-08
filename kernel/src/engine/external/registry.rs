@@ -52,9 +52,7 @@ const INFRASTRUCTURE: [&str; 8] = [
 
 pub fn is_infrastructure(cmdline: &[String]) -> bool {
     let command = cmdline.join(" ").to_ascii_lowercase();
-    INFRASTRUCTURE
-        .iter()
-        .any(|marker| command.contains(marker))
+    INFRASTRUCTURE.iter().any(|marker| command.contains(marker))
 }
 
 fn excluded(
@@ -106,7 +104,10 @@ pub fn select_with_handles(
         if excluded(&candidate, managed_pids, managed_sessions, managed_handles) {
             continue;
         }
-        let key = (candidate.provider.clone(), candidate.session_identity.clone());
+        let key = (
+            candidate.provider.clone(),
+            candidate.session_identity.clone(),
+        );
         match unique.get(&key) {
             Some(existing)
                 if existing.source > candidate.source

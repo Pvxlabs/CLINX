@@ -1,8 +1,7 @@
 //! Parallel and serial scheduling against the scripted provider fixtures.
 
 use clinx_decision_kernel::engine::{
-    EngineConfig, Store, scheduler::Scheduler,
-    store::SubmitRequest,
+    EngineConfig, Store, scheduler::Scheduler, store::SubmitRequest,
 };
 use std::{
     path::Path,
@@ -71,8 +70,18 @@ fn different_workspaces_run_in_parallel_and_persist_events() {
     let scheduler = Scheduler::new(store.clone(), config);
     let runner = scheduler.start();
 
-    let first = submit(&store, &workspace(dir.path(), "claude-ws"), "claude", "write code");
-    let second = submit(&store, &workspace(dir.path(), "agy-ws"), "agy", "research api");
+    let first = submit(
+        &store,
+        &workspace(dir.path(), "claude-ws"),
+        "claude",
+        "write code",
+    );
+    let second = submit(
+        &store,
+        &workspace(dir.path(), "agy-ws"),
+        "agy",
+        "research api",
+    );
 
     let mut overlapped = false;
     wait_until(
@@ -101,7 +110,11 @@ fn different_workspaces_run_in_parallel_and_persist_events() {
         assert!(kinds.contains(&"task.completed"), "{kinds:?}");
         let task = store.get_task(task_ref).unwrap().unwrap();
         assert_eq!(task.result_status.as_deref(), Some("PASS"));
-        assert!(task.result_text.unwrap_or_default().contains("FIXTURE_ECHO"));
+        assert!(
+            task.result_text
+                .unwrap_or_default()
+                .contains("FIXTURE_ECHO")
+        );
     }
 
     scheduler.stop();
@@ -131,11 +144,7 @@ fn same_workspace_serializes_without_overlap() {
                 both_running = true;
             }
             if left == "RUNNING" && right == "QUEUED" {
-                queued_reason = store
-                    .get_task(&second)
-                    .unwrap()
-                    .unwrap()
-                    .queue_reason;
+                queued_reason = store.get_task(&second).unwrap().unwrap().queue_reason;
             }
             left == "COMPLETED" && right == "COMPLETED"
         },

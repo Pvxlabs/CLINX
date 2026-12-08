@@ -12,10 +12,7 @@ use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    sync::{
-        Arc,
-        atomic::AtomicU64,
-    },
+    sync::{Arc, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -23,7 +20,9 @@ const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz012345";
 
 fn request(port: u16, method: &str, path: &str, token: Option<&str>) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     let authorization = token
         .map(|value| format!("Authorization: Bearer {value}\r\n"))
         .unwrap_or_default();
@@ -85,7 +84,9 @@ fn observer_http_matches_monitor_contract() {
             make(),
         )
         .unwrap();
-    runtime.invoke("observer_http.start", &bound, make()).unwrap();
+    runtime
+        .invoke("observer_http.start", &bound, make())
+        .unwrap();
     let port = bound["address"][1].as_u64().unwrap() as u16;
 
     let (status, body) = request(port, "GET", "/v1/health", None);
@@ -114,10 +115,12 @@ fn observer_http_matches_monitor_contract() {
     assert_eq!(row["state"], "DISPATCHING");
     assert_eq!(row["stage"], "SUBMITTED");
     assert_eq!(row["mutation_boundary"]["observer_read_only"], true);
-    assert!(row["mutation_boundary"]["allowed_actions"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        row["mutation_boundary"]["allowed_actions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert!(row["recent_events"]["next_cursor"].is_string());
 
     let path = format!("/v1/tasks/{}", task.task_ref);
@@ -151,7 +154,9 @@ fn observer_http_matches_monitor_contract() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body_json(&body)["schema_version"], "clinx-observation-v1");
 
-    runtime.invoke("observer_http.close", &bound, make()).unwrap();
+    runtime
+        .invoke("observer_http.close", &bound, make())
+        .unwrap();
 }
 
 #[test]
@@ -244,7 +249,9 @@ fn activity_projects_running_events_and_paginates() {
             make(),
         )
         .unwrap();
-    runtime.invoke("observer_http.start", &bound, make()).unwrap();
+    runtime
+        .invoke("observer_http.start", &bound, make())
+        .unwrap();
     let port = bound["address"][1].as_u64().unwrap() as u16;
     let base = format!("/v1/tasks/{}/activity", task.task_ref);
 
@@ -262,10 +269,11 @@ fn activity_projects_running_events_and_paginates() {
     // task.started + execution.started + thinking + tool_use + tool_result
     // + assistant message + result.
     assert_eq!(items.len(), 7);
-    assert!(items.iter().all(|item| matches!(
-        item["kind"].as_str(),
-        Some("feedback" | "result")
-    )));
+    assert!(
+        items
+            .iter()
+            .all(|item| matches!(item["kind"].as_str(), Some("feedback" | "result")))
+    );
     assert!(
         items
             .iter()
@@ -278,7 +286,11 @@ fn activity_projects_running_events_and_paginates() {
     assert!(texts.iter().any(|text| text.contains("Thinking")));
     assert!(texts.iter().any(|text| text.contains("Read")));
     assert!(texts.iter().any(|text| text.contains("Tool result")));
-    assert!(texts.iter().any(|text| text.contains("Implemented the fix.")));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("Implemented the fix."))
+    );
     assert_eq!(items.last().unwrap()["kind"], "result");
     assert_eq!(items.last().unwrap()["text"], "Done.");
 
@@ -328,7 +340,12 @@ fn activity_projects_running_events_and_paginates() {
             },
         )
         .unwrap();
-    let (status, body) = request(port, "GET", &format!("{base}?execution_ref={execution_ref}"), Some(TOKEN));
+    let (status, body) = request(
+        port,
+        "GET",
+        &format!("{base}?execution_ref={execution_ref}"),
+        Some(TOKEN),
+    );
     assert_eq!(status, 200, "{body}");
     let completed = body_json(&body);
     assert_eq!(completed["availability"], "AVAILABLE");
@@ -336,7 +353,9 @@ fn activity_projects_running_events_and_paginates() {
     assert_eq!(completed_items.last().unwrap()["kind"], "result");
     assert_eq!(completed_items.last().unwrap()["text"], "Done.");
 
-    runtime.invoke("observer_http.close", &bound, make()).unwrap();
+    runtime
+        .invoke("observer_http.close", &bound, make())
+        .unwrap();
 }
 
 #[test]
@@ -453,7 +472,9 @@ fn activity_trims_large_tool_outputs_but_keeps_agent_prose() {
             make(),
         )
         .unwrap();
-    runtime.invoke("observer_http.start", &bound, make()).unwrap();
+    runtime
+        .invoke("observer_http.start", &bound, make())
+        .unwrap();
     let port = bound["address"][1].as_u64().unwrap() as u16;
     let path = format!(
         "/v1/tasks/{}/activity?execution_ref={execution_ref}",
@@ -505,5 +526,7 @@ fn activity_trims_large_tool_outputs_but_keeps_agent_prose() {
     assert_eq!(items.last().unwrap()["kind"], "result");
     assert_eq!(items.last().unwrap()["text"], prose.trim());
 
-    runtime.invoke("observer_http.close", &bound, make()).unwrap();
+    runtime
+        .invoke("observer_http.close", &bound, make())
+        .unwrap();
 }

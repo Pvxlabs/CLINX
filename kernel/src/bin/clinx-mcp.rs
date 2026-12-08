@@ -4,11 +4,7 @@
 //! reads task/event state directly from the engine SQLite store.
 #![forbid(unsafe_code)]
 use clinx_decision_kernel::engine::{
-    Result,
-    config::EngineConfig,
-    mcp_surface::serve_stdio_with,
-    store::Store,
-    tmux,
+    Result, config::EngineConfig, mcp_surface::serve_stdio_with, store::Store, tmux,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -20,9 +16,7 @@ fn run() -> Result<()> {
         match argument.as_str() {
             "--stdio" => stdio = true,
             "--db" | "--engine-db" => {
-                database = Some(PathBuf::from(
-                    args.next().ok_or("MCP_ARGUMENT_INVALID")?,
-                ));
+                database = Some(PathBuf::from(args.next().ok_or("MCP_ARGUMENT_INVALID")?));
             }
             _ => return Err("MCP_ARGUMENT_INVALID".into()),
         }

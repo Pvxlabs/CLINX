@@ -8,9 +8,10 @@ if ! security find-certificate -c "$signing_identity" >/dev/null 2>&1; then
 fi
 swift build -c release
 binary_dir="$(swift build -c release --show-bin-path)"
-app_dir="$PWD/.build/CLINX.app"
+app_dir="$PWD/.build/Loop.app"
+rm -rf "$PWD/.build/CLINX.app"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources" "$app_dir/Contents/Helpers"
-cp "$binary_dir/CLINXMonitor" "$app_dir/Contents/MacOS/CLINXMonitor"
+cp "$binary_dir/Loop" "$app_dir/Contents/MacOS/Loop"
 cp Info.plist "$app_dir/Contents/Info.plist"
 cp ThirdPartyNotices.txt "$app_dir/Contents/Resources/ThirdPartyNotices.txt"
 
@@ -53,8 +54,7 @@ chmod 755 "$app_dir/Contents/Resources/CLINXNodeService"
 # OPAQUE enrollment, Ed25519 identity, DNS-SD and Collector now run in the
 # signed Rust helpers. No Python interpreter, native wheel or pip install.
 
-# App icon, drawn from the design's AppIcon spec. Generation is best-effort: a failure
-# leaves the bundle on the default icon rather than breaking the build.
+# App icon, drawn from the OP-inspired continuous-squircle black ring spec.
 icon_path="$app_dir/Contents/Resources/AppIcon.icns"
 echo "generating app icon…"
 if swift Scripts/make-app-icon.swift "$icon_path" ".build/AppIcon-1024.png"; then

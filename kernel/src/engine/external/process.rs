@@ -76,7 +76,10 @@ fn boot_time_secs() -> Option<u64> {
 pub fn read_stat(pid: i32) -> Option<(i32, u64)> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = text.rfind(')')?;
-    let rest = text.get(close + 1..)?.split_whitespace().collect::<Vec<_>>();
+    let rest = text
+        .get(close + 1..)?
+        .split_whitespace()
+        .collect::<Vec<_>>();
     // rest[0] = field 3 (state), rest[1] = field 4 (ppid), rest[19] = field 22.
     let ppid = rest.get(1)?.parse().ok()?;
     let ticks = rest.get(19)?.parse().ok()?;
@@ -103,13 +106,10 @@ pub fn read_process(pid: i32) -> Option<ProcInfo> {
         })
         .unwrap_or_default();
     let cwd = fs::read_link(dir.join("cwd")).unwrap_or_default();
-    let tty = fs::read_link(dir.join("fd/0"))
-        .ok()
-        .and_then(|path| {
-            let text = path.to_string_lossy().into_owned();
-            (text.starts_with("/dev/pts/") || text.starts_with("/dev/tty"))
-                .then_some(text)
-        });
+    let tty = fs::read_link(dir.join("fd/0")).ok().and_then(|path| {
+        let text = path.to_string_lossy().into_owned();
+        (text.starts_with("/dev/pts/") || text.starts_with("/dev/tty")).then_some(text)
+    });
     let fds = fs::read_dir(dir.join("fd"))
         .map(|entries| {
             entries

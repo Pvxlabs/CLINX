@@ -2,19 +2,20 @@
 //! completion semantics. Managed tables are never written by external calls.
 
 use clinx_decision_kernel::engine::{
-    Store,
-    model,
-    projection,
+    Store, model, projection,
     store::{
-        ExternalEventWrite, ExternalSessionWrite, Finish, SubmitRequest,
-        EXTERNAL_EVENT_PER_SESSION,
+        EXTERNAL_EVENT_PER_SESSION, ExternalEventWrite, ExternalSessionWrite, Finish, SubmitRequest,
     },
 };
 use serde_json::json;
 
 const ID: &str = "389a204d-9d59-476c-bce5-5c52c4a7ff8f";
 
-fn external(store: &Store, identity: &str, started_at: &str) -> clinx_decision_kernel::engine::store::ExternalSessionRow {
+fn external(
+    store: &Store,
+    identity: &str,
+    started_at: &str,
+) -> clinx_decision_kernel::engine::store::ExternalSessionRow {
     store
         .upsert_external_session(&ExternalSessionWrite {
             provider: "claude".into(),
@@ -77,14 +78,22 @@ fn external_rows_lead_the_first_page_without_touching_engine_accounting() {
     assert_eq!(page.len(), 4);
     assert_eq!(page[0].task_ref, newer.task_ref);
     assert_eq!(page[1].task_ref, older.task_ref);
-    assert!(page[2..].iter().all(|task| !model::external_task_ref(&task.task_ref)));
+    assert!(
+        page[2..]
+            .iter()
+            .all(|task| !model::external_task_ref(&task.task_ref))
+    );
     assert!(page[2..].iter().any(|task| task.task_ref == first.task_ref));
     assert!(page[0].task_ref.starts_with(model::EXT_TASK_PREFIX));
     assert_eq!(page[0].execution_mode, "external");
 
     // Offset pagination stays managed-only.
     let second_page = store.list_tasks("active", 10, 1).unwrap();
-    assert!(second_page.iter().all(|task| !model::external_task_ref(&task.task_ref)));
+    assert!(
+        second_page
+            .iter()
+            .all(|task| !model::external_task_ref(&task.task_ref))
+    );
 
     // External RUNNING rows never consume a slot, workspace or queue row.
     assert_eq!(store.count_running().unwrap(), 0);
@@ -162,8 +171,16 @@ fn read_fallbacks_project_external_state_and_only_result_on_exit() {
     );
 
     // Process exit: exactly one COMPLETED result, never PASS.
-    assert!(store.complete_external_session(&session.task_ref, Some("done")).unwrap());
-    assert!(!store.complete_external_session(&session.task_ref, Some("again")).unwrap());
+    assert!(
+        store
+            .complete_external_session(&session.task_ref, Some("done"))
+            .unwrap()
+    );
+    assert!(
+        !store
+            .complete_external_session(&session.task_ref, Some("again"))
+            .unwrap()
+    );
     let task = store.get_task(&session.task_ref).unwrap().unwrap();
     assert_eq!(task.state, model::TASK_COMPLETED);
     assert_eq!(task.stage, model::TASK_COMPLETED);

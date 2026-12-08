@@ -2,9 +2,7 @@
 //! claim and upstream context injection.
 
 use clinx_decision_kernel::engine::{
-    Store,
-    model,
-    projection,
+    Store, model, projection,
     store::{ExternalSessionWrite, Finish, SubmitRequest},
 };
 use std::sync::Arc;
@@ -13,7 +11,12 @@ fn workspace() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-fn submit(store: &Store, workspace: &std::path::Path, prompt: &str, parent: Option<&str>) -> clinx_decision_kernel::engine::model::TaskRow {
+fn submit(
+    store: &Store,
+    workspace: &std::path::Path,
+    prompt: &str,
+    parent: Option<&str>,
+) -> clinx_decision_kernel::engine::model::TaskRow {
     store
         .submit(SubmitRequest {
             provider: "claude".into(),
@@ -75,7 +78,10 @@ fn store_host_defaults_to_p620_for_existing_installs() {
     let dir = workspace();
     let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
     assert_eq!(store.host(), "p620");
-    assert_eq!(submit(&store, dir.path(), "default host", None).host, "p620");
+    assert_eq!(
+        submit(&store, dir.path(), "default host", None).host,
+        "p620"
+    );
     // Blank overrides keep the historical value rather than writing an empty host.
     assert_eq!(store.with_host("  ").host(), "p620");
 }
@@ -123,11 +129,27 @@ fn parent_result_is_injected_into_prompt() {
             },
         )
         .unwrap();
-    let child = submit(&store, dir.path(), "write the client", Some(&parent.task_ref));
-    assert_eq!(child.parent_task_id.as_deref(), Some(parent.task_ref.as_str()));
-    assert!(child.effective_prompt.starts_with("[Upstream Task Context: tsk_"));
+    let child = submit(
+        &store,
+        dir.path(),
+        "write the client",
+        Some(&parent.task_ref),
+    );
+    assert_eq!(
+        child.parent_task_id.as_deref(),
+        Some(parent.task_ref.as_str())
+    );
+    assert!(
+        child
+            .effective_prompt
+            .starts_with("[Upstream Task Context: tsk_")
+    );
     assert!(child.effective_prompt.contains("endpoint is /v1/things"));
-    assert!(child.effective_prompt.ends_with("[Your Task]\nwrite the client"));
+    assert!(
+        child
+            .effective_prompt
+            .ends_with("[Your Task]\nwrite the client")
+    );
 }
 
 #[test]
@@ -161,9 +183,7 @@ fn claim_is_atomic_across_threads() {
         let store = store.clone();
         let reference = task.task_ref.clone();
         handles.push(std::thread::spawn(move || {
-            store
-                .claim(&reference, &format!("exe_{index}"))
-                .unwrap()
+            store.claim(&reference, &format!("exe_{index}")).unwrap()
         }));
     }
     let claimed = handles
@@ -181,9 +201,11 @@ fn cursor_is_bound_to_task_and_sequence() {
     let task = submit(&store, dir.path(), "cursor", None);
     let (events, _) = store.events_after(&task.task_ref, 0, 10).unwrap();
     let cursor = projection::cursor_for(&task.task_ref, events[0].seq);
-    assert!(cursor
-        .split_once('.')
-        .is_some_and(|(prefix, _)| prefix.len() == 16));
+    assert!(
+        cursor
+            .split_once('.')
+            .is_some_and(|(prefix, _)| prefix.len() == 16)
+    );
     assert_eq!(
         projection::parse_cursor(&task.task_ref, &cursor).unwrap(),
         events[0].seq
@@ -238,11 +260,27 @@ fn continue_session_requires_a_terminal_same_provider_parent() {
         .unwrap_err();
     assert_eq!(no_parent, "CONTINUE_SESSION_REQUIRES_PARENT");
     // Unknown parent id.
-    let missing = submit_continue(&store, dir.path(), "follow up", "tsk_x", "claude", Some("tmux")).unwrap_err();
+    let missing = submit_continue(
+        &store,
+        dir.path(),
+        "follow up",
+        "tsk_x",
+        "claude",
+        Some("tmux"),
+    )
+    .unwrap_err();
     assert_eq!(missing, "PARENT_TASK_NOT_FOUND");
 
     let parent = submit(&store, dir.path(), "parent", None);
-    let active = submit_continue(&store, dir.path(), "follow up", &parent.task_ref, "claude", Some("tmux")).unwrap_err();
+    let active = submit_continue(
+        &store,
+        dir.path(),
+        "follow up",
+        &parent.task_ref,
+        "claude",
+        Some("tmux"),
+    )
+    .unwrap_err();
     assert_eq!(active, "PARENT_TASK_NOT_TERMINAL");
 
     store
@@ -258,9 +296,25 @@ fn continue_session_requires_a_terminal_same_provider_parent() {
             },
         )
         .unwrap();
-    let mismatch = submit_continue(&store, dir.path(), "follow up", &parent.task_ref, "agy", Some("tmux")).unwrap_err();
+    let mismatch = submit_continue(
+        &store,
+        dir.path(),
+        "follow up",
+        &parent.task_ref,
+        "agy",
+        Some("tmux"),
+    )
+    .unwrap_err();
     assert_eq!(mismatch, "PROVIDER_MISMATCH");
-    let stdio = submit_continue(&store, dir.path(), "follow up", &parent.task_ref, "claude", Some("stdio")).unwrap_err();
+    let stdio = submit_continue(
+        &store,
+        dir.path(),
+        "follow up",
+        &parent.task_ref,
+        "claude",
+        Some("stdio"),
+    )
+    .unwrap_err();
     assert_eq!(stdio, "CONTINUE_SESSION_REQUIRES_TMUX");
 }
 
@@ -271,7 +325,12 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
     let parent = submit(&store, dir.path(), "research", None);
     assert!(store.claim(&parent.task_ref, "exe_parent").unwrap());
     store
-        .mark_execution_running(&parent.task_ref, "exe_parent", "11111111-2222-4333-8444-555555555555", 1)
+        .mark_execution_running(
+            &parent.task_ref,
+            "exe_parent",
+            "11111111-2222-4333-8444-555555555555",
+            1,
+        )
         .unwrap();
     store
         .finish(
@@ -287,7 +346,15 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
         )
         .unwrap();
 
-    let child = submit_continue(&store, dir.path(), "keep going", &parent.task_ref, "claude", Some("tmux")).unwrap();
+    let child = submit_continue(
+        &store,
+        dir.path(),
+        "keep going",
+        &parent.task_ref,
+        "claude",
+        Some("tmux"),
+    )
+    .unwrap();
     assert!(child.continue_session);
     assert_eq!(
         child.parent_session_id.as_deref(),
@@ -303,7 +370,11 @@ fn continue_session_snapshots_the_native_handle_and_skips_upstream_context() {
     store
         .retarget_tmux_session(&parent_from_event.task_ref, "clx-tmux-parent")
         .unwrap();
-    assert!(store.claim(&parent_from_event.task_ref, "exe_tmux").unwrap());
+    assert!(
+        store
+            .claim(&parent_from_event.task_ref, "exe_tmux")
+            .unwrap()
+    );
     store
         .mark_tmux_running(
             &parent_from_event.task_ref,

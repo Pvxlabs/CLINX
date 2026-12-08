@@ -10,7 +10,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-const FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{pane_current_command}";
+const FORMAT: &str =
+    "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{pane_current_command}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pane {
@@ -57,11 +58,7 @@ pub fn parse(text: &str) -> Vec<Pane> {
 }
 
 /// Walk `pid` up its parent chain until it reaches a pane root.
-pub fn owner_for<'a>(
-    pid: i32,
-    panes: &'a [Pane],
-    parents: &HashMap<i32, i32>,
-) -> Option<&'a Pane> {
+pub fn owner_for<'a>(pid: i32, panes: &'a [Pane], parents: &HashMap<i32, i32>) -> Option<&'a Pane> {
     let mut current = pid;
     for _ in 0..32 {
         if let Some(pane) = panes.iter().find(|pane| pane.pane_pid == current) {

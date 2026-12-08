@@ -331,7 +331,9 @@ fn observe_post_completion_tmux(
     let rows = store.post_completion_tmux_tasks()?;
     let live_sessions: HashSet<&str> = panes.iter().map(|pane| pane.session.as_str()).collect();
     let tracked: HashSet<String> = rows.iter().map(|row| row.task_ref.clone()).collect();
-    tailers.managed.retain(|task_ref, _| tracked.contains(task_ref));
+    tailers
+        .managed
+        .retain(|task_ref, _| tracked.contains(task_ref));
     let now_unix = model::unix_now();
 
     for row in rows {
@@ -369,7 +371,9 @@ fn observe_post_completion_tmux(
             .unwrap_or(0);
         let is_running = match row.provider.as_str() {
             "agy" => {
-                let summary = tailers.summaries.get(&config.agy_home, &row.provider_handle);
+                let summary = tailers
+                    .summaries
+                    .get(&config.agy_home, &row.provider_handle);
                 if row.state == model::TASK_RUNNING {
                     agy::stage(summary, poll.activity, poll.last_event_unix, now_unix)
                         == model::TASK_RUNNING

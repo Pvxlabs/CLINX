@@ -176,29 +176,28 @@ pub fn discover(
         }
         // Pane-scoped engine markers are authoritative even when a concurrent
         // tmux snapshot is unavailable. Engine-launched processes carry them.
-        if process.environ.iter().any(|(key, _)| {
-            matches!(key.as_str(), "CLINX_TASK_REF" | "CLINX_TMUX_SESSION")
-        }) {
+        if process
+            .environ
+            .iter()
+            .any(|(key, _)| matches!(key.as_str(), "CLINX_TASK_REF" | "CLINX_TMUX_SESSION"))
+        {
             continue;
         }
-        let (identity, slug, source) = if let Some(identity) =
-            session_id_from_cmdline(&process.cmdline)
-        {
-            let slug = slug_for_cwd(&process.cwd);
-            (identity, slug, CandidateSource::Cmdline)
-        } else if let Some((slug, identity)) = process
-            .fds
-            .iter()
-            .find_map(|path| parse_fd_target(path))
-        {
-            (identity, slug, CandidateSource::Fd)
-        } else {
-            let slug = slug_for_cwd(&process.cwd);
-            match converged_transcript(transcript_root, &slug, process.started_unix) {
-                Some(identity) => (identity, slug, CandidateSource::Cwd),
-                None => continue,
-            }
-        };
+        let (identity, slug, source) =
+            if let Some(identity) = session_id_from_cmdline(&process.cmdline) {
+                let slug = slug_for_cwd(&process.cwd);
+                (identity, slug, CandidateSource::Cmdline)
+            } else if let Some((slug, identity)) =
+                process.fds.iter().find_map(|path| parse_fd_target(path))
+            {
+                (identity, slug, CandidateSource::Fd)
+            } else {
+                let slug = slug_for_cwd(&process.cwd);
+                match converged_transcript(transcript_root, &slug, process.started_unix) {
+                    Some(identity) => (identity, slug, CandidateSource::Cwd),
+                    None => continue,
+                }
+            };
         let pane = super::tmux::owner_for(process.pid, panes, parents);
         let workspace = if process.cwd.as_os_str().is_empty() {
             PathBuf::from("/")
@@ -266,9 +265,15 @@ mod tests {
         // Never trust `end_turn` while a tool result is still missing.
         assert_eq!(stage(true, true, Some(now), now), "RUNNING");
         // No end_turn, but the transcript has been quiet past the window.
-        assert_eq!(stage(false, false, Some(now - SILENCE_SECS - 1), now), "IDLE");
+        assert_eq!(
+            stage(false, false, Some(now - SILENCE_SECS - 1), now),
+            "IDLE"
+        );
         // Fresh activity keeps it running.
-        assert_eq!(stage(false, false, Some(now - SILENCE_SECS), now), "RUNNING");
+        assert_eq!(
+            stage(false, false, Some(now - SILENCE_SECS), now),
+            "RUNNING"
+        );
         assert_eq!(stage(false, false, None, now), "RUNNING");
     }
 }

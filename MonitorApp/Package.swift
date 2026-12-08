@@ -2,20 +2,20 @@
 import PackageDescription
 
 let package = Package(
-    name: "CLINXMonitor",
+    name: "Loop",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "CLINXMonitor", targets: ["CLINXMonitor"])],
+    products: [.executable(name: "Loop", targets: ["Loop"])],
     dependencies: [
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", exact: "2.4.1")
     ],
     targets: [
-        .executableTarget(name: "CLINXMonitor", dependencies: [
+        .executableTarget(name: "Loop", dependencies: [
             .product(name: "MarkdownUI", package: "swift-markdown-ui")
-        ], path: "Sources/CLINXMonitor"),
+        ], path: "Sources/Loop"),
         .testTarget(
-            name: "CLINXMonitorTests",
-            dependencies: ["CLINXMonitor"],
-            path: "Tests/CLINXMonitorTests",
+            name: "LoopTests",
+            dependencies: ["Loop"],
+            path: "Tests/LoopTests",
             resources: [.process("Fixtures")]
         )
     ]

@@ -35,9 +35,8 @@ const THINKING_CHARS: usize = 240;
 /// Paths longer than this are shortened to their last two components.
 const DISPLAY_PATH_CHARS: usize = 80;
 
-static BEARER_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer pattern")
-});
+static BEARER_SECRET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").expect("bearer pattern"));
 static SK_SECRET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{12,}").expect("sk pattern"));
 static ASSIGNED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
@@ -70,7 +69,10 @@ pub fn parse_activity_cursor(task_ref: &str, cursor: &str) -> Result<i64> {
 
 fn hash_prefix(task_ref: &str) -> String {
     let digest = Sha256::digest(task_ref.as_bytes());
-    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn parse_cursor(task_ref: &str, cursor: &str) -> Result<i64> {
@@ -145,25 +147,20 @@ pub fn task_json(
     let execution_state = execution
         .map(|value| value.state.clone())
         .unwrap_or_else(|| "UNKNOWN".into());
-    let elapsed = task
-        .started_at
-        .as_deref()
-        .and_then(|start| seconds_between(start, task.completed_at.as_deref().unwrap_or(observed_at)));
+    let elapsed = task.started_at.as_deref().and_then(|start| {
+        seconds_between(start, task.completed_at.as_deref().unwrap_or(observed_at))
+    });
     let finished = terminal(&task.state);
     let activity = activity_label(task, events);
     let observed = if task.last_progress_at.is_some() {
-        task.last_progress_at.clone().unwrap_or_else(|| observed_at.into())
+        task.last_progress_at
+            .clone()
+            .unwrap_or_else(|| observed_at.into())
     } else {
         observed_at.to_owned()
     };
     let final_result = finished.then(|| final_result_json(task, execution_ref.as_deref()));
-    let recent = event_page(
-        &task.task_ref,
-        events,
-        false,
-        observed_at,
-        false,
-    );
+    let recent = event_page(&task.task_ref, events, false, observed_at, false);
     json!({
         "schema_version": "1",
         "task_ref": task.task_ref,
@@ -252,10 +249,7 @@ fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
         };
     }
     if task.state == "FAILED" {
-        return task
-            .error_code
-            .clone()
-            .unwrap_or_else(|| "Failed".into());
+        return task.error_code.clone().unwrap_or_else(|| "Failed".into());
     }
     if task.state == "CANCELLED" {
         return "Cancelled".into();
@@ -480,15 +474,22 @@ fn activity_item(event: &EventRow, tools: &ToolIndex, workspace: Option<&str>) -
             ("feedback", assistant_text(&payload, workspace))
         }
         "provider.assistant.tool_use" => ("feedback", tool_use_text(&payload, workspace)),
-        "provider.user.tool_result" => {
-            ("feedback", tool_result_text(&payload, tools.name_for(&payload)))
-        }
+        "provider.user.tool_result" => (
+            "feedback",
+            tool_result_text(&payload, tools.name_for(&payload)),
+        ),
         "provider.user.message" => ("feedback", user_text(&payload)),
         "provider.result" => ("result", result_text(&payload)),
         "provider.error" => ("feedback", error_text(&payload)),
         "provider.interrupted" => ("feedback", detail_line("interrupted", &payload, &[])),
-        "provider.stalled" => ("feedback", detail_line("stalled", &payload, &["idle_seconds"])),
-        "provider.session.init" => ("feedback", detail_line("session ready", &payload, &["model"])),
+        "provider.stalled" => (
+            "feedback",
+            detail_line("stalled", &payload, &["idle_seconds"]),
+        ),
+        "provider.session.init" => (
+            "feedback",
+            detail_line("session ready", &payload, &["model"]),
+        ),
         "provider.turn.accepted" => ("feedback", "prompt accepted".into()),
         "task.started" => ("feedback", detail_line("task started", &payload, &[])),
         "execution.started" => ("feedback", detail_line("execution started", &payload, &[])),
@@ -530,12 +531,17 @@ fn activity_item(event: &EventRow, tools: &ToolIndex, workspace: Option<&str>) -
         ),
         "provider.tmux.pane_dead" => (
             "feedback",
-            detail_line("tmux pane exited", &payload, &["pane_dead_status", "pane_dead_signal"]),
+            detail_line(
+                "tmux pane exited",
+                &payload,
+                &["pane_dead_status", "pane_dead_signal"],
+            ),
         ),
         "provider.tmux.unavailable" => ("feedback", "tmux unavailable".into()),
-        "provider.hook.session_start" => {
-            ("feedback", detail_line("session started", &payload, &["model"]))
-        }
+        "provider.hook.session_start" => (
+            "feedback",
+            detail_line("session started", &payload, &["model"]),
+        ),
         "provider.hook.stop" => (
             "feedback",
             detail_line("session stopped", &payload, &["termination_reason"]),
@@ -704,14 +710,19 @@ fn is_plan_tool(name: &str) -> bool {
 
 fn tool_kind(name: &str) -> ToolKind {
     match tool_leaf(name).as_str() {
-        "read" | "readfile" | "read_file" | "view_file" | "viewfile" | "list_dir"
-        | "listdir" | "notebookread" | "notebook_read" => ToolKind::Read,
-        "edit" | "editfile" | "edit_file" | "replace_file_content" | "notebookedit"
-        | "notebook_edit" | "apply_patch" => ToolKind::Edit,
+        "read" | "readfile" | "read_file" | "view_file" | "viewfile" | "list_dir" | "listdir"
+        | "notebookread" | "notebook_read" => ToolKind::Read,
+        "edit"
+        | "editfile"
+        | "edit_file"
+        | "replace_file_content"
+        | "notebookedit"
+        | "notebook_edit"
+        | "apply_patch" => ToolKind::Edit,
         "multiedit" | "multi_edit" | "multi_replace_file_content" => ToolKind::MultiEdit,
         "write" | "writefile" | "write_file" | "write_to_file" => ToolKind::Write,
-        "bash" | "shell" | "exec" | "exec_command" | "local_shell" | "run_command"
-        | "terminal" | "command_status" => ToolKind::Exec,
+        "bash" | "shell" | "exec" | "exec_command" | "local_shell" | "run_command" | "terminal"
+        | "command_status" => ToolKind::Exec,
         "grep" | "grep_search" | "glob" | "find_by_name" | "search" | "search_files"
         | "find_files" | "rg" | "websearch" | "web_search" => ToolKind::Search,
         _ => ToolKind::Other,
@@ -785,7 +796,9 @@ fn tool_input(block: &Value) -> Value {
         .or_else(|| block.get("arguments"))
         .unwrap_or(&Value::Null);
     match raw {
-        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| json!({ "_raw": text })),
+        Value::String(text) => {
+            serde_json::from_str(text).unwrap_or_else(|_| json!({ "_raw": text }))
+        }
         other => other.clone(),
     }
 }
@@ -1194,7 +1207,10 @@ fn result_text(payload: &Value) -> String {
         .or_else(|| payload.get("response").and_then(Value::as_str))
         .unwrap_or("")
         .to_owned();
-    let failed = payload.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+    let failed = payload
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
         || payload.get("error").is_some_and(|value| !value.is_null())
         || (!status.is_empty()
             && !matches!(status.to_ascii_uppercase().as_str(), "SUCCESS" | "PASS"));
@@ -1325,8 +1341,14 @@ mod tests {
         let cursor = cursor_for("tsk_abc", 42);
         assert_eq!(parse_cursor("tsk_abc", &cursor).unwrap(), 42);
         let other = cursor_for("tsk_other", 42);
-        assert_eq!(parse_cursor("tsk_abc", &other).unwrap_err(), "CURSOR_RESET_REQUIRED");
-        assert_eq!(parse_cursor("tsk_abc", "bad").unwrap_err(), "INVALID_CURSOR");
+        assert_eq!(
+            parse_cursor("tsk_abc", &other).unwrap_err(),
+            "CURSOR_RESET_REQUIRED"
+        );
+        assert_eq!(
+            parse_cursor("tsk_abc", "bad").unwrap_err(),
+            "INVALID_CURSOR"
+        );
     }
 
     #[test]
@@ -1402,7 +1424,11 @@ mod tests {
     #[test]
     fn activity_projection_maps_provider_events_without_leaking_secrets() {
         let events = vec![
-            event(7, "provider.assistant.thinking", json!({"thinking": "inspect"})),
+            event(
+                7,
+                "provider.assistant.thinking",
+                json!({"thinking": "inspect"}),
+            ),
             event(
                 8,
                 "provider.assistant.tool_use",
@@ -1443,7 +1469,10 @@ mod tests {
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 5);
         assert_eq!(
-            items.iter().map(|item| item["kind"].as_str().unwrap()).collect::<Vec<_>>(),
+            items
+                .iter()
+                .map(|item| item["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
             vec!["feedback", "feedback", "feedback", "feedback", "result"]
         );
         assert_eq!(items[0]["ordinal"], 7);
@@ -1616,8 +1645,15 @@ mod tests {
         let text = tool_result_text(&payload, Some("Read"));
         assert!(text.starts_with("**Tool result** · 800 lines ("));
         assert!(text.contains("KB"));
-        assert!(!text.contains("fn line_1("), "source body must not reach Activity");
-        assert!(text.chars().count() <= TOOL_OUTPUT_CHARS, "{}", text.chars().count());
+        assert!(
+            !text.contains("fn line_1("),
+            "source body must not reach Activity"
+        );
+        assert!(
+            text.chars().count() <= TOOL_OUTPUT_CHARS,
+            "{}",
+            text.chars().count()
+        );
 
         let output = (1..=100)
             .map(|line| format!("out line {line}"))

@@ -1,11 +1,11 @@
-# CLINX macOS app
+# Loop macOS app
 
 用途：macOS UI 构建、使用和本地签名。适用范围：当前源码；历史验收段落按原日期理解。
 状态：CURRENT。验证：[测试指南](../docs/TESTING.md)与下述实际入口；不声明当前已部署版本。
 
-macOS 13+ SwiftUI read-only client for the private CLINX Observer. `Package.swift` is the
-project manifest; Xcode can open this package. `Sources/CLINXMonitor` contains the shipping
-model, HTTPS client, view model and UI. The Swift files in `docs/monitor` remain the
+macOS 13+ SwiftUI desktop client (`Loop.app`) for multi-agent execution flows and the private Observer. `Package.swift` is the
+project manifest; Xcode can open this package. `Sources/Loop` contains the shipping
+model, HTTPS client, workspace tabs/split panes and UI. The Swift files in `docs/monitor` remain the
 Phase 0/1 handoff snapshot and are not the app build source.
 
 The [native runtime manifest](../architecture/native-runtime.json) declares three signed
@@ -22,7 +22,10 @@ See [the architecture boundary](../docs/REPOSITORY_ARCHITECTURE.md).
 cd MonitorApp
 swift test
 ./Scripts/build-app.sh
-open '.build/CLINX.app'
+open '.build/Loop.app'
+
+# 构建并发布至 P620 内网更新通道（可选 LOOP_SYNC_APPLICATIONS=1 同步 /Applications/Loop.app）
+./Scripts/publish-app.sh "更新说明"
 ```
 
 The build script makes a locally signed `.app` bundle and renders the app icon from the
@@ -60,8 +63,8 @@ This self-signed identity is for local development, not distribution/notarizatio
 
 ### Menu bar
 
-The CLINX ring in the macOS menu bar shows the Observer connection and the same
-archive-aware, filtered category counts as the window sidebar. Open CLINX or a
+The Loop ring in the macOS menu bar shows the Observer connection and the same
+archive-aware, filtered category counts as the window sidebar. Open Loop or a
 category brings the existing window forward, or reopens it after closing. Refresh,
 Settings and Quit are also available. Closing the window keeps the read-only
 Observer polling for the menu bar; Quit ends the app. The monochrome template mark
@@ -69,8 +72,8 @@ adapts to the system menu bar appearance.
 
 Clicking the Dock icon uses the same restore action, including when only Settings is
 visible. Both actions reuse the current main window, so repeated clicks do not create duplicates.
-The bundle and display name are `CLINX`; the existing bundle identifier, signing identity,
-Keychain service and application-support directories retain their established values.
+The bundle, executable and display name are `Loop` (`Loop.app`); the existing bundle identifier, signing identity,
+Keychain service and application-support directories retain their established values for seamless upgrades.
 
 ### Keyboard shortcuts
 
@@ -100,7 +103,7 @@ to the synthetic acceptance data set. Synthetic mode is always badged `SYNTHETIC
 the purple window edge and the scenario selector, and is served through the same read-only
 `ObserverServing` contract. Live mode shows `P620 · LIVE`.
 
-The fixture in `Tests/CLINXMonitorTests/Fixtures` remains the schema example set. Acceptance
+The fixture in `Tests/LoopTests/Fixtures` remains the schema example set. Acceptance
 on a real Mac still requires building and launching the app, connecting to an authorized
 Observer, and checking UI, Keychain, TLS and tailnet ACL behavior with real evidence.
 

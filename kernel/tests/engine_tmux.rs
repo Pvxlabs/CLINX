@@ -4,12 +4,7 @@
 //! real session is created and the production `claude` binary is never run.
 
 use clinx_decision_kernel::engine::{
-    EngineConfig, Store,
-    mcp_surface::Surface,
-    model,
-    runner,
-    store::SubmitRequest,
-    tmux,
+    EngineConfig, Store, mcp_surface::Surface, model, runner, store::SubmitRequest, tmux,
 };
 use serde_json::json;
 use std::{
@@ -429,10 +424,18 @@ fn wait_until<F: FnMut() -> bool>(mut predicate: F, timeout: Duration, label: &s
 #[test]
 fn session_names_use_exact_targets_and_validate_tags() {
     let task_ref = "tsk_0123456789abcdef01234567";
-    assert_eq!(tmux::session_name(task_ref, None).unwrap(), "clx-0123456789ab");
-    assert_eq!(tmux::session_name(task_ref, Some("demo-1")).unwrap(), "clx-demo-1");
+    assert_eq!(
+        tmux::session_name(task_ref, None).unwrap(),
+        "clx-0123456789ab"
+    );
+    assert_eq!(
+        tmux::session_name(task_ref, Some("demo-1")).unwrap(),
+        "clx-demo-1"
+    );
     assert_eq!(tmux::target("clx-demo-1"), "=clx-demo-1:");
-    for tag in ["default", "1abc", "UPPER", "a", "a_b", "a.b", "a/b", "a b@", "-x"] {
+    for tag in [
+        "default", "1abc", "UPPER", "a", "a_b", "a.b", "a/b", "a b@", "-x",
+    ] {
         assert_eq!(
             tmux::session_name(task_ref, Some(tag)).unwrap_err(),
             "TMUX_TAG_INVALID",
@@ -594,7 +597,10 @@ VALUES ('tsk_legacy', '/tmp', 'tmp', 'legacy', 'claude', 'p', 'p', 'QUEUED', 'SU
         assert!(columns("tasks").contains(&column.to_owned()), "{column}");
     }
     for column in ["execution_mode", "tmux_session", "tmux_pane"] {
-        assert!(columns("executions").contains(&column.to_owned()), "{column}");
+        assert!(
+            columns("executions").contains(&column.to_owned()),
+            "{column}"
+        );
     }
     let index: i64 = connection
         .query_row(
@@ -637,10 +643,7 @@ fn tasks_tmux_session_index_allows_terminal_reuse_only() {
     insert("tsk_child2", "FAILED", "clx-shared").unwrap();
     insert("tsk_live", "QUEUED", "clx-live").unwrap();
     let duplicate = insert("tsk_live2", "RUNNING", "clx-live").unwrap_err();
-    assert!(
-        format!("{duplicate}").contains("UNIQUE"),
-        "{duplicate}"
-    );
+    assert!(format!("{duplicate}").contains("UNIQUE"), "{duplicate}");
 }
 
 #[test]
@@ -649,10 +652,7 @@ fn tmux_runner_completes_on_end_turn_and_injects_prompt() {
     let task = fixture.submit("claude", None, Some("normal"));
     let session = task.tmux_session.clone().unwrap();
     let mut snapshot = task.clone();
-    let claimed = fixture
-        .store
-        .claim(&task.task_ref, "exe_normal")
-        .unwrap();
+    let claimed = fixture.store.claim(&task.task_ref, "exe_normal").unwrap();
     assert!(claimed);
     snapshot.state = "RUNNING".into();
     runner::run(&fixture.store, &fixture.config, &snapshot, "exe_normal").unwrap();
@@ -664,8 +664,15 @@ fn tmux_runner_completes_on_end_turn_and_injects_prompt() {
 
     let injected = fixture.session_file(&session, "injected");
     assert!(injected.contains("do the thing"), "{injected}");
-    let prompt_path = fixture.config.prompt_dir.join(format!("{}.prompt", task.task_ref));
-    let mode = std::fs::metadata(&prompt_path).unwrap().permissions().mode() & 0o777;
+    let prompt_path = fixture
+        .config
+        .prompt_dir
+        .join(format!("{}.prompt", task.task_ref));
+    let mode = std::fs::metadata(&prompt_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600);
 
     let log = fixture.log("tmux.log");
@@ -678,8 +685,14 @@ fn tmux_runner_completes_on_end_turn_and_injects_prompt() {
     assert!(respawn.contains("CLINX_TASK_REF="), "{respawn}");
 
     let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
-    let kinds = events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>();
-    assert!(kinds.contains(&"provider.tmux.prompt_injected"), "{kinds:?}");
+    let kinds = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&"provider.tmux.prompt_injected"),
+        "{kinds:?}"
+    );
     assert!(kinds.contains(&"provider.result"), "{kinds:?}");
     let result = events
         .iter()
@@ -699,8 +712,15 @@ fn tmux_runner_fails_when_pane_exits_early() {
 
     let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
     assert_eq!(finished.state, model::TASK_FAILED);
-    assert_eq!(finished.error_code.as_deref(), Some("PROVIDER_EXITED_EARLY"));
-    let execution = fixture.store.latest_execution(&task.task_ref).unwrap().unwrap();
+    assert_eq!(
+        finished.error_code.as_deref(),
+        Some("PROVIDER_EXITED_EARLY")
+    );
+    let execution = fixture
+        .store
+        .latest_execution(&task.task_ref)
+        .unwrap()
+        .unwrap();
     assert_eq!(execution.exit_code, Some(3));
 }
 
@@ -708,16 +728,25 @@ fn tmux_runner_fails_when_pane_exits_early() {
 fn tmux_runner_early_exit_surfaces_pane_tail_in_error_message() {
     let fixture = Fixture::new("dead", None, 30, 10);
     let task = fixture.submit("claude", None, Some("dead-tail"));
-    fixture.store.claim(&task.task_ref, "exe_dead_tail").unwrap();
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_dead_tail")
+        .unwrap();
     let mut snapshot = task.clone();
     snapshot.state = "RUNNING".into();
     runner::run(&fixture.store, &fixture.config, &snapshot, "exe_dead_tail").unwrap();
 
     let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
     assert_eq!(finished.state, model::TASK_FAILED);
-    assert_eq!(finished.error_code.as_deref(), Some("PROVIDER_EXITED_EARLY"));
+    assert_eq!(
+        finished.error_code.as_deref(),
+        Some("PROVIDER_EXITED_EARLY")
+    );
     let message = finished.error_message.as_deref().unwrap_or_default();
-    assert!(message.contains("provider exited before end_turn"), "{message}");
+    assert!(
+        message.contains("provider exited before end_turn"),
+        "{message}"
+    );
     assert!(
         message.contains("fixture-fatal: workspace not trusted"),
         "{message}"
@@ -760,15 +789,25 @@ fn tmux_runner_accepts_workspace_trust_prompt_before_prompt_injection() {
         "{keys:?}"
     );
 
-    assert!(fixture.session_file(&session, "injected").contains("do the thing"));
+    assert!(
+        fixture
+            .session_file(&session, "injected")
+            .contains("do the thing")
+    );
     let screen = fixture.session_file(&session, "screen");
     assert!(!screen.contains("Quick safety check"), "{screen}");
     assert!(screen.contains("? for shortcuts"), "{screen}");
 
     let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
-    let kinds = events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>();
+    let kinds = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .collect::<Vec<_>>();
     assert!(kinds.contains(&"provider.tmux.trust_accepted"), "{kinds:?}");
-    assert!(kinds.contains(&"provider.tmux.prompt_injected"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"provider.tmux.prompt_injected"),
+        "{kinds:?}"
+    );
     let trust_at = events
         .iter()
         .position(|event| event.kind == "provider.tmux.trust_accepted")
@@ -808,12 +847,19 @@ fn cancel_of_running_tmux_task_sends_escape_and_kills_pane() {
         runner::run(&store, &config, &snapshot, "exe_cancel").unwrap();
     });
     wait_until(
-        || fixture.session_file(&session, "injected").contains("do the thing"),
+        || {
+            fixture
+                .session_file(&session, "injected")
+                .contains("do the thing")
+        },
         Duration::from_secs(20),
         "prompt injection",
     );
     let outcome = fixture.store.request_cancel(&reference).unwrap();
-    assert_eq!(outcome, clinx_decision_kernel::engine::store::CancelOutcome::Requested);
+    assert_eq!(
+        outcome,
+        clinx_decision_kernel::engine::store::CancelOutcome::Requested
+    );
     handle.join().unwrap();
     let finished = fixture.store.get_task(&reference).unwrap().unwrap();
     assert_eq!(finished.state, model::TASK_CANCELLED);
@@ -853,7 +899,10 @@ fn surface_projects_tmux_fields_and_cancels_queued_session() {
     assert_eq!(listed["items"][0]["tmux_session"], "clx-surface");
 
     let cancelled = surface
-        .invoke("clinx_cancel_task", &json!({"task_ref": task_ref, "approved": true}))
+        .invoke(
+            "clinx_cancel_task",
+            &json!({"task_ref": task_ref, "approved": true}),
+        )
         .unwrap();
     assert_eq!(cancelled["state"], "CANCELLED");
     assert_eq!(cancelled["tmux_session"], "clx-surface");
@@ -926,17 +975,16 @@ fn reaper_plan_never_touches_non_clx_and_honours_keep() {
         },
     ];
     let kills = tmux::plan(&sessions, &tasks, model::unix_now(), 3_600, 3_600);
-    assert_eq!(kills, vec!["clx-done".to_string(), "clx-orphan".to_string()]);
+    assert_eq!(
+        kills,
+        vec!["clx-done".to_string(), "clx-orphan".to_string()]
+    );
 }
 
 #[test]
 fn reaper_kills_only_old_clx_sessions_on_disk() {
     let fixture = Fixture::new("normal", None, 0, 0);
-    for (name, keep) in [
-        ("clx-old", "0"),
-        ("clx-keep", "1"),
-        ("other-session", "0"),
-    ] {
+    for (name, keep) in [("clx-old", "0"), ("clx-keep", "1"), ("other-session", "0")] {
         let dir = fixture.session_dir(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -988,7 +1036,10 @@ fn agy_native_tmux_completes_from_hooks_and_transcript() {
         .unwrap();
     assert!(respawn.contains("--settings"), "{respawn}");
     assert!(respawn.contains("trustedWorkspaces"), "{respawn}");
-    assert!(respawn.contains("--dangerously-skip-permissions"), "{respawn}");
+    assert!(
+        respawn.contains("--dangerously-skip-permissions"),
+        "{respawn}"
+    );
     assert!(respawn.contains("CLINX_HOOK_SINK="), "{respawn}");
 
     let meta = fixture.session_file(&session, "meta");
@@ -1001,13 +1052,20 @@ fn agy_native_tmux_completes_from_hooks_and_transcript() {
         .collect::<Vec<_>>();
     assert!(kinds.contains(&"provider.hook.session_start"), "{kinds:?}");
     assert!(kinds.contains(&"provider.hook.stop"), "{kinds:?}");
-    assert!(kinds.contains(&"provider.tmux.prompt_injected"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"provider.tmux.prompt_injected"),
+        "{kinds:?}"
+    );
     assert!(kinds.contains(&"provider.result"), "{kinds:?}");
     let result = events
         .iter()
         .find(|event| event.kind == "provider.result")
         .unwrap();
-    assert!(result.payload.contains("\"source\":\"hook\""), "{}", result.payload);
+    assert!(
+        result.payload.contains("\"source\":\"hook\""),
+        "{}",
+        result.payload
+    );
 }
 
 #[test]
@@ -1015,7 +1073,10 @@ fn agy_missing_session_start_fails_closed() {
     let mut fixture = Fixture::new("agy-nohook", None, 30, 10);
     fixture.config.agy_hook_grace_s = 1;
     let task = fixture.submit("agy", None, Some("agy-nohook"));
-    fixture.store.claim(&task.task_ref, "exe_agy_nohook").unwrap();
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_agy_nohook")
+        .unwrap();
     let mut snapshot = task.clone();
     snapshot.state = "RUNNING".into();
     runner::run(&fixture.store, &fixture.config, &snapshot, "exe_agy_nohook").unwrap();
@@ -1031,14 +1092,21 @@ fn agy_missing_session_start_fails_closed() {
         .iter()
         .find(|event| event.kind == "provider.error")
         .unwrap();
-    assert!(error.payload.contains("AGY_HOOK_UNAVAILABLE"), "{}", error.payload);
+    assert!(
+        error.payload.contains("AGY_HOOK_UNAVAILABLE"),
+        "{}",
+        error.payload
+    );
 }
 
 #[test]
 fn agy_result_falls_back_to_screen_when_transcript_is_missing() {
     let fixture = Fixture::new("agy-screen", None, 30, 10);
     let task = fixture.submit("agy", None, Some("agy-screen"));
-    fixture.store.claim(&task.task_ref, "exe_agy_screen").unwrap();
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_agy_screen")
+        .unwrap();
     let mut snapshot = task.clone();
     snapshot.state = "RUNNING".into();
     runner::run(&fixture.store, &fixture.config, &snapshot, "exe_agy_screen").unwrap();
@@ -1053,7 +1121,11 @@ fn agy_result_falls_back_to_screen_when_transcript_is_missing() {
         .iter()
         .find(|event| event.kind == "provider.result")
         .unwrap();
-    assert!(result.payload.contains("\"source\":\"screen\""), "{}", result.payload);
+    assert!(
+        result.payload.contains("\"source\":\"screen\""),
+        "{}",
+        result.payload
+    );
 }
 
 #[test]
@@ -1061,7 +1133,10 @@ fn agy_cancel_sends_ctrl_c_and_marks_cancelled() {
     let fixture = Fixture::new("agy-cancel", None, 60, 0);
     let task = fixture.submit("agy", None, Some("agy-cancel"));
     let session = task.tmux_session.clone().unwrap();
-    fixture.store.claim(&task.task_ref, "exe_agy_cancel").unwrap();
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_agy_cancel")
+        .unwrap();
     let mut snapshot = task.clone();
     snapshot.state = "RUNNING".into();
     let store = fixture.store.clone();
@@ -1071,7 +1146,11 @@ fn agy_cancel_sends_ctrl_c_and_marks_cancelled() {
         runner::run(&store, &config, &snapshot, "exe_agy_cancel").unwrap();
     });
     wait_until(
-        || fixture.session_file(&session, "injected").contains("do the thing"),
+        || {
+            fixture
+                .session_file(&session, "injected")
+                .contains("do the thing")
+        },
         Duration::from_secs(20),
         "agy prompt injection",
     );
@@ -1136,7 +1215,11 @@ fn claude_followup_pastes_into_the_live_pane_without_respawn() {
         .iter()
         .find(|event| event.kind == "provider.tmux.resume")
         .expect("resume event");
-    assert!(resume.payload.contains("\"mode\":\"fast_path\""), "{}", resume.payload);
+    assert!(
+        resume.payload.contains("\"mode\":\"fast_path\""),
+        "{}",
+        resume.payload
+    );
     assert!(resume.payload.contains(&parent_uuid), "{}", resume.payload);
 }
 
@@ -1177,7 +1260,11 @@ fn claude_followup_resumes_a_dead_pane_with_the_parent_uuid() {
         .iter()
         .find(|event| event.kind == "provider.tmux.resume")
         .expect("resume event");
-    assert!(resume.payload.contains("\"mode\":\"native_resume\""), "{}", resume.payload);
+    assert!(
+        resume.payload.contains("\"mode\":\"native_resume\""),
+        "{}",
+        resume.payload
+    );
 }
 
 #[test]
@@ -1209,7 +1296,11 @@ fn agy_followup_reuses_the_live_pane_and_parent_hook_sink() {
         .iter()
         .find(|event| event.kind == "provider.tmux.resume")
         .expect("resume event");
-    assert!(resume.payload.contains("\"mode\":\"fast_path\""), "{}", resume.payload);
+    assert!(
+        resume.payload.contains("\"mode\":\"fast_path\""),
+        "{}",
+        resume.payload
+    );
 }
 
 #[test]
@@ -1241,7 +1332,11 @@ fn agy_followup_resumes_the_conversation_when_the_pane_is_dead() {
         .iter()
         .find(|event| event.kind == "provider.tmux.resume")
         .expect("resume event");
-    assert!(resume.payload.contains("\"mode\":\"native_resume\""), "{}", resume.payload);
+    assert!(
+        resume.payload.contains("\"mode\":\"native_resume\""),
+        "{}",
+        resume.payload
+    );
 }
 
 #[test]
@@ -1264,10 +1359,7 @@ fn agy_followup_falls_back_to_upstream_context_without_resume_support() {
     assert_eq!(child_done.state, model::TASK_COMPLETED);
     assert_eq!(child_done.result_text.as_deref(), Some("AGY_HOOK_OK"));
     let injected = fixture.session_file(&session, "injected");
-    assert!(
-        injected.contains("[Upstream Task Context:"),
-        "{injected}"
-    );
+    assert!(injected.contains("[Upstream Task Context:"), "{injected}");
     assert!(injected.contains("AGY_HOOK_OK"), "{injected}");
     let (events, _) = fixture.store.events_after(&child.task_ref, 0, 100).unwrap();
     let fallback = events
@@ -1279,7 +1371,15 @@ fn agy_followup_falls_back_to_upstream_context_without_resume_support() {
         "{}",
         fallback.payload
     );
-    assert!(fixture.store.get_task(&child.task_ref).unwrap().unwrap().effective_prompt.contains("[Upstream Task Context"));
+    assert!(
+        fixture
+            .store
+            .get_task(&child.task_ref)
+            .unwrap()
+            .unwrap()
+            .effective_prompt
+            .contains("[Upstream Task Context")
+    );
     let respawns = respawn_lines(&fixture);
     assert!(!respawns[1].contains("--resume"), "{}", respawns[1]);
 }

@@ -2,7 +2,9 @@
 //! cancellation and blocking waits.
 
 use clinx_decision_kernel::engine::{
-    Store, mcp_surface::Surface, model,
+    Store,
+    mcp_surface::Surface,
+    model,
     store::{Finish, SubmitRequest},
 };
 use serde_json::json;
@@ -120,7 +122,10 @@ fn submit_list_get_events_cancel_roundtrip() {
         .unwrap();
     assert_eq!(cancelled["state"], "CANCELLED");
     assert_eq!(cancelled["cancel_requested"], true);
-    assert_eq!(store.get_task(&task_ref).unwrap().unwrap().state, "CANCELLED");
+    assert_eq!(
+        store.get_task(&task_ref).unwrap().unwrap().state,
+        "CANCELLED"
+    );
 }
 
 #[test]
@@ -336,7 +341,12 @@ fn continue_session_submits_without_upstream_header() {
         .unwrap();
     assert!(store.claim(&parent.task_ref, "exe_parent").unwrap());
     store
-        .mark_execution_running(&parent.task_ref, "exe_parent", "11111111-2222-4333-8444-555555555555", 1)
+        .mark_execution_running(
+            &parent.task_ref,
+            "exe_parent",
+            "11111111-2222-4333-8444-555555555555",
+            1,
+        )
         .unwrap();
     store
         .finish(

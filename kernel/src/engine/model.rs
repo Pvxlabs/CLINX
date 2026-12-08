@@ -31,8 +31,7 @@ pub const EXEC_COLUMNS: &str = "execution_ref, task_ref, attempt, provider, prov
      connection_generation, state, pid, started_at, completed_at, exit_code, cancel_requested, \
      error_code, execution_mode, tmux_session, tmux_pane";
 
-pub const EVENT_COLUMNS: &str =
-    "seq, task_ref, execution_ref, kind, correlation, occurred_at, recorded_at, payload, payload_bytes";
+pub const EVENT_COLUMNS: &str = "seq, task_ref, execution_ref, kind, correlation, occurred_at, recorded_at, payload, payload_bytes";
 
 #[derive(Clone, Debug)]
 pub struct TaskRow {
@@ -470,7 +469,10 @@ mod tests {
 
     #[test]
     fn default_title_strips_leading_markdown_and_truncates() {
-        assert_eq!(default_title("## Fix the **observer**"), "Fix the **observer**");
+        assert_eq!(
+            default_title("## Fix the **observer**"),
+            "Fix the **observer**"
+        );
         assert_eq!(default_title("**Bold** summary"), "Bold** summary");
         assert_eq!(default_title("```rust"), "rust");
         assert_eq!(default_title("   #      "), "Untitled task");

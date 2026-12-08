@@ -5,8 +5,9 @@
 //! transaction; WAL plus a five-second busy timeout serialize those.
 
 use crate::engine::{
-    EVENT_PAYLOAD_LIMIT, MAX_PROMPT_BYTES, Result, SCHEMA_VERSION, tmux,
-    model::{self, EventRow, ExecutionRow, TaskRow, TASK_COLUMNS, EXEC_COLUMNS, EVENT_COLUMNS},
+    EVENT_PAYLOAD_LIMIT, MAX_PROMPT_BYTES, Result, SCHEMA_VERSION,
+    model::{self, EVENT_COLUMNS, EXEC_COLUMNS, EventRow, ExecutionRow, TASK_COLUMNS, TaskRow},
+    tmux,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -192,8 +193,18 @@ CREATE INDEX IF NOT EXISTS external_events_recorded
 /// session. Both bounds are applied transactionally after every append.
 pub const EXTERNAL_EVENT_RETENTION_DAYS: i64 = 7;
 pub const EXTERNAL_EVENT_PER_SESSION: usize = 2_000;
+/// Managed event retention on terminal tasks: prune intermediate stream events
+/// older than 14 days and cap each terminal task at 2,000 rows while preserving
+/// task/execution/engine lifecycle, session-resume and terminal result records.
+pub const MANAGED_EVENT_RETENTION_DAYS: i64 = 14;
+pub const MANAGED_EVENT_PER_TASK: usize = 2_000;
 /// External sessions merged into the first `list_tasks` page.
 pub const EXTERNAL_LIST_LIMIT: usize = 50;
+
+const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'execution.%' \
+    OR kind LIKE 'engine.%' OR kind IN ('provider.result','provider.tmux.launch',\
+    'provider.tmux.resume','provider.tmux.started','provider.tmux.pane_dead',\
+    'provider.hook.session_start','provider.hook.stop'))";
 
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
@@ -204,7 +215,11 @@ const ADDED_COLUMNS: [(&str, &str, &str); 8] = [
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
     ("tasks", "continue_session", "INTEGER NOT NULL DEFAULT 0"),
     ("tasks", "parent_session_id", "TEXT"),
-    ("executions", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
+    (
+        "executions",
+        "execution_mode",
+        "TEXT NOT NULL DEFAULT 'stdio'",
+    ),
     ("executions", "tmux_session", "TEXT"),
     ("executions", "tmux_pane", "TEXT"),
 ];
@@ -212,8 +227,7 @@ const ADDED_COLUMNS: [(&str, &str, &str); 8] = [
 /// A follow-up task may share the parent's live tmux session, so the session
 /// name is unique only among *non-terminal* tasks. Terminal tasks (the parent
 /// and every finished follow-up) may retain the same name as history.
-const TMUX_INDEX: &str =
-    "CREATE UNIQUE INDEX IF NOT EXISTS tasks_tmux_session ON tasks(tmux_session) \
+const TMUX_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS tasks_tmux_session ON tasks(tmux_session) \
      WHERE tmux_session IS NOT NULL \
        AND state NOT IN ('COMPLETED','FAILED','CANCELLED')";
 
@@ -486,7 +500,9 @@ impl Store {
         }
         let mut connection = db(Connection::open(path))?;
         db(connection.busy_timeout(Duration::from_secs(5)))?;
-        let mode: String = db(connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)))?;
+        let _ = connection.pragma_update(None, "auto_vacuum", "INCREMENTAL");
+        let mode: String =
+            db(connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err("ENGINE_STORE_WAL_UNAVAILABLE".into());
         }
@@ -674,7 +690,8 @@ impl Store {
         )?;
         db(transaction.commit())?;
         drop(connection);
-        self.get_task(&task_ref)?.ok_or_else(|| "ENGINE_STORE_UNAVAILABLE".into())
+        self.get_task(&task_ref)?
+            .ok_or_else(|| "ENGINE_STORE_UNAVAILABLE".into())
     }
 
     pub fn get_task(&self, task_ref: &str) -> Result<Option<TaskRow>> {
@@ -748,7 +765,11 @@ impl Store {
         };
         let row = if let Some(execution_ref) = execution_ref {
             db(connection
-                .query_row(sql, params![task_ref, execution_ref], model::execution_from_row)
+                .query_row(
+                    sql,
+                    params![task_ref, execution_ref],
+                    model::execution_from_row,
+                )
                 .optional())?
         } else {
             db(connection
@@ -1066,8 +1087,7 @@ impl Store {
         }
         let now = model::now();
         let mut connection = self.lock()?;
-        let transaction =
-            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         for entry in entries {
             db(transaction.execute(
                 "INSERT OR REPLACE INTO archived_tasks \
@@ -1122,10 +1142,8 @@ impl Store {
                ) \
              ORDER BY COALESCE(last_progress_at, started_at) DESC, task_ref DESC LIMIT ?1"
         )))?;
-        let rows = db(statement.query_map(
-            params![limit as i64, &self.host],
-            model::task_from_row,
-        ))?;
+        let rows =
+            db(statement.query_map(params![limit as i64, &self.host], model::task_from_row))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
     }
@@ -1141,8 +1159,7 @@ impl Store {
             model::external_refs(&write.provider, &write.session_identity);
         let now = model::now();
         let mut connection = self.lock()?;
-        let transaction =
-            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         db(transaction.execute(
             "INSERT INTO external_sessions (task_ref, execution_ref, provider, \
              session_identity, project, workspace, title, tmux_session, tty, pid, \
@@ -1205,7 +1222,9 @@ impl Store {
             ],
         ))?;
         let row = db(transaction.query_row(
-            &format!("SELECT {EXTERNAL_SESSION_COLUMNS} FROM external_sessions WHERE task_ref = ?1"),
+            &format!(
+                "SELECT {EXTERNAL_SESSION_COLUMNS} FROM external_sessions WHERE task_ref = ?1"
+            ),
             params![task_ref],
             external_session_from_row,
         ))?;
@@ -1281,14 +1300,11 @@ impl Store {
         let now = model::now();
         let cutoff = chrono::DateTime::<chrono::Utc>::from(
             std::time::SystemTime::now()
-                - std::time::Duration::from_secs(
-                    (EXTERNAL_EVENT_RETENTION_DAYS as u64) * 86_400,
-                ),
+                - std::time::Duration::from_secs((EXTERNAL_EVENT_RETENTION_DAYS as u64) * 86_400),
         )
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut connection = self.lock()?;
-        let transaction =
-            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let mut inserted = 0usize;
         for event in events {
             let (encoded, bytes) = model::bounded_payload(&event.payload, EVENT_PAYLOAD_LIMIT);
@@ -1347,8 +1363,7 @@ impl Store {
     ) -> Result<bool> {
         let now = model::now();
         let mut connection = self.lock()?;
-        let transaction =
-            db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let row: Option<(String, String, i64, Option<String>, String)> = db(transaction
             .query_row(
                 "SELECT state, execution_ref, result_written, result_text, stage \
@@ -1706,12 +1721,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn finish(
-        &self,
-        task_ref: &str,
-        execution_ref: &str,
-        finish: Finish,
-    ) -> Result<()> {
+    pub fn finish(&self, task_ref: &str, execution_ref: &str, finish: Finish) -> Result<()> {
         let now = model::now();
         let retry = i64::from(finish.state == model::TASK_FAILED);
         let mut connection = self.lock()?;
@@ -1754,7 +1764,24 @@ impl Store {
                 "error_code": finish.error_code,
             }),
         )?;
-        db(transaction.commit())
+        let _ = prune_managed_events_tx(&transaction, Some(task_ref), &managed_event_cutoff())?;
+        db(transaction.commit())?;
+        let _ = connection.execute_batch("PRAGMA incremental_vacuum(64);");
+        Ok(())
+    }
+
+    /// Sweep transient token-tick noise, expired intermediate stream events on
+    /// terminal tasks and per-task excess beyond `MANAGED_EVENT_PER_TASK`.
+    pub fn prune_managed_events(&self) -> Result<usize> {
+        let cutoff = managed_event_cutoff();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let removed = prune_managed_events_tx(&transaction, None, &cutoff)?;
+        db(transaction.commit())?;
+        if removed > 0 {
+            let _ = connection.execute_batch("PRAGMA incremental_vacuum(128);");
+        }
+        Ok(removed)
     }
 
     pub fn append_event(
@@ -2037,6 +2064,70 @@ impl Store {
     }
 }
 
+fn managed_event_cutoff() -> String {
+    chrono::DateTime::<chrono::Utc>::from(
+        std::time::SystemTime::now()
+            - std::time::Duration::from_secs((MANAGED_EVENT_RETENTION_DAYS as u64) * 86_400),
+    )
+    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn prune_managed_events_tx(
+    connection: &Connection,
+    focused_task: Option<&str>,
+    cutoff: &str,
+) -> Result<usize> {
+    let mut removed = 0usize;
+    removed += db(connection.execute(
+        "DELETE FROM events WHERE kind = 'provider.system.thinking_tokens'",
+        [],
+    ))?;
+    removed += db(connection.execute(
+        &format!(
+            "DELETE FROM events WHERE recorded_at < ?1 \
+             AND NOT {PROTECTED_MANAGED_EVENT_SQL} \
+             AND task_ref IN (SELECT task_ref FROM tasks \
+               WHERE state IN ('COMPLETED','FAILED','CANCELLED'))"
+        ),
+        params![cutoff],
+    ))?;
+    if let Some(task_ref) = focused_task {
+        removed += prune_one_task_events(connection, task_ref)?;
+    } else {
+        let mut statement = db(connection.prepare(
+            "SELECT e.task_ref FROM events e \
+             JOIN tasks t ON t.task_ref = e.task_ref \
+             WHERE t.state IN ('COMPLETED','FAILED','CANCELLED') \
+             GROUP BY e.task_ref HAVING COUNT(*) > ?1",
+        ))?;
+        let rows = db(
+            statement.query_map(params![MANAGED_EVENT_PER_TASK as i64], |row| {
+                row.get::<_, String>(0)
+            }),
+        )?;
+        let over_limit = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        drop(statement);
+        for task_ref in &over_limit {
+            removed += prune_one_task_events(connection, task_ref)?;
+        }
+    }
+    Ok(removed)
+}
+
+fn prune_one_task_events(connection: &Connection, task_ref: &str) -> Result<usize> {
+    db(connection.execute(
+        &format!(
+            "DELETE FROM events WHERE task_ref = ?1 \
+             AND NOT {PROTECTED_MANAGED_EVENT_SQL} \
+             AND seq NOT IN (SELECT seq FROM events WHERE task_ref = ?1 \
+               ORDER BY seq DESC LIMIT ?2)"
+        ),
+        params![task_ref, MANAGED_EVENT_PER_TASK as i64],
+    ))
+}
+
 fn insert_event(
     connection: &Connection,
     task_ref: &str,
@@ -2124,5 +2215,109 @@ mod tests {
         assert!(store.unarchive_task("tsk_one").unwrap());
         assert!(!store.unarchive_task("tsk_one").unwrap());
         assert!(store.list_archived_tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn managed_event_retention_drops_thinking_tokens_and_preserves_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("retention.sqlite3")).unwrap();
+        let task = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "inspect retention".into(),
+                title: Some("Retention".into()),
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        let exec_ref = "exe_retention_1";
+        assert!(store.claim(&task.task_ref, exec_ref).unwrap());
+        store
+            .append_event(
+                &task.task_ref,
+                Some(exec_ref),
+                "provider.tmux.launch",
+                "exact",
+                None,
+                &json!({"session_id": "11111111-2222-4333-8444-555555555555"}),
+            )
+            .unwrap();
+        for i in 0..10 {
+            store
+                .append_event(
+                    &task.task_ref,
+                    Some(exec_ref),
+                    "provider.system.thinking_tokens",
+                    "exact",
+                    None,
+                    &json!({"tokens": i}),
+                )
+                .unwrap();
+        }
+        for i in 0..(MANAGED_EVENT_PER_TASK + 25) {
+            store
+                .append_event(
+                    &task.task_ref,
+                    Some(exec_ref),
+                    "provider.assistant.message",
+                    "exact",
+                    None,
+                    &json!({"step": i}),
+                )
+                .unwrap();
+        }
+        store
+            .append_event(
+                &task.task_ref,
+                Some(exec_ref),
+                "provider.result",
+                "exact",
+                None,
+                &json!({"text": "ok"}),
+            )
+            .unwrap();
+        store
+            .finish(
+                &task.task_ref,
+                exec_ref,
+                Finish {
+                    state: model::TASK_COMPLETED,
+                    result_status: Some("PASS".into()),
+                    result_text: Some("ok".into()),
+                    error_code: None,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+
+        let conn = store.lock().unwrap();
+        let thinking_left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE kind = 'provider.system.thinking_tokens'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(thinking_left, 0);
+        let total_left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE task_ref = ?1",
+                params![task.task_ref],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // Protected early events (task.queued, task.started, provider.tmux.launch)
+        // survive even after older assistant messages are pruned below the cap.
+        assert!(total_left <= (MANAGED_EVENT_PER_TASK as i64) + 3);
+        drop(conn);
+        assert_eq!(
+            store.native_session_id("claude", &task.task_ref).unwrap(),
+            Some("11111111-2222-4333-8444-555555555555".into())
+        );
     }
 }

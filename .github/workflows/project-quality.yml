@@ -30,8 +30,10 @@ jobs:
           command -v openssl
       - name: Build current Rust programs and private qualification children
         run: cargo build --locked --manifest-path kernel/Cargo.toml --bins --examples
-      - name: Source, documentation and release classification gates
+      - name: Source, documentation, formatting and release classification gates
         run: |
+          cargo fmt --manifest-path kernel/Cargo.toml --check
+          cargo fmt --manifest-path native/opaque_pairing/Cargo.toml --check
           "$CARGO_TARGET_DIR/debug/clinx-source-audit" --check-project
           "$CARGO_TARGET_DIR/debug/clinx-source-audit"
       - name: Native regression in private state

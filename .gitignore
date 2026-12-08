@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
+.DS_Store
+.claude/
+artifacts/
 bridge.toml.local
 .env
 kernel/target/

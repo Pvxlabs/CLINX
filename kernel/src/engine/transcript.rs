@@ -223,8 +223,10 @@ impl Tailer {
             return;
         }
         let record_type = record["type"].as_str().unwrap_or("");
-        if matches!(record_type, "cost-state" | "summary" | "file-history-snapshot")
-            || (record_type == "system" && record["subtype"].as_str() == Some("away_summary"))
+        if matches!(
+            record_type,
+            "cost-state" | "summary" | "file-history-snapshot"
+        ) || (record_type == "system" && record["subtype"].as_str() == Some("away_summary"))
         {
             return;
         }

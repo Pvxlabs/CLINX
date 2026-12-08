@@ -4,9 +4,7 @@
 use clinx_decision_kernel::engine::{
     EngineConfig, Store,
     external::{
-        self,
-        claude,
-        process,
+        self, claude, process,
         registry::{Candidate, CandidateSource},
         tmux::Pane,
     },
@@ -179,7 +177,12 @@ fn discovery_prefers_cmdline_then_fd_then_unique_cwd_transcript() {
     let now = model::unix_now();
     let path = root.path().join(SLUG).join(format!("{ID}.jsonl"));
     write_lines(&path, &[assistant("old", "end_turn")]);
-    let cwd = proc(&["claude"], "/work/dev/clinx", Vec::new(), now.saturating_sub(3_600));
+    let cwd = proc(
+        &["claude"],
+        "/work/dev/clinx",
+        Vec::new(),
+        now.saturating_sub(3_600),
+    );
     let found = claude::discover(&[cwd], &panes, &parents, root.path());
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].source, CandidateSource::Cwd);
@@ -227,8 +230,16 @@ fn observer_streams_activity_idle_and_writes_result_only_after_exit() {
     assert_eq!(task.stage, model::TASK_RUNNING);
     assert_eq!(task.title, "clinx「dev · Claude」");
     let before_exit = store.recent_events(&task_ref, 50).unwrap();
-    assert!(before_exit.iter().any(|event| event.kind == "provider.assistant.message"));
-    assert!(before_exit.iter().all(|event| event.kind != "provider.result"));
+    assert!(
+        before_exit
+            .iter()
+            .any(|event| event.kind == "provider.assistant.message")
+    );
+    assert!(
+        before_exit
+            .iter()
+            .all(|event| event.kind != "provider.result")
+    );
     let detail = projection::task_detail(&store, &task, &model::now()).unwrap();
     assert!(detail["final_result"].is_null());
 
@@ -254,7 +265,11 @@ fn observer_streams_activity_idle_and_writes_result_only_after_exit() {
     external::observe_candidates(&store, &config, vec![candidate(&root)], &mut restarted).unwrap();
     assert_eq!(store.recent_events(&task_ref, 50).unwrap().len(), count);
 
-    assert!(store.complete_external_session(&task_ref, Some("done")).unwrap());
+    assert!(
+        store
+            .complete_external_session(&task_ref, Some("done"))
+            .unwrap()
+    );
     let result = store
         .recent_events(&task_ref, 50)
         .unwrap()
@@ -378,10 +393,7 @@ fn metadata_records_do_not_flip_a_finished_claude_turn_back_to_running() {
 
     write_lines(&path, &[assistant("done", "end_turn")]);
     external::observe_candidates(&store, &config, vec![candidate(&root)], &mut tailers).unwrap();
-    assert_eq!(
-        store.get_task(&task_ref).unwrap().unwrap().stage,
-        "IDLE"
-    );
+    assert_eq!(store.get_task(&task_ref).unwrap().unwrap().stage, "IDLE");
 
     // Claude appends hook/system notifications after the turn. Those are not
     // user activity, so the persisted end-turn fact must survive the poll that

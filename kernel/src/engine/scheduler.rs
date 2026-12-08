@@ -5,9 +5,11 @@
 //! recover interrupted work without trusting in-memory state.
 
 use crate::engine::{
-    EngineConfig, Result, Store, runner, tmux,
+    EngineConfig, Result, Store,
     model::{self, TaskRow},
+    runner,
     store::Finish,
+    tmux,
 };
 use serde_json::json;
 use std::{
@@ -115,8 +117,7 @@ impl Scheduler {
         for (index, task) in selected.into_iter().enumerate() {
             let delay = if batch > 1 && self.config.jitter_ms > 0 {
                 Duration::from_millis(
-                    index as u64 * self.config.jitter_ms
-                        + model::random_below(300).unwrap_or(0),
+                    index as u64 * self.config.jitter_ms + model::random_below(300).unwrap_or(0),
                 )
             } else {
                 Duration::ZERO

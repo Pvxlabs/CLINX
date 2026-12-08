@@ -68,7 +68,11 @@ fn pid_reuse_guard_requires_the_same_start_ticks_and_boot() {
     let info = process::read_process(pid).expect("current process is readable");
     let ticks = info.start_ticks as i64;
     assert!(process::alive(pid as i64, Some(ticks), Some(&info.boot_id)));
-    assert!(!process::alive(pid as i64, Some(ticks + 1), Some(&info.boot_id)));
+    assert!(!process::alive(
+        pid as i64,
+        Some(ticks + 1),
+        Some(&info.boot_id)
+    ));
     assert!(!process::alive(
         pid as i64,
         Some(ticks),
@@ -84,11 +88,8 @@ fn tmux_snapshot_parses_tabs_and_walks_up_to_the_pane() {
          Train\t%1\t1998455\t/dev/pts/12\tclaude\n",
     );
     assert_eq!(panes.len(), 2);
-    let parents = std::collections::HashMap::from([
-        (1999200, 1999198),
-        (1999198, 1998455),
-        (1998455, 1),
-    ]);
+    let parents =
+        std::collections::HashMap::from([(1999200, 1999198), (1999198, 1998455), (1998455, 1)]);
     let owner = tmux::owner_for(1999200, &panes, &parents).unwrap();
     assert_eq!(owner.session, "Train");
     assert_eq!(owner.pane_pid, 1998455);

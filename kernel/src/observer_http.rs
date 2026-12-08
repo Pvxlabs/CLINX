@@ -343,7 +343,12 @@ fn archives(
             let parsed: Value =
                 serde_json::from_str(raw).map_err(|_| Failure::api(400, "INVALID_QUERY"))?;
             let task_ref = archive_task_ref(&parsed["task_ref"])?;
-            write(call, "store", "unarchive_task", json!({"task_ref": task_ref}))
+            write(
+                call,
+                "store",
+                "unarchive_task",
+                json!({"task_ref": task_ref}),
+            )
         }
         ("DELETE", _) => {
             let Some(task_ref) = path.strip_prefix("/v1/archives/") else {
@@ -352,7 +357,12 @@ fn archives(
             if !IDENTIFIER.is_match(task_ref) {
                 return Err(Failure::api(400, "INVALID_QUERY"));
             }
-            write(call, "store", "unarchive_task", json!({"task_ref": task_ref}))
+            write(
+                call,
+                "store",
+                "unarchive_task",
+                json!({"task_ref": task_ref}),
+            )
         }
         _ => Err(Failure::api(405, "READ_ONLY")),
     }
@@ -406,9 +416,7 @@ fn app_latest(call: &Callback) -> Response {
         "published_at",
         "notes",
     ];
-    if manifest["schema_version"] != "1"
-        || !required.iter().all(|key| object.contains_key(*key))
-    {
+    if manifest["schema_version"] != "1" || !required.iter().all(|key| object.contains_key(*key)) {
         return Err(Failure::other());
     }
     Ok(RouteBody::Binary {
@@ -576,13 +584,16 @@ fn request(a: &Value, call: &Callback) -> Response {
         {
             return Err(Failure::api(400, "INVALID_QUERY"));
         }
-        let limit = query.get("limit").map(integer).transpose()?.unwrap_or(Value::Null);
-        return read(
-            call,
-            "store",
-            "task_activity",
-            json!({"task_ref":&c[1],"execution_ref":eref,"after":arg(&query,"after",Value::Null),"before":arg(&query,"before",Value::Null),"limit":limit}),
-        );
+        let mut args = json!({
+            "task_ref": &c[1],
+            "execution_ref": eref,
+            "after": arg(&query, "after", Value::Null),
+            "before": arg(&query, "before", Value::Null),
+        });
+        if let Some(raw) = query.get("limit") {
+            args["limit"] = integer(raw)?;
+        }
+        return read(call, "store", "task_activity", args);
     }
     let task = &TASK;
     if let Some(c) = task.captures(&path) {
@@ -777,9 +788,7 @@ fn parse(reader: &mut BufReader<TcpStream>) -> std::result::Result<Option<HttpRe
             return Err(Failure::api(400, "BODY_NOT_ALLOWED"));
         }
         body.resize(length, 0);
-        reader
-            .read_exact(&mut body)
-            .map_err(|_| Failure::other())?;
+        reader.read_exact(&mut body).map_err(|_| Failure::other())?;
     }
     let target = if fields[1].starts_with("//") {
         format!("/{}", fields[1].trim_start_matches('/'))
@@ -1213,7 +1222,13 @@ mod tests {
         );
         let single = r#"{"task_ref":"tsk_c","title":"C"}"#;
         assert_eq!(
-            status(&dispatch(&call, "POST", "/v1/archives", Some(TOKEN), single)),
+            status(&dispatch(
+                &call,
+                "POST",
+                "/v1/archives",
+                Some(TOKEN),
+                single
+            )),
             (200, String::new())
         );
         assert_eq!(
@@ -1238,7 +1253,13 @@ mod tests {
         );
         // Invalid refs and bodies never reach the engine callback.
         assert_eq!(
-            status(&dispatch(&call, "DELETE", "/v1/archives/bad%ref", Some(TOKEN), "")),
+            status(&dispatch(
+                &call,
+                "DELETE",
+                "/v1/archives/bad%ref",
+                Some(TOKEN),
+                ""
+            )),
             (400, "INVALID_REQUEST".into())
         );
         assert_eq!(
@@ -1275,7 +1296,9 @@ mod tests {
     fn parse_reads_a_bounded_post_body() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let wire = b"POST /v1/archives HTTP/1.1\r\nAuthorization: Bearer x\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+        let wire =
+            b"POST /v1/archives HTTP/1.1\r\nAuthorization: Bearer x\r\nContent-Length: 2\r\n\r\n{}"
+                .to_vec();
         let writer = thread::spawn(move || {
             let (mut client, _) = listener.accept().unwrap();
             client.write_all(&wire).unwrap();
@@ -1423,7 +1446,13 @@ mod tests {
             (400, "INVALID_QUERY".into())
         );
         assert_eq!(
-            status(&dispatch(&call, "POST", "/v1/app/download", Some(TOKEN), "")),
+            status(&dispatch(
+                &call,
+                "POST",
+                "/v1/app/download",
+                Some(TOKEN),
+                ""
+            )),
             (405, "READ_ONLY".into())
         );
     }

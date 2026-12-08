@@ -72,6 +72,7 @@ impl Runtime {
     pub fn new(host: &str, host_enabled: bool) -> Self {
         let temp = tempfile::Builder::new().prefix("rt-").tempdir().unwrap();
         let root = temp.path();
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         let repo = root.join("repo");
         let repo2 = root.join("repo2");
         git_repo(&repo);

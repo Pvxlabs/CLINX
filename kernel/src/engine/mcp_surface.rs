@@ -5,9 +5,7 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    Result, Store,
-    model,
-    projection,
+    Result, Store, model, projection,
     store::{CancelOutcome, SubmitRequest},
     tmux,
 };
@@ -95,7 +93,9 @@ impl Surface {
         let mut ensure_session = true;
         if let Some(current) = session.clone() {
             let reuse_candidate = task.continue_session
-                && parent.as_ref().and_then(|parent| parent.tmux_session.as_deref())
+                && parent
+                    .as_ref()
+                    .and_then(|parent| parent.tmux_session.as_deref())
                     == Some(current.as_str());
             if reuse_candidate {
                 let inspection = self.tmux.inspect(&current);
@@ -185,7 +185,9 @@ impl Surface {
         if !matches!(kind.as_str(), "active" | "recent" | "all") {
             return Err("STATE_INVALID".into());
         }
-        let limit = optional_usize(arguments, "limit")?.unwrap_or(50).clamp(1, 100);
+        let limit = optional_usize(arguments, "limit")?
+            .unwrap_or(50)
+            .clamp(1, 100);
         let offset = optional_usize(arguments, "offset")?.unwrap_or(0);
         let mut tasks = self.store.list_tasks(&kind, limit + 1, offset)?;
         let has_more = tasks.len() > limit;
@@ -341,7 +343,9 @@ impl Surface {
             Some(cursor) => projection::parse_cursor(&task.task_ref, &cursor)?,
             None => 0,
         };
-        let limit = optional_usize(arguments, "limit")?.unwrap_or(100).clamp(1, 200);
+        let limit = optional_usize(arguments, "limit")?
+            .unwrap_or(100)
+            .clamp(1, 200);
         let (rows, has_more) = self.store.events_after(&task.task_ref, after, limit)?;
         let items = rows
             .iter()
@@ -503,9 +507,7 @@ fn handle(surface: &Surface, registry: &Value, request: Value) -> Option<Value> 
                 .as_str()
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    registry["protocol"].as_str().unwrap_or("2025-06-18").into()
-                });
+                .unwrap_or_else(|| registry["protocol"].as_str().unwrap_or("2025-06-18").into());
             Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -579,6 +581,9 @@ mod tests {
             result["content"][0]["text"],
             serde_json::to_string(&value).unwrap()
         );
-        assert_eq!(tool_result(json!({"error_code": "X"}), true)["isError"], true);
+        assert_eq!(
+            tool_result(json!({"error_code": "X"}), true)["isError"],
+            true
+        );
     }
 }

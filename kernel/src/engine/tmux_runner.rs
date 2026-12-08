@@ -8,9 +8,8 @@
 
 use crate::{
     engine::{
-        EngineConfig, Result, Store, agy_hooks, model, runner, tmux, transcript,
-        model::TaskRow,
-        store::Finish,
+        EngineConfig, Result, Store, agy_hooks, model, model::TaskRow, runner, store::Finish, tmux,
+        transcript,
     },
     provider_adapter::NormalizedEvent,
 };
@@ -29,12 +28,7 @@ const PANE_TAIL_LINES: usize = 8;
 const PANE_TAIL_BYTES: usize = 500;
 /// Markers of the interactive main view. The splash banner and an unrendered
 /// pane deliberately do not count: injecting into those loses the prompt.
-const READY_MARKERS: [&str; 4] = [
-    "bypass permissions",
-    "? for shortcuts",
-    "shift+tab",
-    "│ >",
-];
+const READY_MARKERS: [&str; 4] = ["bypass permissions", "? for shortcuts", "shift+tab", "│ >"];
 const TRUST_DIALOG_MARKERS: [&str; 2] = ["Quick safety check", "Yes, I trust this folder"];
 /// `agy` main view. `? for shortcuts` is shared with `claude`; `CTX:` and the
 /// mode banner are agy-specific but kept as independent alternatives.
@@ -56,9 +50,15 @@ enum Screen {
 }
 
 enum Terminal {
-    Completed { result_text: String, source: &'static str },
+    Completed {
+        result_text: String,
+        source: &'static str,
+    },
     Cancelled,
-    Failed { code: String, message: String },
+    Failed {
+        code: String,
+        message: String,
+    },
 }
 
 /// How a follow-up turn reaches the parent conversation.
@@ -124,7 +124,11 @@ pub fn build_agy_argv(config: &EngineConfig, model: Option<&str>, workspace: &Pa
 
 /// Resume an existing native `claude` session. `--session-id` is omitted: a
 /// resumed conversation already owns its id and passing both is rejected.
-pub fn build_resume_argv(config: &EngineConfig, model: Option<&str>, session_id: &str) -> Vec<String> {
+pub fn build_resume_argv(
+    config: &EngineConfig,
+    model: Option<&str>,
+    session_id: &str,
+) -> Vec<String> {
     let mut argv = vec![config.claude_bin.clone()];
     argv.extend(config.claude_bare_args());
     argv.push("--resume".into());
@@ -237,9 +241,23 @@ pub fn run(
         return Err("TMUX_SESSION_MISSING".into());
     };
     if task.provider == "agy" {
-        return run_agy(store, config, task, execution_ref, effective_prompt, &session);
+        return run_agy(
+            store,
+            config,
+            task,
+            execution_ref,
+            effective_prompt,
+            &session,
+        );
     }
-    run_claude(store, config, task, execution_ref, effective_prompt, &session)
+    run_claude(
+        store,
+        config,
+        task,
+        execution_ref,
+        effective_prompt,
+        &session,
+    )
 }
 
 fn run_claude(
@@ -258,7 +276,9 @@ fn run_claude(
     };
     let parent_session = task.parent_session_id.clone();
     let same_parent_session = task.continue_session
-        && parent.as_ref().and_then(|parent| parent.tmux_session.as_deref())
+        && parent
+            .as_ref()
+            .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
     let live_parent = same_parent_session && pane_alive(&config.tmux_bin, session);
     let mode = if !task.continue_session {
@@ -487,8 +507,8 @@ fn run_claude(
                 }
                 Screen::Ready => {
                     let now = Instant::now();
-                    let stable = ready_since
-                        .is_some_and(|since| now.duration_since(since) >= READY_STABLE);
+                    let stable =
+                        ready_since.is_some_and(|since| now.duration_since(since) >= READY_STABLE);
                     if stable {
                         if let Err(error) = tmux::inject_prompt(
                             &config.tmux_bin,
@@ -538,9 +558,8 @@ fn run_claude(
                 &json!({"source": "tmux", "grace_s": config.tmux_cancel_grace_s}),
             )?;
             cancel_sent = true;
-            cancel_deadline = Some(
-                Instant::now() + Duration::from_secs(config.tmux_cancel_grace_s),
-            );
+            cancel_deadline =
+                Some(Instant::now() + Duration::from_secs(config.tmux_cancel_grace_s));
         }
         if cancel_sent && cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let _ = tmux::set_pane_option(&config.tmux_bin, session, "@clx_cancelled", "CANCELLED");
@@ -671,7 +690,9 @@ fn run_agy(
     };
     let parent_session = task.parent_session_id.clone();
     let same_parent_session = task.continue_session
-        && parent.as_ref().and_then(|parent| parent.tmux_session.as_deref())
+        && parent
+            .as_ref()
+            .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
     let live_parent = same_parent_session && pane_alive(&config.tmux_bin, session);
     let mode = if !task.continue_session {
@@ -723,7 +744,10 @@ fn run_agy(
         _ => agy_hooks::sink_path(&config.agy_hook_root, &task.task_ref)?,
     };
     let mut env = pane_env(config, task, session);
-    env.push(("CLINX_HOOK_SINK".into(), sink.to_string_lossy().into_owned()));
+    env.push((
+        "CLINX_HOOK_SINK".into(),
+        sink.to_string_lossy().into_owned(),
+    ));
     let argv = match &mode {
         AgyMode::FastPath { .. } => Vec::new(),
         AgyMode::Resume { conversation } => {
@@ -1133,8 +1157,8 @@ fn run_agy(
                 }
                 Screen::Ready => {
                     let now = Instant::now();
-                    let stable = ready_since
-                        .is_some_and(|since| now.duration_since(since) >= READY_STABLE);
+                    let stable =
+                        ready_since.is_some_and(|since| now.duration_since(since) >= READY_STABLE);
                     if stable {
                         if let Err(error) = tmux::inject_prompt(
                             &config.tmux_bin,
@@ -1312,20 +1336,22 @@ fn early_exit(
         message.push('\n');
         message.push_str(&tail);
     }
-    store.append_event(
-        &task.task_ref,
-        Some(execution_ref),
-        "provider.error",
-        "exact",
-        None,
-        &json!({
-            "source": "tmux",
-            "error_code": "PROVIDER_EXITED_EARLY",
-            "exit_code": pane.pane_dead_status,
-            "signal": pane.pane_dead_signal,
-            "pane_tail": tail,
-        }),
-    ).ok();
+    store
+        .append_event(
+            &task.task_ref,
+            Some(execution_ref),
+            "provider.error",
+            "exact",
+            None,
+            &json!({
+                "source": "tmux",
+                "error_code": "PROVIDER_EXITED_EARLY",
+                "exit_code": pane.pane_dead_status,
+                "signal": pane.pane_dead_signal,
+                "pane_tail": tail,
+            }),
+        )
+        .ok();
     Terminal::Failed {
         code: "PROVIDER_EXITED_EARLY".into(),
         message,
@@ -1365,7 +1391,10 @@ fn classify_agy_screen(screen: &str) -> Screen {
             highlight_on_yes: trust_highlight_on_yes(screen),
         };
     }
-    if AGY_READY_MARKERS.iter().any(|marker| screen.contains(marker)) {
+    if AGY_READY_MARKERS
+        .iter()
+        .any(|marker| screen.contains(marker))
+    {
         return Screen::Ready;
     }
     Screen::Waiting
@@ -1399,8 +1428,7 @@ fn trust_highlight_on_yes(screen: &str) -> bool {
         let line = line.trim_start_matches(|character: char| {
             character.is_whitespace() || character == '│' || character == '|'
         });
-        let selected =
-            line.starts_with('❯') || line.starts_with('>') || line.starts_with('»');
+        let selected = line.starts_with('❯') || line.starts_with('>') || line.starts_with('»');
         selected && line.contains("Yes, I trust this folder")
     })
 }
@@ -1423,7 +1451,10 @@ mod tests {
         let argv = build_argv(&config("/home/u/.local/bin/claude-go"), None, "sid-1");
         assert_eq!(argv[0], "/home/u/.local/bin/claude-go");
         assert!(!argv.iter().any(|arg| arg == "--permission-mode"));
-        assert!(argv.windows(2).any(|pair| pair == ["--session-id", "sid-1"]));
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--session-id", "sid-1"])
+        );
     }
 
     #[test]
@@ -1431,10 +1462,19 @@ mod tests {
         let mut config = config("/home/u/.local/bin/claude");
         config.claude_settings = Some("/tmp/settings.json".into());
         let argv = build_argv(&config, Some("m1"), "sid-2");
-        assert!(argv.windows(2).any(|pair| pair == ["--permission-mode", "bypassPermissions"]));
-        assert!(argv.windows(2).any(|pair| pair == ["--settings", "/tmp/settings.json"]));
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--permission-mode", "bypassPermissions"])
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--settings", "/tmp/settings.json"])
+        );
         assert!(argv.windows(2).any(|pair| pair == ["--model", "m1"]));
-        assert!(argv.windows(2).any(|pair| pair == ["--session-id", "sid-2"]));
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--session-id", "sid-2"])
+        );
     }
 
     #[test]
@@ -1451,13 +1491,17 @@ mod tests {
             serde_json::from_str(&argv[settings_at + 1]).expect("inline settings JSON");
         assert_eq!(settings["trustedWorkspaces"][0], "/work/dev/demo");
         assert_eq!(settings["toolPermission"], "always-proceed");
-        assert!(argv.iter().any(|arg| arg == "--dangerously-skip-permissions"));
+        assert!(
+            argv.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        );
         assert!(argv.windows(2).any(|pair| pair == ["--model", "m2"]));
     }
 
     #[test]
     fn agy_screen_classification_prefers_trust_then_ready() {
-        let trust = "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit";
+        let trust =
+            "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit";
         assert!(matches!(
             classify_agy_screen(trust),
             Screen::TrustDialog {
@@ -1475,7 +1519,10 @@ mod tests {
         let argv = build_resume_argv(&config, Some("m1"), "sid-9");
         assert!(argv.windows(2).any(|pair| pair == ["--resume", "sid-9"]));
         assert!(!argv.iter().any(|arg| arg == "--session-id"));
-        assert!(argv.windows(2).any(|pair| pair == ["--permission-mode", "bypassPermissions"]));
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--permission-mode", "bypassPermissions"])
+        );
     }
 
     #[test]
@@ -1496,7 +1543,9 @@ mod tests {
 
     #[test]
     fn resume_help_probe_accepts_both_aliases() {
-        assert!(help_supports_resume("  --conversation  Resume a previous conversation"));
+        assert!(help_supports_resume(
+            "  --conversation  Resume a previous conversation"
+        ));
         assert!(help_supports_resume("  -r, --resume [value]  Resume"));
         assert!(!help_supports_resume("  --print  Run one prompt"));
     }

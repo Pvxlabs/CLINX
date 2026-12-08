@@ -1655,9 +1655,9 @@ pub mod read_projection;
 pub mod observation_collector;
 pub mod observation_source;
 
+pub mod engine;
 pub mod native_observer_bridge;
 pub mod node_observation_router;
-pub mod engine;
 pub mod provider_adapter;
 pub mod provider_client;
 

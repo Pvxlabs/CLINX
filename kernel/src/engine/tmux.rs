@@ -102,11 +102,7 @@ fn checked(bin: &str, args: &[String]) -> Result<Output> {
 /// True when the exact session exists. Exit status 1 is "no such session" or
 /// "no server running" and is not an error.
 pub fn has_session(bin: &str, name: &str) -> Result<bool> {
-    let args = vec![
-        "has-session".into(),
-        "-t".into(),
-        target(name),
-    ];
+    let args = vec!["has-session".into(), "-t".into(), target(name)];
     let output = run(bin, &args)?;
     if output.status.success() {
         return Ok(true);
@@ -326,7 +322,11 @@ pub fn capture_tail(bin: &str, name: &str, max_lines: usize, max_bytes: usize) -
         Ok(output) => output,
         Err(_) => return String::new(),
     };
-    tail_text(&String::from_utf8_lossy(&output.stdout), max_lines, max_bytes)
+    tail_text(
+        &String::from_utf8_lossy(&output.stdout),
+        max_lines,
+        max_bytes,
+    )
 }
 
 fn tail_text(screen: &str, max_lines: usize, max_bytes: usize) -> String {
@@ -353,12 +353,7 @@ fn truncate_utf8(text: String, max_bytes: usize) -> String {
 pub fn send_key(bin: &str, name: &str, key: &str) -> Result<()> {
     checked(
         bin,
-        &[
-            "send-keys".into(),
-            "-t".into(),
-            target(name),
-            key.into(),
-        ],
+        &["send-keys".into(), "-t".into(), target(name), key.into()],
     )?;
     Ok(())
 }
@@ -376,26 +371,12 @@ pub fn send_down(bin: &str, name: &str) -> Result<()> {
 }
 
 pub fn kill_pane(bin: &str, name: &str) -> Result<()> {
-    checked(
-        bin,
-        &[
-            "kill-pane".into(),
-            "-t".into(),
-            target(name),
-        ],
-    )?;
+    checked(bin, &["kill-pane".into(), "-t".into(), target(name)])?;
     Ok(())
 }
 
 pub fn kill_session(bin: &str, name: &str) -> Result<()> {
-    checked(
-        bin,
-        &[
-            "kill-session".into(),
-            "-t".into(),
-            target(name),
-        ],
-    )?;
+    checked(bin, &["kill-session".into(), "-t".into(), target(name)])?;
     Ok(())
 }
 
@@ -467,11 +448,7 @@ const SESSION_FORMAT: &str = "#{session_name}\t#{@clx_task_ref}\t#{@clx_owner}\t
                              #{@clx_created_at}\t#{@clx_keep}";
 
 pub fn list_sessions(bin: &str) -> Result<Vec<SessionInfo>> {
-    let args = vec![
-        "list-sessions".into(),
-        "-F".into(),
-        SESSION_FORMAT.into(),
-    ];
+    let args = vec!["list-sessions".into(), "-F".into(), SESSION_FORMAT.into()];
     let output = run(bin, &args)?;
     if !output.status.success() {
         match output.status.code() {
@@ -538,7 +515,10 @@ pub fn plan(
                 active = true;
                 break;
             }
-            let at = task.completed_at.as_deref().or(Some(task.created_at.as_str()));
+            let at = task
+                .completed_at
+                .as_deref()
+                .or(Some(task.created_at.as_str()));
             if at.is_some_and(|at| newest.is_none_or(|current| at > current)) {
                 newest = at;
             }

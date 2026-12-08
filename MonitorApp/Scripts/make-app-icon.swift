@@ -2,32 +2,35 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 
-// Draws the CLINX Monitor app icon and writes an .icns for the app bundle.
+// Draws the Loop app icon (minimalist white Apple continuous squircle + bold black ring)
+// and writes a multi-resolution .icns directly.
 //
-// The accepted open-ring mark on a 1024 grid: 824 tile at (100,100),
-// 185 corner radius, ring radius 210 / 66 stroke, and a 59.7° right opening.
-// Center the visible stroked bounds, including the round caps: ring x =
-// 512 + 210 * (1 - cos(29.86°)) / 2 ≈ 526. Move the dot with the ring.
-// The drop shadow is dropped below 64px, exactly as the design notes.
+// 1024 grid: standard Apple 824x824 tile at (100,100), continuous squircle cornerRadius 218
+// (matches modern macOS Dock squircle curvature and visual alignment), centered black ring.
 //
-// usage: swift Scripts/make-app-icon.swift <path/to/AppIcon.icns>
+// usage: swift Scripts/make-app-icon.swift <path/to/AppIcon.icns> [master-1024.png]
 
 let tileRect = CGRect(x: 100, y: 100, width: 824, height: 824)
 let edgeRect = CGRect(x: 101.5, y: 101.5, width: 821, height: 821)
-let ringCenter = CGPoint(x: 526, y: 512)
-let ringRadius: CGFloat = 210
-let ringStroke: CGFloat = 66
-let gapHalfAngle = 29.86
-let dotCenter = CGPoint(x: 558, y: 512)
-let dotRadius: CGFloat = 64
+let tileCornerRadius: CGFloat = 218
+let ringCenter = CGPoint(x: 512, y: 512)
+let ringRadius: CGFloat = 236
+let ringStroke: CGFloat = 92
 
-let tileTop = CGColor(red: 0x2B / 255, green: 0x2C / 255, blue: 0x31 / 255, alpha: 1)
-let tileBottom = CGColor(red: 0x0D / 255, green: 0x0E / 255, blue: 0x10 / 255, alpha: 1)
-let ringColor = CGColor(red: 0xF4 / 255, green: 0xF4 / 255, blue: 0xF5 / 255, alpha: 1)
-let dotColor = CGColor(red: 0x7C / 255, green: 0x84 / 255, blue: 0xE8 / 255, alpha: 1)
+let tileTop = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+let tileBottom = CGColor(red: 0xF7 / 255, green: 0xF7 / 255, blue: 0xF8 / 255, alpha: 1)
+let borderColor = CGColor(red: 0, green: 0, blue: 0, alpha: 0.08)
+let ringColor = CGColor(red: 0x0B / 255, green: 0x0B / 255, blue: 0x0C / 255, alpha: 1)
 
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+
+func continuousRoundedRect(_ rect: CGRect, radius: CGFloat) -> CGPath {
+    RoundedRectangle(cornerRadius: radius, style: .continuous)
+        .path(in: rect)
+        .cgPath
+}
 
 func render(px: Int, withShadow: Bool) -> CGImage? {
     guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8,
@@ -37,18 +40,18 @@ func render(px: Int, withShadow: Bool) -> CGImage? {
     }
     let scale = CGFloat(px) / 1024
     ctx.interpolationQuality = .high
-    // Flip into the design's top-left origin space.
+    // Flip into top-left origin coordinate space.
     ctx.translateBy(x: 0, y: CGFloat(px))
     ctx.scaleBy(x: scale, y: -scale)
 
-    let tilePath = CGPath(roundedRect: tileRect, cornerWidth: 185, cornerHeight: 185, transform: nil)
+    let tilePath = continuousRoundedRect(tileRect, radius: tileCornerRadius)
 
     if withShadow {
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 14), blur: 16,
-                      color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.32))
+        ctx.setShadow(offset: CGSize(width: 0, height: 12), blur: 18,
+                      color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.16))
         ctx.addPath(tilePath)
-        ctx.setFillColor(tileBottom)
+        ctx.setFillColor(tileTop)
         ctx.fillPath()
         ctx.restoreGState()
     }
@@ -61,42 +64,26 @@ func render(px: Int, withShadow: Bool) -> CGImage? {
     }
     ctx.restoreGState()
 
-    // Top edge highlight (white 16% fading to nothing over the upper third).
+    // Subtle perimeter hairline so the white tile remains crisp on light wallpapers/Dock.
     ctx.saveGState()
-    ctx.addPath(CGPath(roundedRect: edgeRect, cornerWidth: 183.5, cornerHeight: 183.5, transform: nil))
+    ctx.addPath(continuousRoundedRect(edgeRect, radius: tileCornerRadius - 1.5))
+    ctx.setStrokeColor(borderColor)
     ctx.setLineWidth(3)
-    ctx.replacePathWithStrokedPath()
-    ctx.clip()
-    let highlight = [CGColor(red: 1, green: 1, blue: 1, alpha: 0.16),
-                     CGColor(red: 1, green: 1, blue: 1, alpha: 0),
-                     CGColor(red: 1, green: 1, blue: 1, alpha: 0)] as CFArray
-    if let gradient = CGGradient(colorsSpace: sRGB, colors: highlight, locations: [0, 0.35, 1]) {
-        ctx.drawLinearGradient(gradient, start: CGPoint(x: 512, y: 100), end: CGPoint(x: 512, y: 924), options: [])
-    }
+    ctx.strokePath()
     ctx.restoreGState()
 
-    // Open ring: from +29.86° the long way round to +330.14°, leaving the gap on the right.
-    let ringPath = CGMutablePath()
-    let start = gapHalfAngle * .pi / 180
-    let end = (360 - gapHalfAngle) * .pi / 180
-    let steps = 512
-    for step in 0...steps {
-        let angle = start + (end - start) * Double(step) / Double(steps)
-        let point = CGPoint(x: ringCenter.x + ringRadius * CGFloat(cos(angle)),
-                            y: ringCenter.y + ringRadius * CGFloat(sin(angle)))
-        step == 0 ? ringPath.move(to: point) : ringPath.addLine(to: point)
-    }
-    ctx.addPath(ringPath)
+    // Minimalist bold black ring centered on the tile.
+    let ringRect = CGRect(
+        x: ringCenter.x - ringRadius,
+        y: ringCenter.y - ringRadius,
+        width: ringRadius * 2,
+        height: ringRadius * 2
+    )
+    ctx.saveGState()
     ctx.setStrokeColor(ringColor)
     ctx.setLineWidth(ringStroke)
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-    ctx.strokePath()
-
-    // The observed execution.
-    ctx.setFillColor(dotColor)
-    ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius,
-                               width: dotRadius * 2, height: dotRadius * 2))
+    ctx.strokeEllipse(in: ringRect)
+    ctx.restoreGState()
 
     return ctx.makeImage()
 }
@@ -106,46 +93,60 @@ func pngData(px: Int, withShadow: Bool) -> Data? {
     return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
 }
 
-// MARK: - iconset
+// MARK: - Write standard Apple ICNS container directly (PNG-backed chunks, zero iconutil dependency)
 
 let outputPath = CommandLine.arguments.count > 1
     ? CommandLine.arguments[1]
     : FileManager.default.currentDirectoryPath + "/AppIcon.icns"
 let outputURL = URL(fileURLWithPath: outputPath)
-let iconsetURL = outputURL.deletingLastPathComponent().appendingPathComponent("AppIcon.iconset")
+try FileManager.default.createDirectory(
+    at: outputURL.deletingLastPathComponent(),
+    withIntermediateDirectories: true
+)
 
-try? FileManager.default.removeItem(at: iconsetURL)
-try FileManager.default.createDirectory(at: iconsetURL, withIntermediateDirectories: true)
-
-let entries: [(String, Int)] = [
-    ("icon_16x16", 16), ("icon_16x16@2x", 32),
-    ("icon_32x32", 32), ("icon_32x32@2x", 64),
-    ("icon_128x128", 128), ("icon_128x128@2x", 256),
-    ("icon_256x256", 256), ("icon_256x256@2x", 512),
-    ("icon_512x512", 512), ("icon_512x512@2x", 1024),
+let icnsEntries: [(String, Int)] = [
+    ("icp4", 16),   // 16x16
+    ("icp5", 32),   // 32x32
+    ("ic11", 32),   // 16x16@2x
+    ("icp6", 64),   // 64x64
+    ("ic12", 64),   // 32x32@2x
+    ("ic07", 128),  // 128x128
+    ("ic13", 256),  // 128x128@2x
+    ("ic08", 256),  // 256x256
+    ("ic14", 512),  // 256x256@2x
+    ("ic09", 512),  // 512x512
+    ("ic10", 1024), // 512x512@2x
 ]
 
-for (name, px) in entries {
-    guard let data = pngData(px: px, withShadow: px >= 64) else {
-        FileHandle.standardError.write("failed to render \(name)\n".data(using: .utf8)!)
-        exit(1)
+var renderedCache: [Int: Data] = [:]
+var body = Data()
+for (osType, px) in icnsEntries {
+    let png: Data
+    if let cached = renderedCache[px] {
+        png = cached
+    } else {
+        guard let data = pngData(px: px, withShadow: px >= 64) else {
+            FileHandle.standardError.write("failed to render \(px)px\n".data(using: .utf8)!)
+            exit(1)
+        }
+        renderedCache[px] = data
+        png = data
     }
-    try data.write(to: iconsetURL.appendingPathComponent("\(name).png"))
+    var chunkLen = UInt32(8 + png.count).bigEndian
+    body.append(contentsOf: osType.utf8)
+    withUnsafeBytes(of: &chunkLen) { body.append(contentsOf: $0) }
+    body.append(png)
 }
+
+var icns = Data("icns".utf8)
+var totalLen = UInt32(8 + body.count).bigEndian
+withUnsafeBytes(of: &totalLen) { icns.append(contentsOf: $0) }
+icns.append(body)
+try icns.write(to: outputURL, options: .atomic)
 
 // Optional 1024 master, kept outside the app bundle for review.
-if CommandLine.arguments.count > 2, let master = pngData(px: 1024, withShadow: true) {
-    try master.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+if CommandLine.arguments.count > 2, let master = renderedCache[1024] ?? pngData(px: 1024, withShadow: true) {
+    try master.write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
 }
 
-let iconutil = Process()
-iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-iconutil.arguments = ["-c", "icns", iconsetURL.path, "-o", outputURL.path]
-try iconutil.run()
-iconutil.waitUntilExit()
-guard iconutil.terminationStatus == 0 else {
-    FileHandle.standardError.write("iconutil failed\n".data(using: .utf8)!)
-    exit(1)
-}
-try? FileManager.default.removeItem(at: iconsetURL)
 print(outputURL.path)

@@ -77,17 +77,17 @@ impl EngineConfig {
             return Err("CLINX_ENGINE_TOKEN_INVALID".into());
         }
         let port = number("CLINX_ENGINE_PORT", 18_788, 1, 65_535)?;
-        let max_concurrent = number(
-            "CLINX_ENGINE_MAX_CONCURRENT",
-            MAX_CONCURRENT as u64,
-            1,
-            16,
-        )? as usize;
+        let max_concurrent =
+            number("CLINX_ENGINE_MAX_CONCURRENT", MAX_CONCURRENT as u64, 1, 16)? as usize;
         let jitter_ms = number("CLINX_ENGINE_JITTER_MS", SPAWN_JITTER_MS, 0, 60_000)?;
         let home = PathBuf::from(std::env::var("HOME").map_err(|_| "ENGINE_HOME_UNAVAILABLE")?);
         // Resolve to absolute paths: a systemd user unit starts with a minimal
         // PATH that does not include ~/.local/bin or nvm's global bin.
-        let claude_bin = resolve_provider("claude", std::env::var("CLINX_ENGINE_CLAUDE_BIN").ok(), &home);
+        let claude_bin = resolve_provider(
+            "claude",
+            std::env::var("CLINX_ENGINE_CLAUDE_BIN").ok(),
+            &home,
+        );
         let agy_bin = resolve_provider("agy", std::env::var("CLINX_ENGINE_AGY_BIN").ok(), &home);
         let tmux_bin = resolve_tmux(std::env::var("CLINX_ENGINE_TMUX_BIN").ok(), &home);
         let transcript_root = std::env::var_os("CLINX_ENGINE_CLAUDE_PROJECTS")
@@ -122,32 +122,12 @@ impl EngineConfig {
                 .ok()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
-            tmux_idle_timeout_s: number(
-                "CLINX_ENGINE_TMUX_IDLE_TIMEOUT_S",
-                1_800,
-                0,
-                86_400,
-            )?,
+            tmux_idle_timeout_s: number("CLINX_ENGINE_TMUX_IDLE_TIMEOUT_S", 1_800, 0, 86_400)?,
             tmux_keep_s: number("CLINX_ENGINE_TMUX_KEEP_S", 86_400, 0, 30 * 86_400)?,
-            tmux_orphan_keep_s: number(
-                "CLINX_ENGINE_TMUX_ORPHAN_KEEP_S",
-                3_600,
-                0,
-                30 * 86_400,
-            )?,
-            tmux_cancel_grace_s: number(
-                "CLINX_ENGINE_TMUX_CANCEL_GRACE_S",
-                10,
-                0,
-                600,
-            )?,
+            tmux_orphan_keep_s: number("CLINX_ENGINE_TMUX_ORPHAN_KEEP_S", 3_600, 0, 30 * 86_400)?,
+            tmux_cancel_grace_s: number("CLINX_ENGINE_TMUX_CANCEL_GRACE_S", 10, 0, 600)?,
             tmux_reaper_enabled: boolean("CLINX_ENGINE_TMUX_REAPER", true),
-            agy_hook_grace_s: number(
-                "CLINX_ENGINE_AGY_HOOK_GRACE_S",
-                60,
-                1,
-                3_600,
-            )?,
+            agy_hook_grace_s: number("CLINX_ENGINE_AGY_HOOK_GRACE_S", 60, 1, 3_600)?,
             agy_hook_root,
             external_observer: boolean("CLINX_ENGINE_EXTERNAL_OBSERVER", true),
             external_scan_ms: number("CLINX_ENGINE_EXTERNAL_SCAN_MS", 2_000, 100, 60_000)?,
@@ -155,12 +135,7 @@ impl EngineConfig {
     }
 
     /// Deterministic configuration for tests and embedded use.
-    pub fn for_tests(
-        db_path: PathBuf,
-        token: &str,
-        claude_bin: String,
-        agy_bin: String,
-    ) -> Self {
+    pub fn for_tests(db_path: PathBuf, token: &str, claude_bin: String, agy_bin: String) -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
@@ -289,10 +264,7 @@ impl EngineConfig {
         if !is_bare_claude(&self.claude_bin) {
             return Vec::new();
         }
-        let mut args = vec![
-            "--permission-mode".into(),
-            "bypassPermissions".into(),
-        ];
+        let mut args = vec!["--permission-mode".into(), "bypassPermissions".into()];
         if let Some(settings) = self.claude_settings.as_deref() {
             args.push("--settings".into());
             args.push(settings.to_owned());
@@ -303,7 +275,9 @@ impl EngineConfig {
     /// PATH handed to provider child processes. Both the native `claude`
     /// (nvm global bin) and the optional `claude-go` wrapper need ~/.local/bin.
     pub fn child_path(&self) -> String {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
         self.child_path_for(&home)
     }
 
@@ -507,19 +481,14 @@ fn env_pairs(name: &str) -> Result<Vec<(String, String)>> {
     }
     let value: serde_json::Value =
         serde_json::from_str(&raw).map_err(|_| format!("{name}_INVALID"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| format!("{name}_INVALID"))?;
+    let object = value.as_object().ok_or_else(|| format!("{name}_INVALID"))?;
     let mut pairs = Vec::with_capacity(object.len());
     for (key, value) in object {
-        let value = value
-            .as_str()
-            .ok_or_else(|| format!("{name}_INVALID"))?;
+        let value = value.as_str().ok_or_else(|| format!("{name}_INVALID"))?;
         pairs.push((key.clone(), value.to_owned()));
     }
     Ok(pairs)
 }
-
 
 fn executable(path: &std::path::Path) -> bool {
     std::fs::metadata(path)
@@ -702,12 +671,18 @@ mod tests {
         let mut config = EngineConfig::for_tests(
             home.path().join("engine.sqlite3"),
             "abcdefghijklmnopqrstuvwxyz012345",
-            home.path().join(".local/bin/claude").to_string_lossy().into_owned(),
+            home.path()
+                .join(".local/bin/claude")
+                .to_string_lossy()
+                .into_owned(),
             "agy".into(),
         );
         assert_eq!(
             config.claude_bare_args(),
-            vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()]
+            vec![
+                "--permission-mode".to_owned(),
+                "bypassPermissions".to_owned()
+            ]
         );
         config.claude_settings = Some("/tmp/settings.json".into());
         assert_eq!(
@@ -727,7 +702,10 @@ mod tests {
         let mut config = EngineConfig::for_tests(
             home.path().join("engine.sqlite3"),
             "abcdefghijklmnopqrstuvwxyz012345",
-            home.path().join(".local/bin/claude-go").to_string_lossy().into_owned(),
+            home.path()
+                .join(".local/bin/claude-go")
+                .to_string_lossy()
+                .into_owned(),
             "agy".into(),
         );
         config.claude_settings = Some("/tmp/settings.json".into());
@@ -760,8 +738,14 @@ mod tests {
         let config = EngineConfig::for_tests(
             home.path().join("engine.sqlite3"),
             "abcdefghijklmnopqrstuvwxyz012345",
-            home.path().join(".local/bin/claude-go").to_string_lossy().into_owned(),
-            home.path().join(".local/bin/agy").to_string_lossy().into_owned(),
+            home.path()
+                .join(".local/bin/claude-go")
+                .to_string_lossy()
+                .into_owned(),
+            home.path()
+                .join(".local/bin/agy")
+                .to_string_lossy()
+                .into_owned(),
         );
         let path = config.child_path_for(home.path());
         assert!(path.contains(&*home.path().join(".local/bin").to_string_lossy()));
