@@ -35,7 +35,6 @@ struct MonitorRootView: View {
                         if workspace.sidebarVisible && !workspace.usesOverlaySidebar {
                             SidebarView(store: store, workspace: workspace)
                                 .frame(width: DS.Metric.workspaceSidebarWidth)
-                                .transition(.move(edge: .leading).combined(with: .opacity))
                         }
 
                         WorkspaceCanvasView(store: store, workspace: workspace)
@@ -99,9 +98,7 @@ struct MonitorRootView: View {
                 ToolbarIconButton(system: "sidebar.left", size: 14,
                                   help: workspace.sidebarVisible ? "收起侧边栏  ⌘\\" : "展开侧边栏  ⌘\\",
                                   active: workspace.sidebarVisible) {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        workspace.toggleSidebar()
-                    }
+                    workspace.toggleSidebar()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
                 .accessibilityLabel(workspace.sidebarVisible ? "收起侧边栏" : "展开侧边栏")
@@ -164,9 +161,7 @@ struct MonitorRootView: View {
                 ToolbarIconButton(system: "rectangle.split.2x1", size: 12.5,
                                   help: workspace.activeTabHasSplit ? "关闭左右分屏  ⌘D" : "左右分屏  ⌘D",
                                   active: workspace.activeTabHasSplit) {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        workspace.toggleSplit()
-                    }
+                    workspace.toggleSplit()
                 }
                 .keyboardShortcut("d", modifiers: .command)
                 .accessibilityLabel("切换左右分屏")
@@ -197,9 +192,7 @@ struct MonitorRootView: View {
             Color.black.opacity(0.16)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        workspace.dismissOverlaySidebar()
-                    }
+                    workspace.dismissOverlaySidebar()
                 }
                 .padding(.top, DS.Metric.contentHeaderHeight)
 

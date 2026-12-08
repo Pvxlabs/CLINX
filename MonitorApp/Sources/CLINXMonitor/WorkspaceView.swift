@@ -382,9 +382,7 @@ struct WorkspacePaneView: View {
             }
         } else {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    workspace.openSplit()
-                }
+                workspace.openSplit()
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: "rectangle.split.2x1")

@@ -95,7 +95,8 @@ enum DS {
         static let workspaceSidebarWidth: CGFloat = 232
         /// Sidebar top bar (node status, search, new chat) directly under the window header.
         static let sidebarHeaderHeight: CGFloat = 36
-        static let sidebarRowHeight: CGFloat = 32
+        /// Fixed sidebar row geometry: selection never changes height or text metrics.
+        static let sidebarRowHeight: CGFloat = 28
         /// Per-pane compact header.
         static let paneHeaderHeight: CGFloat = 36
         /// Floating workspace card.

@@ -3,10 +3,13 @@ import SwiftUI
 
 /// The single merged Linear-style sidebar.
 ///
-/// It replaces the former 52pt icon rail plus 208pt conversation list with one 232pt
-/// column on the window canvas: node identity and quick actions on top, then Running,
-/// Recent and project-grouped conversations. Selection routes into the workspace panes
-/// instead of driving a second list view.
+/// Layout rules for this column:
+/// - deterministic `VStack` (not lazy) so a row never gets re-hosted across groups;
+/// - every `ForEach` identity carries its group prefix, because the same conversation can
+///   legitimately appear under Running, Recent and Workspace at the same time;
+/// - fixed row geometry (28pt, 16pt icon slot, fixed paddings) with selection expressed
+///   only as a background fill — no font-weight or trailing-label changes;
+/// - all disclosures and selection changes run in a no-animation transaction.
 struct SidebarView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
@@ -24,23 +27,47 @@ struct SidebarView: View {
         let recent = WorkspaceStore.sortedByActivity(all.filter { !$0.isRunning })
         let groups = workspace.projectGroups(from: all)
         let visibleRecent = Array(recent.prefix(workspace.recentLimit))
+
+        let runningRows = running.map { SidebarRow(id: "running::\($0.id)", thread: $0) }
+        let recentRows = visibleRecent.map { SidebarRow(id: "recent::\($0.id)", thread: $0) }
+        let projectSections = groups.map {
+            SidebarProjectSection(id: "project-header::\($0.id)", project: $0)
+        }
         let focusedIdentity = workspace.focusedThreadIdentity(store: store)
 
         return VStack(spacing: 0) {
             header
             if workspace.searchVisible {
                 searchBar
-                    .transition(.move(edge: .top).combined(with: .opacity))
             }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    runningSection(running, focusedIdentity: focusedIdentity)
-                    recentSection(recent, visible: visibleRecent, focusedIdentity: focusedIdentity)
-                    projectsSection(groups, focusedIdentity: focusedIdentity)
+                VStack(alignment: .leading, spacing: 0) {
+                    newChatRow
+                        .id("nav::new-chat")
+
+                    if !runningRows.isEmpty {
+                        groupGap
+                        runningSection(runningRows, focusedIdentity: focusedIdentity)
+                            .id("section::running")
+                    }
+
+                    if !recent.isEmpty {
+                        groupGap
+                        recentSection(count: recent.count,
+                                      rows: recentRows,
+                                      focusedIdentity: focusedIdentity)
+                            .id("section::recent")
+                    }
+
+                    if !projectSections.isEmpty {
+                        groupGap
+                        workspaceSection(projectSections, focusedIdentity: focusedIdentity)
+                            .id("section::workspace")
+                    }
                 }
                 .padding(.horizontal, 6)
-                .padding(.top, 2)
-                .padding(.bottom, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 16)
             }
             .focusEffectDisabledIfAvailable()
         }
@@ -135,7 +162,7 @@ struct SidebarView: View {
     private var newChatButton: some View {
         Button {
             let flags = NSEvent.modifierFlags
-            withAnimation(.easeInOut(duration: 0.16)) {
+            withoutAnimation {
                 workspace.openNewChat(placement: flags.contains(.option) ? .rightSplit : .currentPane)
             }
         } label: {
@@ -174,14 +201,14 @@ struct SidebarView: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 28)
+        .frame(height: DS.Metric.sidebarRowHeight)
         .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary))
         .padding(.horizontal, 8)
         .padding(.bottom, 6)
     }
 
     private func toggleSearch() {
-        withAnimation(.easeInOut(duration: 0.16)) {
+        withoutAnimation {
             workspace.searchVisible.toggle()
         }
         if workspace.searchVisible {
@@ -202,156 +229,152 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: - Quick entry
 
-    @ViewBuilder
-    private func runningSection(_ items: [WorkspaceSidebarThread],
-                                focusedIdentity: String?) -> some View {
-        if !items.isEmpty {
-            sectionHeader("Running", count: items.count)
-            ForEach(items) { thread in
-                threadRow(thread, indent: 8, trailing: thread.task.durationText,
-                          focusedIdentity: focusedIdentity)
+    private var newChatRow: some View {
+        SidebarNavRow(
+            system: "square.and.pencil",
+            title: "New chat",
+            selected: workspace.isFocusedPaneNewChat
+        ) {
+            let flags = NSEvent.modifierFlags
+            withoutAnimation {
+                workspace.openNewChat(placement: flags.contains(.option) ? .rightSplit : .currentPane)
             }
         }
     }
 
-    @ViewBuilder
-    private func recentSection(_ items: [WorkspaceSidebarThread],
-                               visible: [WorkspaceSidebarThread],
-                               focusedIdentity: String?) -> some View {
-        if !items.isEmpty {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) { workspace.toggleRecent() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(DS.Palette.textTertiary)
-                        .rotationEffect(.degrees(workspace.recentCollapsed ? 0 : 90))
-                    Text("Recent")
-                        .font(DS.Font.sectionLabel)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                    Spacer(minLength: 4)
-                    Text("\(items.count)")
-                        .font(DS.Font.micro)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.Palette.textTertiary)
-                }
+    private var groupGap: some View {
+        Color.clear.frame(height: 14)
+    }
+
+    // MARK: - Running
+
+    private func runningSection(_ rows: [SidebarRow],
+                                focusedIdentity: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Running")
+                .font(DS.Font.sectionLabel)
+                .foregroundStyle(DS.Palette.textTertiary)
                 .padding(.horizontal, 8)
-                .frame(height: 26)
-                .contentShape(Rectangle())
+                .frame(height: 24, alignment: .leading)
+
+            ForEach(rows) { row in
+                threadRow(row.thread, indent: 8, focusedIdentity: focusedIdentity)
             }
-            .buttonStyle(.plain)
-            .focusable(false)
+        }
+    }
+
+    // MARK: - Recent
+
+    private func recentSection(count: Int,
+                               rows: [SidebarRow],
+                               focusedIdentity: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            disclosureHeader("Recent", collapsed: workspace.recentCollapsed) {
+                withoutAnimation { workspace.toggleRecent() }
+            }
 
             if !workspace.recentCollapsed {
-                ForEach(visible) { thread in
-                    threadRow(thread, indent: 8,
-                              trailing: WorkspaceRelativeTime.short(since: thread.lastActivity),
-                              focusedIdentity: focusedIdentity)
+                ForEach(rows) { row in
+                    threadRow(row.thread, indent: 8, focusedIdentity: focusedIdentity)
                 }
-                if items.count > visible.count {
-                    Button("Load more") { workspace.loadMoreRecent() }
-                        .buttonStyle(.plain)
-                        .font(DS.Font.micro)
-                        .foregroundStyle(DS.Palette.accent)
-                        .padding(.leading, 12)
-                        .frame(height: 26)
-                        .help("显示更多最近会话")
+                if count > rows.count {
+                    Button("Load more") {
+                        withoutAnimation { workspace.loadMoreRecent() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.micro)
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.leading, 24)
+                    .frame(height: 24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .help("显示更多最近会话")
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private func projectsSection(_ groups: [WorkspaceProjectGroup],
-                                 focusedIdentity: String?) -> some View {
-        if !groups.isEmpty {
-            sectionHeader("Projects", count: groups.count)
-            ForEach(groups) { group in
-                projectRow(group)
-                if workspace.isProjectExpanded(group.id) {
-                    ForEach(group.threads) { thread in
-                        threadRow(thread, indent: 20,
-                                  trailing: WorkspaceRelativeTime.short(since: thread.lastActivity),
-                                  focusedIdentity: focusedIdentity)
+    // MARK: - Workspace projects
+
+    private func workspaceSection(_ sections: [SidebarProjectSection],
+                                  focusedIdentity: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            disclosureHeader("Workspace", collapsed: workspace.workspaceCollapsed) {
+                withoutAnimation { workspace.toggleWorkspace() }
+            }
+
+            if !workspace.workspaceCollapsed {
+                ForEach(sections) { section in
+                    SidebarProjectRow(
+                        project: section.project,
+                        expanded: workspace.isProjectExpanded(section.project.id)
+                    ) {
+                        withoutAnimation { workspace.toggleProject(section.project.id) }
+                    }
+
+                    if workspace.isProjectExpanded(section.project.id) {
+                        ForEach(section.project.threads.map {
+                            SidebarRow(id: "project::\(section.project.id)::\($0.id)", thread: $0)
+                        }) { row in
+                            threadRow(row.thread, indent: 16, focusedIdentity: focusedIdentity)
+                        }
                     }
                 }
             }
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(DS.Font.sectionLabel)
-                .foregroundStyle(DS.Palette.textSecondary)
-            Text("\(count)")
-                .font(DS.Font.micro)
-                .monospacedDigit()
-                .foregroundStyle(DS.Palette.textTertiary)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .padding(.top, 12)
-        .frame(height: 30)
-    }
+    // MARK: - Shared rows
 
-    private func projectRow(_ group: WorkspaceProjectGroup) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) { workspace.toggleProject(group.id) }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
+    private func disclosureHeader(_ title: String,
+                                  collapsed: Bool,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 2) {
+                Text(title)
+                    .font(DS.Font.sectionLabel)
                     .foregroundStyle(DS.Palette.textTertiary)
-                    .rotationEffect(.degrees(workspace.isProjectExpanded(group.id) ? 90 : 0))
-                    .frame(width: 9)
-                Image(systemName: "folder")
-                    .font(.system(size: 11))
-                    .foregroundStyle(DS.Palette.textSecondary)
-                Text(group.name)
-                    .interfaceFont(size: 12.5, weight: .medium)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                    .lineLimit(1)
-                if group.runningCount > 0 {
-                    Circle()
-                        .fill(DS.Palette.success)
-                        .frame(width: 5, height: 5)
-                        .help("该项目有运行中的任务")
-                }
-                Spacer(minLength: 4)
-                Text("\(group.threads.count)")
-                    .font(DS.Font.micro)
-                    .monospacedDigit()
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 7, weight: .semibold))
                     .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 6)
-                .fill(workspace.isProjectExpanded(group.id) ? DS.Palette.hover.opacity(0.6) : Color.clear))
+            .frame(height: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help(group.id)
     }
 
     private func threadRow(_ thread: WorkspaceSidebarThread,
                            indent: CGFloat,
-                           trailing: String,
                            focusedIdentity: String?) -> some View {
         SidebarThreadRow(
             thread: thread,
             indent: indent,
             selected: focusedIdentity == thread.id,
-            trailing: trailing,
             onOpen: { open(thread) },
-            onOpenPane: { workspace.open(task: thread.task, store: store, placement: .currentPane) },
-            onOpenRight: { workspace.open(task: thread.task, store: store, placement: .rightSplit) },
-            onOpenTab: { workspace.open(task: thread.task, store: store, placement: .newTab) },
-            onArchive: { store.archiveLocally(thread.task) }
+            onOpenPane: {
+                withoutAnimation {
+                    workspace.open(task: thread.task, store: store, placement: .currentPane)
+                }
+            },
+            onOpenRight: {
+                withoutAnimation {
+                    workspace.open(task: thread.task, store: store, placement: .rightSplit)
+                }
+            },
+            onOpenTab: {
+                withoutAnimation {
+                    workspace.open(task: thread.task, store: store, placement: .newTab)
+                }
+            },
+            onArchive: {
+                withoutAnimation { store.archiveLocally(thread.task) }
+            }
         )
     }
 
@@ -359,7 +382,7 @@ struct SidebarView: View {
 
     private func open(_ thread: WorkspaceSidebarThread) {
         let flags = NSEvent.modifierFlags
-        withAnimation(.easeInOut(duration: 0.16)) {
+        withoutAnimation {
             if flags.contains(.command) {
                 workspace.open(task: thread.task, store: store, placement: .newTab)
             } else if flags.contains(.option) {
@@ -368,6 +391,14 @@ struct SidebarView: View {
                 workspace.open(task: thread.task, store: store, placement: .currentPane)
             }
         }
+    }
+
+    /// Sidebar interactions must not interpolate row positions. Even if an ambient
+    /// animation exists, this transaction forces an immediate, drift-free switch.
+    private func withoutAnimation(_ action: () -> Void) {
+        var transaction = Transaction()
+        transaction.animation = nil
+        withTransaction(transaction) { action() }
     }
 
     private func matchesSearch(_ thread: WorkspaceSidebarThread) -> Bool {
@@ -380,13 +411,102 @@ struct SidebarView: View {
     }
 }
 
-// MARK: - Row
+// MARK: - Identity wrappers
+
+/// Group-prefixed identities: the same conversation may appear in several groups, so a
+/// bare thread id would let SwiftUI move one row between groups during disclosure changes.
+private struct SidebarRow: Identifiable {
+    let id: String
+    let thread: WorkspaceSidebarThread
+}
+
+private struct SidebarProjectSection: Identifiable {
+    let id: String
+    let project: WorkspaceProjectGroup
+}
+
+// MARK: - Rows
+
+private struct SidebarNavRow: View {
+    let system: String
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: system)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    .frame(width: 16, height: 16)
+                Text(title)
+                    .interfaceFont(size: 12.5)
+                    .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 8)
+            .frame(height: DS.Metric.sidebarRowHeight)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : Color.clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help(title)
+    }
+}
+
+private struct SidebarProjectRow: View {
+    let project: WorkspaceProjectGroup
+    let expanded: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(DS.Palette.surfaceSecondary)
+                    .frame(width: 16, height: 16)
+                    .overlay(
+                        Image(systemName: "folder")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    )
+                Text(project.name)
+                    .interfaceFont(size: 12.5)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 7, weight: .semibold))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: DS.Metric.sidebarRowHeight)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(hovering ? DS.Palette.hover : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help(project.id)
+    }
+}
 
 private struct SidebarThreadRow: View {
     let thread: WorkspaceSidebarThread
     let indent: CGFloat
     let selected: Bool
-    let trailing: String
     let onOpen: () -> Void
     let onOpenPane: () -> Void
     let onOpenRight: () -> Void
@@ -397,29 +517,21 @@ private struct SidebarThreadRow: View {
 
     var body: some View {
         Button(action: onOpen) {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 StatusGlyphView(glyph: thread.status.glyph,
                                 color: thread.status.color,
                                 size: 10)
-                    .frame(width: 10)
-                    .help(thread.status.label)
+                    .frame(width: 16, height: 16)
                 Text(thread.title)
-                    .interfaceFont(size: 12.5, weight: selected ? .medium : .regular)
+                    .interfaceFont(size: 12.5)
                     .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Spacer(minLength: 4)
-                if !trailing.isEmpty {
-                    Text(trailing)
-                        .font(DS.Font.mono(9.5))
-                        .monospacedDigit()
-                        .foregroundStyle(DS.Palette.textTertiary)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
+                Spacer(minLength: 0)
             }
             .padding(.leading, indent)
             .padding(.trailing, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: DS.Metric.sidebarRowHeight)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : Color.clear)))

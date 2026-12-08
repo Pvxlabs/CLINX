@@ -123,6 +123,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var searchVisible = false
     @Published var searchText = ""
     @Published private(set) var recentCollapsed = false
+    @Published private(set) var workspaceCollapsed = false
     @Published private(set) var recentLimit = 10
     @Published private(set) var expandedProjects: Set<String>
 
@@ -155,6 +156,8 @@ final class WorkspaceStore: ObservableObject {
         if tab.focusedSide == .right, let right = tab.right { return right.target }
         return tab.left.target
     }
+
+    var isFocusedPaneNewChat: Bool { focusedTarget.isNewChat }
 
     // MARK: Window layout
 
@@ -347,9 +350,11 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    // MARK: Recent disclosure
+    // MARK: Disclosure
 
     func toggleRecent() { recentCollapsed.toggle() }
+
+    func toggleWorkspace() { workspaceCollapsed.toggle() }
 
     func loadMoreRecent() {
         recentLimit = Swift.min(recentLimit + 10, 200)
@@ -410,18 +415,24 @@ final class WorkspaceStore: ObservableObject {
                 task: row.task,
                 title: row.title,
                 status: status,
-                lastActivity: row.task.lastProgressDate ?? row.task.startedDate,
+                // Business time only. `observedAt` changes on every selection refresh and
+                // must never participate in sidebar ordering.
+                lastActivity: row.task.lastProgressDate
+                    ?? row.task.startedDate
+                    ?? TimestampParser.date(from: row.task.timestamps.createdAt),
                 project: row.task.projectText
             )
         }
     }
 
+    /// Newest business activity first, with the stable thread identity as the tie-breaker.
+    /// Selection reads, refreshes and grouping rebuilds can therefore never reorder rows.
     static func sortedByActivity(_ threads: [WorkspaceSidebarThread]) -> [WorkspaceSidebarThread] {
         threads.sorted { lhs, rhs in
             let left = lhs.lastActivity ?? .distantPast
             let right = rhs.lastActivity ?? .distantPast
-            if left == right { return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending }
-            return left > right
+            if left != right { return left > right }
+            return lhs.id < rhs.id
         }
     }
 
@@ -434,7 +445,11 @@ final class WorkspaceStore: ObservableObject {
                     threads: Self.sortedByActivity(value)
                 )
             }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            .sorted { lhs, rhs in
+                let order = lhs.name.localizedStandardCompare(rhs.name)
+                if order == .orderedSame { return lhs.id < rhs.id }
+                return order == .orderedAscending
+            }
     }
 
     // MARK: Selection synchronisation
