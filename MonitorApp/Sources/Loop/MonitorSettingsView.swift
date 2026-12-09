@@ -13,6 +13,8 @@ struct InlineSettingsPaneView: View {
             switch section {
             case .instructions:
                 AgentInstructionsSettingsView()
+            case .supervisor:
+                SupervisorSettingsView()
             case .connection:
                 ConnectionSettingsView(store: store)
             case .ssh:

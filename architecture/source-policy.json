@@ -1537,12 +1537,57 @@
     "kernel/src/engine/scheduler.rs",
     "kernel/src/engine/shell_exec.rs",
     "kernel/src/engine/store.rs",
+    "kernel/src/engine/supervisor/mod.rs",
     "kernel/src/engine/tmux.rs",
     "kernel/src/engine/tmux_runner.rs",
     "kernel/src/engine/transcript.rs"
    ]
   },
   "kernel/src/engine/shell_exec.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/supervisor/mod.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/engine/supervisor/http_client.rs",
+    "kernel/src/engine/supervisor/jev.rs",
+    "kernel/src/engine/supervisor/opencode_go.rs",
+    "kernel/src/engine/supervisor/usage.rs"
+   ]
+  },
+  "kernel/src/engine/supervisor/usage.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/engine/supervisor/http_client.rs",
+    "kernel/src/engine/supervisor/opencode_go.rs"
+   ]
+  },
+  "kernel/src/engine/supervisor/http_client.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/supervisor/jev.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/engine/supervisor/http_client.rs"
+   ]
+  },
+  "kernel/src/engine/supervisor/opencode_go.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs",
+    "kernel/src/engine/supervisor/http_client.rs"
+   ]
+  },
+  "kernel/src/bin/loop-supervisor.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/engine/mod.rs"
@@ -1776,6 +1821,12 @@
    "role": "ui"
   },
   "MonitorApp/Sources/Loop/StatusSystem.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/SupervisorSettingsView.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/SupervisorStore.swift": {
    "role": "ui"
   },
   "MonitorApp/Sources/Loop/SyntheticData.swift": {

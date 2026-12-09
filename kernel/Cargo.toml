@@ -21,6 +21,10 @@ path = "src/bin/loop-kernel-bench.rs"
 name = "loop-job"
 path = "src/bin/loop-job.rs"
 
+[[bin]]
+name = "loop-supervisor"
+path = "src/bin/loop-supervisor.rs"
+
 [dependencies]
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["float_roundtrip"] }

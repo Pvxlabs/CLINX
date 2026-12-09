@@ -14,6 +14,7 @@ enum PaneSide: String, Hashable, CaseIterable {
 /// Settings sections rendered inline in the main workspace canvas (Linear style).
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case instructions = "Instructions"
+    case supervisor = "Supervisor"
     case connection = "Connection"
     case ssh = "SSH"
     case devices = "Devices"
@@ -25,6 +26,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .instructions: return "AGENTS & CLAUDE"
+        case .supervisor: return "Supervisor & Keys"
         case .connection: return "节点与连接"
         case .ssh: return "SSH 主机"
         case .devices: return "配对设备"
@@ -36,6 +38,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .instructions: return "doc.text"
+        case .supervisor: return "cpu"
         case .connection: return "bolt.horizontal"
         case .ssh: return "terminal"
         case .devices: return "desktopcomputer"

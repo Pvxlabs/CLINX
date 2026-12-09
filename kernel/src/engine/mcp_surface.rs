@@ -7,6 +7,7 @@
 use crate::engine::{
     EngineConfig, MAX_CONCURRENT, Result, Store, jobs, model, projection, shell_exec,
     store::{CancelOutcome, SubmitRequest},
+    supervisor::{SupervisorConfig, SupervisorHarness},
     tmux,
 };
 use serde_json::{Value, json};
@@ -47,7 +48,7 @@ struct ProviderStatus {
 pub struct Surface {
     store: Arc<Store>,
     tmux: tmux::Runtime,
-    shell: shell_exec::Manager,
+    shell: Arc<shell_exec::Manager>,
     max_concurrent: usize,
     providers: Vec<ProviderStatus>,
 }
@@ -56,7 +57,10 @@ impl Surface {
     /// tmux-disabled surface for embedded/unit use. Production callers use
     /// `with_tmux` so placeholder sessions are created at submit time.
     pub fn new(store: Arc<Store>) -> Self {
-        let shell = shell_exec::Manager::new(shell_log_dir(&store), shell_exec::default_child_path());
+        let shell = Arc::new(shell_exec::Manager::new(
+            shell_log_dir(&store),
+            shell_exec::default_child_path(),
+        ));
         Self {
             store,
             tmux: tmux::Runtime::disabled(),
@@ -67,7 +71,10 @@ impl Surface {
     }
 
     pub fn with_tmux(store: Arc<Store>, tmux: tmux::Runtime) -> Self {
-        let shell = shell_exec::Manager::new(shell_log_dir(&store), shell_exec::default_child_path());
+        let shell = Arc::new(shell_exec::Manager::new(
+            shell_log_dir(&store),
+            shell_exec::default_child_path(),
+        ));
         Self {
             store,
             tmux,
@@ -108,6 +115,10 @@ impl Surface {
             "loop_exec" => self.exec(arguments),
             "loop_exec_read" => self.exec_read(arguments),
             "loop_exec_stop" => self.exec_stop(arguments),
+            "loop_supervisor_triage" => self.supervisor_triage(arguments),
+            "loop_supervisor_run" => self.supervisor_run(arguments),
+            "loop_supervisor_supervise" => self.supervisor_supervise(arguments),
+            "loop_supervisor_usage" => self.supervisor_usage(),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
     }
@@ -723,6 +734,54 @@ impl Surface {
         let signal = optional_str(arguments, "signal")?.unwrap_or_else(|| "SIGTERM".into());
         self.shell.stop(exec_id, &signal)
     }
+
+    fn supervisor_harness(&self) -> SupervisorHarness {
+        SupervisorHarness::from_config(SupervisorConfig::load(), self.shell.clone())
+    }
+
+    fn supervisor_triage(&self, arguments: &Value) -> Result<Value> {
+        let state = arguments
+            .get("state")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .ok_or_else(|| "STATE_REQUIRED".to_owned())?;
+        let triage = self.supervisor_harness().triage_waiting_input(state)?;
+        serde_json::to_value(triage).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+    }
+
+    fn supervisor_run(&self, arguments: &Value) -> Result<Value> {
+        let prompt = required_str(arguments, "prompt")?;
+        let cwd = optional_str(arguments, "cwd")?.unwrap_or_else(default_home_dir);
+        let session_id = optional_str(arguments, "session_id")?
+            .unwrap_or_else(|| format!("loop-mcp-sup-{}", std::process::id()));
+        let outcome = self
+            .supervisor_harness()
+            .run_local_task(&session_id, prompt, &cwd)?;
+        serde_json::to_value(outcome).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+    }
+
+    fn supervisor_supervise(&self, arguments: &Value) -> Result<Value> {
+        let state = arguments
+            .get("state")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .ok_or_else(|| "STATE_REQUIRED".to_owned())?;
+        let cwd = optional_str(arguments, "cwd")?.unwrap_or_else(default_home_dir);
+        let session_id = optional_str(arguments, "session_id")?
+            .unwrap_or_else(|| format!("loop-mcp-sup-{}", std::process::id()));
+        let outcome = self
+            .supervisor_harness()
+            .supervise_waiting_input(&session_id, state, &cwd)?;
+        serde_json::to_value(outcome).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+    }
+
+    fn supervisor_usage(&self) -> Result<Value> {
+        Ok(self.supervisor_harness().usage_report())
+    }
+}
+
+fn default_home_dir() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned())
 }
 
 fn shell_log_dir(store: &Store) -> PathBuf {

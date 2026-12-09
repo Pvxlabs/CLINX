@@ -7,18 +7,21 @@ struct LoopApp: App {
     @NSApplicationDelegateAdaptor(MonitorAppDelegate.self) private var appDelegate
     @StateObject private var store = MonitorStore()
     @StateObject private var dispatch = DispatchStore()
+    @StateObject private var supervisor = SupervisorStore()
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("Loop", id: "monitor") {
             MonitorRootView(store: store)
                 .environmentObject(dispatch)
+                .environmentObject(supervisor)
                 .background(MonitorWindowRegistration(appDelegate: appDelegate))
                 .font(DS.Font.body)
                 .frame(minWidth: DS.Metric.windowMinWidth, minHeight: DS.Metric.windowMinHeight)
                 .onAppear {
                     appDelegate.installMenu(store: store) { openWindow(id: "monitor") }
                     store.start()
+                    supervisor.start()
                     CaptureHarness.startIfEnabled(store: store)
                 }
                 // The shared observer remains live when only the menu bar is visible.

@@ -299,6 +299,63 @@
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_supervisor_triage",
+      "description": "Run fast System 1 (TypeSafe AI Jev) triage on a waiting prompt or task state (~250ms), returning calibrated auto_approve / escalate_deepseek / escalate_human action.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "description": "Waiting prompt text or structured task state JSON to evaluate."
+          }
+        },
+        "required": ["state"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+    },
+    {
+      "name": "loop_supervisor_run",
+      "description": "Run a lightweight local iMac task using System 2 (OpenCode Go DeepSeek) with the local_shell tool.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "cwd": { "type": "string", "description": "Optional absolute working directory." },
+          "session_id": { "type": "string", "maxLength": 128 }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_supervisor_supervise",
+      "description": "Run the full System 1 (Jev) -> System 2 (OpenCode Go DeepSeek) supervision cascade on a WAITING_INPUT state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "description": "Waiting prompt text or structured task state JSON."
+          },
+          "cwd": { "type": "string", "description": "Optional absolute working directory for System 2 local inspection." },
+          "session_id": { "type": "string", "maxLength": 128 }
+        },
+        "required": ["state"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_supervisor_usage",
+      "description": "Return live OpenCode Go quota windows (rolling/weekly/monthly) and local metered monthly usage for TypeSafe AI Jev.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
     }
   ]
 }
