@@ -23,8 +23,33 @@ pub const TASK_CANCELLED: &str = "CANCELLED";
 /// alive, the turn has not ended, but only operator input can move it forward.
 pub const STAGE_WAITING_INPUT: &str = "WAITING_INPUT";
 
+/// Stage for a managed task whose agent turn ended while one or more
+/// long-running child jobs (`task_jobs`) are still alive. `state` stays
+/// `RUNNING` so admission, workspace exclusion, `?state=active` and every
+/// existing `CHECK` constraint keep working unchanged.
+pub const STAGE_WAITING_JOBS: &str = "WAITING_JOBS";
+
 pub const EXEC_STARTING: &str = "STARTING";
 pub const EXEC_RUNNING: &str = "RUNNING";
+
+pub const JOB_STARTING: &str = "STARTING";
+pub const JOB_RUNNING: &str = "RUNNING";
+pub const JOB_COMPLETED: &str = "COMPLETED";
+pub const JOB_FAILED: &str = "FAILED";
+pub const JOB_CANCELLED: &str = "CANCELLED";
+
+pub const JOB_COLUMNS: &str = "job_ref, task_ref, execution_ref, name, command, cwd, pid, pgid, \
+     state, exit_code, log_path, params_json, progress_file, metrics_file, progress_json, \
+     metrics_json, expected_artifacts_json, on_complete_prompt, cpu_pct, rss_bytes, started_at, \
+     updated_at, completed_at";
+
+pub fn job_terminal(state: &str) -> bool {
+    matches!(state, JOB_COMPLETED | JOB_FAILED | JOB_CANCELLED)
+}
+
+pub fn job_active(state: &str) -> bool {
+    matches!(state, JOB_STARTING | JOB_RUNNING)
+}
 
 pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provider, model, prompt, \
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
@@ -99,6 +124,36 @@ pub struct ExecutionRow {
     pub tmux_pane: Option<String>,
 }
 
+/// One long-running child job registered by `loop-job` through the shared
+/// store. Jobs are the only rows the agent-side CLI writes; the engine's
+/// `JobWatcher` samples and finalizes them.
+#[derive(Clone, Debug)]
+pub struct JobRow {
+    pub job_ref: String,
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub cwd: String,
+    pub pid: Option<i64>,
+    pub pgid: Option<i64>,
+    pub state: String,
+    pub exit_code: Option<i64>,
+    pub log_path: Option<String>,
+    pub params_json: Option<String>,
+    pub progress_file: Option<String>,
+    pub metrics_file: Option<String>,
+    pub progress_json: Option<String>,
+    pub metrics_json: Option<String>,
+    pub expected_artifacts_json: Option<String>,
+    pub on_complete_prompt: Option<String>,
+    pub cpu_pct: Option<f64>,
+    pub rss_bytes: Option<i64>,
+    pub started_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct EventRow {
     pub seq: i64,
@@ -169,6 +224,34 @@ pub fn execution_from_row(row: &Row<'_>) -> rusqlite::Result<ExecutionRow> {
     })
 }
 
+pub fn job_from_row(row: &Row<'_>) -> rusqlite::Result<JobRow> {
+    Ok(JobRow {
+        job_ref: row.get(0)?,
+        task_ref: row.get(1)?,
+        execution_ref: row.get(2)?,
+        name: row.get(3)?,
+        command: row.get(4)?,
+        cwd: row.get(5)?,
+        pid: row.get(6)?,
+        pgid: row.get(7)?,
+        state: row.get(8)?,
+        exit_code: row.get(9)?,
+        log_path: row.get(10)?,
+        params_json: row.get(11)?,
+        progress_file: row.get(12)?,
+        metrics_file: row.get(13)?,
+        progress_json: row.get(14)?,
+        metrics_json: row.get(15)?,
+        expected_artifacts_json: row.get(16)?,
+        on_complete_prompt: row.get(17)?,
+        cpu_pct: row.get(18)?,
+        rss_bytes: row.get(19)?,
+        started_at: row.get(20)?,
+        updated_at: row.get(21)?,
+        completed_at: row.get(22)?,
+    })
+}
+
 pub fn event_from_row(row: &Row<'_>) -> rusqlite::Result<EventRow> {
     Ok(EventRow {
         seq: row.get(0)?,
@@ -236,6 +319,10 @@ pub fn new_task_ref() -> Result<String> {
 
 pub fn new_execution_ref() -> Result<String> {
     Ok(format!("exe_{}", random_hex(24)?))
+}
+
+pub fn new_job_ref() -> Result<String> {
+    Ok(format!("job_{}", random_hex(24)?))
 }
 
 pub fn normalize_workspace(value: &str) -> Result<PathBuf> {

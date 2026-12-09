@@ -109,6 +109,36 @@ CREATE TABLE IF NOT EXISTS archived_tasks (
 
 CREATE INDEX IF NOT EXISTS archived_tasks_archived_at
   ON archived_tasks(archived_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_jobs (
+  job_ref      TEXT PRIMARY KEY,
+  task_ref     TEXT NOT NULL REFERENCES tasks(task_ref),
+  execution_ref TEXT,
+  name         TEXT NOT NULL,
+  command      TEXT NOT NULL,
+  cwd          TEXT NOT NULL,
+  pid          INTEGER,
+  pgid         INTEGER,
+  state        TEXT NOT NULL CHECK (state IN
+                 ('STARTING','RUNNING','COMPLETED','FAILED','CANCELLED')),
+  exit_code    INTEGER,
+  log_path     TEXT,
+  params_json  TEXT,
+  progress_file TEXT,
+  metrics_file TEXT,
+  progress_json TEXT,
+  metrics_json TEXT,
+  expected_artifacts_json TEXT,
+  on_complete_prompt TEXT,
+  cpu_pct      REAL,
+  rss_bytes    INTEGER,
+  started_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  completed_at TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS task_jobs_task_state
+  ON task_jobs(task_ref, state);
 "#;
 
 /// Read-only observation tables for externally discovered CLI sessions.
@@ -210,7 +240,7 @@ const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'exe
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
-const ADDED_COLUMNS: [(&str, &str, &str); 9] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 10] = [
     ("tasks", "tmux_session", "TEXT"),
     ("tasks", "tmux_tag", "TEXT"),
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
@@ -224,6 +254,10 @@ const ADDED_COLUMNS: [(&str, &str, &str); 9] = [
     ("executions", "tmux_session", "TEXT"),
     ("executions", "tmux_pane", "TEXT"),
     ("tasks", "pending_question", "TEXT"),
+    // Set once a WAITING_JOBS task is re-queued from the job summary. The
+    // runner must then keep the appended summary instead of recomputing the
+    // upstream parent context.
+    ("tasks", "jobs_resume", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// A follow-up task may share the parent's live tmux session, so the session
@@ -348,6 +382,29 @@ pub struct Finish {
     pub result_text: Option<String>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+}
+
+/// Idempotent `task_jobs` upsert written by `loop-job`. Re-registering the same
+/// `job_ref` (supervisor restart) updates the launch facts without losing the
+/// terminal state a concurrent completion already wrote.
+#[derive(Clone, Debug)]
+pub struct JobRegistration {
+    pub job_ref: String,
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub cwd: String,
+    pub pid: Option<i64>,
+    pub pgid: Option<i64>,
+    pub state: String,
+    pub log_path: Option<String>,
+    pub params_json: Option<String>,
+    pub progress_file: Option<String>,
+    pub metrics_file: Option<String>,
+    pub expected_artifacts_json: Option<String>,
+    pub on_complete_prompt: Option<String>,
+    pub started_at: String,
 }
 
 /// One server-side archived task. `archived_at` is an ISO-8601 UTC timestamp;
@@ -1491,7 +1548,9 @@ impl Store {
         db(transaction.execute(
             "INSERT INTO executions (execution_ref, task_ref, attempt, provider, \
              connection_generation, state, started_at, execution_mode, tmux_session) \
-             SELECT ?1, task_ref, 1, provider, 1, 'STARTING', ?2, execution_mode, tmux_session \
+             SELECT ?1, task_ref, \
+               COALESCE((SELECT MAX(attempt) FROM executions WHERE task_ref = ?3), 0) + 1, \
+               provider, 1, 'STARTING', ?2, execution_mode, tmux_session \
              FROM tasks WHERE task_ref = ?3",
             params![execution_ref, now, task_ref],
         ))?;
@@ -2048,14 +2107,14 @@ impl Store {
         let now = model::now();
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        let state: Option<String> = db(transaction
+        let row: Option<(String, String)> = db(transaction
             .query_row(
-                "SELECT state FROM tasks WHERE task_ref = ?1",
+                "SELECT state, stage FROM tasks WHERE task_ref = ?1",
                 params![task_ref],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional())?;
-        let Some(state) = state else {
+        let Some((state, stage)) = row else {
             db(transaction.rollback())?;
             return Err("TASK_NOT_FOUND".into());
         };
@@ -2080,6 +2139,55 @@ impl Store {
                 &json!({"reason": "CANCELLED_WHILE_QUEUED"}),
             )?;
             db(transaction.commit())?;
+            return Ok(CancelOutcome::Cancelled);
+        }
+        // A task parked on managed jobs has no runner thread to observe the
+        // cancel flag, so terminate the job process groups here and finish the
+        // task immediately.
+        if stage == model::STAGE_WAITING_JOBS {
+            let mut statement = db(transaction.prepare(
+                "SELECT job_ref, pgid FROM task_jobs WHERE task_ref = ?1 \
+                 AND state IN ('STARTING','RUNNING')",
+            ))?;
+            let rows = db(statement.query_map(params![task_ref], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+            }))?;
+            let active = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            drop(statement);
+            for (job_ref, _) in &active {
+                db(transaction.execute(
+                    "UPDATE task_jobs SET state = 'CANCELLED', \
+                     exit_code = COALESCE(exit_code, -15), \
+                     completed_at = COALESCE(completed_at, ?1), updated_at = ?1 \
+                     WHERE job_ref = ?2",
+                    params![now, job_ref],
+                ))?;
+            }
+            db(transaction.execute(
+                "UPDATE tasks SET state = 'CANCELLED', stage = 'CANCELLED', \
+                 completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
+                 result_status = 'CANCELLED', queue_reason = NULL WHERE task_ref = ?2",
+                params![now, task_ref],
+            ))?;
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.cancelled",
+                "exact",
+                Some(&now),
+                &json!({
+                    "reason": "CANCELLED_WHILE_WAITING_JOBS",
+                    "job_refs": active.iter().map(|(job_ref, _)| job_ref.clone()).collect::<Vec<_>>(),
+                }),
+            )?;
+            db(transaction.commit())?;
+            drop(connection);
+            for (_, pgid) in &active {
+                crate::engine::jobs::terminate_group(*pgid);
+            }
             return Ok(CancelOutcome::Cancelled);
         }
         db(transaction.execute(
@@ -2151,6 +2259,22 @@ impl Store {
         if task.continue_session {
             return Ok(task.effective_prompt);
         }
+        // A task resumed after its managed jobs finished already carries the
+        // `[Managed Jobs Summary]` block in `effective_prompt`; recomposing
+        // from the parent would silently drop it.
+        let jobs_resume: Option<i64> = {
+            let connection = self.lock()?;
+            db(connection
+                .query_row(
+                    "SELECT jobs_resume FROM tasks WHERE task_ref = ?1",
+                    params![task_ref],
+                    |row| row.get(0),
+                )
+                .optional())?
+        };
+        if jobs_resume.unwrap_or(0) != 0 {
+            return Ok(task.effective_prompt);
+        }
         let Some(parent_ref) = task.parent_task_id.as_deref() else {
             return Ok(task.effective_prompt);
         };
@@ -2164,11 +2288,398 @@ impl Store {
         Ok(effective)
     }
 
+    // ------------------------------------------------------------------
+    // Managed long-running jobs (`task_jobs`).
+    // ------------------------------------------------------------------
+
+    /// Idempotent registration of one child job. A re-registration keeps any
+    /// terminal state already written by a supervisor; only launch facts and
+    /// still-active rows are refreshed.
+    pub fn register_job(&self, job: &JobRegistration) -> Result<model::JobRow> {
+        if !model::job_active(&job.state) && !model::job_terminal(&job.state) {
+            return Err("JOB_STATE_INVALID".into());
+        }
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "INSERT INTO task_jobs (job_ref, task_ref, execution_ref, name, command, cwd, pid, \
+             pgid, state, log_path, params_json, progress_file, metrics_file, \
+             expected_artifacts_json, on_complete_prompt, started_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) \
+             ON CONFLICT(job_ref) DO UPDATE SET \
+             pid = COALESCE(excluded.pid, task_jobs.pid), \
+             pgid = COALESCE(excluded.pgid, task_jobs.pgid), \
+             log_path = COALESCE(excluded.log_path, task_jobs.log_path), \
+             state = CASE WHEN task_jobs.state IN ('COMPLETED','FAILED','CANCELLED') \
+               THEN task_jobs.state ELSE excluded.state END, \
+             updated_at = excluded.updated_at",
+            params![
+                job.job_ref,
+                job.task_ref,
+                job.execution_ref,
+                job.name,
+                job.command,
+                job.cwd,
+                job.pid,
+                job.pgid,
+                job.state,
+                job.log_path,
+                job.params_json,
+                job.progress_file,
+                job.metrics_file,
+                job.expected_artifacts_json,
+                job.on_complete_prompt,
+                job.started_at,
+                now,
+            ],
+        ))?;
+        let row = db(transaction.query_row(
+            &format!(
+                "SELECT {} FROM task_jobs WHERE job_ref = ?1",
+                model::JOB_COLUMNS
+            ),
+            params![job.job_ref],
+            model::job_from_row,
+        ))?;
+        db(transaction.commit())?;
+        Ok(row)
+    }
+
+    pub fn get_job(&self, job_ref: &str) -> Result<Option<model::JobRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM task_jobs WHERE job_ref = ?1",
+                    model::JOB_COLUMNS
+                ),
+                params![job_ref],
+                model::job_from_row,
+            )
+            .optional())
+    }
+
+    pub fn list_jobs_for_task(&self, task_ref: &str) -> Result<Vec<model::JobRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM task_jobs WHERE task_ref = ?1 \
+             ORDER BY started_at ASC, rowid ASC",
+            model::JOB_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![task_ref], model::job_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Jobs a live supervisor still owns, across every task.
+    pub fn list_active_jobs(&self) -> Result<Vec<model::JobRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM task_jobs WHERE state IN ('STARTING','RUNNING') \
+             ORDER BY started_at ASC, rowid ASC",
+            model::JOB_COLUMNS
+        )))?;
+        let rows = db(statement.query_map([], model::job_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Tasks parked on managed jobs. The watcher is the only caller.
+    pub fn list_waiting_jobs_tasks(&self) -> Result<Vec<TaskRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {TASK_COLUMNS} FROM tasks \
+             WHERE state = 'RUNNING' AND stage = 'WAITING_JOBS' \
+             ORDER BY updated_at ASC"
+        )))?;
+        let rows = db(statement.query_map([], model::task_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    pub fn has_active_jobs(&self, task_ref: &str) -> Result<bool> {
+        let connection = self.lock()?;
+        let count: i64 = db(connection.query_row(
+            "SELECT COUNT(*) FROM task_jobs WHERE task_ref = ?1 \
+             AND state IN ('STARTING','RUNNING')",
+            params![task_ref],
+            |row| row.get(0),
+        ))?;
+        Ok(count > 0)
+    }
+
+    /// Refresh sampler-owned columns. `None` leaves the previous value intact;
+    /// `progress_json` / `metrics_json` are written verbatim from the files the
+    /// agent configured.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_job_telemetry(
+        &self,
+        job_ref: &str,
+        pid: Option<i64>,
+        pgid: Option<i64>,
+        state: Option<&str>,
+        cpu_pct: Option<f64>,
+        rss_bytes: Option<i64>,
+        progress_json: Option<&str>,
+        metrics_json: Option<&str>,
+    ) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE task_jobs SET pid = COALESCE(?1, pid), pgid = COALESCE(?2, pgid), \
+             state = COALESCE(?3, state), cpu_pct = COALESCE(?4, cpu_pct), \
+             rss_bytes = COALESCE(?5, rss_bytes), \
+             progress_json = COALESCE(?6, progress_json), \
+             metrics_json = COALESCE(?7, metrics_json), updated_at = ?8 \
+             WHERE job_ref = ?9",
+            params![
+                pid,
+                pgid,
+                state,
+                cpu_pct,
+                rss_bytes,
+                progress_json,
+                metrics_json,
+                now,
+                job_ref,
+            ],
+        ))?;
+        Ok(())
+    }
+
+    /// Force a job row to `CANCELLED`. Used by the explicit `loop-job cancel`
+    /// path, where the supervisor may have raced ahead with `FAILED` for the
+    /// signal exit; a user-initiated cancel must win.
+    pub fn cancel_job(&self, job_ref: &str) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE task_jobs SET state = 'CANCELLED', exit_code = COALESCE(exit_code, -15), \
+             completed_at = COALESCE(completed_at, ?1), updated_at = ?1 WHERE job_ref = ?2",
+            params![now, job_ref],
+        ))?;
+        Ok(())
+    }
+
+    /// Write the terminal job state. An already terminal row (a cancel that
+    /// raced the supervisor, or a watcher failure) keeps its state but still
+    /// records the exit code when one is supplied.
+    pub fn finish_job(&self, job_ref: &str, state: &str, exit_code: Option<i64>) -> Result<()> {
+        if !model::job_terminal(state) {
+            return Err("JOB_STATE_INVALID".into());
+        }
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE task_jobs SET \
+             state = CASE WHEN state IN ('STARTING','RUNNING') THEN ?1 ELSE state END, \
+             exit_code = COALESCE(?2, exit_code), \
+             completed_at = COALESCE(completed_at, ?3), updated_at = ?3 \
+             WHERE job_ref = ?4",
+            params![state, exit_code, now, job_ref],
+        ))?;
+        Ok(())
+    }
+
+    /// Park a RUNNING task on its live jobs. The execution that ended is
+    /// `COMPLETED`; the task itself stays `RUNNING` at
+    /// `stage = WAITING_JOBS`, which is what frees the scheduler slot without
+    /// pretending the work is over.
+    pub fn set_waiting_jobs(&self, task_ref: &str, execution_ref: &str) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "UPDATE executions SET state = 'COMPLETED', completed_at = ?1 \
+             WHERE execution_ref = ?2 AND state IN ('STARTING','RUNNING')",
+            params![now, execution_ref],
+        ))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET state = 'RUNNING', stage = 'WAITING_JOBS', completed_at = NULL, \
+             updated_at = ?1, last_progress_at = ?1, queue_reason = NULL \
+             WHERE task_ref = ?2 AND state = 'RUNNING'",
+            params![now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                Some(execution_ref),
+                "task.waiting_jobs",
+                "exact",
+                Some(&now),
+                &json!({"execution_ref": execution_ref}),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
+    }
+
+    /// Continue a `WAITING_JOBS` task once every job has reached a terminal
+    /// state. The same `task_ref` is re-queued for `attempt + 1` and the
+    /// structured job summary is appended to `effective_prompt`.
+    pub fn resume_from_jobs(&self, task_ref: &str) -> Result<Option<String>> {
+        let Some(task) = self.get_task(task_ref)? else {
+            return Ok(None);
+        };
+        if !(task.state == model::TASK_RUNNING && task.stage == model::STAGE_WAITING_JOBS) {
+            return Ok(None);
+        }
+        let jobs = self.list_jobs_for_task(task_ref)?;
+        if jobs.iter().any(|job| model::job_active(&job.state)) {
+            return Ok(None);
+        }
+        let summary = crate::engine::jobs::summary_block(&task, &jobs);
+        let effective = format!("{}\n\n{}", task.effective_prompt, summary);
+        crate::engine::jobs::cap_prompt(&effective)?;
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET state = 'QUEUED', stage = 'QUEUED', effective_prompt = ?1, \
+             jobs_resume = 1, completed_at = NULL, updated_at = ?2, last_progress_at = ?2, \
+             queue_reason = NULL WHERE task_ref = ?3 AND state = 'RUNNING' \
+             AND stage = 'WAITING_JOBS'",
+            params![effective, now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.resumed_from_jobs",
+                "exact",
+                Some(&now),
+                &json!({
+                    "job_refs": jobs.iter().map(|job| job.job_ref.clone()).collect::<Vec<_>>(),
+                    "summary_bytes": summary.len(),
+                }),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok((changed > 0).then_some(effective))
+    }
+
+    /// Terminate every active job of a task and mark the rows `CANCELLED`.
+    /// Signals are sent to the process group after the transaction commits so
+    /// the store lock is never held while a process is dying.
+    pub fn cancel_task_jobs(&self, task_ref: &str, reason: &str) -> Result<usize> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let mut statement = db(transaction.prepare(
+            "SELECT job_ref, pgid FROM task_jobs WHERE task_ref = ?1 \
+             AND state IN ('STARTING','RUNNING')",
+        ))?;
+        let rows = db(statement.query_map(params![task_ref], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        }))?;
+        let active = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        drop(statement);
+        for (job_ref, _) in &active {
+            db(transaction.execute(
+                "UPDATE task_jobs SET state = 'CANCELLED', exit_code = COALESCE(exit_code, -15), \
+                 completed_at = COALESCE(completed_at, ?1), updated_at = ?1 WHERE job_ref = ?2",
+                params![now, job_ref],
+            ))?;
+        }
+        if !active.is_empty() {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.jobs_cancelled",
+                "exact",
+                Some(&now),
+                &json!({
+                    "reason": reason,
+                    "job_refs": active.iter().map(|(job_ref, _)| job_ref.clone()).collect::<Vec<_>>(),
+                }),
+            )?;
+        }
+        db(transaction.commit())?;
+        drop(connection);
+        for (_, pgid) in &active {
+            crate::engine::jobs::terminate_group(*pgid);
+        }
+        Ok(active.len())
+    }
+
     /// Fail tasks/executions left RUNNING by a previous engine process.
     pub fn recover_interrupted(&self) -> Result<usize> {
         let now = model::now();
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        // A WAITING_JOBS task has no live execution row (the turn that started
+        // the jobs is already COMPLETED), so it is recovered separately: keep
+        // the task parked while a supervised job process still lives, and only
+        // fail it when every job died with the engine.
+        let waiting: Vec<String> = {
+            let mut statement = db(transaction.prepare(
+                "SELECT task_ref FROM tasks WHERE state = 'RUNNING' AND stage = 'WAITING_JOBS'",
+            ))?;
+            let rows = db(statement.query_map([], |row| row.get::<_, String>(0)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
+        };
+        for task_ref in &waiting {
+            let mut jobs_statement = db(transaction.prepare(
+                "SELECT job_ref, pid, pgid FROM task_jobs WHERE task_ref = ?1 \
+                 AND state IN ('STARTING','RUNNING')",
+            ))?;
+            let rows = db(jobs_statement.query_map(params![task_ref], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            }))?;
+            let jobs = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            drop(jobs_statement);
+            let live = jobs.iter().any(|(_, pid, pgid)| {
+                pid.is_some_and(|pid| crate::engine::jobs::process_alive(pid))
+                    || pgid.is_some_and(|pgid| crate::engine::jobs::group_alive(pgid))
+            });
+            if live {
+                insert_event(
+                    &transaction,
+                    task_ref,
+                    None,
+                    "engine.recovered",
+                    "unknown",
+                    Some(&now),
+                    &json!({"stage": "WAITING_JOBS", "preserved_jobs": jobs.len()}),
+                )?;
+                continue;
+            }
+            for (job_ref, _, _) in &jobs {
+                db(transaction.execute(
+                    "UPDATE task_jobs SET state = 'FAILED', exit_code = -1, completed_at = ?1, \
+                     updated_at = ?1 WHERE job_ref = ?2 AND state IN ('STARTING','RUNNING')",
+                    params![now, job_ref],
+                ))?;
+            }
+            db(transaction.execute(
+                "UPDATE tasks SET state = 'FAILED', stage = 'FAILED', completed_at = ?1, \
+                 updated_at = ?1, last_progress_at = ?1, error_code = 'ENGINE_RESTARTED', \
+                 retry_required = 1, queue_reason = NULL WHERE task_ref = ?2",
+                params![now, task_ref],
+            ))?;
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "engine.recovered",
+                "unknown",
+                Some(&now),
+                &json!({"error_code": "ENGINE_RESTARTED", "stage": "WAITING_JOBS"}),
+            )?;
+        }
         let mut statement = db(transaction.prepare(
             "SELECT task_ref, execution_ref FROM executions WHERE state IN ('STARTING','RUNNING')",
         ))?;

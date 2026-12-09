@@ -5,8 +5,8 @@
 //! Everything here is presentation only: no state is written.
 
 use crate::engine::{
-    Result, Store,
-    model::{EventRow, ExecutionRow, TaskRow, seconds_between, split_model_effort, terminal},
+    Result, Store, jobs,
+    model::{self, EventRow, ExecutionRow, TaskRow, seconds_between, split_model_effort, terminal},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -127,7 +127,15 @@ pub fn task_page(
 pub fn task_detail(store: &Store, task: &TaskRow, observed_at: &str) -> Result<Value> {
     let execution = store.latest_execution(&task.task_ref)?;
     let events = store.recent_events(&task.task_ref, 20)?;
-    Ok(task_json(task, execution.as_ref(), &events, observed_at))
+    let mut value = task_json(task, execution.as_ref(), &events, observed_at);
+    let jobs = store.list_jobs_for_task(&task.task_ref)?;
+    if task.stage == model::STAGE_WAITING_JOBS
+        && let Some(label) = jobs::activity_label(&jobs)
+    {
+        value["current_activity"]["label"] = json!(label);
+    }
+    value["jobs"] = jobs::jobs_json(&jobs, observed_at);
+    Ok(value)
 }
 
 pub fn task_json(
@@ -242,6 +250,10 @@ fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
     // human label translates the IDLE stage.
     if task.stage == "WAITING_INPUT" {
         return "Waiting for input".into();
+    }
+    if task.stage == model::STAGE_WAITING_JOBS {
+        // Task detail replaces this with the running job's name and progress.
+        return "Waiting for jobs".into();
     }
     if task.stage == "IDLE" {
         return "Idle".into();

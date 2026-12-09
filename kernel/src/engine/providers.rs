@@ -22,7 +22,17 @@ pub fn build(
     workspace: &Path,
     model: Option<&str>,
     task_ref: &str,
+    execution_ref: &str,
 ) -> Result<Box<dyn ProviderAdapter>> {
+    let env = |base: &[(String, String)]| {
+        with_managed_env(
+            base,
+            &config.child_path(),
+            task_ref,
+            execution_ref,
+            config.db_path.as_path(),
+        )
+    };
     match provider {
         "claude" => {
             let (clean_model, clean_effort) = model::split_model_effort(model);
@@ -38,7 +48,7 @@ pub fn build(
                 bin: config.claude_bin.clone(),
                 cwd: workspace.to_path_buf(),
                 extra_args,
-                env: with_managed_env(&config.claude_env, &config.child_path(), task_ref),
+                env: env(&config.claude_env),
                 model: clean_model.map(str::to_owned),
                 permission_policy: PermissionPolicy::Allow,
             })))
@@ -56,7 +66,7 @@ pub fn build(
                 provider_id: "agy".into(),
                 bin: config.agy_bin.clone(),
                 extra_args,
-                env: with_managed_env(&config.agy_env, &config.child_path(), task_ref),
+                env: env(&config.agy_env),
                 cwd: workspace.to_path_buf(),
                 resume_arg: Some("--conversation".into()),
                 model_arg: Some("--model".into()),
@@ -67,14 +77,29 @@ pub fn build(
 }
 
 /// Always hand the child a PATH that can find `claude`/`agy` (unless the
-/// operator supplied an explicit PATH override) plus `LOOP_TASK_REF` so the
-/// external CLI observer never re-adopts a managed stdio process.
-fn with_managed_env(env: &[(String, String)], path: &str, task_ref: &str) -> Vec<(String, String)> {
+/// operator supplied an explicit PATH override) plus the managed-job identity:
+/// `LOOP_TASK_REF` keeps the external observer from re-adopting the process,
+/// and `LOOP_TASK_REF` / `LOOP_EXECUTION_REF` / `LOOP_ENGINE_DB` let the
+/// agent's `loop-job` calls attach jobs to the right task and database.
+fn with_managed_env(
+    env: &[(String, String)],
+    path: &str,
+    task_ref: &str,
+    execution_ref: &str,
+    db_path: &Path,
+) -> Vec<(String, String)> {
     let mut env = env.to_vec();
     if !env.iter().any(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
         env.push(("PATH".into(), path.to_owned()));
     }
-    env.retain(|(key, _)| key != "LOOP_TASK_REF");
+    for key in ["LOOP_TASK_REF", "LOOP_EXECUTION_REF", "LOOP_ENGINE_DB"] {
+        env.retain(|(name, _)| name != key);
+    }
     env.push(("LOOP_TASK_REF".into(), task_ref.to_owned()));
+    env.push(("LOOP_EXECUTION_REF".into(), execution_ref.to_owned()));
+    env.push((
+        "LOOP_ENGINE_DB".into(),
+        db_path.to_string_lossy().into_owned(),
+    ));
     env
 }

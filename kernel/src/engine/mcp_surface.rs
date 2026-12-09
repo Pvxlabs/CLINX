@@ -5,7 +5,7 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    EngineConfig, MAX_CONCURRENT, Result, Store, model, projection,
+    EngineConfig, MAX_CONCURRENT, Result, Store, jobs, model, projection,
     store::{CancelOutcome, SubmitRequest},
     tmux,
 };
@@ -380,6 +380,13 @@ impl Surface {
             .tmux_session
             .as_deref()
             .map(|session| self.tmux.inspect(session));
+        let observed_at = model::now();
+        let task_jobs = self.store.list_jobs_for_task(&task.task_ref)?;
+        let current_activity = if task.stage == model::STAGE_WAITING_JOBS {
+            jobs::activity_label(&task_jobs)
+        } else {
+            None
+        };
         Ok(json!({
             "task_ref": task.task_ref,
             "parent_task_id": task.parent_task_id,
@@ -414,6 +421,8 @@ impl Surface {
             "tmux": tmux,
             "execution": execution,
             "result": result,
+            "current_activity": current_activity,
+            "jobs": jobs::jobs_json(&task_jobs, &observed_at),
         }))
     }
 

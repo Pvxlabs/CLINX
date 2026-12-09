@@ -5,7 +5,7 @@
 //! participates.
 #![forbid(unsafe_code)]
 use loop_decision_kernel::{
-    engine::{EngineConfig, Result, Store, external, http, scheduler::Scheduler},
+    engine::{EngineConfig, Result, Store, external, http, job_watcher, scheduler::Scheduler},
     observer_http,
 };
 use serde_json::json;
@@ -75,6 +75,7 @@ fn run() -> Result<()> {
     let scheduler = Scheduler::new(store.clone(), config.clone());
     let scheduler_thread = scheduler.start();
     let external = external::start(store.clone(), config.clone());
+    let job_watcher = job_watcher::start(store.clone());
 
     let runtime = observer_http::Runtime::default();
     let heartbeat = scheduler.heartbeat();
@@ -104,6 +105,7 @@ fn run() -> Result<()> {
     if let Some(handle) = external {
         external::stop(handle);
     }
+    job_watcher::stop(job_watcher);
     scheduler.stop();
     let _ = scheduler_thread.join();
     runtime.invoke("observer_http.close", &bound, make_callback())?;
