@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Linear-style inline settings surface rendered directly inside `WorkspaceCanvasView`.
-/// No popup window, no bottom status band, and no redundant explanatory paragraphs.
+/// No popup window, no bottom status band, and no inline input clutter inside list rows.
 struct InlineSettingsPaneView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
@@ -32,69 +32,92 @@ struct InlineSettingsPaneView: View {
     }
 }
 
-// MARK: - Linear / Codex Desktop Settings UI Kit
+// MARK: - Linear Settings UI Kit
 
 struct LinearSettingsPage<HeaderTrailing: View, Content: View>: View {
     let title: String
+    var subtitle: String? = nil
     @ViewBuilder let headerTrailing: () -> HeaderTrailing
     @ViewBuilder let content: () -> Content
 
     init(title: String,
+         subtitle: String? = nil,
          @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title
+        self.subtitle = subtitle
         self.headerTrailing = headerTrailing
         self.content = content
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .center, spacing: 12) {
-                    Text(title)
-                        .interfaceFont(size: 21, weight: .semibold)
-                        .foregroundStyle(DS.Palette.textPrimary)
+            VStack(alignment: .leading, spacing: 26) {
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(title)
+                            .interfaceFont(size: 22, weight: .semibold)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .interfaceFont(size: 12.5, weight: .regular)
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                    }
                     Spacer(minLength: 12)
                     headerTrailing()
+                        .padding(.top, 2)
                 }
                 content()
             }
-            .padding(.horizontal, 40)
-            .padding(.top, 36)
-            .padding(.bottom, 40)
-            .frame(maxWidth: 680, alignment: .leading)
+            .padding(.horizontal, 44)
+            .padding(.top, 38)
+            .padding(.bottom, 48)
+            .frame(maxWidth: 700, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 }
 
 extension LinearSettingsPage where HeaderTrailing == EmptyView {
-    init(title: String, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title: title, headerTrailing: { EmptyView() }, content: content)
+    init(title: String,
+         subtitle: String? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, subtitle: subtitle, headerTrailing: { EmptyView() }, content: content)
     }
 }
 
 struct LinearSettingsSection<HeaderTrailing: View, Content: View>: View {
     let title: String?
+    var subtitle: String? = nil
     @ViewBuilder let headerTrailing: () -> HeaderTrailing
     @ViewBuilder let content: () -> Content
 
     init(_ title: String? = nil,
+         subtitle: String? = nil,
          @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title
+        self.subtitle = subtitle
         self.headerTrailing = headerTrailing
         self.content = content
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if title != nil || HeaderTrailing.self != EmptyView.self {
-                HStack(alignment: .center, spacing: 8) {
-                    if let title, !title.isEmpty {
-                        Text(title)
-                            .interfaceFont(size: 13, weight: .semibold)
-                            .foregroundStyle(DS.Palette.textPrimary)
+            if title != nil || subtitle != nil || HeaderTrailing.self != EmptyView.self {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let title, !title.isEmpty {
+                            Text(title)
+                                .interfaceFont(size: 13.5, weight: .semibold)
+                                .foregroundStyle(DS.Palette.textPrimary)
+                        }
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .interfaceFont(size: 12, weight: .regular)
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
                     }
                     Spacer(minLength: 8)
                     headerTrailing()
@@ -114,8 +137,10 @@ struct LinearSettingsSection<HeaderTrailing: View, Content: View>: View {
 }
 
 extension LinearSettingsSection where HeaderTrailing == EmptyView {
-    init(_ title: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title, headerTrailing: { EmptyView() }, content: content)
+    init(_ title: String? = nil,
+         subtitle: String? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(title, subtitle: subtitle, headerTrailing: { EmptyView() }, content: content)
     }
 }
 
@@ -134,14 +159,21 @@ struct LinearSettingsRow<Trailing: View>: View {
     let title: String
     var meta: String? = nil
     var monoMeta: Bool = false
+    var wrapMeta: Bool = false
+    var statusColor: Color? = nil
     var badge: String? = nil
     var badgeColor: Color = DS.Palette.textTertiary
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
+                    if let statusColor {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                    }
                     Text(title)
                         .interfaceFont(size: 13, weight: .medium)
                         .foregroundStyle(DS.Palette.textPrimary)
@@ -154,18 +186,287 @@ struct LinearSettingsRow<Trailing: View>: View {
                 }
                 if let meta, !meta.isEmpty {
                     Text(meta)
-                        .font(monoMeta ? DS.Font.mono(10.5) : DS.Font.meta)
+                        .font(monoMeta ? DS.Font.mono(11) : DS.Font.meta)
                         .foregroundStyle(DS.Palette.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .lineLimit((monoMeta && !wrapMeta) ? 1 : 2)
+                        .truncationMode((monoMeta && !wrapMeta) ? .middle : .tail)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 14)
             trailing()
         }
         .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(minHeight: 52)
+    }
+}
+
+// MARK: - Unified Linear Modal Dialog System
+
+/// Reusable Linear-style modal dialog matching Linear's dark centered settings modals:
+/// dimmed backdrop, 14pt elevated card, 1px hairline border, title/subtitle + close header,
+/// grouped inner rounded containers, and consistent left/right footer action bar.
+struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var width: CGFloat = 440
+    let onClose: () -> Void
+    @ViewBuilder let bodyContent: () -> BodyContent
+    @ViewBuilder let footerLeading: () -> FooterLeading
+    @ViewBuilder let footerTrailing: () -> FooterTrailing
+
+    @State private var closeHovered = false
+
+    init(title: String,
+         subtitle: String? = nil,
+         width: CGFloat = 440,
+         onClose: @escaping () -> Void,
+         @ViewBuilder body: @escaping () -> BodyContent,
+         @ViewBuilder footerLeading: @escaping () -> FooterLeading,
+         @ViewBuilder footerTrailing: @escaping () -> FooterTrailing) {
+        self.title = title
+        self.subtitle = subtitle
+        self.width = width
+        self.onClose = onClose
+        self.bodyContent = body
+        self.footerLeading = footerLeading
+        self.footerTrailing = footerTrailing
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .interfaceFont(size: 15.5, weight: .semibold)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .interfaceFont(size: 12, weight: .regular)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(closeHovered ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(closeHovered ? DS.Palette.hover : Color.clear))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .keyboardShortcut(.cancelAction)
+                .onHover { closeHovered = $0 }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                bodyContent()
+            }
+
+            HStack(alignment: .center, spacing: 8) {
+                footerLeading()
+                Spacer(minLength: 8)
+                footerTrailing()
+            }
+            .padding(.top, 2)
+        }
+        .padding(22)
+        .frame(width: width)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(DS.Palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.42), radius: 28, x: 0, y: 12)
+    }
+}
+
+extension LinearSettingsModal where FooterLeading == EmptyView {
+    init(title: String,
+         subtitle: String? = nil,
+         width: CGFloat = 440,
+         onClose: @escaping () -> Void,
+         @ViewBuilder body: @escaping () -> BodyContent,
+         @ViewBuilder footerTrailing: @escaping () -> FooterTrailing) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            width: width,
+            onClose: onClose,
+            body: body,
+            footerLeading: { EmptyView() },
+            footerTrailing: footerTrailing
+        )
+    }
+}
+
+/// Grouped inner card inside a `LinearSettingsModal`, matching Linear's inset rounded field block.
+struct LinearModalCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1)
+        )
+    }
+}
+
+/// Horizontal label + control row inside `LinearModalCard`.
+struct LinearModalFieldRow<Control: View>: View {
+    let label: String
+    var hint: String? = nil
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .interfaceFont(size: 12.5, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                if let hint, !hint.isEmpty {
+                    Text(hint)
+                        .font(DS.Font.micro)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+            }
+            Spacer(minLength: 10)
+            control()
+        }
+        .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(minHeight: 46)
+    }
+}
+
+/// Vertical label + full-width input block inside `LinearModalCard`.
+struct LinearModalStackedField<Control: View>: View {
+    let label: String
+    var trailingNote: String? = nil
+    var trailingColor: Color = DS.Palette.textTertiary
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .interfaceFont(size: 12.5, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Spacer(minLength: 8)
+                if let trailingNote, !trailingNote.isEmpty {
+                    Text(trailingNote)
+                        .font(DS.Font.mono(10.5))
+                        .foregroundStyle(trailingColor)
+                }
+            }
+            control()
+        }
+        .padding(14)
+    }
+}
+
+/// Selectable pill button used inside modals (e.g. preset budget amounts, echoing Linear's `$50 / $75 / Other`).
+struct LinearChoicePill: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .interfaceFont(size: 12, weight: selected ? .semibold : .medium)
+                .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                .padding(.horizontal, 11)
+                .frame(height: 28)
+                .background(
+                    Capsule()
+                        .fill(selected ? DS.Palette.hover : (hovering ? DS.Palette.hover.opacity(0.5) : Color.clear))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(selected ? DS.Palette.border : Color.clear, lineWidth: 1)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct LinearModalOverlayModifier<ModalContent: View>: ViewModifier {
+    let isPresented: Bool
+    let onDismiss: () -> Void
+    @ViewBuilder let modalContent: () -> ModalContent
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+            if isPresented {
+                Color.black.opacity(0.48)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { onDismiss() }
+                    .transition(.opacity)
+
+                modalContent()
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: isPresented)
+    }
+}
+
+extension View {
+    func linearModal<ModalContent: View>(
+        isPresented: Binding<Bool>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> ModalContent
+    ) -> some View {
+        modifier(LinearModalOverlayModifier(
+            isPresented: isPresented.wrappedValue,
+            onDismiss: {
+                isPresented.wrappedValue = false
+                onDismiss?()
+            },
+            modalContent: content
+        ))
+    }
+
+    func linearModal<Item: Identifiable, ModalContent: View>(
+        item: Binding<Item?>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> ModalContent
+    ) -> some View {
+        modifier(LinearModalOverlayModifier(
+            isPresented: item.wrappedValue != nil,
+            onDismiss: {
+                item.wrappedValue = nil
+                onDismiss?()
+            },
+            modalContent: {
+                if let current = item.wrappedValue {
+                    content(current)
+                }
+            }
+        ))
     }
 }
 
@@ -299,6 +600,7 @@ struct LinearInlineField: View {
     @Binding var text: String
     var mono: Bool = false
     var width: CGFloat? = 240
+    var height: CGFloat = 30
     var onSubmit: (() -> Void)? = nil
 
     @FocusState private var focused: Bool
@@ -311,7 +613,7 @@ struct LinearInlineField: View {
             .focused($focused)
             .onSubmit { onSubmit?() }
             .padding(.horizontal, 10)
-            .frame(width: width, height: 28)
+            .frame(width: width, height: height)
             .frame(maxWidth: width == nil ? .infinity : nil)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -400,6 +702,7 @@ struct LinearInlineSecureField: View {
     let placeholder: String
     @Binding var text: String
     var width: CGFloat? = 220
+    var height: CGFloat = 30
     var onSubmit: (() -> Void)? = nil
 
     @State private var focused = false
@@ -413,7 +716,7 @@ struct LinearInlineSecureField: View {
         )
         .frame(height: 17)
         .padding(.horizontal, 10)
-        .frame(width: width, height: 28)
+        .frame(width: width, height: height)
         .frame(maxWidth: width == nil ? .infinity : nil)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -485,7 +788,7 @@ private struct AgentInstructionsSettingsView: View {
     @State private var editorNotice: String?
     @State private var editorNoticeIsError = false
 
-    @State private var newDocOpen = false
+    @State private var newDocModalOpen = false
     @State private var newDocPath = ""
 
     private var availableTargets: [ExecutionTarget] {
@@ -538,7 +841,10 @@ private struct AgentInstructionsSettingsView: View {
     }
 
     private var listView: some View {
-        LinearSettingsPage(title: "AGENTS & CLAUDE") {
+        LinearSettingsPage(
+            title: "AGENTS & CLAUDE",
+            subtitle: "管理全局与各工作区仓库的 Agent 指令文档"
+        ) {
             HStack(spacing: 8) {
                 Menu {
                     ForEach(availableTargets, id: \.self) { target in
@@ -564,7 +870,7 @@ private struct AgentInstructionsSettingsView: View {
                     newDocPath = workspaceRootForTarget.isEmpty
                         ? "~/AGENTS.md"
                         : "\(workspaceRootForTarget)/AGENTS.md"
-                    newDocOpen.toggle()
+                    newDocModalOpen = true
                 }
 
                 LinearIconButton(systemImage: "arrow.clockwise", disabled: isLoading, help: "刷新") {
@@ -572,29 +878,6 @@ private struct AgentInstructionsSettingsView: View {
                 }
             }
         } content: {
-            if newDocOpen {
-                LinearSettingsSection {
-                    HStack(spacing: 8) {
-                        LinearInlineField(
-                            placeholder: "~/AGENTS.md 或 /work/dev/repo/CLAUDE.md",
-                            text: $newDocPath,
-                            mono: true,
-                            width: nil,
-                            onSubmit: { openCustomPath() }
-                        )
-                        LinearPillButton(title: "取消") { newDocOpen = false }
-                        LinearPillButton(
-                            title: "打开",
-                            style: .primary,
-                            disabled: newDocPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ) {
-                            openCustomPath()
-                        }
-                    }
-                    .padding(12)
-                }
-            }
-
             if let loadError {
                 Text(loadError)
                     .font(DS.Font.meta)
@@ -611,7 +894,7 @@ private struct AgentInstructionsSettingsView: View {
                 .padding(.vertical, 8)
             } else {
                 if !globalDocs.isEmpty {
-                    LinearSettingsSection("全局") {
+                    LinearSettingsSection("全局指令") {
                         ForEach(Array(globalDocs.enumerated()), id: \.element.id) { idx, doc in
                             if idx > 0 { LinearSettingsDivider(inset: 16) }
                             LinearSettingsRow(
@@ -652,6 +935,34 @@ private struct AgentInstructionsSettingsView: View {
                             }
                         }
                     }
+                }
+            }
+        }
+        .linearModal(isPresented: $newDocModalOpen) {
+            LinearSettingsModal(
+                title: "打开指令文档",
+                subtitle: "在 \(selectedTarget.displayName) 上打开指定路径，文件不存在时可在保存后创建",
+                onClose: { newDocModalOpen = false }
+            ) {
+                LinearModalCard {
+                    LinearModalStackedField(label: "文件路径", trailingNote: selectedTarget.displayName) {
+                        LinearInlineField(
+                            placeholder: "~/AGENTS.md 或 /work/dev/repo/CLAUDE.md",
+                            text: $newDocPath,
+                            mono: true,
+                            width: nil,
+                            onSubmit: { openCustomPath() }
+                        )
+                    }
+                }
+            } footerTrailing: {
+                LinearPillButton(title: "取消") { newDocModalOpen = false }
+                LinearPillButton(
+                    title: "打开",
+                    style: .primary,
+                    disabled: newDocPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    openCustomPath()
                 }
             }
         }
@@ -795,7 +1106,7 @@ private struct AgentInstructionsSettingsView: View {
             byteCount: 0,
             modifiedAt: nil
         )
-        newDocOpen = false
+        newDocModalOpen = false
         openEditor(for: customDoc)
     }
 
@@ -843,31 +1154,55 @@ private struct AgentInstructionsSettingsView: View {
 // MARK: - 2. Connection & Nodes
 
 private struct ConnectionSettingsView: View {
+    private enum ActiveModal: Identifiable {
+        case editEndpoint
+        case editHostChannel
+        case addNode
+        case editTmux
+
+        var id: String {
+            switch self {
+            case .editEndpoint: return "editEndpoint"
+            case .editHostChannel: return "editHostChannel"
+            case .addNode: return "addNode"
+            case .editTmux: return "editTmux"
+            }
+        }
+    }
+
     @ObservedObject var store: MonitorStore
 
     @AppStorage(TmuxSessionAccess.templateKey) private var tmuxTemplate = TmuxSessionAccess.defaultTemplate
-    @State private var endpoint = ""
-    @State private var sshHost = ""
-    @State private var status: String?
-    @State private var statusIsError = false
+    @State private var activeModal: ActiveModal?
+    @State private var modalError: String?
 
-    @State private var addingNode = false
+    @State private var endpointDraft = ""
+    @State private var sshHostDraft = ""
+    @State private var tmuxDraft = ""
+
     @State private var nodeLabel = ""
     @State private var nodeEndpoint = ""
     @State private var nodeSSHHost = ""
 
-    private let alignedFieldWidth: CGFloat = 264
-    private let confirmButtonWidth: CGFloat = 56
+    @State private var status: String?
+    @State private var statusIsError = false
 
-    private var activeInferredHost: String {
-        ObserverHostChannel.inferredSSHHost(
-            for: endpoint.isEmpty ? store.manualEndpoint : endpoint,
-            account: store.credentialAccount
-        )
+    private var savedHostChannel: String {
+        ObserverHostChannel.savedSSHHost(for: store.credentialAccount)
+    }
+
+    private var effectiveHostChannel: String {
+        let saved = savedHostChannel
+        return saved.isEmpty
+            ? ObserverHostChannel.inferredSSHHost(for: store.manualEndpoint, account: store.credentialAccount)
+            : saved
     }
 
     var body: some View {
-        LinearSettingsPage(title: "节点与连接") {
+        LinearSettingsPage(
+            title: "节点与连接",
+            subtitle: "管理主 Observer 节点、附加节点与终端接入命令"
+        ) {
             if let status {
                 Text(status)
                     .font(DS.Font.meta)
@@ -891,80 +1226,57 @@ private struct ConnectionSettingsView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .frame(height: 46)
+                .frame(height: 50)
 
                 LinearSettingsDivider(inset: 16)
 
-                LinearSettingsRow(title: "服务地址") {
-                    HStack(spacing: 8) {
-                        LinearInlineField(
-                            placeholder: "https://observer.example.ts.net",
-                            text: $endpoint,
-                            mono: true,
-                            width: alignedFieldWidth,
-                            onSubmit: { saveEndpoint() }
-                        )
-                        LinearPillButton(
-                            title: "确认",
-                            style: endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != store.manualEndpoint ? .primary : .secondary,
-                            minWidth: confirmButtonWidth,
-                            disabled: endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ) {
-                            saveEndpoint()
-                        }
+                LinearSettingsRow(
+                    title: "服务地址",
+                    meta: store.manualEndpoint.isEmpty ? "尚未配置" : store.manualEndpoint,
+                    monoMeta: !store.manualEndpoint.isEmpty
+                ) {
+                    LinearPillButton(title: "编辑") {
+                        endpointDraft = store.manualEndpoint
+                        modalError = nil
+                        activeModal = .editEndpoint
                     }
                 }
 
                 LinearSettingsDivider(inset: 16)
 
-                HStack(alignment: .center, spacing: 14) {
-                    HStack(spacing: 6) {
-                        Text("主机通道")
-                            .interfaceFont(size: 13, weight: .medium)
-                            .foregroundStyle(DS.Palette.textPrimary)
-                            .lineLimit(1)
-                        Text(activeInferredHost == "local" ? "本机直连" : "SSH 免 Token")
-                            .font(DS.Font.mono(10))
-                            .foregroundStyle(DS.Palette.success)
-                    }
-                    Spacer(minLength: 12)
-                    HStack(spacing: 8) {
-                        let trimmedHost = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let savedHost = ObserverHostChannel.savedSSHHost(for: store.credentialAccount)
-                        LinearInlineField(
-                            placeholder: activeInferredHost.isEmpty ? "p620（SSH 主机别名）" : activeInferredHost,
-                            text: $sshHost,
-                            mono: true,
-                            width: alignedFieldWidth,
-                            onSubmit: { saveHostChannel() }
-                        )
-                        LinearPillButton(
-                            title: "确认",
-                            style: trimmedHost != savedHost ? .primary : .secondary,
-                            minWidth: confirmButtonWidth
-                        ) {
-                            saveHostChannel()
-                        }
+                LinearSettingsRow(
+                    title: "主机通道",
+                    meta: effectiveHostChannel.isEmpty ? "自动推断" : effectiveHostChannel,
+                    monoMeta: !effectiveHostChannel.isEmpty,
+                    badge: effectiveHostChannel == "local" ? "本机直连" : "SSH 免 Token",
+                    badgeColor: DS.Palette.success
+                ) {
+                    LinearPillButton(title: "编辑") {
+                        sshHostDraft = savedHostChannel.isEmpty ? effectiveHostChannel : savedHostChannel
+                        modalError = nil
+                        activeModal = .editHostChannel
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .frame(minHeight: 46)
             }
 
-            LinearSettingsSection("附加节点") {
-                if !addingNode {
-                    LinearPillButton(title: "添加节点", systemImage: "plus") {
-                        addingNode = true
-                    }
+            LinearSettingsSection(
+                "附加节点",
+                subtitle: "接入额外的 Observer 实例以统一聚合任务流"
+            ) {
+                LinearPillButton(title: "添加节点", systemImage: "plus") {
+                    nodeLabel = ""
+                    nodeEndpoint = ""
+                    nodeSSHHost = ""
+                    modalError = nil
+                    activeModal = .addNode
                 }
             } content: {
-                if store.additionalNodes.isEmpty && !addingNode {
+                if store.additionalNodes.isEmpty {
                     Text("暂无附加节点")
                         .font(DS.Font.meta)
                         .foregroundStyle(DS.Palette.textTertiary)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 15)
                 } else {
                     ForEach(Array(store.additionalNodes.enumerated()), id: \.element.id) { idx, node in
                         if idx > 0 { LinearSettingsDivider(inset: 16) }
@@ -976,71 +1288,173 @@ private struct ConnectionSettingsView: View {
                             }
                         }
                     }
-
-                    if addingNode {
-                        if !store.additionalNodes.isEmpty {
-                            LinearSettingsDivider()
-                        }
-                        LinearSettingsRow(title: "节点名称") {
-                            LinearInlineField(placeholder: "imac", text: $nodeLabel, mono: true, width: 220)
-                        }
-                        LinearSettingsDivider(inset: 16)
-                        LinearSettingsRow(title: "服务地址") {
-                            LinearInlineField(placeholder: "https://node.example.ts.net", text: $nodeEndpoint, mono: true, width: 260)
-                        }
-                        LinearSettingsDivider(inset: 16)
-                        LinearSettingsRow(title: "主机通道") {
-                            LinearInlineField(placeholder: "imac（留空自动匹配）", text: $nodeSSHHost, mono: true, width: alignedFieldWidth, onSubmit: { addAdditionalNode() })
-                        }
-                        LinearSettingsDivider()
-                        HStack(spacing: 8) {
-                            Spacer()
-                            LinearPillButton(title: "取消") {
-                                addingNode = false
-                                nodeLabel = ""
-                                nodeEndpoint = ""
-                                nodeSSHHost = ""
-                            }
-                            LinearPillButton(
-                                title: "添加",
-                                style: .primary,
-                                disabled: nodeLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    || nodeEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ) {
-                                addAdditionalNode()
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                    }
                 }
             }
 
             LinearSettingsSection("终端") {
-                LinearSettingsRow(title: "tmux 启动命令") {
-                    HStack(spacing: 8) {
-                        let modified = tmuxTemplate != TmuxSessionAccess.defaultTemplate
-                        LinearInlineField(
-                            placeholder: TmuxSessionAccess.defaultTemplate,
-                            text: $tmuxTemplate,
-                            mono: true,
-                            width: modified ? alignedFieldWidth : alignedFieldWidth + 8 + confirmButtonWidth
-                        )
-                        if modified {
-                            LinearPillButton(title: "重置", minWidth: confirmButtonWidth) {
-                                tmuxTemplate = TmuxSessionAccess.defaultTemplate
-                            }
-                        }
+                LinearSettingsRow(
+                    title: "tmux 启动命令",
+                    meta: tmuxTemplate,
+                    monoMeta: true,
+                    badge: tmuxTemplate != TmuxSessionAccess.defaultTemplate ? "已自定义" : nil,
+                    badgeColor: DS.Palette.accent
+                ) {
+                    LinearPillButton(title: "编辑") {
+                        tmuxDraft = tmuxTemplate
+                        modalError = nil
+                        activeModal = .editTmux
                     }
                 }
             }
         }
-        .task {
-            endpoint = store.manualEndpoint
-            let saved = ObserverHostChannel.savedSSHHost(for: store.credentialAccount)
-            sshHost = saved.isEmpty
-                ? ObserverHostChannel.inferredSSHHost(for: store.manualEndpoint, account: store.credentialAccount)
-                : saved
+        .linearModal(item: $activeModal) { modal in
+            switch modal {
+            case .editEndpoint:
+                editEndpointModal
+            case .editHostChannel:
+                editHostChannelModal
+            case .addNode:
+                addNodeModal
+            case .editTmux:
+                editTmuxModal
+            }
+        }
+    }
+
+    private var editEndpointModal: some View {
+        LinearSettingsModal(
+            title: "编辑服务地址",
+            subtitle: "输入主 Observer 节点的 HTTPS 地址",
+            onClose: { activeModal = nil }
+        ) {
+            LinearModalCard {
+                LinearModalStackedField(label: "HTTPS 地址") {
+                    LinearInlineField(
+                        placeholder: "https://observer.example.ts.net",
+                        text: $endpointDraft,
+                        mono: true,
+                        width: nil,
+                        onSubmit: { saveEndpoint() }
+                    )
+                }
+            }
+            if let modalError {
+                Text(modalError)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.error)
+            }
+        } footerTrailing: {
+            LinearPillButton(title: "取消") { activeModal = nil }
+            LinearPillButton(
+                title: "保存",
+                style: .primary,
+                disabled: endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ) {
+                saveEndpoint()
+            }
+        }
+    }
+
+    private var editHostChannelModal: some View {
+        LinearSettingsModal(
+            title: "编辑主机通道",
+            subtitle: "指定 SSH 主机别名以通过免密通道访问，留空则根据服务地址自动推断",
+            onClose: { activeModal = nil }
+        ) {
+            LinearModalCard {
+                LinearModalStackedField(
+                    label: "SSH 主机别名",
+                    trailingNote: effectiveHostChannel == "local" ? "本机直连" : "SSH 免 Token",
+                    trailingColor: DS.Palette.success
+                ) {
+                    LinearInlineField(
+                        placeholder: "p620 或 local（留空自动推断）",
+                        text: $sshHostDraft,
+                        mono: true,
+                        width: nil,
+                        onSubmit: { saveHostChannel() }
+                    )
+                }
+            }
+        } footerTrailing: {
+            LinearPillButton(title: "取消") { activeModal = nil }
+            LinearPillButton(title: "应用", style: .primary) {
+                saveHostChannel()
+            }
+        }
+    }
+
+    private var addNodeModal: some View {
+        LinearSettingsModal(
+            title: "添加附加节点",
+            subtitle: "输入节点名称与 Observer HTTPS 地址",
+            width: 460,
+            onClose: { activeModal = nil }
+        ) {
+            LinearModalCard {
+                LinearModalFieldRow(label: "节点名称") {
+                    LinearInlineField(placeholder: "imac", text: $nodeLabel, mono: true, width: 250)
+                }
+                LinearSettingsDivider(inset: 14)
+                LinearModalFieldRow(label: "服务地址") {
+                    LinearInlineField(placeholder: "https://node.example.ts.net", text: $nodeEndpoint, mono: true, width: 250)
+                }
+                LinearSettingsDivider(inset: 14)
+                LinearModalFieldRow(label: "主机通道", hint: "留空自动匹配") {
+                    LinearInlineField(placeholder: "imac", text: $nodeSSHHost, mono: true, width: 250, onSubmit: { addAdditionalNode() })
+                }
+            }
+            if let modalError {
+                Text(modalError)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.error)
+            }
+        } footerTrailing: {
+            LinearPillButton(title: "取消") { activeModal = nil }
+            LinearPillButton(
+                title: "添加",
+                style: .primary,
+                disabled: nodeLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || nodeEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ) {
+                addAdditionalNode()
+            }
+        }
+    }
+
+    private var editTmuxModal: some View {
+        LinearSettingsModal(
+            title: "编辑 tmux 启动命令",
+            subtitle: "自定义点击终端会话时执行的命令模板",
+            width: 480,
+            onClose: { activeModal = nil }
+        ) {
+            LinearModalCard {
+                LinearModalStackedField(label: "命令模板") {
+                    LinearInlineField(
+                        placeholder: TmuxSessionAccess.defaultTemplate,
+                        text: $tmuxDraft,
+                        mono: true,
+                        width: nil,
+                        onSubmit: { saveTmux() }
+                    )
+                }
+            }
+        } footerLeading: {
+            if tmuxDraft != TmuxSessionAccess.defaultTemplate {
+                LinearPillButton(title: "恢复默认") {
+                    tmuxDraft = TmuxSessionAccess.defaultTemplate
+                }
+            }
+        } footerTrailing: {
+            LinearPillButton(title: "取消") { activeModal = nil }
+            LinearPillButton(
+                title: "保存",
+                style: .primary,
+                disabled: tmuxDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ) {
+                saveTmux()
+            }
         }
     }
 
@@ -1070,41 +1484,43 @@ private struct ConnectionSettingsView: View {
 
     private func saveEndpoint() {
         do {
-            try store.configure(endpoint: endpoint)
+            try store.configure(endpoint: endpointDraft)
             statusIsError = false
-            status = "已保存"
+            status = "服务地址已保存"
+            activeModal = nil
         } catch {
-            statusIsError = true
-            status = "HTTPS 地址无效"
+            modalError = "请输入有效的 HTTPS 地址"
         }
     }
 
     private func saveHostChannel() {
-        let trimmed = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = sshHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         store.configureHostChannel(trimmed)
-        if trimmed.isEmpty {
-            sshHost = ObserverHostChannel.inferredSSHHost(for: endpoint, account: store.credentialAccount)
-        }
         statusIsError = false
         status = "主机通道已应用"
+        activeModal = nil
     }
 
     private func addAdditionalNode() {
         do {
             try store.addAdditionalNode(label: nodeLabel, endpoint: nodeEndpoint, token: nodeSSHHost)
-            nodeLabel = ""
-            nodeEndpoint = ""
-            nodeSSHHost = ""
-            addingNode = false
             statusIsError = false
-            status = "节点已添加"
+            status = "节点 \(nodeLabel) 已添加"
+            activeModal = nil
         } catch MonitorError.credentialUnavailable {
-            statusIsError = true
-            status = "主机通道配置失败"
+            modalError = "主机通道配置失败"
         } catch {
-            statusIsError = true
-            status = "HTTPS 地址无效"
+            modalError = "请输入有效的 HTTPS 地址"
         }
+    }
+
+    private func saveTmux() {
+        let trimmed = tmuxDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        tmuxTemplate = trimmed
+        statusIsError = false
+        status = "tmux 启动命令已保存"
+        activeModal = nil
     }
 }
 
@@ -1115,7 +1531,10 @@ private struct AppearanceSettingsView: View {
     var preferences = TypographyPreferences()
 
     var body: some View {
-        LinearSettingsPage(title: "外观与字体") {
+        LinearSettingsPage(
+            title: "外观与字体",
+            subtitle: "调整界面排版、代码字号与调试视图"
+        ) {
             LinearPillButton(title: "恢复默认") {
                 preferences.reset()
             }
@@ -1123,7 +1542,10 @@ private struct AppearanceSettingsView: View {
             TextSettingsView()
 
             LinearSettingsSection("调试") {
-                LinearSettingsRow(title: "模拟数据") {
+                LinearSettingsRow(
+                    title: "模拟数据",
+                    meta: "启用本地内置测试场景，不影响真实节点状态"
+                ) {
                     Toggle("模拟数据", isOn: Binding(
                         get: { store.syntheticScenario != nil },
                         set: { enabled in
@@ -1177,7 +1599,10 @@ private struct ShortcutSettingsView: View {
     ]
 
     var body: some View {
-        LinearSettingsPage(title: "快捷键") {
+        LinearSettingsPage(
+            title: "快捷键",
+            subtitle: "常用全局键盘快捷键参考"
+        ) {
             LinearSettingsSection {
                 ForEach(rows.indices, id: \.self) { index in
                     if index > 0 {
@@ -1191,10 +1616,9 @@ private struct ShortcutSettingsView: View {
                         Kbd(text: rows[index].1)
                     }
                     .padding(.horizontal, 16)
-                    .frame(height: 44)
+                    .frame(height: 46)
                 }
             }
         }
     }
 }
-

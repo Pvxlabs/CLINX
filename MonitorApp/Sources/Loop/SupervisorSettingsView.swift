@@ -1,23 +1,53 @@
 import SwiftUI
 
 /// Linear-style Settings page for Loop's built-in Supervisor (TypeSafe AI JEV + OpenCode Go DeepSeek).
-/// Supports adding, updating, testing, and deleting API keys stored in `~/.config/loop/supervisor.env` (0600).
+/// All API key edits, connectivity tests, deletions, and budget adjustments happen inside unified
+/// `LinearSettingsModal` dialogs so the main list stays calm and uncluttered.
 struct SupervisorSettingsView: View {
+    private enum ActiveModal: Identifiable {
+        case jevKey
+        case jevBudget
+        case opencodeKey
+
+        var id: String {
+            switch self {
+            case .jevKey: return "jevKey"
+            case .jevBudget: return "jevBudget"
+            case .opencodeKey: return "opencodeKey"
+            }
+        }
+    }
+
+    private enum BudgetChoice: Equatable {
+        case preset(UInt64)
+        case custom
+    }
+
     @EnvironmentObject var supervisor: SupervisorStore
 
-    @State private var jevInput = ""
-    @State private var opencodeInput = ""
-    @State private var budgetInput = ""
+    @State private var activeModal: ActiveModal?
+    @State private var keyInput = ""
+    @State private var modalFeedback: String?
+    @State private var modalFeedbackIsError = false
+    @State private var testingInModal = false
+
+    @State private var budgetChoice: BudgetChoice = .preset(10_000_000)
+    @State private var customBudgetInput = ""
 
     @State private var notice: String?
     @State private var noticeIsError = false
-    @State private var testingJev = false
-    @State private var testingOpenCode = false
 
-    private let fieldWidth: CGFloat = 240
+    private let budgetPresets: [(label: String, value: UInt64)] = [
+        ("5M", 5_000_000),
+        ("10M", 10_000_000),
+        ("50M", 50_000_000),
+    ]
 
     var body: some View {
-        LinearSettingsPage(title: "Supervisor & Keys") {
+        LinearSettingsPage(
+            title: "Supervisor & Keys",
+            subtitle: "管理双层监管模型 API 凭据、月度预算与启动栏用量展示"
+        ) {
             HStack(spacing: 8) {
                 if let notice {
                     Text(notice)
@@ -34,36 +64,20 @@ struct SupervisorSettingsView: View {
             }
         } content: {
             // MARK: - TypeSafe AI JEV (System 1)
-            LinearSettingsSection("JEV · System 1 快速决策") {
+            LinearSettingsSection(
+                "JEV · System 1 快速决策",
+                subtitle: "负责轻量级意图分流、快速巡检与低延迟监管决策"
+            ) {
                 LinearSettingsRow(
                     title: "API Key",
-                    meta: supervisor.jevKeyMask ?? "未配置（写入 ~/.config/loop/supervisor.env）",
-                    monoMeta: true,
+                    meta: supervisor.jevKeyMask ?? "尚未配置 · 凭据保存在本地 0600 配置文件",
+                    monoMeta: supervisor.hasJevKey,
+                    statusColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
                     badge: statusBadge(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
                     badgeColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline)
                 ) {
-                    HStack(spacing: 6) {
-                        LinearInlineSecureField(
-                            placeholder: supervisor.hasJevKey ? "输入新 Key 覆盖…" : "apikey_…",
-                            text: $jevInput,
-                            width: fieldWidth,
-                            onSubmit: { saveJev() }
-                        )
-                        LinearPillButton(
-                            title: supervisor.hasJevKey ? "更新" : "添加",
-                            style: .primary,
-                            disabled: jevInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ) {
-                            saveJev()
-                        }
-                        if supervisor.hasJevKey {
-                            LinearPillButton(title: testingJev ? "测试中…" : "测试", disabled: testingJev) {
-                                testJev()
-                            }
-                            LinearIconButton(systemImage: "trash", destructive: true, help: "删除 JEV API Key") {
-                                deleteJev()
-                            }
-                        }
+                    LinearPillButton(title: supervisor.hasJevKey ? "管理" : "配置") {
+                        openKeyModal(.jevKey)
                     }
                 }
 
@@ -74,61 +88,38 @@ struct SupervisorSettingsView: View {
                     meta: "已用 \(SupervisorStore.formatTokenCount(supervisor.jevMeter.totalTokens)) · \(supervisor.jevMeter.calls) 次决策 · 剩余 \(Int(supervisor.jevRemainingPercent.rounded()))%",
                     monoMeta: true
                 ) {
-                    HStack(spacing: 6) {
-                        LinearInlineField(
-                            placeholder: "\(SupervisorStore.defaultJevBudget)",
-                            text: $budgetInput,
-                            mono: true,
-                            width: 140,
-                            onSubmit: { saveBudget() }
-                        )
-                        LinearPillButton(
-                            title: "应用",
-                            disabled: UInt64(budgetInput.trimmingCharacters(in: .whitespacesAndNewlines)) == nil
-                        ) {
-                            saveBudget()
+                    HStack(spacing: 10) {
+                        Text(SupervisorStore.formatTokenCount(supervisor.jevMonthlyBudget))
+                            .font(DS.Font.mono(11.5))
+                            .foregroundStyle(DS.Palette.textSecondary)
+                        LinearPillButton(title: "调整") {
+                            openBudgetModal()
                         }
                     }
                 }
             }
 
             // MARK: - OpenCode Go DeepSeek (System 2)
-            LinearSettingsSection("OpenCode Go · System 2 编排与执行") {
+            LinearSettingsSection(
+                "OpenCode Go · System 2 编排与执行",
+                subtitle: "负责复杂任务编排与多时间窗口配额监控"
+            ) {
                 LinearSettingsRow(
                     title: "API Key",
-                    meta: supervisor.opencodeKeyMask ?? "未配置（写入 ~/.config/loop/supervisor.env）",
-                    monoMeta: true,
+                    meta: supervisor.opencodeKeyMask ?? "尚未配置 · 凭据保存在本地 0600 配置文件",
+                    monoMeta: supervisor.hasOpenCodeKey,
+                    statusColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
                     badge: statusBadge(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
                     badgeColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline)
                 ) {
-                    HStack(spacing: 6) {
-                        LinearInlineSecureField(
-                            placeholder: supervisor.hasOpenCodeKey ? "输入新 Key 覆盖…" : "oc_sk_…",
-                            text: $opencodeInput,
-                            width: fieldWidth,
-                            onSubmit: { saveOpenCode() }
-                        )
-                        LinearPillButton(
-                            title: supervisor.hasOpenCodeKey ? "更新" : "添加",
-                            style: .primary,
-                            disabled: opencodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ) {
-                            saveOpenCode()
-                        }
-                        if supervisor.hasOpenCodeKey {
-                            LinearPillButton(title: testingOpenCode ? "测试中…" : "测试", disabled: testingOpenCode) {
-                                testOpenCode()
-                            }
-                            LinearIconButton(systemImage: "trash", destructive: true, help: "删除 OpenCode Go API Key") {
-                                deleteOpenCode()
-                            }
-                        }
+                    LinearPillButton(title: supervisor.hasOpenCodeKey ? "管理" : "配置") {
+                        openKeyModal(.opencodeKey)
                     }
                 }
 
                 if let quota = supervisor.opencodeQuota {
                     LinearSettingsDivider(inset: 16)
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         if let rolling = quota.rolling {
                             quotaDetailRow(label: "5h 滚动窗口", window: rolling)
                         }
@@ -140,7 +131,7 @@ struct SupervisorSettingsView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 14)
                 }
             }
 
@@ -148,16 +139,26 @@ struct SupervisorSettingsView: View {
             LinearSettingsSection("启动栏用量显示") {
                 LinearSettingsRow(
                     title: "+ Loop 顶部横条",
-                    meta: "选择在 + Loop 输入框上方横条显示的套餐余量，点击横条空白处可展开全部套餐"
+                    meta: "默认以背景进度展示所选套餐余量，点击横条空白处可展开全部套餐"
                 ) {
-                    Picker("", selection: $supervisor.featuredUsagePlan) {
+                    Menu {
                         ForEach(SupervisorStore.UsagePlan.allCases) { plan in
-                            Text(plan.displayName).tag(plan)
+                            Button {
+                                supervisor.featuredUsagePlan = plan
+                            } label: {
+                                if supervisor.featuredUsagePlan == plan {
+                                    Label(plan.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(plan.displayName)
+                                }
+                            }
                         }
+                    } label: {
+                        LinearMenuLabel(title: supervisor.featuredUsagePlan.displayName)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 210)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                 }
             }
 
@@ -176,22 +177,226 @@ struct SupervisorSettingsView: View {
                 LinearSettingsRow(
                     title: "已暴露 MCP 工具",
                     meta: "loop_supervisor_triage · loop_supervisor_run · loop_supervisor_supervise · loop_supervisor_usage",
-                    monoMeta: true
+                    monoMeta: true,
+                    wrapMeta: true
                 ) {
                     EmptyView()
                 }
             }
         }
+        .linearModal(item: $activeModal) { modal in
+            switch modal {
+            case .jevKey:
+                apiKeyModal(
+                    title: supervisor.hasJevKey ? "管理 JEV API Key" : "配置 JEV API Key",
+                    subtitle: "凭据仅写入本机 ~/.config/loop/supervisor.env (chmod 600)",
+                    placeholder: supervisor.hasJevKey ? "输入新 Key 以覆盖当前凭据…" : "apikey_…",
+                    isConfigured: supervisor.hasJevKey,
+                    maskedKey: supervisor.jevKeyMask,
+                    online: supervisor.jevOnline,
+                    onSave: saveJev,
+                    onTest: testJev,
+                    onDelete: deleteJev
+                )
+            case .opencodeKey:
+                apiKeyModal(
+                    title: supervisor.hasOpenCodeKey ? "管理 OpenCode Go API Key" : "配置 OpenCode Go API Key",
+                    subtitle: "凭据仅写入本机 ~/.config/loop/supervisor.env (chmod 600)",
+                    placeholder: supervisor.hasOpenCodeKey ? "输入新 Key 以覆盖当前凭据…" : "oc_sk_…",
+                    isConfigured: supervisor.hasOpenCodeKey,
+                    maskedKey: supervisor.opencodeKeyMask,
+                    online: supervisor.opencodeOnline,
+                    onSave: saveOpenCode,
+                    onTest: testOpenCode,
+                    onDelete: deleteOpenCode
+                )
+            case .jevBudget:
+                jevBudgetModal
+            }
+        }
         .task {
             supervisor.loadFromDisk()
-            budgetInput = "\(supervisor.jevMonthlyBudget)"
             await supervisor.refreshUsage()
         }
     }
 
+    // MARK: - Unified Modals
+
+    private func apiKeyModal(
+        title: String,
+        subtitle: String,
+        placeholder: String,
+        isConfigured: Bool,
+        maskedKey: String?,
+        online: Bool?,
+        onSave: @escaping () -> Void,
+        onTest: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) -> some View {
+        LinearSettingsModal(
+            title: title,
+            subtitle: subtitle,
+            width: 450,
+            onClose: { activeModal = nil }
+        ) {
+            LinearModalCard {
+                if isConfigured, let maskedKey {
+                    LinearModalFieldRow(label: "当前凭据", hint: maskedKey) {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(statusColor(configured: true, online: online))
+                                    .frame(width: 6, height: 6)
+                                Text(statusBadge(configured: true, online: online))
+                                    .font(DS.Font.mono(10.5))
+                                    .foregroundStyle(statusColor(configured: true, online: online))
+                            }
+                            LinearPillButton(
+                                title: testingInModal ? "测试中…" : "测试连通",
+                                disabled: testingInModal
+                            ) {
+                                onTest()
+                            }
+                        }
+                    }
+                    LinearSettingsDivider(inset: 14)
+                }
+
+                LinearModalStackedField(label: isConfigured ? "更新 API Key" : "API Key") {
+                    LinearInlineSecureField(
+                        placeholder: placeholder,
+                        text: $keyInput,
+                        width: nil,
+                        onSubmit: onSave
+                    )
+                }
+            }
+
+            if let modalFeedback {
+                Text(modalFeedback)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(modalFeedbackIsError ? DS.Palette.error : DS.Palette.success)
+            }
+        } footerLeading: {
+            if isConfigured {
+                LinearPillButton(title: "删除 Key", style: .destructive, disabled: testingInModal) {
+                    onDelete()
+                }
+            }
+        } footerTrailing: {
+            LinearPillButton(title: "取消") { activeModal = nil }
+            LinearPillButton(
+                title: isConfigured ? "保存更新" : "保存",
+                style: .primary,
+                disabled: keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || testingInModal
+            ) {
+                onSave()
+            }
+        }
+    }
+
+    private var jevBudgetModal: some View {
+        let resolvedBudget: UInt64? = {
+            switch budgetChoice {
+            case .preset(let val): return val
+            case .custom:
+                return UInt64(customBudgetInput.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }()
+
+        return LinearSettingsModal(
+            title: "调整月度 Token 预算",
+            subtitle: "用于计算 JEV 当月配额余量及 + Loop 启动栏进度显示",
+            width: 440,
+            onClose: { activeModal = nil }
+        ) {
+            LinearModalCard {
+                LinearModalFieldRow(label: "预算额度") {
+                    HStack(spacing: 4) {
+                        ForEach(budgetPresets, id: \.value) { preset in
+                            LinearChoicePill(
+                                title: preset.label,
+                                selected: budgetChoice == .preset(preset.value)
+                            ) {
+                                budgetChoice = .preset(preset.value)
+                                modalFeedback = nil
+                            }
+                        }
+                        LinearChoicePill(
+                            title: "自定义",
+                            selected: budgetChoice == .custom
+                        ) {
+                            budgetChoice = .custom
+                            if customBudgetInput.isEmpty {
+                                customBudgetInput = "\(supervisor.jevMonthlyBudget)"
+                            }
+                            modalFeedback = nil
+                        }
+                    }
+                }
+
+                if budgetChoice == .custom {
+                    LinearSettingsDivider(inset: 14)
+                    LinearModalFieldRow(label: "自定义 Tokens", hint: "正整数") {
+                        LinearInlineField(
+                            placeholder: "\(SupervisorStore.defaultJevBudget)",
+                            text: $customBudgetInput,
+                            mono: true,
+                            width: 170,
+                            onSubmit: {
+                                if let val = resolvedBudget { saveBudget(val) }
+                            }
+                        )
+                    }
+                }
+            }
+
+            if let modalFeedback {
+                Text(modalFeedback)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(modalFeedbackIsError ? DS.Palette.error : DS.Palette.success)
+            }
+        } footerTrailing: {
+            LinearPillButton(title: "取消") { activeModal = nil }
+            LinearPillButton(
+                title: "应用预算",
+                style: .primary,
+                disabled: resolvedBudget == nil || (resolvedBudget ?? 0) == 0
+            ) {
+                if let val = resolvedBudget {
+                    saveBudget(val)
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers & Actions
+
+    private func openKeyModal(_ modal: ActiveModal) {
+        keyInput = ""
+        modalFeedback = nil
+        modalFeedbackIsError = false
+        testingInModal = false
+        activeModal = modal
+    }
+
+    private func openBudgetModal() {
+        modalFeedback = nil
+        modalFeedbackIsError = false
+        let current = supervisor.jevMonthlyBudget
+        if let matched = budgetPresets.first(where: { $0.value == current }) {
+            budgetChoice = .preset(matched.value)
+            customBudgetInput = ""
+        } else {
+            budgetChoice = .custom
+            customBudgetInput = "\(current)"
+        }
+        activeModal = .jevBudget
+    }
+
     private func quotaDetailRow(label: String, window: SupervisorStore.QuotaWindow) -> some View {
         let remaining = window.remainingPercent
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(label)
                     .interfaceFont(size: 12, weight: .medium)
@@ -232,13 +437,14 @@ struct SupervisorSettingsView: View {
 
     private func saveJev() {
         do {
-            try supervisor.saveJevKey(jevInput)
-            jevInput = ""
+            try supervisor.saveJevKey(keyInput)
+            keyInput = ""
             noticeIsError = false
             notice = "JEV API Key 已保存"
+            activeModal = nil
         } catch {
-            noticeIsError = true
-            notice = "保存失败：\(error.localizedDescription)"
+            modalFeedbackIsError = true
+            modalFeedback = "保存失败：\(error.localizedDescription)"
         }
     }
 
@@ -247,37 +453,40 @@ struct SupervisorSettingsView: View {
             try supervisor.deleteJevKey()
             noticeIsError = false
             notice = "已删除 JEV API Key"
+            activeModal = nil
         } catch {
-            noticeIsError = true
-            notice = "删除失败：\(error.localizedDescription)"
+            modalFeedbackIsError = true
+            modalFeedback = "删除失败：\(error.localizedDescription)"
         }
     }
 
     private func testJev() {
-        testingJev = true
+        testingInModal = true
+        modalFeedback = nil
         Task {
             let res = await supervisor.testJevConnection()
-            testingJev = false
+            testingInModal = false
             switch res {
             case .success(let msg):
-                noticeIsError = false
-                notice = msg
+                modalFeedbackIsError = false
+                modalFeedback = msg
             case .failure(let err):
-                noticeIsError = true
-                notice = err.localizedDescription
+                modalFeedbackIsError = true
+                modalFeedback = err.localizedDescription
             }
         }
     }
 
     private func saveOpenCode() {
         do {
-            try supervisor.saveOpenCodeKey(opencodeInput)
-            opencodeInput = ""
+            try supervisor.saveOpenCodeKey(keyInput)
+            keyInput = ""
             noticeIsError = false
             notice = "OpenCode Go API Key 已保存"
+            activeModal = nil
         } catch {
-            noticeIsError = true
-            notice = "保存失败：\(error.localizedDescription)"
+            modalFeedbackIsError = true
+            modalFeedback = "保存失败：\(error.localizedDescription)"
         }
     }
 
@@ -286,37 +495,39 @@ struct SupervisorSettingsView: View {
             try supervisor.deleteOpenCodeKey()
             noticeIsError = false
             notice = "已删除 OpenCode Go API Key"
+            activeModal = nil
         } catch {
-            noticeIsError = true
-            notice = "删除失败：\(error.localizedDescription)"
+            modalFeedbackIsError = true
+            modalFeedback = "删除失败：\(error.localizedDescription)"
         }
     }
 
     private func testOpenCode() {
-        testingOpenCode = true
+        testingInModal = true
+        modalFeedback = nil
         Task {
             let res = await supervisor.testOpenCodeConnection()
-            testingOpenCode = false
+            testingInModal = false
             switch res {
             case .success(let msg):
-                noticeIsError = false
-                notice = msg
+                modalFeedbackIsError = false
+                modalFeedback = msg
             case .failure(let err):
-                noticeIsError = true
-                notice = err.localizedDescription
+                modalFeedbackIsError = true
+                modalFeedback = err.localizedDescription
             }
         }
     }
 
-    private func saveBudget() {
-        guard let val = UInt64(budgetInput.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+    private func saveBudget(_ val: UInt64) {
         do {
             try supervisor.saveJevMonthlyBudget(val)
             noticeIsError = false
-            notice = "JEV 月度预算已更新"
+            notice = "JEV 月度预算已更新为 \(SupervisorStore.formatTokenCount(val))"
+            activeModal = nil
         } catch {
-            noticeIsError = true
-            notice = "更新失败：\(error.localizedDescription)"
+            modalFeedbackIsError = true
+            modalFeedback = "更新失败：\(error.localizedDescription)"
         }
     }
 }

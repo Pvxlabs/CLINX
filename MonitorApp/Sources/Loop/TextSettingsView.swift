@@ -4,7 +4,7 @@ struct TextSettingsView: View {
     private var preferences = TypographyPreferences()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 26) {
             LinearSettingsSection("字体") {
                 LinearSettingsRow(title: "字体族") {
                     Menu {
@@ -59,4 +59,3 @@ struct TextSettingsView: View {
         }
     }
 }
-
