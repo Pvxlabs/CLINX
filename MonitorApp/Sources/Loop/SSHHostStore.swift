@@ -806,7 +806,7 @@ enum DispatchClient {
     private static func probeScript(workspaceRoot: String) -> String {
         let quotedRoot = shellQuote(workspaceRoot)
         return """
-        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.antigravity/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
         echo "SSH=OK"
         command -v loop-mcp >/dev/null 2>&1 && echo "MCP=OK" || echo "MCP=MISSING"
         command -v loop-engine >/dev/null 2>&1 && echo "ENGINE=OK" || echo "ENGINE=MISSING"
@@ -1415,6 +1415,7 @@ final class DispatchStore: ObservableObject {
 
     @Published var selectedTarget: ExecutionTarget = .local {
         didSet {
+            guard !isInitializing else { return }
             saveSelection()
             syncProjectAndCLIForSelectedTarget()
         }
@@ -1438,6 +1439,7 @@ final class DispatchStore: ObservableObject {
     @Published var probingLocal = false
 
     private let defaults: UserDefaults
+    private var isInitializing = true
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -1471,6 +1473,7 @@ final class DispatchStore: ObservableObject {
            let decodedEfforts = try? JSONDecoder().decode([String: String].self, from: effortData) {
             self.selectedEffortsByCLI = decodedEfforts
         }
+        self.isInitializing = false
         sanitizeModelAndEffortSelections()
         syncProjectAndCLIForSelectedTarget()
     }
@@ -1502,6 +1505,7 @@ final class DispatchStore: ObservableObject {
 
     func setSelectedModelID(_ id: String, for provider: String) {
         let key = provider.lowercased()
+        rememberCLI(key)
         selectedModelsByCLI[key] = id
         let preset = CLIModelPreset.resolvePreset(for: key, modelID: id)
         if let clamped = preset.clampedEffort(selectedEffort(for: key)) {
@@ -1522,6 +1526,7 @@ final class DispatchStore: ObservableObject {
 
     func setSelectedEffort(_ effort: ReasoningEffortLevel, for provider: String) {
         let key = provider.lowercased()
+        rememberCLI(key)
         let preset = activeModelPreset(for: key)
         let resolved = preset.clampedEffort(effort) ?? effort
         selectedEffortsByCLI[key] = resolved.rawValue
@@ -1700,10 +1705,10 @@ final class DispatchStore: ObservableObject {
     func probeSelectedTargetIfNeeded() async {
         switch selectedTarget {
         case .local:
-            if localProjects.isEmpty { await probeLocal() }
+            if localProjects.isEmpty || localCLIs.count < 2 { await probeLocal() }
         case .ssh(let alias):
             if let host = hosts.first(where: { $0.alias.caseInsensitiveCompare(alias) == .orderedSame }),
-               host.lastCheckedAt == nil {
+               host.lastCheckedAt == nil || host.availableCLIs.count < 2 {
                 _ = await probeHost(host)
             }
         }
@@ -1773,20 +1778,24 @@ final class DispatchStore: ObservableObject {
             }
             monitor.wakePolling()
             await monitor.refresh()
-            monitor.beginSelection(taskRef)
-            let claimedReady = monitor.allTasks.first(where: { $0.taskRef == taskRef })?.executionRef?.isEmpty == false
+            let observedNow = monitor.allTasks.first(where: { $0.taskRef == taskRef })
+            if observedNow != nil {
+                monitor.beginSelection(taskRef)
+            }
+            let claimedReady = observedNow?.executionRef?.isEmpty == false
             if !claimedReady {
                 Task { @MainActor in
                     for _ in 0..<12 {
                         try? await Task.sleep(nanoseconds: 450_000_000)
                         monitor.wakePolling()
                         await monitor.refresh()
-                        if monitor.selected == nil || monitor.selectedRef == taskRef {
-                            monitor.beginSelection(taskRef)
-                        }
-                        if let observed = monitor.allTasks.first(where: { $0.taskRef == taskRef }),
-                           (observed.executionRef?.isEmpty == false || observed.hasCanonicalTerminalState) {
-                            break
+                        if let observed = monitor.allTasks.first(where: { $0.taskRef == taskRef }) {
+                            if monitor.selected == nil || monitor.selectedRef == taskRef {
+                                monitor.beginSelection(taskRef)
+                            }
+                            if observed.executionRef?.isEmpty == false || observed.hasCanonicalTerminalState {
+                                break
+                            }
                         }
                     }
                 }
@@ -1830,6 +1839,7 @@ final class DispatchStore: ObservableObject {
         let resolvedThreadID = threadIdentity ?? monitor.threadIdentity(for: task)
         let target = targetForTask(task)
         let provider = normalizedProvider(for: task)
+        rememberCLI(provider)
         let sentAt = Date()
         let pendingID = UUID().uuidString
 
@@ -1993,14 +2003,25 @@ final class DispatchStore: ObservableObject {
         return "claude"
     }
 
+    private func rememberCLI(_ provider: String) {
+        let key = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard key == "claude" || key == "agy" else { return }
+        if selectedCLI != key {
+            selectedCLI = key
+        }
+    }
+
     private func syncProjectAndCLIForSelectedTarget() {
         let options = currentProjectOptions
         if !selectedProject.isEmpty && !options.contains(selectedProject) {
             selectedProject = ""
         }
-        let clis = currentCLIOptions.filter(\.available)
-        if !clis.isEmpty && !clis.contains(where: { $0.id == selectedCLI }) {
+        let normalized = selectedCLI.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized != "claude" && normalized != "agy" {
+            let clis = currentCLIOptions.filter(\.available)
             selectedCLI = clis.first?.id ?? "claude"
+        } else if selectedCLI != normalized {
+            selectedCLI = normalized
         }
     }
 
@@ -2011,6 +2032,7 @@ final class DispatchStore: ObservableObject {
     }
 
     private func saveSelection() {
+        guard !isInitializing else { return }
         if let data = try? JSONEncoder().encode(selectedTarget) {
             defaults.set(data, forKey: Self.selectedTargetKey)
         }

@@ -80,6 +80,18 @@ struct TaskFollowUpDockView: View {
 
 // MARK: - Composer (Dual-layer for New Task, ChatGPT-style single-line expanding pill for Follow-up)
 
+struct ComposerDraftRestore: Equatable {
+    let id: UUID
+    let text: String
+    let attachments: [ComposerAttachment]
+
+    init(id: UUID = UUID(), text: String, attachments: [ComposerAttachment] = []) {
+        self.id = id
+        self.text = text
+        self.attachments = attachments
+    }
+}
+
 struct TaskComposerCard: View {
     enum Mode {
         case newTask
@@ -92,11 +104,24 @@ struct TaskComposerCard: View {
     /// Reports the accepted task reference so the hosting workspace pane can switch to
     /// the newly created turn. Nil keeps the original in-place behaviour.
     var onTaskCreated: ((String) -> Void)? = nil
+    /// Optional intercept for `.newTask` so the host pane can run an immediate 0ms in-place
+    /// launch animation before `submitNewTaskReference` resolves.
+    var onSubmitNewTask: ((String, [ComposerAttachment]) -> Void)? = nil
+    /// Restores a draft if an intercepted launch fails.
+    var restoredDraft: ComposerDraftRestore? = nil
 
-    init(store: MonitorStore, mode: Mode, onTaskCreated: ((String) -> Void)? = nil) {
+    init(
+        store: MonitorStore,
+        mode: Mode,
+        onTaskCreated: ((String) -> Void)? = nil,
+        onSubmitNewTask: ((String, [ComposerAttachment]) -> Void)? = nil,
+        restoredDraft: ComposerDraftRestore? = nil
+    ) {
         _store = ObservedObject(wrappedValue: store)
         self.mode = mode
         self.onTaskCreated = onTaskCreated
+        self.onSubmitNewTask = onSubmitNewTask
+        self.restoredDraft = restoredDraft
     }
 
     @State private var text = ""
@@ -162,6 +187,17 @@ struct TaskComposerCard: View {
             if dispatch.submitError != nil {
                 dispatch.submitError = nil
             }
+        }
+        .onAppear {
+            if let restoredDraft, text.isEmpty, attachments.isEmpty {
+                text = restoredDraft.text
+                attachments = restoredDraft.attachments
+            }
+        }
+        .onChange(of: restoredDraft?.id) { _ in
+            guard let restoredDraft else { return }
+            text = restoredDraft.text
+            attachments = restoredDraft.attachments
         }
         .nativeFloatingPopover(isPresented: $customPathOpen, preferredEdge: .maxY) {
             VStack(alignment: .leading, spacing: 10) {
@@ -599,6 +635,10 @@ struct TaskComposerCard: View {
         let draftAttachments = attachments
         text = ""
         attachments = []
+        if case .newTask = mode, let onSubmitNewTask {
+            onSubmitNewTask(content, draftAttachments)
+            return
+        }
         Task {
             let created: String?
             switch mode {
@@ -1043,7 +1083,7 @@ final class ComposerNSTextView: NSTextView {
 
 // MARK: - Codex Desktop-style Translucent Model & Reasoning Effort Selector
 
-private struct ModelEffortSelectorButton: View {
+struct ModelEffortSelectorButton: View {
     @ObservedObject var dispatch: DispatchStore
     /// When non-nil (e.g. inside an existing `agy` or `claude` conversation),
     /// pins the popover to that provider so follow-up turns configure it directly.
@@ -1519,7 +1559,7 @@ private struct CodexEffortCapsuleSlider: View {
 
 // MARK: - Composer Attachments (macOS Native NSOpenPanel + Removable Preview Chips)
 
-private struct ComposerAttachButton: View {
+struct ComposerAttachButton: View {
     var compact: Bool = false
     let action: () -> Void
 

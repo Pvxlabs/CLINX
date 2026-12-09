@@ -967,7 +967,7 @@ private struct ActivityContentView: View {
 /// Pure CoreAnimation `CATextLayer` braille spinner (`⣽`).
 /// Driven by a shared `.default`-mode RunLoop timer so ticks automatically pause during
 /// `.eventTracking` live scrolling and NEVER invalidate SwiftUI's `NSHostingView` tree.
-private struct BrailleSpinnerView: View {
+struct BrailleSpinnerView: View {
     var body: some View {
         LayerBrailleSpinnerRepresentable()
             .frame(width: 14, height: 15)
@@ -1237,7 +1237,7 @@ private struct JumpToBottomCircleButton: View {
 
 /// Gemini-Desktop-inspired left-aligned user prompt bubble.
 /// Supports multi-line text drag selection, quick copy, and clean folding only for huge multi-page task specs.
-private struct UserMessageBubbleView: View {
+struct UserMessageBubbleView: View {
     let text: String
     let date: Date?
     let maxContainerWidth: CGFloat

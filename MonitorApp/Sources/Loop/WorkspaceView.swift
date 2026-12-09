@@ -435,7 +435,12 @@ struct WorkspacePaneView: View {
                 store: store,
                 workspace: workspace,
                 onCreated: { ref in
-                    workspace.openCreatedTask(ref, side: side, store: store)
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    tx.animation = nil
+                    withTransaction(tx) {
+                        workspace.openCreatedTask(ref, side: side, store: store)
+                    }
                 },
                 onOpen: { thread in
                     workspace.open(task: thread.task, store: store, placement: .currentPane)
@@ -537,26 +542,48 @@ struct WorkspacePaneView: View {
         }
     }
 
+    @ViewBuilder
     private var pendingContent: some View {
-        VStack(spacing: 10) {
-            Spacer()
-            ProgressView()
-                .controlSize(.small)
-            Text("任务已提交，等待 Observer 返回该会话…")
-                .font(DS.Font.meta)
-                .foregroundStyle(DS.Palette.textSecondary)
-            Button("刷新") {
-                Task { await store.refresh() }
+        if let ref = pane.target.taskRef,
+           let prompt = turnMetaStore.prompt(for: ref) {
+            let providerID = dispatch.selectedCLI.lowercased()
+            let providerName = CLIProviderOption.displayName(for: providerID)
+            let sentAt = turnMetaStore.entries[ref]?.createdAt.flatMap(TimestampParser.date(from:)) ?? Date()
+            VStack(spacing: 0) {
+                LaunchingConversationStreamView(
+                    prompt: prompt,
+                    sentAt: sentAt,
+                    providerDisplayName: providerName
+                )
+                LaunchingBottomComposerPill(
+                    dispatch: dispatch,
+                    providerID: providerID,
+                    providerDisplayName: providerName
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
             }
-            .buttonStyle(.plain)
-            .font(DS.Font.meta)
-            .foregroundStyle(DS.Palette.accent)
-            Spacer()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 10) {
+                Spacer()
+                ProgressView()
+                    .controlSize(.small)
+                Text("任务已提交，等待 Observer 返回该会话…")
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textSecondary)
+                Button("刷新") {
+                    Task { await store.refresh() }
+                }
+                .buttonStyle(.plain)
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.accent)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-
-
 
     private func copyToPasteboard(_ value: String) {
         let pasteboard = NSPasteboard.general
@@ -567,52 +594,243 @@ struct WorkspacePaneView: View {
 
 // MARK: - New chat pane
 
+private struct NewChatLaunchState: Equatable {
+    let prompt: String
+    let sentAt: Date
+    let providerID: String
+    let providerDisplayName: String
+}
+
 private struct NewPaneChatView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
+    @EnvironmentObject private var dispatch: DispatchStore
     let onCreated: (String) -> Void
     let onOpen: (WorkspaceSidebarThread) -> Void
+
+    @Namespace private var launchNS
+    @State private var launching: NewChatLaunchState? = nil
+    @State private var restoredDraft: ComposerDraftRestore? = nil
 
     var body: some View {
         let recent = Array(WorkspaceStore.sortedByActivity(workspace.sidebarThreads(store: store)).prefix(5))
 
-        return VStack(spacing: 36) {
-            Spacer(minLength: 24)
+        return VStack(spacing: 0) {
+            if let launch = launching {
+                LaunchingConversationStreamView(
+                    prompt: launch.prompt,
+                    sentAt: launch.sentAt,
+                    providerDisplayName: launch.providerDisplayName
+                )
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 44)),
+                        removal: .opacity
+                    )
+                )
 
-            VStack(spacing: 24) {
-                VStack(spacing: 6) {
-                    Text("Loop")
-                        .interfaceFont(size: 20, weight: .semibold)
-                        .foregroundStyle(DS.Palette.textPrimary)
-                    Text("Round and round.")
-                        .font(DS.Font.meta)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                }
-                TaskComposerCard(store: store, mode: .newTask, onTaskCreated: onCreated)
-                    .frame(maxWidth: 580)
-            }
-            .frame(maxWidth: 580)
-            .padding(.horizontal, 24)
-            .frame(maxWidth: .infinity)
+                LaunchingBottomComposerPill(
+                    dispatch: dispatch,
+                    providerID: launch.providerID,
+                    providerDisplayName: launch.providerDisplayName
+                )
+                .matchedGeometryEffect(id: "new-chat-composer", in: launchNS)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+            } else {
+                VStack(spacing: 36) {
+                    Spacer(minLength: 24)
 
-            if !recent.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("最近会话")
-                        .font(DS.Font.sectionLabel)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 2)
-                    ForEach(recent) { thread in
-                        NewChatRecentRow(thread: thread) { onOpen(thread) }
+                    VStack(spacing: 24) {
+                        VStack(spacing: 6) {
+                            Text("Loop")
+                                .interfaceFont(size: 20, weight: .semibold)
+                                .foregroundStyle(DS.Palette.textPrimary)
+                            Text("Round and round.")
+                                .font(DS.Font.meta)
+                                .foregroundStyle(DS.Palette.textSecondary)
+                        }
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+
+                        TaskComposerCard(
+                            store: store,
+                            mode: .newTask,
+                            onTaskCreated: onCreated,
+                            onSubmitNewTask: { prompt, attachments in
+                                beginInPlaceLaunch(prompt: prompt, attachments: attachments)
+                            },
+                            restoredDraft: restoredDraft
+                        )
+                        .matchedGeometryEffect(id: "new-chat-composer", in: launchNS)
+                        .frame(maxWidth: 580)
                     }
-                }
-                .frame(maxWidth: 580)
-                .padding(.horizontal, 24)
-            }
+                    .frame(maxWidth: 580)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity)
 
-            Spacer(minLength: 24)
+                    if !recent.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("最近会话")
+                                .font(DS.Font.sectionLabel)
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 2)
+                            ForEach(recent) { thread in
+                                NewChatRecentRow(thread: thread) { onOpen(thread) }
+                            }
+                        }
+                        .frame(maxWidth: 580)
+                        .padding(.horizontal, 24)
+                        .transition(.opacity)
+                    }
+
+                    Spacer(minLength: 24)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            await dispatch.probeSelectedTargetIfNeeded()
+        }
+    }
+
+    private func beginInPlaceLaunch(prompt: String, attachments: [ComposerAttachment]) {
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePrompt = trimmedPrompt.isEmpty ? "请查看并处理以下附件：" : trimmedPrompt
+        let displayPrompt = ComposerAttachment.composeDisplayPrompt(text: basePrompt, attachments: attachments)
+        let providerID = dispatch.selectedCLI.lowercased()
+        let providerName = CLIProviderOption.displayName(for: providerID)
+        let startedAt = Date()
+
+        restoredDraft = nil
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+            launching = NewChatLaunchState(
+                prompt: displayPrompt,
+                sentAt: startedAt,
+                providerID: providerID,
+                providerDisplayName: providerName
+            )
+        }
+
+        Task {
+            let created = await dispatch.submitNewTaskReference(
+                prompt: prompt,
+                attachments: attachments,
+                monitor: store
+            )
+            if let created {
+                let elapsed = Date().timeIntervalSince(startedAt)
+                let remaining = max(0, 0.30 - elapsed)
+                if remaining > 0.01 {
+                    try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                }
+                onCreated(created)
+            } else {
+                restoredDraft = ComposerDraftRestore(text: prompt, attachments: attachments)
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.90)) {
+                    launching = nil
+                }
+            }
+        }
+    }
+}
+
+/// Matches `ActivityView`'s exact top-left reading column geometry so the handoff from
+/// `+ Loop` in-place launch to the live conversation stream is pixel-seamless.
+private struct LaunchingConversationStreamView: View {
+    let prompt: String
+    let sentAt: Date
+    let providerDisplayName: String
+
+    var body: some View {
+        GeometryReader { viewport in
+            let paneWidth = max(220, viewport.size.width)
+            let horizontalPadding: CGFloat = paneWidth < 640 ? 20 : 32
+            let contentWidth = max(
+                160,
+                min(ActivityMarkdownView.readingWidth, floor(paneWidth - horizontalPadding * 2))
+            )
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    UserMessageBubbleView(
+                        text: prompt,
+                        date: sentAt,
+                        maxContainerWidth: contentWidth
+                    )
+                    .frame(width: contentWidth, alignment: .leading)
+
+                    HStack(spacing: 7) {
+                        BrailleSpinnerView()
+                        Text("Waiting for \(providerDisplayName)...")
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 2)
+                    .padding(.top, 2)
+                    .frame(width: contentWidth, alignment: .leading)
+                }
+                .frame(width: contentWidth, alignment: .leading)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.top, 44)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Pure SwiftUI mirror of `PaneComposerView`'s bottom pill so the spring glide from
+/// centered `+ Loop` card to bottom task composer stays locked at 120fps.
+private struct LaunchingBottomComposerPill: View {
+    @ObservedObject var dispatch: DispatchStore
+    let providerID: String
+    let providerDisplayName: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 7) {
+            ComposerAttachButton(compact: true) {}
+                .disabled(true)
+                .opacity(0.65)
+
+            Text("回复 \(providerDisplayName)…")
+                .font(.system(size: 13.5))
+                .foregroundStyle(Color(nsColor: .placeholderTextColor))
+                .padding(.leading, 7)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+
+            ModelEffortSelectorButton(
+                dispatch: dispatch,
+                fixedProvider: providerID,
+                compact: true
+            )
+            .disabled(true)
+
+            ZStack {
+                Circle()
+                    .fill(DS.Palette.surface)
+                    .frame(width: 26, height: 26)
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.6)
+            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1)
+        )
     }
 }
 
