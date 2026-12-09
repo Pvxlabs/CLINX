@@ -164,6 +164,9 @@ final class MonitorStore: ObservableObject {
     private var networkObservations: [NetworkObservation] = []
     private var observationRows: [ObservedTask] = []
     private var pollTask: Task<Void, Never>?
+    private var pollSleepTask: Task<Void, Never>?
+    private var activeRefreshTask: Task<Void, Never>?
+    private var needsAnotherRefresh = false
     private var titleExtractionTask: Task<Void, Never>?
     private var titleExtractionInFlight: Set<String> = []
     private var titleExtractionAttempts: [String: Date] = [:]
@@ -523,10 +526,17 @@ final class MonitorStore: ObservableObject {
             }
         }
 
-        // 2. Group managed turns linked via `parent_task_id`
+        // 2. Group managed turns linked via `parent_task_id` (wire or local ConversationTurnStore)
         let turnStore = ConversationTurnStore.shared
+        func resolvedParentRef(for task: ObservedTask) -> String? {
+            if let wireParent = task.parentTaskId?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !wireParent.isEmpty {
+                return wireParent
+            }
+            return turnStore.parentTaskID(for: task.taskRef)
+        }
         for (idx, task) in managed.enumerated() {
-            if let parentRef = turnStore.parentTaskID(for: task.taskRef),
+            if let parentRef = resolvedParentRef(for: task),
                let parentIdx = managedIndexByRef[parentRef] {
                 unite(parentIdx, idx)
             }
@@ -540,8 +550,8 @@ final class MonitorStore: ObservableObject {
         var allThreads = singleThreads
         for (_, group) in components {
             let sortedTurns = group.sorted { lhs, rhs in
-                if turnStore.parentTaskID(for: rhs.taskRef) == lhs.taskRef { return true }
-                if turnStore.parentTaskID(for: lhs.taskRef) == rhs.taskRef { return false }
+                if resolvedParentRef(for: rhs) == lhs.taskRef { return true }
+                if resolvedParentRef(for: lhs) == rhs.taskRef { return false }
                 let lDate = TimestampParser.date(from: lhs.timestamps.createdAt) ?? lhs.startedDate ?? .distantPast
                 let rDate = TimestampParser.date(from: rhs.timestamps.createdAt) ?? rhs.startedDate ?? .distantPast
                 if lDate != rDate { return lDate < rDate }
@@ -1106,12 +1116,20 @@ final class MonitorStore: ObservableObject {
             } + allTasks.filter { $0.executionIdentity == detail.executionIdentity } + [detail]
             let resolved = Self.merge(snapshots)[0]
             selected = resolved
+            if selectedRef == ref && selectedExecutionRef == nil && resolved.executionRef != nil {
+                selectedExecutionRef = resolved.executionRef
+            }
             selectedDetailIncomplete = false
-            // Detail can be newer than the list snapshot. Keep the same execution's
-            // row and inspector aligned without replacing a newer list observation.
+            // Detail can be newer than the list snapshot (including promoting a freshly
+            // submitted QUEUED row whose `executionRef` was `nil` to its claimed execution).
             func refreshed(_ row: ObservedTask) -> ObservedTask {
-                guard row.executionIdentity == resolved.executionIdentity else { return row }
-                return resolved
+                if row.executionIdentity == resolved.executionIdentity {
+                    return resolved
+                }
+                if row.taskRef == resolved.taskRef && row.executionRef == nil && resolved.executionRef != nil {
+                    return resolved
+                }
+                return row
             }
             active = Self.merge(active.map(refreshed))
             recent = Self.merge(recent.map(refreshed))
@@ -1299,6 +1317,11 @@ final class MonitorStore: ObservableObject {
         titleExtractionTask = nil
         titleExtractionInFlight.removeAll()
         titleExtractionAttempts.removeAll()
+        pollSleepTask?.cancel()
+        pollSleepTask = nil
+        activeRefreshTask?.cancel()
+        activeRefreshTask = nil
+        needsAnotherRefresh = false
         isRefreshing = false
         navigationHistory = []
         navigationIndex = nil
@@ -1329,18 +1352,41 @@ final class MonitorStore: ObservableObject {
 
     func start() {
         pollTask?.cancel()
+        pollSleepTask?.cancel()
         guard service != nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 let delay = self.retryDelay
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                let sleepTask = Task<Void, Never> {
+                    _ = try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                self.pollSleepTask = sleepTask
+                await sleepTask.value
+                if self.pollSleepTask == sleepTask {
+                    self.pollSleepTask = nil
+                }
             }
         }
     }
 
-    func stop() { pollTask?.cancel(); pollTask = nil }
+    /// Immediately interrupts a 15-second idle poll sleep so newly submitted tasks
+    /// or follow-up turns enter the 2-second active polling cadence without delay.
+    func wakePolling() {
+        pollSleepTask?.cancel()
+        pollSleepTask = nil
+        if pollTask == nil && service != nil {
+            start()
+        }
+    }
+
+    func stop() {
+        pollSleepTask?.cancel()
+        pollSleepTask = nil
+        pollTask?.cancel()
+        pollTask = nil
+    }
 
     private var retryDelay: Double {
         if authFailed { return 60 }
@@ -1351,6 +1397,28 @@ final class MonitorStore: ObservableObject {
     // MARK: - Refresh
 
     func refresh() async {
+        guard service != nil else { return }
+        if let existing = activeRefreshTask {
+            needsAnotherRefresh = true
+            await existing.value
+            return
+        }
+        let token = sourceToken
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            repeat {
+                self.needsAnotherRefresh = false
+                await self.performRefreshOnce()
+            } while self.needsAnotherRefresh && self.service != nil && self.sourceToken == token && !Task.isCancelled
+        }
+        activeRefreshTask = task
+        await task.value
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+        }
+    }
+
+    private func performRefreshOnce() async {
         guard let service, !isRefreshing else { return }
         let token = sourceToken
         listRequestGeneration += 1
@@ -1388,9 +1456,14 @@ final class MonitorStore: ObservableObject {
                         canonical: Self.merge(canonicalActive + canonicalRecent))
                 }
             } else { networkObservations = []; observationRows = [] }
+            let wasActiveEmpty = active.isEmpty
             health = newHealth
             active = reconcile(canonicalActive + observationRows.filter { $0.monitorStatus == .running })
             recent = reconcile(canonicalRecent + observationRows.filter { $0.monitorStatus != .running })
+            if wasActiveEmpty && !active.isEmpty {
+                pollSleepTask?.cancel()
+                pollSleepTask = nil
+            }
             activeNextOffset = canonicalActive.count > 50 ? activeNextOffset : activePage.nextOffset
             recentNextOffset = canonicalRecent.count > 50 ? recentNextOffset : recentPage.nextOffset
             lastObservedAt = activePage.observedAt
@@ -1690,6 +1763,7 @@ extension ObservedTask {
                      observationLivenessReason: observationLivenessReason,
                      observationLivenessValidUntil: observationLivenessValidUntil,
                      executionMode: executionMode, tmuxSession: tmuxSession,
-                     attachCommand: attachCommand, attachNewCommand: attachNewCommand)
+                     attachCommand: attachCommand, attachNewCommand: attachNewCommand,
+                     parentTaskId: parentTaskId, pendingQuestion: pendingQuestion)
     }
 }

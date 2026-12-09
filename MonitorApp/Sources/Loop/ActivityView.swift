@@ -7,12 +7,25 @@ struct ActivityView: View, Equatable {
     let turns: [ObservedTask]
     let threadIdentity: String
     let service: (any ActivityServing)?
+    let turnMetaRevision: Int
+    let pendingFollowUp: PendingFollowUp?
+    let onAnswerQuestion: ((ObservedTask, String) async throws -> Void)?
 
-    init(turns: [ObservedTask], threadIdentity: String, service: (any ActivityServing)?) {
+    init(
+        turns: [ObservedTask],
+        threadIdentity: String,
+        service: (any ActivityServing)?,
+        turnMetaRevision: Int = 0,
+        pendingFollowUp: PendingFollowUp? = nil,
+        onAnswerQuestion: ((ObservedTask, String) async throws -> Void)? = nil
+    ) {
         let resolvedTurns = turns.isEmpty ? [] : turns
         self.turns = resolvedTurns
         self.threadIdentity = threadIdentity
         self.service = service
+        self.turnMetaRevision = turnMetaRevision
+        self.pendingFollowUp = pendingFollowUp
+        self.onAnswerQuestion = onAnswerQuestion
     }
 
     /// Backwards-compatible single-task initializer for tests and standalone views.
@@ -22,17 +35,24 @@ struct ActivityView: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.threadIdentity == rhs.threadIdentity,
+              lhs.turnMetaRevision == rhs.turnMetaRevision,
+              lhs.pendingFollowUp == rhs.pendingFollowUp,
               lhs.turns.count == rhs.turns.count else { return false }
         for (l, r) in zip(lhs.turns, rhs.turns) {
             let same = l.taskRef == r.taskRef &&
                 l.executionRef == r.executionRef &&
+                l.parentTaskId == r.parentTaskId &&
                 l.hostOperations == r.hostOperations &&
                 l.hostOperationsHasMore == r.hostOperationsHasMore &&
                 l.exactResult == r.exactResult &&
                 l.monitorStatus.rawValue == r.monitorStatus.rawValue &&
                 l.state == r.state &&
+                l.stage == r.stage &&
+                l.pendingQuestion == r.pendingQuestion &&
                 l.executionState == r.executionState &&
                 l.codexRunning == r.codexRunning &&
+                l.timestamps.updatedAt == r.timestamps.updatedAt &&
+                l.timestamps.lastProgressAt == r.timestamps.lastProgressAt &&
                 l.timestamps.completedAt == r.timestamps.completedAt &&
                 l.providerDisplayName == r.providerDisplayName &&
                 l.executionMode == r.executionMode
@@ -42,7 +62,12 @@ struct ActivityView: View, Equatable {
     }
 
     var body: some View {
-        ActivityContentView(turns: turns, threadIdentity: threadIdentity, service: service)
+        ActivityContentView(
+            turns: turns,
+            threadIdentity: threadIdentity,
+            service: service,
+            onAnswerQuestion: onAnswerQuestion
+        )
     }
 }
 
@@ -51,6 +76,7 @@ struct ActivityView: View, Equatable {
 @MainActor
 private final class ThreadActivityCoordinator: ObservableObject {
     @Published private(set) var updateTick: Int = 0
+    private(set) var lastSyncedTurnRefsKey: String = ""
 
     private var stores: [String: ActivityStore] = [:]
     private var runTasks: [String: Task<Void, Never>] = [:]
@@ -67,8 +93,9 @@ private final class ThreadActivityCoordinator: ObservableObject {
         return stores[key]
     }
 
-    func sync(turns: [ObservedTask], service: (any ActivityServing)?) {
+    func sync(turns: [ObservedTask], turnRefsKey: String, service: (any ActivityServing)?) {
         var activeKeys: Set<String> = []
+        var mutated = false
         for turn in turns {
             let terminal = ActivityContentView.isTerminal(turn)
             guard let key = Self.storeKey(for: turn),
@@ -85,6 +112,7 @@ private final class ThreadActivityCoordinator: ObservableObject {
                     terminal: terminal
                 )
                 stores[key] = feed
+                mutated = true
                 cancellables[key] = feed.objectWillChange
                     .receive(on: RunLoop.main)
                     .sink { [weak self] _ in
@@ -99,11 +127,16 @@ private final class ThreadActivityCoordinator: ObservableObject {
         // Clean up stores for turns no longer in this thread
         let removedKeys = Set(stores.keys).subtracting(activeKeys)
         for key in removedKeys {
+            mutated = true
             runTasks[key]?.cancel()
             runTasks.removeValue(forKey: key)
             cancellables.removeValue(forKey: key)
             stores[key]?.stop()
             stores.removeValue(forKey: key)
+        }
+        lastSyncedTurnRefsKey = turnRefsKey
+        if mutated {
+            updateTick &+= 1
         }
     }
 
@@ -136,10 +169,59 @@ private struct RenderedTurnSection: Identifiable {
     let notice: String?
 }
 
+/// Entry-level flattened item so `LazyVStack` virtualizes individual messages, execution
+/// summaries, and footers smoothly instead of mounting entire multi-thousand-pt turns at once.
+private enum FlattenedTranscriptRow: Identifiable {
+    case notice(id: String, text: String, isTurnStart: Bool)
+    case loadEarlier(id: String, feed: ActivityStore, firstAnchorID: String?, isTurnStart: Bool)
+    case entry(
+        id: String,
+        section: RenderedTurnSection,
+        entry: ChatTranscriptEntry,
+        isLastInTurn: Bool,
+        isLastExecutionGroup: Bool,
+        isTurnStart: Bool
+    )
+    case fallbackSummary(id: String, section: RenderedTurnSection, summary: String, isTurnStart: Bool)
+    case pendingQuestion(id: String, section: RenderedTurnSection, question: PendingQuestion, isTurnStart: Bool)
+    case liveStatus(id: String, plan: TaskPlanSnapshot?, statusText: String, isTurnStart: Bool)
+    case emptyPlaceholder(id: String, text: String, isTurnStart: Bool)
+    case pendingFollowUp(PendingFollowUp)
+
+    var id: String {
+        switch self {
+        case .notice(let id, _, _): return id
+        case .loadEarlier(let id, _, _, _): return id
+        case .entry(let id, _, _, _, _, _): return id
+        case .fallbackSummary(let id, _, _, _): return id
+        case .pendingQuestion(let id, _, _, _): return id
+        case .liveStatus(let id, _, _, _): return id
+        case .emptyPlaceholder(let id, _, _): return id
+        case .pendingFollowUp(let p): return "pending:\(p.id)"
+        }
+    }
+
+    var topTurnGap: CGFloat {
+        switch self {
+        case .notice(_, _, let start),
+             .loadEarlier(_, _, _, let start),
+             .entry(_, _, _, _, _, let start),
+             .fallbackSummary(_, _, _, let start),
+             .pendingQuestion(_, _, _, let start),
+             .liveStatus(_, _, _, let start),
+             .emptyPlaceholder(_, _, let start):
+            return start ? 8 : 0
+        case .pendingFollowUp:
+            return 8
+        }
+    }
+}
+
 private struct ActivityContentView: View {
     let turns: [ObservedTask]
     let threadIdentity: String
     let service: (any ActivityServing)?
+    let onAnswerQuestion: ((ObservedTask, String) async throws -> Void)?
 
     @StateObject private var coordinator = ThreadActivityCoordinator()
     @ObservedObject private var turnMetaStore = ConversationTurnStore.shared
@@ -157,6 +239,8 @@ private struct ActivityContentView: View {
     @State private var expandedPlanTurnIDs: Set<String> = []
     @State private var cachedSections: [RenderedTurnSection] = []
     @State private var cachedBuildKey: String = ""
+    @State private var cachedTurnRefsKey: String = ""
+    @State private var lastTurnCount: Int = 0
 
     static func isTerminal(_ task: ObservedTask) -> Bool {
         let terminalStates = ["COMPLETED", "FAILED", "CANCELLED", "STOPPED"]
@@ -170,8 +254,10 @@ private struct ActivityContentView: View {
     }
 
     private var activePendingFollowUp: PendingFollowUp? {
-        guard let pending = turnMetaStore.pendingFollowUp,
-              pending.threadIdentity == threadIdentity else { return nil }
+        guard let pending = turnMetaStore.pendingFollowUp else { return nil }
+        let matchesThread = pending.threadIdentity == threadIdentity ||
+            turns.contains(where: { $0.taskRef == pending.parentTaskRef })
+        guard matchesThread else { return nil }
         if let assigned = pending.assignedTaskRef,
            turns.contains(where: { $0.taskRef == assigned }) {
             return nil
@@ -180,12 +266,19 @@ private struct ActivityContentView: View {
     }
 
     private var turnRefsKey: String {
-        turns.map { "\($0.taskRef):\($0.executionRef ?? ""):\($0.monitorStatus.rawValue)" }
-            .joined(separator: "|")
+        turns.map {
+            let qKey = $0.pendingQuestion.map { "\($0.toolUseId ?? ""):\($0.question.count):\($0.effectiveQuestions.count)" } ?? ""
+            return "\($0.taskRef):\($0.executionRef ?? ""):\($0.monitorStatus.rawValue):\($0.stage):\(qKey)"
+        }.joined(separator: "|")
+    }
+
+    private var pendingKey: String {
+        guard let pending = activePendingFollowUp else { return "none" }
+        return "\(pending.id):\(pending.assignedTaskRef ?? "")"
     }
 
     private var sectionsBuildKey: String {
-        "\(turnRefsKey)|tick:\(coordinator.updateTick)|rev:\(turnMetaStore.revision)"
+        "\(turnRefsKey)|tick:\(coordinator.updateTick)|rev:\(turnMetaStore.revision)|pend:\(pendingKey)"
     }
 
     private func computeSections() -> [RenderedTurnSection] {
@@ -222,15 +315,25 @@ private struct ActivityContentView: View {
         }
     }
 
-    private func refreshSectionsIfNeeded() {
+    private func syncTurnsAndRefresh() {
+        let currentTurnKey = turnRefsKey
+        let previousSyncedKey = coordinator.lastSyncedTurnRefsKey
+        coordinator.sync(turns: turns, turnRefsKey: currentTurnKey, service: service)
+        turnMetaStore.backfillTurnsIfNeeded(turns)
+        refreshSectionsIfNeeded(force: previousSyncedKey != currentTurnKey || cachedTurnRefsKey != currentTurnKey)
+    }
+
+    private func refreshSectionsIfNeeded(force: Bool = false) {
         let key = sectionsBuildKey
-        guard key != cachedBuildKey else { return }
+        let currentTurnKey = turnRefsKey
+        guard force || key != cachedBuildKey || currentTurnKey != cachedTurnRefsKey else { return }
         let built = computeSections()
         var tx = Transaction()
         tx.disablesAnimations = true
         tx.animation = nil
         withTransaction(tx) {
             cachedBuildKey = key
+            cachedTurnRefsKey = currentTurnKey
             cachedSections = built
         }
     }
@@ -250,13 +353,18 @@ private struct ActivityContentView: View {
             let planKey = sec.transcript.latestPlan.map {
                 "\($0.completedCount)/\($0.totalCount):\($0.activeStep?.id ?? -1)"
             } ?? "noplan"
-            return "\(sec.id):\(sec.isRunning):\(count):\(lastID):\(lastLen):\(planKey):\(sec.transcript.liveActivityLabel):\(sec.turn.exactResult?.receivedAt ?? "")"
+            let qKey = sec.turn.pendingQuestion?.toolUseId ?? (sec.turn.pendingQuestion != nil ? "q" : "")
+            return "\(sec.id):\(sec.isRunning):\(sec.turn.stage):\(qKey):\(count):\(lastID):\(lastLen):\(planKey):\(sec.transcript.liveActivityLabel):\(sec.turn.exactResult?.receivedAt ?? "")"
         }
         return parts.joined(separator: ";") + "|pending:\(activePendingFollowUp?.id ?? "none")"
     }
 
     var body: some View {
-        let sections = cachedSections.isEmpty && !turns.isEmpty ? computeSections() : cachedSections
+        let isCacheValid = cachedBuildKey == sectionsBuildKey &&
+            cachedTurnRefsKey == turnRefsKey &&
+            coordinator.lastSyncedTurnRefsKey == turnRefsKey &&
+            !cachedSections.isEmpty
+        let sections = isCacheValid ? cachedSections : computeSections()
         let signature = liveSignature(for: sections)
 
         GeometryReader { viewport in
@@ -269,18 +377,8 @@ private struct ActivityContentView: View {
                 paneWidth: paneWidth
             )
         }
-        .onAppear {
-            coordinator.sync(turns: turns, service: service)
-            turnMetaStore.backfillTurnsIfNeeded(turns)
-            refreshSectionsIfNeeded()
-        }
-        .onChange(of: turnRefsKey) { _ in
-            coordinator.sync(turns: turns, service: service)
-            turnMetaStore.backfillTurnsIfNeeded(turns)
-            refreshSectionsIfNeeded()
-        }
-        .onChange(of: sectionsBuildKey) { _ in
-            refreshSectionsIfNeeded()
+        .task(id: sectionsBuildKey) {
+            syncTurnsAndRefresh()
         }
         .onDisappear {
             coordinator.stopAll()
@@ -303,29 +401,152 @@ private struct ActivityContentView: View {
                 )
             }
             .contextMenu {
-                let fullText = copyableThreadText(sections: sections)
-                if !fullText.isEmpty {
-                    Button("复制全部对话") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(fullText, forType: .string)
-                    }
+                Button("复制全部对话") {
+                    let fullText = copyableThreadText(sections: sections)
+                    guard !fullText.isEmpty else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(fullText, forType: .string)
                 }
             }
             .overlay(alignment: .bottom) {
                 jumpToBottomOverlay
             }
+            .onAppear {
+                lastTurnCount = turns.count
+            }
+            .onChange(of: turns.count) { newCount in
+                let appendedNewTurn = lastTurnCount > 0 && newCount > lastTurnCount
+                lastTurnCount = newCount
+                guard appendedNewTurn else { return }
+                following = true
+                newActivity = false
+                scrollToBottom(proxy: proxy, force: true)
+            }
             .onChange(of: signature) { _ in
                 guard !loadingEarlier else { return }
-                followUpdates()
+                followUpdates(proxy: proxy)
             }
             .onChange(of: activePendingFollowUp?.id) { pendingID in
                 guard pendingID != nil else { return }
                 // Always jump straight to bottom when the user sends a new message
                 following = true
                 newActivity = false
-                requestBottomScroll(force: true)
+                scrollToBottom(proxy: proxy, force: true)
             }
         }
+    }
+
+    private func flattenRows(from sections: [RenderedTurnSection]) -> [FlattenedTranscriptRow] {
+        var rows: [FlattenedTranscriptRow] = []
+        for (turnIndex, section) in sections.enumerated() {
+            var needsTurnGap = turnIndex > 0
+            func consumeTurnGap() -> Bool {
+                let value = needsTurnGap
+                needsTurnGap = false
+                return value
+            }
+
+            let entries = section.transcript.entries
+            let lastEntryID = entries.last?.id
+            let lastGroupID: String? = entries.last(where: {
+                if case .executionGroup = $0 { return true }
+                return false
+            })?.id
+
+            if let notice = section.notice {
+                rows.append(.notice(id: "\(section.id)::notice", text: notice, isTurnStart: consumeTurnGap()))
+            }
+
+            if let feed = section.feed, feed.olderCursor != nil {
+                rows.append(.loadEarlier(
+                    id: "\(section.id)::load-earlier",
+                    feed: feed,
+                    firstAnchorID: entries.first.map { "\(section.id)::\($0.id)" },
+                    isTurnStart: consumeTurnGap()
+                ))
+            }
+
+            for entry in entries {
+                rows.append(.entry(
+                    id: "\(section.id)::\(entry.id)",
+                    section: section,
+                    entry: entry,
+                    isLastInTurn: entry.id == lastEntryID,
+                    isLastExecutionGroup: entry.id == lastGroupID,
+                    isTurnStart: consumeTurnGap()
+                ))
+            }
+
+            let hasAssistant = entries.contains {
+                if case .assistant = $0 { return true }
+                return false
+            }
+            let hasExecutionFeed = (section.turn.executionRef?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) && service != nil
+            let awaitingInitialFeed = hasExecutionFeed && (section.feed == nil || section.feed?.hasCompletedInitialLoad == false)
+            if !hasAssistant,
+               !awaitingInitialFeed,
+               let summary = section.turn.exactResult?.summary,
+               !summary.isEmpty {
+                rows.append(.fallbackSummary(
+                    id: "\(section.id)::fallback-summary",
+                    section: section,
+                    summary: summary,
+                    isTurnStart: consumeTurnGap()
+                ))
+            }
+
+            if section.isRunning,
+               let pendingQuestion = section.turn.pendingQuestion,
+               !pendingQuestion.effectiveQuestions.isEmpty {
+                rows.append(.pendingQuestion(
+                    id: "pending-question:\(section.id):\(pendingQuestion.toolUseId ?? pendingQuestion.question)",
+                    section: section,
+                    question: pendingQuestion,
+                    isTurnStart: consumeTurnGap()
+                ))
+            }
+
+            if section.isRunning {
+                let waitingForUser = section.turn.stage == "WAITING_INPUT" || section.turn.pendingQuestion != nil
+                if !waitingForUser || section.turn.pendingQuestion == nil {
+                    let hasAgentOutput = entries.contains {
+                        switch $0 {
+                        case .assistant, .executionGroup: return true
+                        case .user: return false
+                        }
+                    }
+                    let statusText: String = {
+                        if waitingForUser { return "等待你的选择…" }
+                        if !hasAgentOutput {
+                            return section.transcript.liveThinking
+                                ? "Thinking..."
+                                : "Waiting for \(section.turn.providerDisplayName)..."
+                        }
+                        return section.transcript.liveActivityLabel
+                    }()
+                    rows.append(.liveStatus(
+                        id: "\(section.id)::live-status",
+                        plan: section.transcript.latestPlan,
+                        statusText: statusText,
+                        isTurnStart: consumeTurnGap()
+                    ))
+                }
+            }
+
+            if entries.isEmpty && section.notice == nil && !section.isRunning && section.turn.exactResult == nil {
+                let placeholder = (section.feed?.loading == true) ? "正在加载对话记录…" : "暂无对话输出。"
+                rows.append(.emptyPlaceholder(
+                    id: "\(section.id)::empty",
+                    text: placeholder,
+                    isTurnStart: consumeTurnGap()
+                ))
+            }
+        }
+
+        if let pending = activePendingFollowUp {
+            rows.append(.pendingFollowUp(pending))
+        }
+        return rows
     }
 
     private func transcriptStack(
@@ -334,34 +555,26 @@ private struct ActivityContentView: View {
         paneWidth: CGFloat,
         proxy: ScrollViewProxy
     ) -> some View {
-        let totalEntries = sections.reduce(0) { $0 + $1.transcript.entries.count }
-        let useEagerStack = sections.count <= 12 && totalEntries <= 40
         let horizontalPadding: CGFloat = paneWidth < 640 ? 20 : 32
         let contentWidth = max(
             160,
             min(ActivityMarkdownView.readingWidth, floor(paneWidth - horizontalPadding * 2))
         )
+        let rows = flattenRows(from: sections)
 
-        return Group {
-            if useEagerStack {
-                VStack(alignment: .leading, spacing: 22) {
-                    transcriptStackChildren(
-                        sections: sections,
-                        detailMaxHeight: detailMaxHeight,
-                        contentWidth: contentWidth,
-                        proxy: proxy
-                    )
-                }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    transcriptStackChildren(
-                        sections: sections,
-                        detailMaxHeight: detailMaxHeight,
-                        contentWidth: contentWidth,
-                        proxy: proxy
-                    )
-                }
+        return LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(rows) { row in
+                flattenedRowView(
+                    row,
+                    detailMaxHeight: detailMaxHeight,
+                    contentWidth: contentWidth,
+                    proxy: proxy
+                )
+                .padding(.top, row.topTurnGap)
+                .frame(width: contentWidth, alignment: .leading)
+                .id(row.id)
             }
+            Color.clear.frame(height: 1).id("thread-bottom-anchor")
         }
         .frame(width: contentWidth, alignment: .leading)
         .padding(.horizontal, horizontalPadding)
@@ -376,22 +589,74 @@ private struct ActivityContentView: View {
     }
 
     @ViewBuilder
-    private func transcriptStackChildren(
-        sections: [RenderedTurnSection],
+    private func flattenedRowView(
+        _ row: FlattenedTranscriptRow,
         detailMaxHeight: CGFloat,
         contentWidth: CGFloat,
         proxy: ScrollViewProxy
     ) -> some View {
-        ForEach(sections) { section in
-            turnSectionView(
-                section: section,
-                detailMaxHeight: detailMaxHeight,
-                contentWidth: contentWidth,
-                proxy: proxy
-            )
-        }
+        switch row {
+        case .notice(_, let text, _):
+            Text(text)
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-        if let pending = activePendingFollowUp {
+        case .loadEarlier(_, let feed, let firstID, _):
+            loadEarlierButton(feed: feed, firstID: firstID, proxy: proxy)
+
+        case .entry(_, let section, let entry, let isLastInTurn, let isLastExecutionGroup, _):
+            entryView(
+                for: entry,
+                section: section,
+                isLastInTurn: isLastInTurn,
+                isLastExecutionGroup: isLastExecutionGroup,
+                detailMaxHeight: detailMaxHeight,
+                contentWidth: contentWidth
+            )
+
+        case .fallbackSummary(_, let section, let summary, _):
+            AssistantMessageView(
+                text: summary,
+                prepared: nil,
+                providerName: section.turn.providerDisplayName,
+                date: section.turn.completedDate,
+                truncated: false,
+                onSendToGemini: {
+                    GeminiDesktopBridge.handoff(
+                        rootTitle: turns.first?.titleText ?? section.turn.titleText,
+                        latestTurn: turns.last ?? section.turn,
+                        threadIdentity: threadIdentity,
+                        turnCount: turns.count,
+                        replyText: summary
+                    )
+                }
+            )
+
+        case .pendingQuestion(_, let section, let pendingQuestion, _):
+            PendingQuestionCardView(
+                task: section.turn,
+                question: pendingQuestion
+            ) { answer in
+                if let onAnswerQuestion {
+                    try await onAnswerQuestion(section.turn, answer)
+                } else {
+                    let target = ConversationTurnStore.shared.resolveTarget(for: section.turn)
+                    _ = try await DispatchClient.sendInput(target: target, taskRef: section.turn.taskRef, input: answer)
+                }
+            }
+
+        case .liveStatus(_, let plan, let statusText, _):
+            LivePlanProgressView(plan: plan, statusText: statusText)
+                .padding(.leading, 2)
+                .padding(.top, 2)
+
+        case .emptyPlaceholder(_, let text, _):
+            Text(text)
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textTertiary)
+
+        case .pendingFollowUp(let pending):
             VStack(alignment: .leading, spacing: 12) {
                 UserMessageBubbleView(
                     text: pending.prompt,
@@ -406,66 +671,7 @@ private struct ActivityContentView: View {
                 }
                 .padding(.leading, 4)
             }
-            .id("pending:\(pending.id)")
         }
-
-        Color.clear.frame(height: 1).id("thread-bottom-anchor")
-    }
-
-    @ViewBuilder
-    private func turnSectionView(
-        section: RenderedTurnSection,
-        detailMaxHeight: CGFloat,
-        contentWidth: CGFloat,
-        proxy: ScrollViewProxy
-    ) -> some View {
-        let entries = section.transcript.entries
-        let lastEntryID = entries.last?.id
-        let lastGroupID: String? = entries.last(where: {
-            if case .executionGroup = $0 { return true }
-            return false
-        })?.id
-
-        VStack(alignment: .leading, spacing: 14) {
-            if let notice = section.notice {
-                Text(notice)
-                    .font(DS.Font.meta)
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let feed = section.feed, feed.olderCursor != nil {
-                loadEarlierButton(
-                    feed: feed,
-                    firstID: entries.first.map { "\(section.id)::\($0.id)" },
-                    proxy: proxy
-                )
-            }
-
-            ForEach(entries) { entry in
-                let scopedID = "\(section.id)::\(entry.id)"
-                entryView(
-                    for: entry,
-                    section: section,
-                    isLastInTurn: entry.id == lastEntryID,
-                    isLastExecutionGroup: entry.id == lastGroupID,
-                    detailMaxHeight: detailMaxHeight,
-                    contentWidth: contentWidth
-                )
-                .id(scopedID)
-            }
-
-            fallbackResultSummary(for: section)
-            turnLivePlanAndStatus(for: section)
-
-            if entries.isEmpty && section.notice == nil && !section.isRunning && section.turn.exactResult == nil {
-                let placeholder = (section.feed?.loading == true) ? "正在加载对话记录…" : "暂无对话输出。"
-                Text(placeholder)
-                    .font(DS.Font.meta)
-                    .foregroundStyle(DS.Palette.textTertiary)
-            }
-        }
-        .frame(width: contentWidth, alignment: .leading)
     }
 
     private func loadEarlierButton(
@@ -561,6 +767,7 @@ private struct ActivityContentView: View {
     @ViewBuilder
     private func turnLivePlanAndStatus(for section: RenderedTurnSection) -> some View {
         if section.isRunning {
+            let waitingForUser = section.turn.stage == "WAITING_INPUT" || section.turn.pendingQuestion != nil
             let entries = section.transcript.entries
             let hasAgentOutput = entries.contains {
                 switch $0 {
@@ -569,6 +776,9 @@ private struct ActivityContentView: View {
                 }
             }
             let statusText: String = {
+                if waitingForUser {
+                    return "等待你的选择…"
+                }
                 if !hasAgentOutput {
                     return section.transcript.liveThinking
                         ? "Thinking..."
@@ -576,12 +786,14 @@ private struct ActivityContentView: View {
                 }
                 return section.transcript.liveActivityLabel
             }()
-            LivePlanProgressView(
-                plan: section.transcript.latestPlan,
-                statusText: statusText
-            )
-            .padding(.leading, 2)
-            .padding(.top, 2)
+            if !waitingForUser || section.turn.pendingQuestion == nil {
+                LivePlanProgressView(
+                    plan: section.transcript.latestPlan,
+                    statusText: statusText
+                )
+                .padding(.leading, 2)
+                .padding(.top, 2)
+            }
         }
     }
 
@@ -655,17 +867,30 @@ private struct ActivityContentView: View {
         return blocks.joined(separator: "\n\n")
     }
 
-    private func followUpdates() {
+    private func followUpdates(proxy: ScrollViewProxy) {
         // Keep viewport steady while the user has expanded a raw execution detail log.
         guard expandedGroupIDs.isEmpty else {
             newActivity = true
             return
         }
         if following {
-            requestBottomScroll(force: false)
+            scrollToBottom(proxy: proxy, force: false)
         } else {
             newActivity = true
         }
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, force: Bool) {
+        DispatchQueue.main.async {
+            guard following && (force || expandedGroupIDs.isEmpty) else { return }
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            tx.animation = nil
+            withTransaction(tx) {
+                proxy.scrollTo("thread-bottom-anchor", anchor: .bottom)
+            }
+        }
+        requestBottomScroll(force: force)
     }
 
     private func requestBottomScroll(force: Bool) {
@@ -680,20 +905,140 @@ private struct ActivityContentView: View {
     }
 }
 
-/// Self-contained terminal braille spinner (`⣽`). Isolated inside its own `SwiftUI.TimelineView`
-/// so 90ms frame ticks never invalidate or re-layout the parent transcript tree.
+/// Pure CoreAnimation `CATextLayer` braille spinner (`⣽`).
+/// Driven by a shared `.default`-mode RunLoop timer so ticks automatically pause during
+/// `.eventTracking` live scrolling and NEVER invalidate SwiftUI's `NSHostingView` tree.
 private struct BrailleSpinnerView: View {
+    var body: some View {
+        LayerBrailleSpinnerRepresentable()
+            .frame(width: 14, height: 15)
+    }
+}
+
+private struct LayerBrailleSpinnerRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> BrailleSpinnerNSView { BrailleSpinnerNSView() }
+    func updateNSView(_ nsView: BrailleSpinnerNSView, context: Context) { nsView.refreshAppearance() }
+    static func dismantleNSView(_ nsView: BrailleSpinnerNSView, coordinator: ()) { nsView.unregister() }
+}
+
+@MainActor
+private final class BrailleSpinnerTicker {
+    static let shared = BrailleSpinnerTicker()
     private static let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
-    var body: some View {
-        SwiftUI.TimelineView(.periodic(from: Date(), by: 0.09)) { context in
-            let tick = Int(context.date.timeIntervalSinceReferenceDate / 0.09)
-            let glyph = Self.frames[((tick % Self.frames.count) + Self.frames.count) % Self.frames.count]
-            Text(glyph)
-                .font(DS.Font.mono(12, weight: .semibold))
-                .foregroundStyle(DS.Palette.accent)
-                .frame(width: 14, alignment: .center)
+    private let subscribers = NSHashTable<BrailleSpinnerNSView>.weakObjects()
+    private var timer: Timer?
+    private var index = 0
+
+    var currentGlyph: String { Self.frames[index % Self.frames.count] }
+
+    func register(_ view: BrailleSpinnerNSView) {
+        subscribers.add(view)
+        view.applyGlyph(currentGlyph)
+        ensureTimer()
+    }
+
+    func unregister(_ view: BrailleSpinnerNSView) {
+        subscribers.remove(view)
+        if subscribers.allObjects.isEmpty {
+            timer?.invalidate()
+            timer = nil
         }
+    }
+
+    private func ensureTimer() {
+        guard timer == nil else { return }
+        // Schedule strictly in `.default` mode (NOT `.common`) so live trackpad/mouse
+        // scrolling in `.eventTracking` mode gets 100% uninterrupted frame budget.
+        let t = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.step()
+            }
+        }
+        RunLoop.main.add(t, forMode: .default)
+        timer = t
+    }
+
+    private func step() {
+        let active = subscribers.allObjects.filter { $0.window != nil }
+        guard !active.isEmpty else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        index = (index + 1) % Self.frames.count
+        let glyph = Self.frames[index]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for view in active {
+            view.applyGlyph(glyph)
+        }
+        CATransaction.commit()
+    }
+}
+
+final class BrailleSpinnerNSView: NSView {
+    private let textLayer = CATextLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        textLayer.alignmentMode = .center
+        textLayer.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+        textLayer.fontSize = 12
+        textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        layer?.addSublayer(textLayer)
+        refreshAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        textLayer.frame = bounds
+        textLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            textLayer.contentsScale = window?.backingScaleFactor ?? 2
+            refreshAppearance()
+            BrailleSpinnerTicker.shared.register(self)
+        } else {
+            BrailleSpinnerTicker.shared.unregister(self)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
+    func refreshAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            textLayer.foregroundColor = NSColor(DS.Palette.accent).cgColor
+            CATransaction.commit()
+        }
+    }
+
+    func applyGlyph(_ glyph: String) {
+        textLayer.string = glyph
+    }
+
+    @MainActor
+    func unregister() {
+        BrailleSpinnerTicker.shared.unregister(self)
     }
 }
 
@@ -1435,6 +1780,269 @@ private extension ExecutionActivityGroup {
     }
 }
 
+// MARK: - Interactive AskUserQuestion Card
+
+/// Renders structured interactive choices when the provider parks on `AskUserQuestion`
+/// (`stage == "WAITING_INPUT"` + `pending_question`), submitting the user's answer via `loop_send_input`.
+private struct PendingQuestionCardView: View {
+    let task: ObservedTask
+    let question: PendingQuestion
+    let onSubmit: (String) async throws -> Void
+
+    @State private var selectedIndicesByQuestion: [Int: [Int]] = [:]
+    @State private var customText: String = ""
+    @State private var submitting = false
+    @State private var submittedText: String? = nil
+    @State private var errorMessage: String? = nil
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
+
+    private var items: [PendingQuestionItem] {
+        question.effectiveQuestions
+    }
+
+    private var canSubmit: Bool {
+        guard !submitting && submittedText == nil else { return false }
+        if !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        guard !items.isEmpty else { return false }
+        return items.indices.allSatisfy { !(selectedIndicesByQuestion[$0] ?? []).isEmpty }
+    }
+
+    private func toggleSelection(questionIndex: Int, optionIndex: Int, multiSelect: Bool) {
+        var current = selectedIndicesByQuestion[questionIndex] ?? []
+        if multiSelect {
+            if let existing = current.firstIndex(of: optionIndex) {
+                current.remove(at: existing)
+            } else {
+                current.append(optionIndex)
+                current.sort()
+            }
+        } else {
+            current = [optionIndex]
+        }
+        selectedIndicesByQuestion[questionIndex] = current
+        errorMessage = nil
+    }
+
+    private func buildPayload() -> String {
+        let trimmedCustom = customText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if items.count == 1 {
+            let item = items[0]
+            let picks = selectedIndicesByQuestion[0] ?? []
+            if !trimmedCustom.isEmpty {
+                if picks.isEmpty {
+                    return trimmedCustom
+                }
+                let labels = picks.compactMap { $0 < item.options.count ? item.options[$0].label : nil }
+                return (labels + [trimmedCustom]).joined(separator: " — ")
+            }
+            if !item.multiSelect, let first = picks.first {
+                // Send 1-based option index so Claude Code's Ink AskUserQuestion selector accepts it directly.
+                return "\(first + 1)"
+            }
+            let labels = picks.compactMap { $0 < item.options.count ? item.options[$0].label : nil }
+            return labels.joined(separator: ", ")
+        }
+        var lines: [String] = []
+        for (qIdx, item) in items.enumerated() {
+            let picks = selectedIndicesByQuestion[qIdx] ?? []
+            let labels = picks.compactMap { $0 < item.options.count ? item.options[$0].label : nil }
+            if !labels.isEmpty {
+                let prefix = item.header?.isEmpty == false ? item.header! : "Q\(qIdx + 1)"
+                lines.append("\(prefix): \(labels.joined(separator: ", "))")
+            }
+        }
+        if !trimmedCustom.isEmpty {
+            lines.append(trimmedCustom)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func submitAnswer() {
+        let payload = buildPayload().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !payload.isEmpty, !submitting else { return }
+        submitting = true
+        errorMessage = nil
+        Task {
+            do {
+                try await onSubmit(payload)
+                await MainActor.run {
+                    submitting = false
+                    submittedText = payload
+                }
+            } catch {
+                await MainActor.run {
+                    submitting = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "questionmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DS.Palette.warning)
+                Text(submittedText == nil ? "需要你的确认" : "已发送回复，等待继续执行…")
+                    .font(DS.Font.metaEmphasis)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                if let header = items.first?.header, !header.isEmpty, items.count == 1 {
+                    Text(header)
+                        .font(DS.Font.micro)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                }
+                Spacer(minLength: 0)
+                if submitting {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if let submittedText {
+                HStack(spacing: 8) {
+                    BrailleSpinnerView()
+                    Text("已提交：\(submittedText)")
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(2)
+                }
+            } else {
+                ForEach(Array(items.enumerated()), id: \.offset) { qIdx, item in
+                    VStack(alignment: .leading, spacing: 8) {
+                        if items.count > 1, let header = item.header, !header.isEmpty {
+                            Text(header)
+                                .font(DS.Font.micro)
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                        if !item.question.isEmpty {
+                            Text(item.question)
+                                .font(DS.Font.bodyEmphasis)
+                                .foregroundStyle(DS.Palette.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !item.options.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(item.options.enumerated()), id: \.offset) { optIdx, option in
+                                    let isSelected = (selectedIndicesByQuestion[qIdx] ?? []).contains(optIdx)
+                                    Button {
+                                        toggleSelection(questionIndex: qIdx, optionIndex: optIdx, multiSelect: item.multiSelect)
+                                    } label: {
+                                        HStack(alignment: .top, spacing: 10) {
+                                            Text("\(optIdx + 1)")
+                                                .font(DS.Font.mono(11, weight: .semibold))
+                                                .foregroundStyle(isSelected ? Color.white : DS.Palette.textSecondary)
+                                                .frame(width: 20, height: 20)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .fill(isSelected ? DS.Palette.accent : DS.Palette.surfaceSecondary)
+                                                )
+                                                .padding(.top, 1)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(option.label)
+                                                    .font(isSelected ? DS.Font.bodyEmphasis : DS.Font.body)
+                                                    .foregroundStyle(DS.Palette.textPrimary)
+                                                    .multilineTextAlignment(.leading)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                if let desc = option.description, !desc.isEmpty {
+                                                    Text(desc)
+                                                        .font(DS.Font.meta)
+                                                        .foregroundStyle(DS.Palette.textSecondary)
+                                                        .multilineTextAlignment(.leading)
+                                                        .fixedSize(horizontal: false, vertical: true)
+                                                }
+                                            }
+                                            Spacer(minLength: 8)
+                                            Image(systemName: item.multiSelect
+                                                ? (isSelected ? "checkmark.square.fill" : "square")
+                                                : (isSelected ? "checkmark.circle.fill" : "circle"))
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(isSelected ? DS.Palette.accent : DS.Palette.textTertiary)
+                                                .padding(.top, 2)
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(isSelected ? DS.Palette.accent.opacity(0.10) : DS.Palette.surface)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(isSelected ? DS.Palette.accent.opacity(0.65) : DS.Palette.border, lineWidth: 1)
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(submitting)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("或输入自定义回复…", text: $customText)
+                        .textFieldStyle(.plain)
+                        .font(DS.Font.body)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(DS.Palette.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(DS.Palette.border, lineWidth: 1)
+                        )
+                        .onSubmit {
+                            if canSubmit { submitAnswer() }
+                        }
+                        .disabled(submitting)
+
+                    Button {
+                        submitAnswer()
+                    } label: {
+                        Text(submitting ? "发送中…" : "发送回复")
+                            .font(DS.Font.metaEmphasis)
+                            .foregroundStyle(canSubmit ? Color.white : DS.Palette.textTertiary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(canSubmit ? DS.Palette.accent : DS.Palette.surfaceSecondary)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmit)
+                }
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(DS.Font.micro)
+                        .foregroundStyle(DS.Palette.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(DS.Palette.warning.opacity(isPaneDimmed ? 0.04 : 0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(DS.Palette.warning.opacity(isPaneDimmed ? 0.25 : 0.45), lineWidth: 1)
+        )
+        .saturation(isPaneDimmed ? 0.35 : 1.0)
+        .opacity(isPaneDimmed ? 0.55 : 1.0)
+    }
+}
+
 /// Observe user scrolling without changing NSScrollView's delegate or handling input.
 private struct ActivityScrollObserver: NSViewRepresentable {
     var bottomSignal: Int
@@ -1463,7 +2071,7 @@ private struct ActivityScrollObserver: NSViewRepresentable {
             observer = NotificationCenter.default.addObserver(forName: NSScrollView.didLiveScrollNotification,
                 object: scroll, queue: .main) { [weak self, weak scroll] _ in
                     guard let self, let scroll, let document = scroll.documentView else { return }
-                    let bottom = document.bounds.maxY - scroll.contentView.bounds.maxY < 40
+                    let bottom = document.bounds.maxY - scroll.contentView.bounds.maxY < 72
                     if let value = self.transition.update(bottom) { self.changed?(value) }
                 }
             if lastBottomSignal != nil { scrollToBottomImmediate() }

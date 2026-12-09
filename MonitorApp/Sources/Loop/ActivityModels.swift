@@ -568,6 +568,19 @@ struct ExecutionActivityGroup: Identifiable, Equatable, Sendable {
     var latestPlan: TaskPlanSnapshot? = nil
     var startedAt: Date?
     var endedAt: Date?
+    var precomputedFoldedFeed: FoldedExecutionFeed? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id &&
+            lhs.steps == rhs.steps &&
+            lhs.latestPlan == rhs.latestPlan &&
+            lhs.startedAt == rhs.startedAt &&
+            lhs.endedAt == rhs.endedAt
+    }
+
+    mutating func prepareDisplayCache() {
+        precomputedFoldedFeed = computeFoldedFeed()
+    }
 
     var readCount: Int { steps.filter { $0.kind == .read || $0.kind == .search }.count }
     var editCount: Int { steps.filter { $0.kind == .edit }.count }
@@ -800,10 +813,14 @@ struct ExecutionActivityGroup: Identifiable, Equatable, Sendable {
         return rows
     }
 
-    /// Computes middle folding (`… 8 more actions (1 read, 7 commands) …`) when
-    /// a group contains more than ~5 visual rows, keeping the opening context and
-    /// the latest live actions immediately visible.
+    /// Returns precomputed middle folding when available so scrolling never re-allocates
+    /// or re-clips execution step strings.
     var foldedFeed: FoldedExecutionFeed {
+        if let precomputedFoldedFeed { return precomputedFoldedFeed }
+        return computeFoldedFeed()
+    }
+
+    private func computeFoldedFeed() -> FoldedExecutionFeed {
         let all = feedRows
         let headCount = (all.first?.isThought == true) ? 3 : 2
         let tailCount = 2
@@ -971,6 +988,7 @@ enum ChatTranscriptBuilder {
             if var group = pendingGroup {
                 if !group.steps.isEmpty {
                     group.latestPlan = latestPlan
+                    group.prepareDisplayCache()
                     entries.append(.executionGroup(group))
                 }
                 pendingGroup = nil

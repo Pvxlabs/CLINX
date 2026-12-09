@@ -269,7 +269,14 @@ struct WorkspacePaneView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .environment(\.isWorkspacePaneDimmed, isDimmed)
-                .environment(\.activateWorkspacePane, { focusWithoutAnimation() })
+                .environment(
+                    \.activateWorkspacePane,
+                    WorkspacePaneActivator(
+                        paneID: pane.id,
+                        isFocused: isFocused,
+                        action: { focusWithoutAnimation() }
+                    )
+                )
 
             if let latest = resolvedTask {
                 floatingTopControls(latest: latest)
@@ -469,9 +476,21 @@ struct WorkspacePaneView: View {
                 ObservationActivityView(observationID: id, service: store.observationService)
                     .id(store.activitySource + id)
             } else {
-                ActivityView(turns: turns, threadIdentity: threadID, service: store.activityService)
-                    .equatable()
-                    .id(store.activitySource + "::" + threadID)
+                ActivityView(
+                    turns: turns,
+                    threadIdentity: threadID,
+                    service: store.activityService,
+                    turnMetaRevision: turnMetaStore.revision,
+                    pendingFollowUp: turnMetaStore.pendingFollowUp,
+                    onAnswerQuestion: { task, input in
+                        let target = ConversationTurnStore.shared.resolveTarget(for: task)
+                        _ = try await DispatchClient.sendInput(target: target, taskRef: task.taskRef, input: input)
+                        store.wakePolling()
+                        await store.refresh()
+                    }
+                )
+                .equatable()
+                .id(store.activitySource + "::" + threadID)
             }
 
             PaneComposerView(
@@ -482,7 +501,7 @@ struct WorkspacePaneView: View {
                 },
                 onFocus: { workspace.focus(side) }
             )
-            .id(latest.executionIdentity)
+            .id(threadID)
         }
     }
 

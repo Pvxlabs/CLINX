@@ -73,6 +73,10 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     public var tmuxSession: String? = nil
     public var attachCommand: String? = nil
     public var attachNewCommand: String? = nil
+    /// Optional parent task link for continuous multi-turn conversations.
+    public var parentTaskId: String? = nil
+    /// Structured interactive question emitted when `stage == "WAITING_INPUT"` (e.g. `AskUserQuestion`).
+    public var pendingQuestion: PendingQuestion? = nil
 
     public init(
         schemaVersion: String,
@@ -114,7 +118,9 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         executionMode: String? = nil,
         tmuxSession: String? = nil,
         attachCommand: String? = nil,
-        attachNewCommand: String? = nil
+        attachNewCommand: String? = nil,
+        parentTaskId: String? = nil,
+        pendingQuestion: PendingQuestion? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.taskRef = taskRef
@@ -156,6 +162,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         self.tmuxSession = tmuxSession
         self.attachCommand = attachCommand
         self.attachNewCommand = attachNewCommand
+        self.parentTaskId = parentTaskId
+        self.pendingQuestion = pendingQuestion
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -167,6 +175,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         case menuState, observationId, nativeConversation, codexUri, observationFreshness
         case observationLivenessReason, observationLivenessValidUntil
         case executionMode, tmuxSession, attachCommand, attachNewCommand
+        case parentTaskId, pendingQuestion
     }
 
     public init(from decoder: Decoder) throws {
@@ -217,6 +226,95 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         tmuxSession = try c.decodeIfPresent(String.self, forKey: .tmuxSession)
         attachCommand = try c.decodeIfPresent(String.self, forKey: .attachCommand)
         attachNewCommand = try c.decodeIfPresent(String.self, forKey: .attachNewCommand)
+        parentTaskId = try? c.decodeIfPresent(String.self, forKey: .parentTaskId)
+        pendingQuestion = try? c.decodeIfPresent(PendingQuestion.self, forKey: .pendingQuestion)
+    }
+}
+
+public struct PendingQuestionOption: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { label }
+    public let label: String
+    public let description: String?
+
+    public init(label: String, description: String? = nil) {
+        self.label = label
+        self.description = description
+    }
+}
+
+public struct PendingQuestionItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(header ?? "")::\(question)" }
+    public let question: String
+    public let header: String?
+    public let options: [PendingQuestionOption]
+    public let multiSelect: Bool
+
+    public init(question: String, header: String? = nil, options: [PendingQuestionOption] = [], multiSelect: Bool = false) {
+        self.question = question
+        self.header = header
+        self.options = options
+        self.multiSelect = multiSelect
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case question, header, options, multiSelect
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        header = try c.decodeIfPresent(String.self, forKey: .header)
+        options = try c.decodeIfPresent([PendingQuestionOption].self, forKey: .options) ?? []
+        multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+    }
+}
+
+public struct PendingQuestion: Codable, Sendable, Equatable {
+    public let toolUseId: String?
+    public let question: String
+    public let header: String?
+    public let options: [PendingQuestionOption]
+    public let multiSelect: Bool
+    public let questions: [PendingQuestionItem]
+    public let truncated: Bool
+
+    public init(
+        toolUseId: String? = nil,
+        question: String,
+        header: String? = nil,
+        options: [PendingQuestionOption] = [],
+        multiSelect: Bool = false,
+        questions: [PendingQuestionItem] = [],
+        truncated: Bool = false
+    ) {
+        self.toolUseId = toolUseId
+        self.question = question
+        self.header = header
+        self.options = options
+        self.multiSelect = multiSelect
+        self.questions = questions
+        self.truncated = truncated
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case toolUseId, question, header, options, multiSelect, questions, truncated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        toolUseId = try c.decodeIfPresent(String.self, forKey: .toolUseId)
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        header = try c.decodeIfPresent(String.self, forKey: .header)
+        options = try c.decodeIfPresent([PendingQuestionOption].self, forKey: .options) ?? []
+        multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+        questions = try c.decodeIfPresent([PendingQuestionItem].self, forKey: .questions) ?? []
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+
+    public var effectiveQuestions: [PendingQuestionItem] {
+        if !questions.isEmpty { return questions }
+        guard !question.isEmpty || !options.isEmpty else { return [] }
+        return [PendingQuestionItem(question: question, header: header, options: options, multiSelect: multiSelect)]
     }
 }
 

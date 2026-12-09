@@ -175,8 +175,28 @@ private struct WorkspacePaneDimmedKey: EnvironmentKey {
     static let defaultValue: Bool = false
 }
 
+struct WorkspacePaneActivator: Equatable {
+    let paneID: UUID
+    let isFocused: Bool
+    let action: () -> Void
+
+    init(paneID: UUID = UUID(), isFocused: Bool = true, action: @escaping () -> Void = {}) {
+        self.paneID = paneID
+        self.isFocused = isFocused
+        self.action = action
+    }
+
+    func callAsFunction() {
+        action()
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.paneID == rhs.paneID && lhs.isFocused == rhs.isFocused
+    }
+}
+
 private struct ActivateWorkspacePaneKey: EnvironmentKey {
-    static let defaultValue: () -> Void = {}
+    static let defaultValue = WorkspacePaneActivator()
 }
 
 extension EnvironmentValues {
@@ -185,7 +205,7 @@ extension EnvironmentValues {
         set { self[WorkspacePaneDimmedKey.self] = newValue }
     }
 
-    var activateWorkspacePane: () -> Void {
+    var activateWorkspacePane: WorkspacePaneActivator {
         get { self[ActivateWorkspacePaneKey.self] }
         set { self[ActivateWorkspacePaneKey.self] = newValue }
     }

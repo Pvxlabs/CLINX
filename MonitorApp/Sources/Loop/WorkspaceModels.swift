@@ -481,14 +481,27 @@ final class WorkspaceStore: ObservableObject {
     // MARK: Task resolution
 
     /// Resolves a pane target to the thread's latest observed turn.
+    /// If `ref` is a freshly submitted follow-up turn not yet present in `store.allTasks`,
+    /// walks `parentTaskID` so the pane keeps rendering the existing conversation seamlessly.
     func resolve(target: PaneTarget, store: MonitorStore) -> ObservedTask? {
         guard case .thread(let ref, let executionRef) = target else { return nil }
         let tasks = store.allTasks
         let exact = tasks.first {
             $0.taskRef == ref && (executionRef == nil || $0.executionRef == executionRef)
         }
-        guard let base = exact ?? tasks.first(where: { $0.taskRef == ref }) else { return nil }
-        return store.conversationTurns(for: base).last ?? base
+        if let base = exact ?? tasks.first(where: { $0.taskRef == ref }) {
+            return store.conversationTurns(for: base).last ?? base
+        }
+        var cursor: String? = ConversationTurnStore.shared.parentTaskID(for: ref)
+        var hops = 0
+        while let parentRef = cursor, hops < 8 {
+            if let parentBase = tasks.first(where: { $0.taskRef == parentRef }) {
+                return store.conversationTurns(for: parentBase).last ?? parentBase
+            }
+            cursor = ConversationTurnStore.shared.parentTaskID(for: parentRef)
+            hops += 1
+        }
+        return nil
     }
 
     func threadTitle(for target: PaneTarget, store: MonitorStore) -> String {

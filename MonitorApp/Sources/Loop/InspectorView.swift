@@ -47,7 +47,13 @@ struct InspectorView: View {
                 ObservationActivityView(observationID: id, service: store.observationService)
                     .id(store.activitySource + id)
             } else {
-                ActivityView(turns: turns, threadIdentity: threadID, service: store.activityService)
+                ActivityView(
+                    turns: turns,
+                    threadIdentity: threadID,
+                    service: store.activityService,
+                    turnMetaRevision: turnMetaStore.revision,
+                    pendingFollowUp: turnMetaStore.pendingFollowUp
+                )
                     .equatable()
                     .id(store.activitySource + "::" + threadID)
             }

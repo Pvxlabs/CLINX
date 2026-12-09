@@ -486,7 +486,13 @@ final class ConversationTurnStore: ObservableObject {
     @Published private(set) var entries: [String: ConversationTurnMeta] = [:]
     @Published private(set) var geminiOrigins: [String: String] = [:]
     @Published private(set) var revision: Int = 0
-    @Published var pendingFollowUp: PendingFollowUp?
+    @Published var pendingFollowUp: PendingFollowUp? {
+        didSet {
+            if oldValue != pendingFollowUp {
+                revision &+= 1
+            }
+        }
+    }
 
     private let defaults: UserDefaults
     private var attemptedBackfillRefs: Set<String> = []
@@ -1272,6 +1278,72 @@ enum DispatchClient {
         }.value
     }
 
+    static func sendInput(
+        target: ExecutionTarget,
+        taskRef: String,
+        input: String
+    ) async throws -> String? {
+        let trimmedInput = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedInput.isEmpty else {
+            throw DispatchError.invalidArgument("回复内容不能为空")
+        }
+        let rpc: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": [
+                "name": "loop_send_input",
+                "arguments": [
+                    "task_ref": taskRef,
+                    "approved": true,
+                    "input": trimmedInput,
+                ],
+            ],
+        ]
+        var payload = try JSONSerialization.data(withJSONObject: rpc)
+        payload.append(0x0A)
+
+        return try await Task.detached(priority: .userInitiated) {
+            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec loop-mcp --stdio"
+            let output: (status: Int32, stdout: String, stderr: String)
+            switch target {
+            case .local:
+                output = runProcess(executable: "/bin/sh", arguments: ["-lc", cmd], stdinData: payload)
+            case .ssh(let alias):
+                output = runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-T", alias, cmd],
+                    stdinData: payload
+                )
+            }
+            if output.status != 0 && output.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw DispatchError.processFailed(err.isEmpty ? "发送交互回复失败（exit \(output.status)）" : err)
+            }
+            for line in output.stdout.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("{"),
+                      let data = trimmed.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let errorObj = obj["error"] as? [String: Any],
+                   let message = errorObj["message"] as? String {
+                    throw DispatchError.engineError(message)
+                }
+                if let result = obj["result"] as? [String: Any] {
+                    let isError = (result["isError"] as? Bool) ?? false
+                    let structured = result["structuredContent"] as? [String: Any]
+                    if isError {
+                        let code = structured?["error_code"] as? String ?? "ENGINE_REJECTED"
+                        throw DispatchError.engineError("发送回复被引擎拒绝：\(code)")
+                    }
+                    return structured?["stage"] as? String
+                }
+            }
+            let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw DispatchError.processFailed(err.isEmpty ? "未收到引擎的交互回复确认" : err)
+        }.value
+    }
+
     static func runProcess(executable: String, arguments: [String], stdinData: Data?) -> (status: Int32, stdout: String, stderr: String) {
         let raw = runProcess(executable: executable, arguments: arguments, stdinData: stdinData, captureRawStdout: false)
         return (raw.status, raw.stdout, raw.stderr)
@@ -1692,14 +1764,23 @@ final class DispatchStore: ObservableObject {
             if monitor.view != .recent && monitor.view != .active {
                 monitor.view = .recent
             }
+            monitor.wakePolling()
             await monitor.refresh()
             monitor.beginSelection(taskRef)
-            if !monitor.allTasks.contains(where: { $0.taskRef == taskRef }) {
+            let claimedReady = monitor.allTasks.first(where: { $0.taskRef == taskRef })?.executionRef?.isEmpty == false
+            if !claimedReady {
                 Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 700_000_000)
-                    await monitor.refresh()
-                    if monitor.selected == nil || monitor.selectedRef == taskRef {
-                        monitor.beginSelection(taskRef)
+                    for _ in 0..<12 {
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        monitor.wakePolling()
+                        await monitor.refresh()
+                        if monitor.selected == nil || monitor.selectedRef == taskRef {
+                            monitor.beginSelection(taskRef)
+                        }
+                        if let observed = monitor.allTasks.first(where: { $0.taskRef == taskRef }),
+                           (observed.executionRef?.isEmpty == false || observed.hasCanonicalTerminalState) {
+                            break
+                        }
                     }
                 }
             }
@@ -1815,19 +1896,28 @@ final class DispatchStore: ObservableObject {
             if monitor.view != .recent && monitor.view != .active {
                 monitor.view = .recent
             }
+            monitor.wakePolling()
             await monitor.refresh()
             monitor.advanceSelectionWithinThread(to: taskRef, expectedThreadIdentity: resolvedThreadID)
             ConversationTurnStore.shared.clearPendingFollowUpIfAppeared(in: monitor.allTasks)
 
-            // Keep optimistic bubble seamless until Observer returns the new turn row
-            if ConversationTurnStore.shared.pendingFollowUp?.id == pendingID {
+            // Always drive fast convergence until the follow-up turn is both observed
+            // in `allTasks` and assigned its claimed `executionRef` (so `ActivityStore` starts live streaming).
+            let alreadyClaimed: Bool = {
+                guard let observed = monitor.allTasks.first(where: { $0.taskRef == taskRef }) else { return false }
+                return observed.executionRef?.isEmpty == false || observed.hasCanonicalTerminalState
+            }()
+            if !alreadyClaimed || ConversationTurnStore.shared.pendingFollowUp?.id == pendingID {
                 Task { @MainActor in
-                    for _ in 0..<6 {
-                        try? await Task.sleep(nanoseconds: 650_000_000)
+                    for _ in 0..<16 {
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        monitor.wakePolling()
                         await monitor.refresh()
                         monitor.advanceSelectionWithinThread(to: taskRef, expectedThreadIdentity: resolvedThreadID)
                         ConversationTurnStore.shared.clearPendingFollowUpIfAppeared(in: monitor.allTasks)
-                        if ConversationTurnStore.shared.pendingFollowUp?.id != pendingID {
+                        if let observed = monitor.allTasks.first(where: { $0.taskRef == taskRef }),
+                           (observed.executionRef?.isEmpty == false || observed.hasCanonicalTerminalState),
+                           ConversationTurnStore.shared.pendingFollowUp?.id != pendingID {
                             break
                         }
                     }

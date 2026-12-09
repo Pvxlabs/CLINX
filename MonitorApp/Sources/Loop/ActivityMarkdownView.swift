@@ -25,9 +25,7 @@ struct ActivityMarkdownView: View, Equatable {
     }
 
     var body: some View {
-        let blocks = ActivityMarkdownBlockParser.split(
-            ActivityMarkdownBlockParser.stripDuplicateResultTail(text)
-        )
+        let blocks = ActivityMarkdownBlockParser.cachedBlocks(for: text)
         VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
@@ -100,6 +98,21 @@ private struct ActivityTableCardView: View {
         return matrix
     }
 
+    private func copyableTSV(matrix: [[String]]) -> String {
+        matrix.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+    }
+
+    private func copyableMarkdown(matrix: [[String]]) -> String {
+        guard let first = matrix.first else { return "" }
+        var lines: [String] = []
+        lines.append("| " + first.joined(separator: " | ") + " |")
+        lines.append("| " + first.map { _ in "---" }.joined(separator: " | ") + " |")
+        for row in matrix.dropFirst() {
+            lines.append("| " + row.joined(separator: " | ") + " |")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     var body: some View {
         let matrix = allRows
         let cellSize = max(11.5, style.bodySize - 1.5)
@@ -128,51 +141,48 @@ private struct ActivityTableCardView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(DS.Palette.border, lineWidth: 1)
         )
+        .contextMenu {
+            Button("复制表格（TSV）") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(copyableTSV(matrix: matrix), forType: .string)
+            }
+            Button("复制表格（Markdown）") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(copyableMarkdown(matrix: matrix), forType: .string)
+            }
+        }
         .saturation(isPaneDimmed ? 0.35 : 1.0)
         .opacity(isPaneDimmed ? 0.48 : 1.0)
     }
 }
 
 /// Wraps ultra-wide tables in a horizontal scroll view while keeping normal 1–5 column tables
-/// directly constrained to the card width so columns always span 100% edge-to-edge.
+/// directly constrained to the card width with zero `GeometryReader` `@State` layout bounce.
 private struct ActivityAdaptiveTableContainer<Content: View>: View {
     let columnCount: Int
     @ViewBuilder var content: () -> Content
-    @State private var containerWidth: CGFloat = 0
 
     private var minReadableWidth: CGFloat {
         CGFloat(columnCount) * 104
     }
 
     var body: some View {
-        let requiresScroll = columnCount > 5 || (containerWidth > 0 && minReadableWidth > containerWidth)
         Group {
-            if requiresScroll {
+            if columnCount > 5 {
                 ScrollView(.horizontal, showsIndicators: true) {
                     content()
-                        .frame(minWidth: max(containerWidth, minReadableWidth))
+                        .frame(minWidth: minReadableWidth)
                 }
             } else {
                 content()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { containerWidth = proxy.size.width }
-                    .onChange(of: proxy.size.width) { newWidth in
-                        if abs(containerWidth - newWidth) > 0.5 {
-                            containerWidth = newWidth
-                        }
-                    }
-            }
-        )
     }
 }
 
-/// Individual table cell backed by deterministic AppKit TextKit 1 measurement (`IntrinsicTextHostView`)
-/// so multi-line cell heights are exact at the final column width and never overlap adjacent rows.
+/// Zero-gesture cached SwiftUI table cell (eliminates dozens of per-cell tracking areas
+/// and selection gesture recognizers during scroll).
 private struct ActivityTableCellView: View {
     let rawText: String
     let style: TypographyStyle
@@ -180,12 +190,16 @@ private struct ActivityTableCellView: View {
     let isHeader: Bool
 
     var body: some View {
-        SelectableTableCellTextView(
-            rawText: rawText,
-            style: style,
-            fontSize: fontSize,
-            isHeader: isHeader
+        Text(
+            SelectableMarkdownRenderer.cachedCellAttributedString(
+                rawText,
+                style: style,
+                fontSize: fontSize,
+                isHeader: isHeader
+            )
         )
+        .lineSpacing(isHeader ? 2.0 : 3.0)
+        .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 14)
         .padding(.vertical, isHeader ? 9 : 9.5)
@@ -201,86 +215,56 @@ private struct ActivityTableCellView: View {
     }
 }
 
-private struct SelectableTableCellTextView: NSViewRepresentable {
-    let rawText: String
-    let style: TypographyStyle
-    let fontSize: CGFloat
-    let isHeader: Bool
-
-    func makeNSView(context: Context) -> IntrinsicTextHostView {
-        let host = IntrinsicTextHostView(initialWidth: 180)
-        host.textView.onActivatePane = context.environment.activateWorkspacePane
-        apply(to: host)
-        return host
-    }
-
-    func updateNSView(_ nsView: IntrinsicTextHostView, context: Context) {
-        nsView.textView.onActivatePane = context.environment.activateWorkspacePane
-        apply(to: nsView)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IntrinsicTextHostView, context: Context) -> CGSize? {
-        if proposal.width == nil {
-            let singleLine = MarkdownTableMetrics.estimatedWidth(
-                for: rawText,
-                fontSize: fontSize,
-                isHeader: isHeader
-            )
-            let naturalTextWidth = max(44, singleLine - MarkdownTableMetrics.cellHorizontalPadding)
-            return CGSize(width: naturalTextWidth, height: ceil(fontSize + 6))
-        }
-        return nsView.measure(proposedWidth: proposal.width)
-    }
-
-    private func apply(to host: IntrinsicTextHostView) {
-        let tv = host.textView
-        let sig = "cell|\(isHeader)|\(fontSize)|\(style.rawSignature)|\(rawText)"
-        guard tv.renderSignature != sig else { return }
-        let oldSelection = tv.selectedRange()
-        tv.renderSignature = sig
-
-        let pStyle = NSMutableParagraphStyle()
-        pStyle.lineSpacing = isHeader ? 2.0 : 3.0
-        let attributed = SelectableMarkdownRenderer.formatCellInline(
-            rawText,
-            style: style,
-            fontSize: fontSize,
-            isHeader: isHeader,
-            paragraphStyle: pStyle
-        )
-        tv.backingStorage.setAttributedString(attributed)
-        if oldSelection.length > 0,
-           NSMaxRange(oldSelection) <= (tv.string as NSString).length {
-            tv.setSelectedRange(oldSelection)
-        }
-        host.invalidateMeasureCache()
-        host.needsLayout = true
-        tv.needsDisplay = true
-    }
-}
-
-/// Deterministic two-pass table grid layout:
+/// Deterministic two-pass table grid layout with Layout cache:
 /// 1. Resolves column widths that ALWAYS sum to the full proposed container width (zero right-side gap).
-/// 2. Measures every cell's exact TextKit 1 wrapped height at its resolved column width (zero vertical overlap).
+/// 2. Caches resolved column widths and row heights across `sizeThatFits` and `placeSubviews`.
 private struct ActivityTableGridLayout: Layout {
     let columnCount: Int
     let rowCount: Int
 
-    private struct Metrics {
+    struct Metrics {
         let columnWidths: [CGFloat]
         let rowHeights: [CGFloat]
         let totalWidth: CGFloat
         let totalHeight: CGFloat
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let metrics = computeMetrics(proposal: proposal, subviews: subviews)
+    struct Cache {
+        var proposedWidth: CGFloat? = nil
+        var subviewCount: Int = -1
+        var metrics: Metrics? = nil
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
+
+    private func resolvedMetrics(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> Metrics {
+        let keyWidth = proposal.width.map { floor($0) }
+        if let cached = cache.metrics,
+           cache.subviewCount == subviews.count,
+           cache.proposedWidth == keyWidth {
+            return cached
+        }
+        let computed = computeMetrics(proposal: proposal, subviews: subviews)
+        cache.proposedWidth = keyWidth
+        cache.subviewCount = subviews.count
+        cache.metrics = computed
+        return computed
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let metrics = resolvedMetrics(proposal: proposal, subviews: subviews, cache: &cache)
         return CGSize(width: metrics.totalWidth, height: metrics.totalHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         let effectiveProposal = ProposedViewSize(width: bounds.width, height: proposal.height)
-        let metrics = computeMetrics(proposal: effectiveProposal, subviews: subviews)
+        let metrics = resolvedMetrics(proposal: effectiveProposal, subviews: subviews, cache: &cache)
         guard subviews.count >= rowCount * columnCount else { return }
 
         var y = bounds.minY
@@ -424,7 +408,28 @@ private enum ActivityMarkdownBlock: Equatable {
     case table(headers: [String], rows: [[String]])
 }
 
+private final class CachedMarkdownBlocks: NSObject {
+    let blocks: [ActivityMarkdownBlock]
+    init(_ blocks: [ActivityMarkdownBlock]) { self.blocks = blocks }
+}
+
 private enum ActivityMarkdownBlockParser {
+    private static let blockCache: NSCache<NSString, CachedMarkdownBlocks> = {
+        let cache = NSCache<NSString, CachedMarkdownBlocks>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func cachedBlocks(for raw: String) -> [ActivityMarkdownBlock] {
+        let key = raw as NSString
+        if let hit = blockCache.object(forKey: key) {
+            return hit.blocks
+        }
+        let blocks = split(stripDuplicateResultTail(raw))
+        blockCache.setObject(CachedMarkdownBlocks(blocks), forKey: key)
+        return blocks
+    }
+
     /// Removes duplicate `Result · COMPLETED` / `Result · PASS` tail sections when an historical
     /// transcript concatenated both the assistant reply and the identical final result summary.
     static func stripDuplicateResultTail(_ raw: String) -> String {
@@ -574,6 +579,16 @@ private enum ActivityMarkdownBlockParser {
                 continue
             }
 
+            // 4. Split long prose sections at headings or paragraph breaks so individual
+            //    backing CALayers stay compact (~250–600pt) for instant GPU compositing.
+            if trimmed.hasPrefix("#"), proseBuffer.count >= 10 {
+                flushProse()
+            } else if trimmed.isEmpty, proseBuffer.count >= 28 {
+                flushProse()
+                idx += 1
+                continue
+            }
+
             proseBuffer.append(rawLine)
             idx += 1
         }
@@ -638,7 +653,7 @@ struct ActivityPlainTextView: View {
     }
 }
 
-// MARK: - AppKit TextKit 1 Views (Strongly Retaining NSTextStorage & NSLayoutManager)
+// MARK: - AppKit TextKit 1 Views (Static GPU-Cached Layer + On-Demand Interactive NSTextView)
 
 /// Note: `NSTextView(frame:textContainer:)` does NOT retain `NSTextStorage` or
 /// `NSLayoutManager` (`NSLayoutManager.textStorage` is unowned/weak in AppKit!).
@@ -650,10 +665,22 @@ class RetainedTextKit1TextView: NSTextView {
     let backingContainer: NSTextContainer
     var renderSignature: String = ""
     var onActivatePane: (() -> Void)?
+    var onResignWithoutSelection: (() -> Void)?
 
     override func mouseDown(with event: NSEvent) {
         onActivatePane?()
         super.mouseDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned && selectedRange().length == 0 {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.selectedRange().length == 0 else { return }
+                self.onResignWithoutSelection?()
+            }
+        }
+        return resigned
     }
 
     init(initialWidth: CGFloat, scrollable: Bool) {
@@ -679,6 +706,11 @@ class RetainedTextKit1TextView: NSTextView {
         isRichText = true
         importsGraphics = false
         drawsBackground = false
+        allowsUndo = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
         isVerticallyResizable = scrollable
         isHorizontallyResizable = false
         if scrollable {
@@ -699,9 +731,9 @@ class RetainedTextKit1TextView: NSTextView {
     }
 }
 
-/// Non-scrolling `NSTextView` that forwards scroll-wheel events straight down
-/// the responder chain to the outer SwiftUI `ScrollView` without creating an
-/// `enclosingScrollView` responder loop, preserving smooth 120Hz trackpad/mouse momentum.
+/// Non-scrolling `NSTextView` mounted ONLY on the single block the user is actively
+/// selecting or clicking, eliminating 120Hz `enclosingScrollView` bounds-change storms
+/// and `NSTrackingArea` hit-tests across off-selection blocks during window scrolling.
 final class PassthroughSelectableTextView: RetainedTextKit1TextView {
     init(initialWidth: CGFloat = ActivityMarkdownView.readingWidth) {
         super.init(initialWidth: initialWidth, scrollable: false)
@@ -713,10 +745,22 @@ final class PassthroughSelectableTextView: RetainedTextKit1TextView {
     }
 }
 
-/// Flipped container `NSView` that pins `PassthroughSelectableTextView` to the
-/// exact bounds proposed by SwiftUI and caches deterministic TextKit 1 heights.
+/// Flipped static TextKit 1 `NSView` backed by a cached GPU `CALayer` (`onSetNeedsDisplay`).
+///
+/// While idle or scrolling, zero `NSTextView` subviews exist (zero `NSClipView` bounds
+/// observers, zero `_NSTextViewBackingLayer` dynamic tile rasterizations, zero tracking areas).
+/// On `mouseDown` / `rightMouseDown`, promotes seamlessly to a live `PassthroughSelectableTextView`
+/// with identical TextKit 1 metrics (0.0pt layout shift) for native drag selection, Cmd+C, and links.
 final class IntrinsicTextHostView: NSView {
-    let textView: PassthroughSelectableTextView
+    private static weak var currentActiveHost: IntrinsicTextHostView?
+
+    let backingStorage: NSTextStorage
+    let backingLayout: NSLayoutManager
+    let backingContainer: NSTextContainer
+    var renderSignature: String = ""
+    var onActivatePane: (() -> Void)?
+
+    private var activeTextView: PassthroughSelectableTextView?
     private var cachedMeasureSignature: String = ""
     private var cachedMeasuredWidth: CGFloat = -1
     private var cachedMeasuredSize: CGSize = .zero
@@ -724,14 +768,26 @@ final class IntrinsicTextHostView: NSView {
     override var isFlipped: Bool { true }
 
     init(initialWidth: CGFloat = 520) {
-        self.textView = PassthroughSelectableTextView(initialWidth: initialWidth)
-        super.init(frame: NSRect(x: 0, y: 0, width: initialWidth, height: 22))
+        let width = max(80, initialWidth)
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(containerSize: NSSize(
+            width: width,
+            height: CGFloat.greatestFiniteMagnitude
+        ))
+        container.widthTracksTextView = false
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+
+        self.backingStorage = storage
+        self.backingLayout = layout
+        self.backingContainer = container
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 22))
+
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         autoresizesSubviews = true
-        textView.autoresizingMask = [.width, .height]
-        textView.frame = bounds
-        addSubview(textView)
     }
 
     @available(*, unavailable)
@@ -739,57 +795,174 @@ final class IntrinsicTextHostView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func setAttributedText(_ attributed: NSAttributedString, signature: String) {
+        guard renderSignature != signature else { return }
+        renderSignature = signature
+        backingStorage.setAttributedString(attributed)
+        if let tv = activeTextView {
+            let oldSelection = tv.selectedRange()
+            tv.renderSignature = signature
+            tv.backingStorage.setAttributedString(attributed)
+            if oldSelection.length > 0,
+               NSMaxRange(oldSelection) <= (tv.string as NSString).length {
+                tv.setSelectedRange(oldSelection)
+            }
+            tv.needsDisplay = true
+        }
+        invalidateMeasureCache()
+        needsLayout = true
+        needsDisplay = true
+    }
+
     func invalidateMeasureCache() {
         cachedMeasuredWidth = -1
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .iBeam)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            demoteInteractiveTextView()
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         let oldSize = frame.size
         super.setFrameSize(newSize)
-        if abs(oldSize.width - newSize.width) > 0.5 || abs(oldSize.height - newSize.height) > 0.5 {
-            syncTextViewFrame()
+        let widthChanged = abs(oldSize.width - newSize.width) > 0.5
+        let heightChanged = abs(oldSize.height - newSize.height) > 0.5
+        if widthChanged || heightChanged {
+            syncContainerAndActiveTextView()
+            if widthChanged || activeTextView == nil {
+                needsDisplay = true
+            }
         }
     }
 
     override func layout() {
         super.layout()
-        syncTextViewFrame()
+        syncContainerAndActiveTextView()
     }
 
-    private func syncTextViewFrame() {
+    private func syncContainerAndActiveTextView() {
         let width = max(40, bounds.width)
-        if abs(textView.backingContainer.containerSize.width - width) > 0.5 {
-            textView.backingContainer.containerSize = NSSize(
+        if abs(backingContainer.containerSize.width - width) > 0.5 {
+            backingContainer.containerSize = NSSize(
                 width: width,
                 height: CGFloat.greatestFiniteMagnitude
             )
         }
-        if textView.frame != bounds {
-            textView.frame = bounds
+        if let tv = activeTextView {
+            if abs(tv.backingContainer.containerSize.width - width) > 0.5 {
+                tv.backingContainer.containerSize = NSSize(
+                    width: width,
+                    height: CGFloat.greatestFiniteMagnitude
+                )
+            }
+            if tv.frame != bounds {
+                tv.frame = bounds
+            }
         }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard activeTextView == nil, backingStorage.length > 0 else { return }
+        let width = max(40, bounds.width)
+        if abs(backingContainer.containerSize.width - width) > 0.5 {
+            backingContainer.containerSize = NSSize(
+                width: width,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        }
+        let glyphRange = backingLayout.glyphRange(for: backingContainer)
+        guard glyphRange.length > 0 else { return }
+        backingLayout.drawBackground(forGlyphRange: glyphRange, at: .zero)
+        backingLayout.drawGlyphs(forGlyphRange: glyphRange, at: .zero)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onActivatePane?()
+        if Self.currentActiveHost !== self {
+            Self.currentActiveHost?.demoteInteractiveTextView()
+        }
+        let tv = ensureInteractiveTextView()
+        window?.makeFirstResponder(tv)
+        tv.mouseDown(with: event)
+        if tv.selectedRange().length == 0 {
+            demoteInteractiveTextView()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onActivatePane?()
+        if Self.currentActiveHost !== self {
+            Self.currentActiveHost?.demoteInteractiveTextView()
+        }
+        let tv = ensureInteractiveTextView()
+        window?.makeFirstResponder(tv)
+        tv.rightMouseDown(with: event)
+    }
+
+    private func ensureInteractiveTextView() -> PassthroughSelectableTextView {
+        if let existing = activeTextView {
+            existing.onActivatePane = onActivatePane
+            return existing
+        }
+        let width = max(40, bounds.width)
+        let tv = PassthroughSelectableTextView(initialWidth: width)
+        tv.autoresizingMask = [.width, .height]
+        tv.frame = bounds
+        tv.backingContainer.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        tv.renderSignature = renderSignature
+        tv.backingStorage.setAttributedString(backingStorage)
+        tv.backingLayout.ensureLayout(for: tv.backingContainer)
+        tv.onActivatePane = onActivatePane
+        tv.onResignWithoutSelection = { [weak self] in
+            self?.demoteInteractiveTextView()
+        }
+        activeTextView = tv
+        Self.currentActiveHost = self
+        addSubview(tv)
+        needsDisplay = true
+        return tv
+    }
+
+    func demoteInteractiveTextView() {
+        guard let tv = activeTextView else { return }
+        activeTextView = nil
+        if Self.currentActiveHost === self {
+            Self.currentActiveHost = nil
+        }
+        tv.removeFromSuperview()
+        needsDisplay = true
     }
 
     func measure(proposedWidth: CGFloat?) -> CGSize {
         let fallbackWidth = bounds.width > 60 ? bounds.width : 520
         let resolvedProposal = (proposedWidth?.isFinite == true) ? proposedWidth : nil
         let width = round(max(40, resolvedProposal ?? fallbackWidth))
-        let sig = textView.renderSignature
-        if sig == cachedMeasureSignature && abs(width - cachedMeasuredWidth) < 0.5 {
+        if renderSignature == cachedMeasureSignature && abs(width - cachedMeasuredWidth) < 0.5 {
             return cachedMeasuredSize
         }
-        if abs(textView.backingContainer.containerSize.width - width) > 0.5 {
-            textView.backingContainer.containerSize = NSSize(
+        if abs(backingContainer.containerSize.width - width) > 0.5 {
+            backingContainer.containerSize = NSSize(
                 width: width,
                 height: CGFloat.greatestFiniteMagnitude
             )
         }
-        if abs(textView.frame.width - width) > 0.5 {
-            textView.frame.size.width = width
-        }
-        textView.backingLayout.ensureLayout(for: textView.backingContainer)
-        let used = textView.backingLayout.usedRect(for: textView.backingContainer)
+        backingLayout.ensureLayout(for: backingContainer)
+        let used = backingLayout.usedRect(for: backingContainer)
         let size = CGSize(width: width, height: ceil(max(18, used.height + 4)))
-        cachedMeasureSignature = sig
+        cachedMeasureSignature = renderSignature
         cachedMeasuredWidth = width
         cachedMeasuredSize = size
         return size
@@ -822,7 +995,7 @@ struct SelectableScrollTextView: NSViewRepresentable {
 
         let tv = RetainedTextKit1TextView(initialWidth: 480, scrollable: true)
         tv.isRichText = false
-        tv.onActivatePane = context.environment.activateWorkspacePane
+        tv.onActivatePane = context.environment.activateWorkspacePane.action
         scroll.documentView = tv
         scroll.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
         apply(to: tv)
@@ -835,7 +1008,7 @@ struct SelectableScrollTextView: NSViewRepresentable {
             scroll.alphaValue = targetAlpha
         }
         guard let tv = scroll.documentView as? RetainedTextKit1TextView else { return }
-        tv.onActivatePane = context.environment.activateWorkspacePane
+        tv.onActivatePane = context.environment.activateWorkspacePane.action
         apply(to: tv)
     }
 
@@ -880,7 +1053,7 @@ struct SelectableInlineTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> IntrinsicTextHostView {
         let host = IntrinsicTextHostView()
         host.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
-        host.textView.onActivatePane = context.environment.activateWorkspacePane
+        host.onActivatePane = context.environment.activateWorkspacePane.action
         apply(to: host)
         return host
     }
@@ -890,7 +1063,7 @@ struct SelectableInlineTextView: NSViewRepresentable {
         if abs(nsView.alphaValue - targetAlpha) > 0.01 {
             nsView.alphaValue = targetAlpha
         }
-        nsView.textView.onActivatePane = context.environment.activateWorkspacePane
+        nsView.onActivatePane = context.environment.activateWorkspacePane.action
         apply(to: nsView)
     }
 
@@ -899,33 +1072,20 @@ struct SelectableInlineTextView: NSViewRepresentable {
     }
 
     private func apply(to host: IntrinsicTextHostView) {
-        let tv = host.textView
         let resolvedSize = fontSizeOverride ?? (monospaced ? style.monoSize : style.bodySize)
         let hasColorOverride = colorOverride != nil
         let sig = "plain|\(monospaced)|\(resolvedSize)|\(hasColorOverride)|\(style.rawSignature)|\(text)"
-        guard tv.renderSignature != sig else { return }
-        let oldSelection = tv.selectedRange()
-        tv.renderSignature = sig
-
-        let font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: resolvedSize, weight: .regular)
-            : SelectableMarkdownRenderer.baseFont(for: style, size: resolvedSize)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = lineSpacingOverride ?? max(3, style.paragraphSpacing * 0.65)
-        let targetColor = colorOverride ?? DS.Palette.textPrimary
-        let attributed = NSAttributedString(string: text, attributes: [
-            .font: font,
-            .foregroundColor: NSColor(targetColor),
-            .paragraphStyle: paragraph,
-        ])
-        tv.backingStorage.setAttributedString(attributed)
-        if oldSelection.length > 0,
-           NSMaxRange(oldSelection) <= (tv.string as NSString).length {
-            tv.setSelectedRange(oldSelection)
-        }
-        host.invalidateMeasureCache()
-        host.needsLayout = true
-        tv.needsDisplay = true
+        guard host.renderSignature != sig else { return }
+        let attributed = SelectableMarkdownRenderer.cachedPlainAttributedString(
+            text,
+            style: style,
+            monospaced: monospaced,
+            resolvedSize: resolvedSize,
+            colorOverride: colorOverride,
+            lineSpacingOverride: lineSpacingOverride,
+            cacheKey: sig
+        )
+        host.setAttributedText(attributed, signature: sig)
     }
 }
 
@@ -936,7 +1096,7 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
     func makeNSView(context: Context) -> IntrinsicTextHostView {
         let host = IntrinsicTextHostView()
         host.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
-        host.textView.onActivatePane = context.environment.activateWorkspacePane
+        host.onActivatePane = context.environment.activateWorkspacePane.action
         apply(to: host)
         return host
     }
@@ -946,7 +1106,7 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
         if abs(nsView.alphaValue - targetAlpha) > 0.01 {
             nsView.alphaValue = targetAlpha
         }
-        nsView.textView.onActivatePane = context.environment.activateWorkspacePane
+        nsView.onActivatePane = context.environment.activateWorkspacePane.action
         apply(to: nsView)
     }
 
@@ -955,21 +1115,10 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
     }
 
     private func apply(to host: IntrinsicTextHostView) {
-        let tv = host.textView
         let sig = "md3|\(style.rawSignature)|\(text)"
-        guard tv.renderSignature != sig else { return }
-        let oldSelection = tv.selectedRange()
-        tv.renderSignature = sig
-
+        guard host.renderSignature != sig else { return }
         let attributed = SelectableMarkdownRenderer.render(text, style: style)
-        tv.backingStorage.setAttributedString(attributed)
-        if oldSelection.length > 0,
-           NSMaxRange(oldSelection) <= (tv.string as NSString).length {
-            tv.setSelectedRange(oldSelection)
-        }
-        host.invalidateMeasureCache()
-        host.needsLayout = true
-        tv.needsDisplay = true
+        host.setAttributedText(attributed, signature: sig)
     }
 }
 
@@ -1033,6 +1182,81 @@ enum SelectableMarkdownRenderer {
         return false
     }
 
+    private final class BoxedSwiftAttributedString: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let renderCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 512
+        return cache
+    }()
+
+    private static let plainCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 512
+        return cache
+    }()
+
+    private static let cellCache: NSCache<NSString, BoxedSwiftAttributedString> = {
+        let cache = NSCache<NSString, BoxedSwiftAttributedString>()
+        cache.countLimit = 1536
+        return cache
+    }()
+
+    static func cachedPlainAttributedString(
+        _ text: String,
+        style: TypographyStyle,
+        monospaced: Bool,
+        resolvedSize: CGFloat,
+        colorOverride: Color?,
+        lineSpacingOverride: CGFloat?,
+        cacheKey: String
+    ) -> NSAttributedString {
+        let key = cacheKey as NSString
+        if let hit = plainCache.object(forKey: key) {
+            return hit
+        }
+        let font = monospaced
+            ? NSFont.monospacedSystemFont(ofSize: resolvedSize, weight: .regular)
+            : baseFont(for: style, size: resolvedSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacingOverride ?? max(3, style.paragraphSpacing * 0.65)
+        let targetColor = colorOverride ?? DS.Palette.textPrimary
+        let attributed = NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: NSColor(targetColor),
+            .paragraphStyle: paragraph,
+        ])
+        plainCache.setObject(attributed, forKey: key)
+        return attributed
+    }
+
+    static func cachedCellAttributedString(
+        _ text: String,
+        style: TypographyStyle,
+        fontSize: CGFloat,
+        isHeader: Bool
+    ) -> AttributedString {
+        let key = "cell|\(isHeader)|\(fontSize)|\(style.rawSignature)|\(text)" as NSString
+        if let hit = cellCache.object(forKey: key) {
+            return hit.value
+        }
+        let pStyle = NSMutableParagraphStyle()
+        pStyle.lineSpacing = isHeader ? 2.0 : 3.0
+        let nsAttr = formatCellInline(
+            text,
+            style: style,
+            fontSize: fontSize,
+            isHeader: isHeader,
+            paragraphStyle: pStyle
+        )
+        let converted = (try? AttributedString(nsAttr, including: \.appKit)) ?? AttributedString(text)
+        cellCache.setObject(BoxedSwiftAttributedString(converted), forKey: key)
+        return converted
+    }
+
     static func formatCellInline(
         _ text: String,
         style: TypographyStyle,
@@ -1052,6 +1276,16 @@ enum SelectableMarkdownRenderer {
     }
 
     static func render(_ markdown: String, style: TypographyStyle) -> NSAttributedString {
+        let cacheKey = "\(style.rawSignature)|\(markdown)" as NSString
+        if let cached = renderCache.object(forKey: cacheKey) {
+            return cached
+        }
+        let built = renderUncached(markdown, style: style)
+        renderCache.setObject(built, forKey: cacheKey)
+        return built
+    }
+
+    private static func renderUncached(_ markdown: String, style: TypographyStyle) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var idx = 0
