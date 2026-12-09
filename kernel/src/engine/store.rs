@@ -261,6 +261,67 @@ CREATE INDEX IF NOT EXISTS experiments_verdict_created
   ON experiments(verdict, created_at DESC);
 "#;
 
+/// Opt-in multi-round autonomous research campaigns, staged funnels,
+/// isolated worktrees and independent Critic audit tracking.
+const CAMPAIGN_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS campaigns (
+  campaign_ref          TEXT PRIMARY KEY,
+  workspace             TEXT NOT NULL,
+  project               TEXT NOT NULL,
+  title                 TEXT NOT NULL,
+  goal                  TEXT NOT NULL,
+  strategy_tag          TEXT,
+  provider              TEXT NOT NULL CHECK (provider IN ('claude','agy')),
+  model                 TEXT,
+  critic_provider       TEXT CHECK (critic_provider IS NULL OR critic_provider IN ('claude','agy')),
+  critic_model          TEXT,
+  execution_mode        TEXT NOT NULL DEFAULT 'tmux',
+  state                 TEXT NOT NULL CHECK (state IN
+                          ('RUNNING','WAITING_CRITIC','WAITING_APPROVAL',
+                           'PROMOTED','STOPPED_NOGO','CANCELLED','FAILED')),
+  current_round         INTEGER NOT NULL DEFAULT 1,
+  current_stage         INTEGER NOT NULL DEFAULT 1,
+  max_rounds            INTEGER NOT NULL DEFAULT 6,
+  max_wall_time_s       INTEGER NOT NULL DEFAULT 14400,
+  max_no_improve_streak INTEGER NOT NULL DEFAULT 3,
+  no_improve_streak     INTEGER NOT NULL DEFAULT 0,
+  funnel_stages_json    TEXT,
+  primary_metric        TEXT,
+  best_metric           REAL,
+  best_exp_ref          TEXT,
+  active_task_ref       TEXT,
+  critic_task_ref       TEXT,
+  last_decision_json    TEXT,
+  stop_reason           TEXT,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL,
+  completed_at          TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS campaign_rounds (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_ref    TEXT NOT NULL REFERENCES campaigns(campaign_ref) ON DELETE CASCADE,
+  round_num       INTEGER NOT NULL,
+  stage           INTEGER NOT NULL,
+  role            TEXT NOT NULL CHECK (role IN ('RESEARCHER','CRITIC')),
+  task_ref        TEXT NOT NULL UNIQUE,
+  worktree_path   TEXT,
+  git_branch      TEXT,
+  decision_action TEXT,
+  decision_json   TEXT,
+  metric_value    REAL,
+  created_at      TEXT NOT NULL,
+  completed_at    TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS campaigns_state_updated
+  ON campaigns(state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS campaigns_workspace_created
+  ON campaigns(workspace, created_at DESC);
+CREATE INDEX IF NOT EXISTS campaign_rounds_campaign
+  ON campaign_rounds(campaign_ref, round_num ASC, id ASC);
+"#;
+
 /// External event retention: keep seven days and at most this many rows per
 /// session. Both bounds are applied transactionally after every append.
 pub const EXTERNAL_EVENT_RETENTION_DAYS: i64 = 7;
@@ -367,6 +428,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     }
     db(transaction.execute_batch(EXTERNAL_MIGRATION))?;
     db(transaction.execute_batch(EXPERIMENT_MIGRATION))?;
+    db(transaction.execute_batch(CAMPAIGN_MIGRATION))?;
     db(transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -483,6 +545,45 @@ pub struct ExperimentFilter {
     pub verdict: Option<String>,
     pub task_ref: Option<String>,
     pub sort_metric: Option<String>,
+    pub limit: usize,
+}
+
+/// Creation request for an opt-in multi-round research Campaign.
+#[derive(Clone, Debug)]
+pub struct CampaignCreate {
+    pub workspace: String,
+    pub title: Option<String>,
+    pub goal: String,
+    pub strategy_tag: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub critic_provider: Option<String>,
+    pub critic_model: Option<String>,
+    pub execution_mode: Option<String>,
+    pub max_rounds: i64,
+    pub max_wall_time_s: i64,
+    pub max_no_improve_streak: i64,
+    pub funnel_stages_json: Option<String>,
+    pub primary_metric: Option<String>,
+}
+
+/// Registration record linking one task to a Campaign round/stage/role.
+#[derive(Clone, Debug)]
+pub struct CampaignRoundCreate {
+    pub campaign_ref: String,
+    pub round_num: i64,
+    pub stage: i64,
+    pub role: String,
+    pub task_ref: String,
+    pub worktree_path: Option<String>,
+    pub git_branch: Option<String>,
+}
+
+/// Query filter for `Store::list_campaigns`.
+#[derive(Clone, Debug, Default)]
+pub struct CampaignFilter {
+    pub state: Option<String>,
+    pub workspace: Option<String>,
     pub limit: usize,
 }
 
@@ -2047,6 +2148,8 @@ impl Store {
         let _ = prune_managed_events_tx(&transaction, Some(task_ref), &managed_event_cutoff())?;
         db(transaction.commit())?;
         let _ = connection.execute_batch("PRAGMA incremental_vacuum(64);");
+        drop(connection);
+        let _ = crate::engine::campaigns::on_task_finished(self, task_ref);
         Ok(())
     }
 
@@ -2948,6 +3051,300 @@ impl Store {
                 )
                 .optional())
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Multi-round research Campaigns (`campaigns` & `campaign_rounds`).
+    // ------------------------------------------------------------------
+
+    pub fn create_campaign(&self, req: CampaignCreate) -> Result<model::CampaignRow> {
+        if !model::provider_supported(&req.provider) {
+            return Err("PROVIDER_UNSUPPORTED".into());
+        }
+        if let Some(cp) = req.critic_provider.as_deref()
+            && !model::provider_supported(cp)
+        {
+            return Err("CRITIC_PROVIDER_UNSUPPORTED".into());
+        }
+        let goal = req.goal.trim().to_owned();
+        if goal.is_empty() {
+            return Err("CAMPAIGN_GOAL_REQUIRED".into());
+        }
+        let workspace = model::normalize_workspace(&req.workspace)?
+            .to_string_lossy()
+            .into_owned();
+        let project = model::project_name(Path::new(&workspace));
+        let title = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| model::default_title(&goal));
+        let execution_mode =
+            model::resolve_execution_mode(&req.provider, req.execution_mode.as_deref())?;
+        let campaign_ref = model::new_campaign_ref()?;
+        let max_rounds = req.max_rounds.clamp(1, 100);
+        let max_wall_time_s = req.max_wall_time_s.max(0);
+        let max_no_improve_streak = req.max_no_improve_streak.max(0);
+        let now = model::now();
+
+        let connection = self.lock()?;
+        db(connection.execute(
+            "INSERT INTO campaigns (campaign_ref, workspace, project, title, goal, strategy_tag, \
+             provider, model, critic_provider, critic_model, execution_mode, state, \
+             current_round, current_stage, max_rounds, max_wall_time_s, max_no_improve_streak, \
+             no_improve_streak, funnel_stages_json, primary_metric, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'RUNNING',1,1,?12,?13,?14,0,?15,?16,?17,?17)",
+            params![
+                campaign_ref,
+                workspace,
+                project,
+                title,
+                goal,
+                req.strategy_tag,
+                req.provider,
+                req.model,
+                req.critic_provider,
+                req.critic_model,
+                execution_mode,
+                max_rounds,
+                max_wall_time_s,
+                max_no_improve_streak,
+                req.funnel_stages_json,
+                req.primary_metric,
+                now,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM campaigns WHERE campaign_ref = ?1",
+                model::CAMPAIGN_COLUMNS
+            ),
+            params![campaign_ref],
+            model::campaign_from_row,
+        ))
+    }
+
+    pub fn get_campaign(&self, reference: &str) -> Result<Option<model::CampaignRow>> {
+        let needle = reference.trim();
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        let connection = self.lock()?;
+        if let Some(exact) = db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM campaigns WHERE campaign_ref = ?1",
+                    model::CAMPAIGN_COLUMNS
+                ),
+                params![needle],
+                model::campaign_from_row,
+            )
+            .optional())?
+        {
+            return Ok(Some(exact));
+        }
+        if needle.len() < 8 {
+            return Ok(None);
+        }
+        let prefix = format!("{needle}%");
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM campaigns WHERE campaign_ref LIKE ?1 LIMIT 2",
+            model::CAMPAIGN_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![prefix], model::campaign_from_row))?;
+        let mut matches = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err("CAMPAIGN_REF_AMBIGUOUS".into()),
+        }
+    }
+
+    pub fn list_campaigns(&self, filter: &CampaignFilter) -> Result<Vec<model::CampaignRow>> {
+        let limit = if filter.limit == 0 {
+            20
+        } else {
+            filter.limit.clamp(1, 200)
+        };
+        let mut clauses: Vec<String> = Vec::new();
+        let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(state) = filter
+            .state
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sql_params.push(rusqlite::types::Value::Text(state.to_ascii_uppercase()));
+            let idx = sql_params.len();
+            clauses.push(format!("state = ?{idx}"));
+        }
+        if let Some(ws) = filter
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let pattern = format!("%{}%", ws.to_ascii_lowercase());
+            sql_params.push(rusqlite::types::Value::Text(pattern.clone()));
+            let idx1 = sql_params.len();
+            sql_params.push(rusqlite::types::Value::Text(pattern));
+            let idx2 = sql_params.len();
+            clauses.push(format!(
+                "(LOWER(workspace) LIKE ?{idx1} OR LOWER(project) LIKE ?{idx2})"
+            ));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        sql_params.push(rusqlite::types::Value::Integer(limit as i64));
+        let limit_idx = sql_params.len();
+        let sql = format!(
+            "SELECT {} FROM campaigns {where_sql} ORDER BY updated_at DESC, created_at DESC LIMIT ?{limit_idx}",
+            model::CAMPAIGN_COLUMNS
+        );
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&sql))?;
+        let rows = db(statement.query_map(
+            rusqlite::params_from_iter(sql_params),
+            model::campaign_from_row,
+        ))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    pub fn record_campaign_round(
+        &self,
+        round: &CampaignRoundCreate,
+    ) -> Result<model::CampaignRoundRow> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "INSERT INTO campaign_rounds (campaign_ref, round_num, stage, role, task_ref, \
+             worktree_path, git_branch, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                round.campaign_ref,
+                round.round_num,
+                round.stage,
+                round.role,
+                round.task_ref,
+                round.worktree_path,
+                round.git_branch,
+                now,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM campaign_rounds WHERE task_ref = ?1",
+                model::CAMPAIGN_ROUND_COLUMNS
+            ),
+            params![round.task_ref],
+            model::campaign_round_from_row,
+        ))
+    }
+
+    pub fn get_campaign_round_by_task(
+        &self,
+        task_ref: &str,
+    ) -> Result<Option<model::CampaignRoundRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM campaign_rounds WHERE task_ref = ?1",
+                    model::CAMPAIGN_ROUND_COLUMNS
+                ),
+                params![task_ref],
+                model::campaign_round_from_row,
+            )
+            .optional())
+    }
+
+    pub fn list_campaign_rounds(&self, campaign_ref: &str) -> Result<Vec<model::CampaignRoundRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM campaign_rounds WHERE campaign_ref = ?1 \
+             ORDER BY round_num ASC, id ASC",
+            model::CAMPAIGN_ROUND_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![campaign_ref], model::campaign_round_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    pub fn complete_campaign_round(
+        &self,
+        task_ref: &str,
+        decision_action: Option<&str>,
+        decision_json: Option<&str>,
+        metric_value: Option<f64>,
+    ) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE campaign_rounds SET decision_action = COALESCE(?1, decision_action), \
+             decision_json = COALESCE(?2, decision_json), \
+             metric_value = COALESCE(?3, metric_value), \
+             completed_at = COALESCE(completed_at, ?4) WHERE task_ref = ?5",
+            params![decision_action, decision_json, metric_value, now, task_ref],
+        ))?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_campaign_progress(
+        &self,
+        campaign_ref: &str,
+        state: &str,
+        current_round: i64,
+        current_stage: i64,
+        no_improve_streak: i64,
+        best_metric: Option<f64>,
+        best_exp_ref: Option<&str>,
+        active_task_ref: Option<&str>,
+        critic_task_ref: Option<&str>,
+        last_decision_json: Option<&str>,
+        stop_reason: Option<&str>,
+    ) -> Result<model::CampaignRow> {
+        let now = model::now();
+        let completed_at = model::campaign_terminal(state).then(|| now.clone());
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE campaigns SET state = ?1, current_round = ?2, current_stage = ?3, \
+             no_improve_streak = ?4, best_metric = ?5, best_exp_ref = ?6, \
+             active_task_ref = ?7, critic_task_ref = ?8, \
+             last_decision_json = COALESCE(?9, last_decision_json), \
+             stop_reason = ?10, updated_at = ?11, \
+             completed_at = COALESCE(?12, completed_at) WHERE campaign_ref = ?13",
+            params![
+                state,
+                current_round,
+                current_stage,
+                no_improve_streak,
+                best_metric,
+                best_exp_ref,
+                active_task_ref,
+                critic_task_ref,
+                last_decision_json,
+                stop_reason,
+                now,
+                completed_at,
+                campaign_ref,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM campaigns WHERE campaign_ref = ?1",
+                model::CAMPAIGN_COLUMNS
+            ),
+            params![campaign_ref],
+            model::campaign_from_row,
+        ))
     }
 
     /// Park a RUNNING task on its live jobs. The execution that ended is

@@ -8,6 +8,7 @@
 //! reachable from this engine (M0 keeps them for rollback).
 
 pub mod agy_hooks;
+pub mod campaigns;
 pub mod config;
 pub mod experiments;
 pub mod external;

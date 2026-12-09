@@ -16,8 +16,8 @@
 #![forbid(unsafe_code)]
 
 use loop_decision_kernel::engine::{
-    Result, Store, config, experiments, jobs, model,
-    store::{ExperimentFilter, ExperimentWrite, JobRegistration},
+    Result, Store, campaigns, config, experiments, jobs, model,
+    store::{CampaignCreate, CampaignFilter, ExperimentFilter, ExperimentWrite, JobRegistration},
 };
 use serde_json::{Value, json};
 use std::{
@@ -70,6 +70,33 @@ struct ExpOptions {
     positional: Vec<String>,
 }
 
+#[derive(Default, Debug)]
+struct CampaignOptions {
+    subcommand: String,
+    db: Option<PathBuf>,
+    workspace: Option<String>,
+    title: Option<String>,
+    goal: Option<String>,
+    tag: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    critic_provider: Option<String>,
+    critic_model: Option<String>,
+    mode: Option<String>,
+    max_rounds: Option<i64>,
+    max_wall_time: Option<i64>,
+    max_no_improve: Option<i64>,
+    primary_metric: Option<String>,
+    funnel: Option<String>,
+    state: Option<String>,
+    note: Option<String>,
+    continue_research: bool,
+    keep_worktrees: bool,
+    limit: usize,
+    json: bool,
+    positional: Vec<String>,
+}
+
 fn main() {
     match run() {
         Ok(code) => std::process::exit(code),
@@ -93,6 +120,9 @@ fn run() -> Result<i32> {
     if mode == "exp" {
         return run_exp(args.collect());
     }
+    if mode == "campaign" {
+        return run_campaign(args.collect());
+    }
     let options = parse(args.collect())?;
     match mode.as_str() {
         "run" => run_foreground_or_detach(options),
@@ -115,6 +145,7 @@ Usage:
   loop-job update --job <ref> [--progress <json>] [--metrics <json>]
   loop-job cancel --job <ref>
   loop-job exp <list|show|compare|note> [options]
+  loop-job campaign <start|list|show|approve|reject|cancel> [options]
   loop-job --help
 
 run options:
@@ -950,6 +981,290 @@ fn run_exp(args: Vec<String>) -> Result<i32> {
     }
 }
 
+fn print_campaign_usage() {
+    println!(
+        "\
+loop-job campaign — opt-in multi-round autonomous research campaigns
+
+Usage:
+  loop-job campaign start --workspace <dir> --goal <text> [options]
+  loop-job campaign list [--state <state>] [--workspace <substr>] [--limit <n>] [--db <path>] [--json]
+  loop-job campaign show <campaign_ref> [--db <path>] [--json]
+  loop-job campaign approve <campaign_ref> [--note <text>] [--db <path>] [--json]
+  loop-job campaign reject <campaign_ref> [--note <text>] [--continue] [--db <path>] [--json]
+  loop-job campaign cancel <campaign_ref> [--keep-worktrees] [--db <path>] [--json]
+
+start options:
+  --workspace <dir>            target git repository / workspace
+  --goal <text>                research objective
+  --title <title>              optional display title
+  --tag <tag>                  optional strategy tag
+  --provider <claude|agy>      researcher provider (default: claude)
+  --model <model>              optional researcher model
+  --critic-provider <p>        optional independent Critic provider (default: researcher provider)
+  --critic-model <model>       optional independent Critic model
+  --mode <tmux|stdio>          execution mode (default: tmux)
+  --max-rounds <n>             round hard cap (default: 6)
+  --max-wall-time <seconds>    wall-time hard cap (default: 14400)
+  --max-no-improve <n>         consecutive no-improve streak cap (default: 3)
+  --primary-metric <key>       metric key tracked for improvement (e.g. net_bp)
+  --funnel <json|@file>        staged funnel config JSON array
+  --db <path>                  engine database (default: LOOP_ENGINE_DB)
+  --json                       output structured JSON"
+    );
+}
+
+fn parse_campaign(args: Vec<String>) -> Result<CampaignOptions> {
+    let mut iter = args.into_iter();
+    let Some(sub) = iter.next() else {
+        return Ok(CampaignOptions {
+            subcommand: "help".into(),
+            ..Default::default()
+        });
+    };
+    if matches!(sub.as_str(), "--help" | "-h" | "help") {
+        return Ok(CampaignOptions {
+            subcommand: "help".into(),
+            ..Default::default()
+        });
+    }
+    let mut opts = CampaignOptions {
+        subcommand: sub,
+        ..Default::default()
+    };
+    while let Some(arg) = iter.next() {
+        let mut next = |name: &str| -> Result<String> {
+            iter.next()
+                .ok_or_else(|| format!("CAMPAIGN_ARGUMENT_MISSING:{name}"))
+        };
+        match arg.as_str() {
+            "--db" => opts.db = Some(PathBuf::from(next("--db")?)),
+            "--workspace" => opts.workspace = Some(next("--workspace")?),
+            "--title" => opts.title = Some(next("--title")?),
+            "--goal" => opts.goal = Some(next("--goal")?),
+            "--tag" => opts.tag = Some(next("--tag")?),
+            "--provider" => opts.provider = Some(next("--provider")?),
+            "--model" => opts.model = Some(next("--model")?),
+            "--critic-provider" => opts.critic_provider = Some(next("--critic-provider")?),
+            "--critic-model" => opts.critic_model = Some(next("--critic-model")?),
+            "--mode" => opts.mode = Some(next("--mode")?),
+            "--max-rounds" => {
+                let raw = next("--max-rounds")?;
+                opts.max_rounds = Some(
+                    raw.parse::<i64>()
+                        .map_err(|_| format!("CAMPAIGN_INT_INVALID:{raw}"))?,
+                );
+            }
+            "--max-wall-time" => {
+                let raw = next("--max-wall-time")?;
+                opts.max_wall_time = Some(
+                    raw.parse::<i64>()
+                        .map_err(|_| format!("CAMPAIGN_INT_INVALID:{raw}"))?,
+                );
+            }
+            "--max-no-improve" => {
+                let raw = next("--max-no-improve")?;
+                opts.max_no_improve = Some(
+                    raw.parse::<i64>()
+                        .map_err(|_| format!("CAMPAIGN_INT_INVALID:{raw}"))?,
+                );
+            }
+            "--primary-metric" => opts.primary_metric = Some(next("--primary-metric")?),
+            "--funnel" => opts.funnel = Some(read_inline(&next("--funnel")?)?),
+            "--state" => opts.state = Some(next("--state")?),
+            "--note" => opts.note = Some(next("--note")?),
+            "--continue" => opts.continue_research = true,
+            "--keep-worktrees" => opts.keep_worktrees = true,
+            "--limit" => {
+                let raw = next("--limit")?;
+                opts.limit = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("CAMPAIGN_LIMIT_INVALID:{raw}"))?;
+            }
+            "--json" => opts.json = true,
+            "--help" | "-h" => {
+                opts.subcommand = "help".into();
+                return Ok(opts);
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("CAMPAIGN_ARGUMENT_UNKNOWN:{other}"));
+            }
+            other => opts.positional.push(other.to_owned()),
+        }
+    }
+    Ok(opts)
+}
+
+fn run_campaign(args: Vec<String>) -> Result<i32> {
+    let opts = parse_campaign(args)?;
+    if opts.subcommand == "help" {
+        print_campaign_usage();
+        return Ok(0);
+    }
+    let store = open_exp_store(opts.db.as_ref())?;
+    match opts.subcommand.as_str() {
+        "start" => {
+            let workspace = opts
+                .workspace
+                .or_else(|| env::current_dir().ok().map(|p| p.display().to_string()))
+                .ok_or_else(|| "CAMPAIGN_WORKSPACE_REQUIRED".to_owned())?;
+            let goal = opts
+                .goal
+                .ok_or_else(|| "CAMPAIGN_GOAL_REQUIRED".to_owned())?;
+            let req = CampaignCreate {
+                workspace,
+                title: opts.title,
+                goal,
+                strategy_tag: opts.tag,
+                provider: opts.provider.unwrap_or_else(|| "claude".into()),
+                model: opts.model,
+                critic_provider: opts.critic_provider,
+                critic_model: opts.critic_model,
+                execution_mode: opts.mode.or_else(|| Some("tmux".into())),
+                max_rounds: opts.max_rounds.unwrap_or(6),
+                max_wall_time_s: opts.max_wall_time.unwrap_or(14_400),
+                max_no_improve_streak: opts.max_no_improve.unwrap_or(3),
+                funnel_stages_json: opts.funnel,
+                primary_metric: opts.primary_metric,
+            };
+            let (campaign, task) = campaigns::start_campaign(&store, req)?;
+            if opts.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "campaign": campaigns::campaign_json(&campaign, &[]),
+                        "initial_task_ref": task.task_ref,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("campaign_ref:     {}", campaign.campaign_ref);
+                println!("state:            {}", campaign.state);
+                println!("workspace:        {}", campaign.workspace);
+                println!("initial_task_ref: {}", task.task_ref);
+                println!(
+                    "budget:           max_rounds={}, max_wall_time_s={}, max_no_improve={}",
+                    campaign.max_rounds, campaign.max_wall_time_s, campaign.max_no_improve_streak
+                );
+            }
+            Ok(0)
+        }
+        "list" => {
+            let rows = store.list_campaigns(&CampaignFilter {
+                state: opts.state,
+                workspace: opts.workspace,
+                limit: opts.limit,
+            })?;
+            if opts.json {
+                let arr = Value::Array(
+                    rows.iter()
+                        .map(|r| campaigns::campaign_json(r, &[]))
+                        .collect(),
+                );
+                println!("{}", serde_json::to_string_pretty(&arr).unwrap_or_default());
+            } else {
+                print!("{}", campaigns::render_list_markdown(&rows));
+            }
+            Ok(0)
+        }
+        "show" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "CAMPAIGN_REF_REQUIRED".to_owned())?;
+            let row = store
+                .get_campaign(reference)?
+                .ok_or_else(|| "CAMPAIGN_NOT_FOUND".to_owned())?;
+            let rounds = store.list_campaign_rounds(&row.campaign_ref)?;
+            if opts.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&campaigns::campaign_json(&row, &rounds))
+                        .unwrap_or_default()
+                );
+            } else {
+                println!("campaign_ref:  {}", row.campaign_ref);
+                println!("title:         {}", row.title);
+                println!("state:         {}", row.state);
+                println!("project:       {} ({})", row.project, row.workspace);
+                println!("round/stage:   {}/{} (stage {})", row.current_round, row.max_rounds, row.current_stage);
+                println!("streak:        {}/{}", row.no_improve_streak, row.max_no_improve_streak);
+                if let Some(m) = row.best_metric {
+                    println!(
+                        "best_metric:   {:.4} ({})",
+                        m,
+                        row.primary_metric.as_deref().unwrap_or("metric")
+                    );
+                }
+                if let Some(reason) = row.stop_reason.as_deref() {
+                    println!("stop_reason:   {reason}");
+                }
+                println!("rounds:        {}", rounds.len());
+                for r in &rounds {
+                    println!(
+                        "  - R{} S{} [{}] task={} action={} metric={} worktree={}",
+                        r.round_num,
+                        r.stage,
+                        r.role,
+                        r.task_ref,
+                        r.decision_action.as_deref().unwrap_or("-"),
+                        r.metric_value
+                            .map(|v| format!("{v:.4}"))
+                            .unwrap_or_else(|| "-".into()),
+                        r.worktree_path.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            Ok(0)
+        }
+        "approve" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "CAMPAIGN_REF_REQUIRED".to_owned())?;
+            let updated = campaigns::approve_campaign(&store, reference, opts.note.as_deref())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&campaigns::campaign_json(&updated, &[]))
+                    .unwrap_or_default()
+            );
+            Ok(0)
+        }
+        "reject" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "CAMPAIGN_REF_REQUIRED".to_owned())?;
+            let updated = campaigns::reject_campaign(
+                &store,
+                reference,
+                opts.note.as_deref(),
+                opts.continue_research,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&campaigns::campaign_json(&updated, &[]))
+                    .unwrap_or_default()
+            );
+            Ok(0)
+        }
+        "cancel" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "CAMPAIGN_REF_REQUIRED".to_owned())?;
+            let updated = campaigns::cancel_campaign(&store, reference, !opts.keep_worktrees)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&campaigns::campaign_json(&updated, &[]))
+                    .unwrap_or_default()
+            );
+            Ok(0)
+        }
+        other => Err(format!("CAMPAIGN_UNKNOWN_SUBCOMMAND:{other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1036,5 +1351,52 @@ mod tests {
         assert_eq!(note.subcommand, "note");
         assert_eq!(note.verdict.as_deref(), Some("NO_GO"));
         assert_eq!(note.note.as_deref(), Some("2.5ms boot_p05 negative"));
+    }
+
+    #[test]
+    fn campaign_parser_handles_start_approve_and_reject() {
+        let start = parse_campaign(
+            [
+                "start",
+                "--workspace",
+                "/work/dev/orion-hft",
+                "--goal",
+                "Optimize LeadMM toxshield",
+                "--tag",
+                "leadmm",
+                "--max-rounds",
+                "8",
+                "--max-no-improve",
+                "3",
+                "--primary-metric",
+                "net_bp",
+                "--critic-provider",
+                "agy",
+                "--json",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        )
+        .unwrap();
+        assert_eq!(start.subcommand, "start");
+        assert_eq!(start.workspace.as_deref(), Some("/work/dev/orion-hft"));
+        assert_eq!(start.max_rounds, Some(8));
+        assert_eq!(start.max_no_improve, Some(3));
+        assert_eq!(start.primary_metric.as_deref(), Some("net_bp"));
+        assert_eq!(start.critic_provider.as_deref(), Some("agy"));
+        assert!(start.json);
+
+        let reject = parse_campaign(
+            ["reject", "cmp_abc12345", "--note", "stress B weak", "--continue"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(reject.subcommand, "reject");
+        assert_eq!(reject.positional, ["cmp_abc12345"]);
+        assert_eq!(reject.note.as_deref(), Some("stress B weak"));
+        assert!(reject.continue_research);
     }
 }

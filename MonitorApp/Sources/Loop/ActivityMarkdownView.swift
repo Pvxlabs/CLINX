@@ -34,8 +34,14 @@ struct ActivityMarkdownView: View, Equatable {
                 case .prose(let markdown):
                     SelectableRichMarkdownView(text: markdown, style: preferences.style)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                case .codeBlock(_, let code):
-                    ActivityCodeLogBlockView(code: code, style: preferences.style)
+                case .codeBlock(let language, let code):
+                    if language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "loop-viz" {
+                        LoopVizBlockView(rawJSON: code, style: preferences.style)
+                            .padding(.top, 2)
+                            .padding(.bottom, 4)
+                    } else {
+                        ActivityCodeLogBlockView(code: code, style: preferences.style)
+                    }
                 case .table(let headers, let rows):
                     InteractiveMarkdownTableView(headers: headers, rows: rows, style: preferences.style)
                         .padding(.top, 2)

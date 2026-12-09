@@ -882,4 +882,275 @@ extension ManagedJob {
         if minutes < 60 { return String(format: "%dm %02ds", minutes, total % 60) }
         return String(format: "%dh %02dm", minutes / 60, minutes % 60)
     }
+
+    // MARK: - Strategy Research Telemetry (Passive & Zero-Config)
+
+    /// Ordered numeric equity / cumulative PnL series for sparkline rendering.
+    /// Reads `metrics.equity_curve`, `metrics.pnl_curve`, `progress.equity_curve`,
+    /// or `progress.sparkline` (supports `[Double]` or `[{y|value|pnl}]`).
+    public var equityCurve: [Double] {
+        let candidates: [JSONValue?] = [
+            metricsObject?["equity_curve"],
+            metricsObject?["pnl_curve"],
+            progressObject?["equity_curve"],
+            progressObject?["pnl_curve"],
+            progressObject?["sparkline"],
+        ]
+        for candidate in candidates {
+            guard case .array(let items)? = candidate else { continue }
+            var values: [Double] = []
+            for item in items {
+                if let d = item.doubleValue, d.isFinite {
+                    values.append(d)
+                } else if case .object(let obj) = item,
+                          let d = (obj["y"] ?? obj["value"] ?? obj["pnl"] ?? obj["equity"])?.doubleValue,
+                          d.isFinite {
+                    values.append(d)
+                }
+            }
+            if values.count >= 2 { return values }
+        }
+        return []
+    }
+
+    /// Process anomalies / risk warnings surfaced during or after a run
+    /// (prevents "mean-hides-tail-risk" blind spots).
+    public var anomalies: [ManagedJobAnomaly] {
+        var out: [ManagedJobAnomaly] = []
+        let sources: [JSONValue?] = [
+            progressObject?["anomalies"],
+            metricsObject?["anomalies"],
+            progressObject?["warnings"],
+            metricsObject?["warnings"],
+        ]
+        for source in sources {
+            guard case .array(let items)? = source else { continue }
+            for (idx, item) in items.enumerated() {
+                switch item {
+                case .string(let text):
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        out.append(ManagedJobAnomaly(
+                            id: "anom-\(out.count)-\(idx)",
+                            label: trimmed,
+                            detail: nil,
+                            severity: "warn",
+                            pointIndex: nil
+                        ))
+                    }
+                case .object(let obj):
+                    let label = obj["label"]?.stringValue
+                        ?? obj["title"]?.stringValue
+                        ?? obj["message"]?.stringValue
+                        ?? obj["code"]?.stringValue
+                        ?? "Anomaly"
+                    let detail = obj["detail"]?.stringValue ?? obj["at"]?.stringValue
+                    let severity = obj["severity"]?.stringValue ?? "warn"
+                    let pointIndex = obj["index"]?.intValue ?? obj["step"]?.intValue
+                    out.append(ManagedJobAnomaly(
+                        id: "anom-\(out.count)-\(idx)",
+                        label: label,
+                        detail: detail,
+                        severity: severity,
+                        pointIndex: pointIndex
+                    ))
+                default:
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    /// Experiment provenance fingerprint (git SHA, branch, dirty flag, tag, hypothesis).
+    public var fingerprint: ManagedJobFingerprint? {
+        func lookupString(_ keys: [String]) -> String? {
+            for dict in [paramsObject, metricsObject, progressObject].compactMap({ $0 }) {
+                for key in keys {
+                    if let s = dict[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !s.isEmpty {
+                        return s
+                    }
+                }
+            }
+            return nil
+        }
+        let gitSha = lookupString(["git_sha", "gitSha", "commit", "sha"])
+        let branch = lookupString(["git_branch", "gitBranch", "branch"])
+        let tag = lookupString(["strategy_tag", "strategyTag", "tag"])
+        let hypothesis = lookupString(["hypothesis"])
+        let dirty: Bool? = [paramsObject, metricsObject, progressObject].compactMap { $0 }.lazy.compactMap { dict -> Bool? in
+            if case .bool(let b)? = dict["git_dirty"] ?? dict["dirty"] { return b }
+            return nil
+        }.first
+
+        guard gitSha != nil || tag != nil || hypothesis != nil else { return nil }
+        return ManagedJobFingerprint(
+            gitSha: gitSha,
+            branch: branch,
+            dirty: dirty ?? false,
+            tag: tag,
+            hypothesis: hypothesis
+        )
+    }
+
+    /// Metric deltas against Champion / Baseline when reported in `metrics.vs_champion`,
+    /// `metrics.vs_baseline`, or `metrics.baseline_delta`.
+    public var baselineDeltas: [ManagedJobBaselineDelta] {
+        let container = metricsObject?["vs_champion"]
+            ?? metricsObject?["vs_baseline"]
+            ?? metricsObject?["baseline_delta"]
+        guard case .object(let obj)? = container else { return [] }
+        if case .array(let deltas)? = obj["deltas"] {
+            return deltas.compactMap { item -> ManagedJobBaselineDelta? in
+                guard case .object(let d) = item,
+                      let metric = d["metric"]?.stringValue,
+                      let delta = d["delta"]?.doubleValue else { return nil }
+                return ManagedJobBaselineDelta(
+                    metric: metric,
+                    delta: delta,
+                    championName: obj["champion_name"]?.stringValue ?? obj["champion_exp_ref"]?.stringValue
+                )
+            }
+        }
+        return obj.keys.sorted().compactMap { key -> ManagedJobBaselineDelta? in
+            guard let delta = obj[key]?.doubleValue else { return nil }
+            return ManagedJobBaselineDelta(metric: key, delta: delta, championName: nil)
+        }
+    }
+
+    /// Advisory gate badge derived either from explicit `metrics.gates` / `metrics.verdict`
+    /// or passively from standard HFT metrics (`boot_p05`, `inflight_pct`, `fills`, `net_bp`).
+    public var advisoryGate: ManagedJobAdvisoryGate? {
+        if case .object(let gateObj)? = metricsObject?["gates"],
+           let status = gateObj["status"]?.stringValue {
+            let passed = gateObj["passed"]?.intValue
+            let failed = gateObj["failed"]?.intValue
+            let summary: String
+            if let passed, let failed {
+                summary = "\(status.uppercased()) (\(passed)/\(passed + failed))"
+            } else {
+                summary = status.uppercased()
+            }
+            return ManagedJobAdvisoryGate(status: status.uppercased(), summary: summary)
+        }
+        return ManagedJobAdvisoryGate.evaluate(from: metricRows)
+    }
+
+    private var metricsObject: [String: JSONValue]? {
+        if case .object(let object)? = metrics { return object }
+        return nil
+    }
+
+    private var paramsObject: [String: JSONValue]? {
+        if case .object(let object)? = params { return object }
+        return nil
+    }
+}
+
+public struct ManagedJobAnomaly: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let detail: String?
+    public let severity: String
+    public let pointIndex: Int?
+}
+
+public struct ManagedJobFingerprint: Sendable, Equatable {
+    public let gitSha: String?
+    public let branch: String?
+    public let dirty: Bool
+    public let tag: String?
+    public let hypothesis: String?
+
+    public var shortSha: String? {
+        guard let gitSha else { return nil }
+        let short = String(gitSha.prefix(7))
+        return dirty ? "\(short)*" : short
+    }
+}
+
+public struct ManagedJobBaselineDelta: Sendable, Equatable, Identifiable {
+    public var id: String { metric }
+    public let metric: String
+    public let delta: Double
+    public let championName: String?
+
+    public var formattedDelta: String {
+        let lower = metric.lowercased()
+        if lower.contains("bp") { return String(format: "%+.2f bp", delta) }
+        if lower.contains("pct") || lower.contains("rate") { return String(format: "%+.1f%%", delta) }
+        if lower.contains("usd") || lower.contains("pnl") {
+            return delta >= 0 ? String(format: "+$%.2f", delta) : String(format: "-$%.2f", abs(delta))
+        }
+        if abs(delta.truncatingRemainder(dividingBy: 1)) < 1e-9 && abs(delta) < 1e12 {
+            return String(format: "%+lld", Int64(delta.rounded()))
+        }
+        return String(format: "%+.3f", delta)
+    }
+
+    /// Lower-is-better metrics invert semantic coloring.
+    public var isImprovement: Bool {
+        let lower = metric.lowercased()
+        if lower.contains("inflight") || lower.contains("dd") || lower.contains("drawdown") || lower.contains("loss") {
+            return delta < 0
+        }
+        return delta > 0
+    }
+}
+
+public struct ManagedJobAdvisoryGate: Sendable, Equatable {
+    public let status: String // PASS | MARGINAL | FAIL | NO_GO
+    public let summary: String
+
+    public static func evaluate(from rows: [ManagedJobDisplayRow]) -> ManagedJobAdvisoryGate? {
+        guard !rows.isEmpty else { return nil }
+        let lookup = Dictionary(uniqueKeysWithValues: rows.map { ($0.key.lowercased(), $0.value) })
+        if let explicit = lookup["verdict"] ?? lookup["gate"] {
+            let up = explicit.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if ["PASS", "MARGINAL", "NO_GO", "FAIL"].contains(up) {
+                return ManagedJobAdvisoryGate(status: up, summary: up)
+            }
+        }
+        func num(_ keys: [String]) -> Double? {
+            for k in keys {
+                if let raw = lookup[k] {
+                    let cleaned = raw.replacingOccurrences(of: "%", with: "")
+                        .replacingOccurrences(of: "bp", with: "")
+                        .replacingOccurrences(of: "$", with: "")
+                        .trimmingCharacters(in: .whitespaces)
+                    if let v = Double(cleaned), v.isFinite { return v }
+                }
+            }
+            return nil
+        }
+        let bootP05 = num(["boot_p05", "boot_p5", "2.5ms.boot_p05", "1.2ms.boot_p05"])
+        let inflight = num(["inflight_pct", "2.5ms.inflight_pct"])
+        let fills = num(["fills"])
+        let netBp = num(["net_bp", "2.5ms.net_bp", "1.2ms.net_bp"])
+
+        guard bootP05 != nil || inflight != nil || netBp != nil else { return nil }
+
+        var fails = 0
+        var warns = 0
+        if let b = bootP05, b <= 0 { fails += 1 }
+        if let inf = inflight, inf >= 10.0 { fails += 1 }
+        if let nb = netBp, nb < 0 { fails += 1 }
+        if let f = fills, f < 30 { warns += 1 }
+
+        if fails > 0 {
+            return ManagedJobAdvisoryGate(status: "FAIL", summary: "GATE FAIL")
+        }
+        if warns > 0 {
+            return ManagedJobAdvisoryGate(status: "MARGINAL", summary: "MARGINAL")
+        }
+        return ManagedJobAdvisoryGate(status: "PASS", summary: "GATE PASS")
+    }
+}
+
+extension ManagedJobLane {
+    /// Passive advisory gate badge per lane (arm / symbol) in the multi-arm table.
+    public var advisoryGate: ManagedJobAdvisoryGate? {
+        ManagedJobAdvisoryGate.evaluate(from: metrics)
+    }
 }

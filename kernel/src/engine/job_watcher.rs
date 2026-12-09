@@ -12,7 +12,7 @@
 //!
 //! The watcher never launches or signals a job: `loop-job` and cancellation do.
 
-use crate::engine::{Result, Store, jobs, model};
+use crate::engine::{Result, Store, experiments, jobs, model};
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -188,6 +188,29 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
             state.progress_at.insert(job.job_ref.clone(), now);
         }
 
+        let eff_progress = progress.as_deref().or(job.progress_json.as_deref());
+        let eff_metrics = metrics.as_deref().or(job.metrics_json.as_deref());
+        if let Some(reason) = check_prune_rule(job.params_json.as_deref(), eff_progress, eff_metrics) {
+            jobs::terminate_group(job.pgid);
+            store.cancel_job(&job.job_ref)?;
+            state.dead_since.remove(&job.job_ref);
+            state.cpu.remove(&job.job_ref);
+            state.progress_at.remove(&job.job_ref);
+            let _ = store.append_event(
+                &job.task_ref,
+                job.execution_ref.as_deref(),
+                "job.pruned",
+                "exact",
+                None,
+                &json!({
+                    "job_ref": job.job_ref,
+                    "name": job.name,
+                    "reason": reason,
+                }),
+            );
+            continue;
+        }
+
         if observed_alive == Some(false) {
             let first = *state.dead_since.entry(job.job_ref.clone()).or_insert(now);
             if now.duration_since(first) >= DEAD_GRACE {
@@ -246,6 +269,67 @@ fn resume_waiting(store: &Store) -> Result<()> {
         store.resume_from_jobs(&task.task_ref)?;
     }
     Ok(())
+}
+
+/// Parse a normalized `[0.0, 1.0]` progress fraction from `progress_json`.
+fn progress_fraction(progress_json: &str) -> Option<f64> {
+    let value: serde_json::Value = serde_json::from_str(progress_json).ok()?;
+    let obj = value.as_object()?;
+    if let Some(pct) = obj.get("pct").and_then(serde_json::Value::as_f64) {
+        return Some(if pct > 1.0 { pct / 100.0 } else { pct }.clamp(0.0, 1.0));
+    }
+    if let Some(frac) = obj.get("fraction").and_then(serde_json::Value::as_f64) {
+        return Some(frac.clamp(0.0, 1.0));
+    }
+    let step = obj
+        .get("step")
+        .or_else(|| obj.get("current"))
+        .or_else(|| obj.get("done"))
+        .and_then(serde_json::Value::as_f64)?;
+    let total = obj
+        .get("total")
+        .or_else(|| obj.get("steps"))
+        .and_then(serde_json::Value::as_f64)?;
+    (total > 0.0).then(|| (step / total).clamp(0.0, 1.0))
+}
+
+/// Opt-in runtime early-stop check configured via `params_json.prune_rule`.
+///
+/// Example `params_json`:
+/// `{"prune_rule": {"min_progress": 0.30, "metric": "net_bp", "op": "<", "value": -2.0}}`
+///
+/// Jobs without `prune_rule` are never pruned.
+fn check_prune_rule(
+    params_json: Option<&str>,
+    progress_json: Option<&str>,
+    metrics_json: Option<&str>,
+) -> Option<String> {
+    let params: serde_json::Value = serde_json::from_str(params_json?).ok()?;
+    let rule = params.get("prune_rule")?.as_object()?;
+    let metric_key = rule.get("metric")?.as_str()?.trim();
+    let op = rule.get("op")?.as_str()?.trim();
+    let threshold = rule.get("value")?.as_f64()?;
+    let min_progress = rule
+        .get("min_progress")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    if min_progress > 0.0 {
+        let frac = progress_fraction(progress_json?)?;
+        if frac < min_progress {
+            return None;
+        }
+    }
+    let actual = experiments::extract_metric(metrics_json, metric_key)?;
+    let triggered = match op {
+        "<" => actual < threshold,
+        "<=" => actual <= threshold,
+        ">" => actual > threshold,
+        ">=" => actual >= threshold,
+        _ => false,
+    };
+    triggered.then(|| {
+        format!("PRUNE_RULE_TRIGGERED:{metric_key} ({actual:.4}) {op} {threshold:.4}")
+    })
 }
 
 #[cfg(test)]
@@ -400,5 +484,57 @@ mod tests {
         let failed = store.get_job("job_dead").unwrap().unwrap();
         assert_eq!(failed.state, model::JOB_FAILED);
         assert_eq!(failed.exit_code, Some(-1));
+    }
+
+    #[test]
+    fn opt_in_prune_rule_cancels_underperforming_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        let progress_path = dir.path().join("progress.json");
+        let metrics_path = dir.path().join("metrics.json");
+        std::fs::write(&progress_path, r#"{"step": 2, "total": 10}"#).unwrap();
+        std::fs::write(&metrics_path, r#"{"net_bp": -3.5}"#).unwrap();
+
+        store
+            .register_job(&JobRegistration {
+                job_ref: "job_prune".into(),
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                name: "cand-a".into(),
+                command: "sleep 30".into(),
+                cwd: dir.path().display().to_string(),
+                pid: None,
+                pgid: None,
+                state: model::JOB_RUNNING.into(),
+                log_path: None,
+                params_json: Some(
+                    r#"{"prune_rule": {"min_progress": 0.30, "metric": "net_bp", "op": "<", "value": -2.0}}"#
+                        .into(),
+                ),
+                progress_file: Some(progress_path.display().to_string()),
+                metrics_file: Some(metrics_path.display().to_string()),
+                expected_artifacts_json: None,
+                on_complete_prompt: None,
+                started_at: model::now(),
+            })
+            .unwrap();
+
+        // At 20% progress (< 30%), prune rule must NOT fire.
+        let mut state = WatchState::default();
+        tick(&store, &mut state).unwrap();
+        assert_eq!(
+            store.get_job("job_prune").unwrap().unwrap().state,
+            model::JOB_RUNNING
+        );
+
+        // At 40% progress (>= 30%) with net_bp = -3.5 < -2.0, prune rule fires.
+        std::fs::write(&progress_path, r#"{"step": 4, "total": 10}"#).unwrap();
+        tick(&store, &mut state).unwrap();
+        assert_eq!(
+            store.get_job("job_prune").unwrap().unwrap().state,
+            model::JOB_CANCELLED
+        );
     }
 }

@@ -1,3 +1,4 @@
+import Charts
 import Foundation
 import SwiftUI
 
@@ -210,6 +211,13 @@ struct ManagedJobsPanelView: View {
 
                         Spacer(minLength: 4)
 
+                        if let gate = primaryJob?.advisoryGate {
+                            advisoryGatePill(gate)
+                        }
+                        if let anomalies = primaryJob?.anomalies, !anomalies.isEmpty {
+                            pillBadge("\(anomalies.count)", icon: "exclamationmark.triangle.fill", accent: DS.Palette.warning)
+                        }
+
                         if jobs.count == 1, let job = primaryJob, job.isTerminal, let exit = job.exitCode {
                             Text("exit \(exit)")
                                 .font(DS.Font.mono(9.5, weight: .medium))
@@ -365,6 +373,9 @@ private struct ManagedJobDetailCardView: View {
     let onStop: (() -> Void)?
 
     @State private var selectedGroup: String?
+    @State private var showComparisonTable = false
+    @State private var sortMetricKey: String?
+    @State private var sortAscending = false
     @State private var paramsOpen = false
     @State private var logOpen = false
 
@@ -380,22 +391,82 @@ private struct ManagedJobDetailCardView: View {
         return job.progressLanes.filter { $0.group == activeGroup }
     }
 
+    private var comparisonMetricKeys: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        let preferred = ["net_bp", "boot_p05", "net_usd", "fills", "inflight_pct", "maker_pct", "sharpe", "max_dd"]
+        let allKeys = Set(lanesInActiveGroup.flatMap { $0.metrics.map(\.key) })
+        for pref in preferred {
+            if let match = allKeys.first(where: { $0.lowercased() == pref }), seen.insert(match).inserted {
+                ordered.append(match)
+            }
+        }
+        for key in allKeys.sorted() where seen.insert(key).inserted {
+            ordered.append(key)
+        }
+        return Array(ordered.prefix(6))
+    }
+
+    private var sortedComparisonLanes: [ManagedJobLane] {
+        guard let key = sortMetricKey else { return lanesInActiveGroup }
+        return lanesInActiveGroup.sorted { lhs, rhs in
+            let lVal = numericValue(for: key, in: lhs)
+            let rVal = numericValue(for: key, in: rhs)
+            switch (lVal, rVal) {
+            case let (a?, b?):
+                return sortAscending ? (a < b) : (a > b)
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.label < rhs.label
+            }
+        }
+    }
+
+    private func numericValue(for key: String, in lane: ManagedJobLane) -> Double? {
+        guard let raw = lane.metrics.first(where: { $0.key == key })?.value else { return nil }
+        let cleaned = raw
+            .replacingOccurrences(of: "bp", with: "")
+            .replacingOccurrences(of: "%", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return Double(cleaned)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             header
 
+            // 0. Experiment fingerprint + Baseline / Champion delta strip
+            if job.fingerprint != nil || !job.baselineDeltas.isEmpty {
+                fingerprintAndBaselineStrip
+            }
+
             // 1. Live statistics strip (always visible when metrics exist — no extra click)
             if !job.metricRows.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("LIVE STATS")
-                        .font(DS.Font.mono(8.5, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(DS.Palette.textTertiary)
+                    HStack(spacing: 6) {
+                        Text("LIVE STATS")
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        if let gate = job.advisoryGate {
+                            advisoryGatePill(gate)
+                        }
+                        Spacer(minLength: 0)
+                    }
                     liveMetricGrid(job.metricRows)
                 }
             }
 
-            // 2. Parallel visualization (Workers / Symbols / Plan Arms)
+            // 1.5. Mini equity sparkline + process anomalies strip
+            if !job.equityCurve.isEmpty || !job.anomalies.isEmpty {
+                equityAndAnomaliesSection
+            }
+
+            // 2. Parallel visualization (Workers / Symbols / Plan Arms + Multi-arm comparison table)
             if !groups.isEmpty {
                 parallelSection
             }
@@ -422,6 +493,188 @@ private struct ManagedJobDetailCardView: View {
             .fill(DS.Palette.surface))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .strokeBorder(DS.Palette.border.opacity(0.9), lineWidth: 1))
+    }
+
+    // MARK: Fingerprint + Baseline delta strip
+
+    private var fingerprintAndBaselineStrip: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let fp = job.fingerprint {
+                HStack(spacing: 6) {
+                    if let sha = fp.shortSha {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 8))
+                            Text(fp.branch.map { "\($0)@\(sha)" } ?? sha)
+                                .font(DS.Font.mono(8.5, weight: .medium))
+                        }
+                        .foregroundStyle(fp.dirty ? DS.Palette.warning : DS.Palette.textSecondary)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+                    }
+                    if let tag = fp.tag {
+                        Text("#\(tag)")
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .foregroundStyle(DS.Palette.running)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.running.opacity(0.10)))
+                    }
+                    if let hyp = fp.hypothesis {
+                        Text(hyp)
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(hyp)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if !job.baselineDeltas.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("VS BASELINE")
+                            .font(DS.Font.mono(8, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        ForEach(job.baselineDeltas) { item in
+                            let color = item.isImprovement ? DS.Palette.success : DS.Palette.error
+                            HStack(spacing: 3) {
+                                Text(item.metric)
+                                    .font(DS.Font.mono(8))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                Text(item.formattedDelta)
+                                    .font(DS.Font.mono(8.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(color)
+                            }
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.08)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Mini equity sparkline + Process anomalies
+
+    private var equityAndAnomaliesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !job.equityCurve.isEmpty {
+                let curve = job.equityCurve
+                let lastVal = curve.last ?? 0
+                let strokeColor = lastVal >= 0 ? DS.Palette.success : DS.Palette.error
+                let anomalyIndices = Set(job.anomalies.compactMap(\.pointIndex))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("EQUITY CURVE")
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        if let minV = curve.min(), let maxV = curve.max() {
+                            Text(String(format: "min %.2f · max %.2f · end %.2f", minV, maxV, lastVal))
+                                .font(DS.Font.mono(8.5))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    Chart {
+                        RuleMark(y: .value("Zero", 0.0))
+                            .foregroundStyle(DS.Palette.border)
+                            .lineStyle(StrokeStyle(lineWidth: 0.7, dash: [3, 3]))
+
+                        ForEach(Array(curve.enumerated()), id: \.offset) { idx, val in
+                            AreaMark(
+                                x: .value("Step", idx),
+                                yStart: .value("Zero", 0.0),
+                                yEnd: .value("Equity", val)
+                            )
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [strokeColor.opacity(0.22), strokeColor.opacity(0.02)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                            LineMark(
+                                x: .value("Step", idx),
+                                y: .value("Equity", val)
+                            )
+                            .foregroundStyle(strokeColor)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5))
+
+                            if anomalyIndices.contains(idx) {
+                                PointMark(
+                                    x: .value("Step", idx),
+                                    y: .value("Equity", val)
+                                )
+                                .foregroundStyle(DS.Palette.warning)
+                                .symbolSize(34)
+                            }
+                        }
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                            AxisValueLabel()
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                    }
+                    .frame(height: 62)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary.opacity(0.65)))
+                }
+            }
+
+            if !job.anomalies.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(DS.Palette.warning)
+                        Text("PROCESS ANOMALIES (\(job.anomalies.count))")
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(DS.Palette.warning)
+                        Spacer(minLength: 0)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(job.anomalies) { item in
+                                let isError = item.severity.lowercased() == "error" || item.severity.lowercased() == "critical"
+                                let tint = isError ? DS.Palette.error : DS.Palette.warning
+                                HStack(spacing: 4) {
+                                    Circle().fill(tint).frame(width: 5, height: 5)
+                                    Text(item.label)
+                                        .font(DS.Font.mono(8.5, weight: .medium))
+                                        .foregroundStyle(DS.Palette.textPrimary)
+                                    if let detail = item.detail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(DS.Font.mono(8))
+                                            .foregroundStyle(DS.Palette.textTertiary)
+                                    }
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.10)))
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(tint.opacity(0.30), lineWidth: 0.7))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Header
@@ -485,7 +738,7 @@ private struct ManagedJobDetailCardView: View {
         .foregroundStyle(DS.Palette.textTertiary)
     }
 
-    // MARK: Parallel lanes visualizer
+    // MARK: Parallel lanes visualizer + Multi-arm comparison table
 
     private var parallelSection: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -497,13 +750,39 @@ private struct ManagedJobDetailCardView: View {
 
                 let lanes = lanesInActiveGroup
                 let runningCount = lanes.filter(\.state.isRunning).count
+                let queuedCount = lanes.filter(\.state.isQueued).count
                 let doneCount = lanes.filter(\.state.isDone).count
-                Text("\(runningCount) running · \(doneCount)/\(lanes.count) done")
+                let pipelineSummary: String = queuedCount > 0
+                    ? "\(runningCount) running · \(queuedCount) queued · \(doneCount)/\(lanes.count) done"
+                    : "\(runningCount) running · \(doneCount)/\(lanes.count) done"
+                Text(pipelineSummary)
                     .font(DS.Font.mono(8.5))
                     .monospacedDigit()
                     .foregroundStyle(DS.Palette.textTertiary)
 
                 Spacer(minLength: 4)
+
+                if !comparisonMetricKeys.isEmpty && lanes.count >= 2 {
+                    Button {
+                        showComparisonTable.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: showComparisonTable ? "list.bullet" : "tablecells")
+                                .font(.system(size: 8))
+                            Text(showComparisonTable ? "泳道视图" : "多臂对比表")
+                                .font(DS.Font.mono(8.5, weight: .medium))
+                        }
+                        .foregroundStyle(showComparisonTable ? DS.Palette.running : DS.Palette.textSecondary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(RoundedRectangle(cornerRadius: 4)
+                            .fill(showComparisonTable ? DS.Palette.running.opacity(0.10) : DS.Palette.surfaceSecondary))
+                        .overlay(RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(showComparisonTable ? DS.Palette.running.opacity(0.35) : DS.Palette.border, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                }
 
                 if groups.count > 1 {
                     HStack(spacing: 3) {
@@ -529,11 +808,123 @@ private struct ManagedJobDetailCardView: View {
                 }
             }
 
-            if activeGroup == "worker" {
+            if showComparisonTable && !comparisonMetricKeys.isEmpty {
+                multiArmComparisonTable
+            } else if activeGroup == "worker" {
                 workerGrid(lanesInActiveGroup)
             } else {
                 laneRows(lanesInActiveGroup)
             }
+        }
+    }
+
+    /// Sortable multi-arm comparison table with automatic per-arm advisory gate badges.
+    private var multiArmComparisonTable: some View {
+        let keys = comparisonMetricKeys
+        return ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("ARM / LANE")
+                        .font(DS.Font.mono(8, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .frame(width: 112, alignment: .leading)
+
+                    Text("STATE")
+                        .font(DS.Font.mono(8, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .frame(width: 58, alignment: .leading)
+
+                    ForEach(keys, id: \.self) { key in
+                        Button {
+                            if sortMetricKey == key {
+                                sortAscending.toggle()
+                            } else {
+                                sortMetricKey = key
+                                sortAscending = false
+                            }
+                        } label: {
+                            HStack(spacing: 2) {
+                                Text(key)
+                                    .font(DS.Font.mono(8, weight: .semibold))
+                                    .lineLimit(1)
+                                if sortMetricKey == key {
+                                    Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 7, weight: .bold))
+                                }
+                            }
+                            .foregroundStyle(sortMetricKey == key ? DS.Palette.running : DS.Palette.textTertiary)
+                            .frame(width: 78, alignment: .trailing)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                    }
+
+                    Text("GATE")
+                        .font(DS.Font.mono(8, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .frame(width: 72, alignment: .trailing)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(DS.Palette.surfaceSecondary.opacity(0.9))
+
+                Divider().overlay(DS.Palette.divider)
+
+                ForEach(sortedComparisonLanes) { lane in
+                    let lookup = Dictionary(uniqueKeysWithValues: lane.metrics.map { ($0.key, $0) })
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Circle().fill(laneColor(lane.state)).frame(width: 5.5, height: 5.5)
+                            Text(lane.label)
+                                .font(DS.Font.mono(9, weight: .semibold))
+                                .foregroundStyle(DS.Palette.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 112, alignment: .leading)
+
+                        Text(lane.progressText ?? lane.state.label)
+                            .font(DS.Font.mono(8.5))
+                            .monospacedDigit()
+                            .foregroundStyle(laneColor(lane.state))
+                            .lineLimit(1)
+                            .frame(width: 58, alignment: .leading)
+
+                        ForEach(keys, id: \.self) { key in
+                            if let row = lookup[key] {
+                                Text(row.value)
+                                    .font(DS.Font.mono(9, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(metricAccent(for: row))
+                                    .lineLimit(1)
+                                    .frame(width: 78, alignment: .trailing)
+                            } else {
+                                Text("—")
+                                    .font(DS.Font.mono(9))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                    .frame(width: 78, alignment: .trailing)
+                            }
+                        }
+
+                        Group {
+                            if let gate = lane.advisoryGate {
+                                advisoryGatePill(gate)
+                            } else {
+                                Text("—")
+                                    .font(DS.Font.mono(8.5))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                            }
+                        }
+                        .frame(width: 72, alignment: .trailing)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(lane.state.isRunning ? DS.Palette.running.opacity(0.05) : Color.clear)
+
+                    Divider().overlay(DS.Palette.divider.opacity(0.5))
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary.opacity(0.45)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border.opacity(0.8), lineWidth: 0.8))
         }
     }
 
@@ -619,7 +1010,7 @@ private struct ManagedJobDetailCardView: View {
                         .frame(width: 6, height: 6)
                     Text(lane.label)
                         .font(DS.Font.mono(9.5, weight: .semibold))
-                        .foregroundStyle(DS.Palette.textPrimary)
+                        .foregroundStyle(lane.state.isQueued ? DS.Palette.textTertiary : DS.Palette.textPrimary)
                         .frame(minWidth: 72, alignment: .leading)
                         .lineLimit(1)
 
@@ -633,6 +1024,13 @@ private struct ManagedJobDetailCardView: View {
                             }
                         }
                         .frame(width: 90, height: 4)
+                    } else if lane.state.isQueued {
+                        Text("QUEUED")
+                            .font(DS.Font.mono(8, weight: .semibold))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 3).fill(DS.Palette.surface))
                     }
 
                     Text(lane.progressText ?? lane.current ?? lane.state.label)
@@ -654,11 +1052,15 @@ private struct ManagedJobDetailCardView: View {
                                 .foregroundStyle(metricAccent(for: row))
                         }
                     }
+
+                    if let gate = lane.advisoryGate {
+                        advisoryGatePill(gate)
+                    }
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 5)
-                    .fill(DS.Palette.surfaceSecondary.opacity(0.55)))
+                    .fill(DS.Palette.surfaceSecondary.opacity(lane.state.isQueued ? 0.30 : 0.55)))
             }
         }
     }
@@ -814,13 +1216,35 @@ private struct ManagedJobDetailCardView: View {
     }
 }
 
+private func advisoryGatePill(_ gate: ManagedJobAdvisoryGate) -> some View {
+    let color: Color = {
+        switch gate.status {
+        case "PASS": return DS.Palette.success
+        case "MARGINAL": return DS.Palette.warning
+        default: return DS.Palette.error
+        }
+    }()
+    return Text(gate.summary)
+        .font(DS.Font.mono(8.5, weight: .semibold))
+        .tracking(0.4)
+        .foregroundStyle(color)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.14)))
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.35), lineWidth: 0.7))
+}
+
 private func metricAccent(for row: ManagedJobDisplayRow) -> Color {
     let key = row.key.lowercased()
     guard key.contains("pnl") || key.contains("net_bp") || key.contains("net_usd")
-            || key.contains("return") || key.contains("sharpe") else {
+            || key.contains("return") || key.contains("sharpe") || key.contains("boot_p") else {
         return DS.Palette.textPrimary
     }
-    let cleaned = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = row.value
+        .replacingOccurrences(of: "bp", with: "")
+        .replacingOccurrences(of: "$", with: "")
+        .replacingOccurrences(of: "%", with: "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
     if let number = Double(cleaned) {
         if number > 0 { return DS.Palette.success }
         if number < 0 { return DS.Palette.error }

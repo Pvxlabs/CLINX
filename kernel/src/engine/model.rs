@@ -71,6 +71,33 @@ pub fn normalize_experiment_verdict(raw: &str) -> Result<&'static str> {
     }
 }
 
+pub const CAMPAIGN_RUNNING: &str = "RUNNING";
+pub const CAMPAIGN_WAITING_CRITIC: &str = "WAITING_CRITIC";
+pub const CAMPAIGN_WAITING_APPROVAL: &str = "WAITING_APPROVAL";
+pub const CAMPAIGN_PROMOTED: &str = "PROMOTED";
+pub const CAMPAIGN_STOPPED_NOGO: &str = "STOPPED_NOGO";
+pub const CAMPAIGN_CANCELLED: &str = "CANCELLED";
+pub const CAMPAIGN_FAILED: &str = "FAILED";
+
+pub const CAMPAIGN_ROLE_RESEARCHER: &str = "RESEARCHER";
+pub const CAMPAIGN_ROLE_CRITIC: &str = "CRITIC";
+
+pub fn campaign_terminal(state: &str) -> bool {
+    matches!(
+        state,
+        CAMPAIGN_PROMOTED | CAMPAIGN_STOPPED_NOGO | CAMPAIGN_CANCELLED | CAMPAIGN_FAILED
+    )
+}
+
+pub const CAMPAIGN_COLUMNS: &str = "campaign_ref, workspace, project, title, goal, strategy_tag, \
+     provider, model, critic_provider, critic_model, execution_mode, state, current_round, \
+     current_stage, max_rounds, max_wall_time_s, max_no_improve_streak, no_improve_streak, \
+     funnel_stages_json, primary_metric, best_metric, best_exp_ref, active_task_ref, \
+     critic_task_ref, last_decision_json, stop_reason, created_at, updated_at, completed_at";
+
+pub const CAMPAIGN_ROUND_COLUMNS: &str = "id, campaign_ref, round_num, stage, role, task_ref, \
+     worktree_path, git_branch, decision_action, decision_json, metric_value, created_at, completed_at";
+
 pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provider, model, prompt, \
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
      updated_at, started_at, last_progress_at, completed_at, cancel_requested_at, error_code, \
@@ -206,6 +233,56 @@ pub struct ExperimentRow {
 }
 
 #[derive(Clone, Debug)]
+pub struct CampaignRow {
+    pub campaign_ref: String,
+    pub workspace: String,
+    pub project: String,
+    pub title: String,
+    pub goal: String,
+    pub strategy_tag: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub critic_provider: Option<String>,
+    pub critic_model: Option<String>,
+    pub execution_mode: String,
+    pub state: String,
+    pub current_round: i64,
+    pub current_stage: i64,
+    pub max_rounds: i64,
+    pub max_wall_time_s: i64,
+    pub max_no_improve_streak: i64,
+    pub no_improve_streak: i64,
+    pub funnel_stages_json: Option<String>,
+    pub primary_metric: Option<String>,
+    pub best_metric: Option<f64>,
+    pub best_exp_ref: Option<String>,
+    pub active_task_ref: Option<String>,
+    pub critic_task_ref: Option<String>,
+    pub last_decision_json: Option<String>,
+    pub stop_reason: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CampaignRoundRow {
+    pub id: i64,
+    pub campaign_ref: String,
+    pub round_num: i64,
+    pub stage: i64,
+    pub role: String,
+    pub task_ref: String,
+    pub worktree_path: Option<String>,
+    pub git_branch: Option<String>,
+    pub decision_action: Option<String>,
+    pub decision_json: Option<String>,
+    pub metric_value: Option<f64>,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct EventRow {
     pub seq: i64,
     pub task_ref: String,
@@ -332,6 +409,58 @@ pub fn experiment_from_row(row: &Row<'_>) -> rusqlite::Result<ExperimentRow> {
     })
 }
 
+pub fn campaign_from_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
+    Ok(CampaignRow {
+        campaign_ref: row.get(0)?,
+        workspace: row.get(1)?,
+        project: row.get(2)?,
+        title: row.get(3)?,
+        goal: row.get(4)?,
+        strategy_tag: row.get(5)?,
+        provider: row.get(6)?,
+        model: row.get(7)?,
+        critic_provider: row.get(8)?,
+        critic_model: row.get(9)?,
+        execution_mode: row.get(10)?,
+        state: row.get(11)?,
+        current_round: row.get(12)?,
+        current_stage: row.get(13)?,
+        max_rounds: row.get(14)?,
+        max_wall_time_s: row.get(15)?,
+        max_no_improve_streak: row.get(16)?,
+        no_improve_streak: row.get(17)?,
+        funnel_stages_json: row.get(18)?,
+        primary_metric: row.get(19)?,
+        best_metric: row.get(20)?,
+        best_exp_ref: row.get(21)?,
+        active_task_ref: row.get(22)?,
+        critic_task_ref: row.get(23)?,
+        last_decision_json: row.get(24)?,
+        stop_reason: row.get(25)?,
+        created_at: row.get(26)?,
+        updated_at: row.get(27)?,
+        completed_at: row.get(28)?,
+    })
+}
+
+pub fn campaign_round_from_row(row: &Row<'_>) -> rusqlite::Result<CampaignRoundRow> {
+    Ok(CampaignRoundRow {
+        id: row.get(0)?,
+        campaign_ref: row.get(1)?,
+        round_num: row.get(2)?,
+        stage: row.get(3)?,
+        role: row.get(4)?,
+        task_ref: row.get(5)?,
+        worktree_path: row.get(6)?,
+        git_branch: row.get(7)?,
+        decision_action: row.get(8)?,
+        decision_json: row.get(9)?,
+        metric_value: row.get(10)?,
+        created_at: row.get(11)?,
+        completed_at: row.get(12)?,
+    })
+}
+
 pub fn event_from_row(row: &Row<'_>) -> rusqlite::Result<EventRow> {
     Ok(EventRow {
         seq: row.get(0)?,
@@ -407,6 +536,10 @@ pub fn new_job_ref() -> Result<String> {
 
 pub fn new_exp_ref() -> Result<String> {
     Ok(format!("exp_{}", random_hex(24)?))
+}
+
+pub fn new_campaign_ref() -> Result<String> {
+    Ok(format!("cmp_{}", random_hex(24)?))
 }
 
 pub fn normalize_workspace(value: &str) -> Result<PathBuf> {
