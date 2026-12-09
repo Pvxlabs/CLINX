@@ -105,17 +105,17 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
         let mut cpu_pct = None;
         let mut rss_bytes = None;
         let mut observed_alive = None;
-        if let Some(pid) = job.pid {
-            if let Some(ticks) = jobs::proc_cpu_ticks(pid) {
+        if job.pid.is_some() || job.pgid.is_some() {
+            if let Some((ticks, rss)) = jobs::proc_group_sample(job.pid, job.pgid) {
                 observed_alive = Some(true);
                 if let Some((previous_ticks, at)) = state.cpu.get(&job.job_ref) {
                     cpu_pct = jobs::cpu_percent(*previous_ticks, ticks, now.duration_since(*at));
                 }
                 state.cpu.insert(job.job_ref.clone(), (ticks, now));
-            } else {
+                rss_bytes = rss;
+            } else if job.pid.is_some() {
                 observed_alive = Some(false);
             }
-            rss_bytes = jobs::proc_rss_bytes(pid);
         }
 
         let progress = job

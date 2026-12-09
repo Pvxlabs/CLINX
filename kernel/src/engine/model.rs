@@ -51,6 +51,26 @@ pub fn job_active(state: &str) -> bool {
     matches!(state, JOB_STARTING | JOB_RUNNING)
 }
 
+pub const EXP_VERDICT_EXPLORE: &str = "EXPLORE";
+pub const EXP_VERDICT_PASS: &str = "PASS";
+pub const EXP_VERDICT_MARGINAL: &str = "MARGINAL";
+pub const EXP_VERDICT_NO_GO: &str = "NO_GO";
+
+pub const EXPERIMENT_COLUMNS: &str = "exp_ref, job_ref, task_ref, workspace, project, name, \
+     strategy_tag, hypothesis, command, cwd, git_sha, git_branch, git_dirty, state, exit_code, \
+     duration_seconds, params_json, metrics_json, artifacts_json, verdict, verdict_note, \
+     created_at, updated_at, completed_at";
+
+pub fn normalize_experiment_verdict(raw: &str) -> Result<&'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "EXPLORE" => Ok(EXP_VERDICT_EXPLORE),
+        "PASS" | "GO" => Ok(EXP_VERDICT_PASS),
+        "MARGINAL" | "WARN" => Ok(EXP_VERDICT_MARGINAL),
+        "NO_GO" | "NO-GO" | "NOGO" | "FAIL" | "REJECT" => Ok(EXP_VERDICT_NO_GO),
+        _ => Err("EXPERIMENT_VERDICT_INVALID".into()),
+    }
+}
+
 pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provider, model, prompt, \
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
      updated_at, started_at, last_progress_at, completed_at, cancel_requested_at, error_code, \
@@ -154,6 +174,37 @@ pub struct JobRow {
     pub completed_at: Option<String>,
 }
 
+/// Passive experiment ledger row linked 1:1 with a managed `task_jobs` run.
+/// Populated automatically with git provenance, parameters and metrics without
+/// blocking or constraining exploratory agent workflows.
+#[derive(Clone, Debug)]
+pub struct ExperimentRow {
+    pub exp_ref: String,
+    pub job_ref: String,
+    pub task_ref: String,
+    pub workspace: String,
+    pub project: String,
+    pub name: String,
+    pub strategy_tag: Option<String>,
+    pub hypothesis: Option<String>,
+    pub command: String,
+    pub cwd: String,
+    pub git_sha: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_dirty: Option<bool>,
+    pub state: String,
+    pub exit_code: Option<i64>,
+    pub duration_seconds: Option<i64>,
+    pub params_json: Option<String>,
+    pub metrics_json: Option<String>,
+    pub artifacts_json: Option<String>,
+    pub verdict: String,
+    pub verdict_note: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct EventRow {
     pub seq: i64,
@@ -252,6 +303,35 @@ pub fn job_from_row(row: &Row<'_>) -> rusqlite::Result<JobRow> {
     })
 }
 
+pub fn experiment_from_row(row: &Row<'_>) -> rusqlite::Result<ExperimentRow> {
+    Ok(ExperimentRow {
+        exp_ref: row.get(0)?,
+        job_ref: row.get(1)?,
+        task_ref: row.get(2)?,
+        workspace: row.get(3)?,
+        project: row.get(4)?,
+        name: row.get(5)?,
+        strategy_tag: row.get(6)?,
+        hypothesis: row.get(7)?,
+        command: row.get(8)?,
+        cwd: row.get(9)?,
+        git_sha: row.get(10)?,
+        git_branch: row.get(11)?,
+        git_dirty: row.get::<_, Option<i64>>(12)?.map(|v| v != 0),
+        state: row.get(13)?,
+        exit_code: row.get(14)?,
+        duration_seconds: row.get(15)?,
+        params_json: row.get(16)?,
+        metrics_json: row.get(17)?,
+        artifacts_json: row.get(18)?,
+        verdict: row.get(19)?,
+        verdict_note: row.get(20)?,
+        created_at: row.get(21)?,
+        updated_at: row.get(22)?,
+        completed_at: row.get(23)?,
+    })
+}
+
 pub fn event_from_row(row: &Row<'_>) -> rusqlite::Result<EventRow> {
     Ok(EventRow {
         seq: row.get(0)?,
@@ -323,6 +403,10 @@ pub fn new_execution_ref() -> Result<String> {
 
 pub fn new_job_ref() -> Result<String> {
     Ok(format!("job_{}", random_hex(24)?))
+}
+
+pub fn new_exp_ref() -> Result<String> {
+    Ok(format!("exp_{}", random_hex(24)?))
 }
 
 pub fn normalize_workspace(value: &str) -> Result<PathBuf> {

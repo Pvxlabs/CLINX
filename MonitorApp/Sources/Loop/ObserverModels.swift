@@ -570,6 +570,60 @@ public struct ManagedJobArtifact: Codable, Sendable, Equatable, Identifiable {
     public var bytesText: String? { bytes.map(ManagedJob.formatBytes) }
 }
 
+/// Normalized state of one parallel lane (worker core, symbol, or plan arm)
+/// reported inside `jobs[].progress.lanes`.
+public enum ManagedJobLaneState: String, Sendable, Equatable {
+    case running, queued, done, failed, cancelled, idle
+
+    public init(raw: String?) {
+        switch raw?.lowercased() {
+        case "running", "active", "working", "starting": self = .running
+        case "queued", "pending", "waiting": self = .queued
+        case "done", "completed", "ok", "pass", "passed": self = .done
+        case "failed", "error": self = .failed
+        case "cancelled", "canceled": self = .cancelled
+        default: self = .idle
+        }
+    }
+
+    public var label: String { rawValue.uppercased() }
+    public var isRunning: Bool { self == .running }
+    public var isQueued: Bool { self == .queued }
+    public var isDone: Bool { self == .done }
+}
+
+/// One parallel execution lane inside `progress.lanes` (e.g. a rayon worker
+/// core, a symbol, or a backtest plan arm).
+public struct ManagedJobLane: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let group: String
+    public let label: String
+    public let state: ManagedJobLaneState
+    public let current: String?
+    public let done: Int?
+    public let total: Int?
+    public let fraction: Double?
+    public let elapsedSeconds: Double?
+    public let metrics: [ManagedJobDisplayRow]
+
+    public var progressText: String? {
+        var parts: [String] = []
+        if let done, let total, total > 0 {
+            parts.append("\(done)/\(total)")
+        }
+        if let fraction {
+            parts.append("\(Int((fraction * 100).rounded()))%")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public var elapsedText: String? {
+        guard let elapsedSeconds, elapsedSeconds.isFinite, elapsedSeconds >= 0 else { return nil }
+        if elapsedSeconds < 10 { return String(format: "%.1fs", elapsedSeconds) }
+        return ManagedJob.formatElapsed(Int(elapsedSeconds.rounded()))
+    }
+}
+
 /// A managed child job projected by `GET /v1/tasks/{ref}`.
 public struct ManagedJob: Codable, Sendable, Equatable, Identifiable {
     public var id: String { jobRef }
@@ -584,6 +638,7 @@ public struct ManagedJob: Codable, Sendable, Equatable, Identifiable {
     public let cpuPct: Double?
     public let rssBytes: Int64?
     public let elapsedSeconds: Int?
+    public let etaSeconds: Int?
     public let params: JSONValue?
     public let progress: JSONValue?
     public let metrics: JSONValue?
@@ -596,7 +651,7 @@ public struct ManagedJob: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case jobRef, name, command, cwd, state, pid, pgid, exitCode
-        case cpuPct, rssBytes, elapsedSeconds, params, progress, metrics
+        case cpuPct, rssBytes, elapsedSeconds, etaSeconds, params, progress, metrics
         case expectedArtifacts, logPath, logTail, startedAt, updatedAt, completedAt
     }
 
@@ -613,6 +668,7 @@ public struct ManagedJob: Codable, Sendable, Equatable, Identifiable {
         cpuPct = try container.decodeIfPresent(Double.self, forKey: .cpuPct)
         rssBytes = try container.decodeIfPresent(Int64.self, forKey: .rssBytes)
         elapsedSeconds = try container.decodeIfPresent(Int.self, forKey: .elapsedSeconds)
+        etaSeconds = try container.decodeIfPresent(Int.self, forKey: .etaSeconds)
         params = try container.decodeIfPresent(JSONValue.self, forKey: .params)
         progress = try container.decodeIfPresent(JSONValue.self, forKey: .progress)
         metrics = try container.decodeIfPresent(JSONValue.self, forKey: .metrics)
@@ -677,7 +733,7 @@ extension ManagedJob {
     }
 
     public var progressLabel: String? {
-        firstString(["label", "stage", "phase", "detail", "message"])
+        firstString(["current", "label", "stage", "phase", "detail", "message"])
     }
 
     /// `1/3 · segA · 33%` when the job reported structured progress.
@@ -693,8 +749,107 @@ extension ManagedJob {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// Effective ETA in seconds: server `eta_seconds` > `progress.eta_seconds` > rate estimate.
+    public var effectiveEtaSeconds: Int? {
+        guard isActive else { return nil }
+        if let etaSeconds, etaSeconds >= 0 { return etaSeconds }
+        if let explicit = firstDouble(["eta_seconds", "etaSeconds"]), explicit >= 0 {
+            return Int(explicit.rounded())
+        }
+        if let elapsedSeconds, elapsedSeconds >= 2,
+           let fraction = progressFraction, fraction > 0.001, fraction < 0.999 {
+            let remaining = Double(elapsedSeconds) * (1.0 - fraction) / fraction
+            if remaining.isFinite && remaining >= 0 {
+                return Int(remaining.rounded())
+            }
+        }
+        return nil
+    }
+
+    public var etaText: String? {
+        effectiveEtaSeconds.map { "ETA \(Self.formatElapsed($0))" }
+    }
+
+    public var rateText: String? {
+        guard let rate = firstDouble(["rate_per_sec", "ratePerSec"]), rate > 0 else { return nil }
+        let unit = firstString(["unit"]) ?? "it"
+        if rate >= 1 {
+            return String(format: "%.1f %@/s", rate, unit)
+        }
+        return String(format: "%.1f %@/m", rate * 60, unit)
+    }
+
+    public var activeWorkers: Int? { firstInt(["active_workers", "activeWorkers"]) }
+    public var maxWorkers: Int? { firstInt(["max_workers", "maxWorkers", "threads"]) }
+
+    public var workersText: String? {
+        if let active = activeWorkers, let max = maxWorkers, max > 0 {
+            return "\(active)/\(max) thr"
+        }
+        if let max = maxWorkers, max > 0 {
+            return "\(max) thr"
+        }
+        return nil
+    }
+
+    /// Parsed parallel execution lanes from `progress.lanes`.
+    public var progressLanes: [ManagedJobLane] {
+        guard case .array(let items)? = progressObject?["lanes"] else { return [] }
+        return items.enumerated().compactMap { index, item -> ManagedJobLane? in
+            guard case .object(let obj) = item else { return nil }
+            let id = obj["id"]?.stringValue ?? "lane-\(index)"
+            let group = (obj["group"]?.stringValue ?? "plan").lowercased()
+            let label = obj["label"]?.stringValue ?? id
+            let state = ManagedJobLaneState(raw: obj["state"]?.stringValue)
+            let current = obj["current"]?.stringValue
+            let done = obj["done"]?.intValue
+            let total = obj["total"]?.intValue
+            let fraction: Double?
+            if let done, let total, total > 0 {
+                fraction = min(1, max(0, Double(done) / Double(total)))
+            } else if let pct = obj["pct"]?.doubleValue ?? obj["percent"]?.doubleValue, pct.isFinite {
+                fraction = min(1, max(0, pct / 100.0))
+            } else {
+                fraction = nil
+            }
+            let elapsed = obj["elapsed_s"]?.doubleValue ?? obj["elapsedSeconds"]?.doubleValue
+            let laneMetrics = Self.rows(from: obj["metrics"])
+            return ManagedJobLane(
+                id: id,
+                group: group,
+                label: label,
+                state: state,
+                current: current,
+                done: done,
+                total: total,
+                fraction: fraction,
+                elapsedSeconds: elapsed,
+                metrics: laneMetrics
+            )
+        }
+    }
+
+    /// Ordered distinct lane groups present in `progressLanes` (`worker`, `symbol`, `arm`, ...).
+    public var laneGroups: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        let preferred = ["worker", "symbol", "arm", "plan", "stage"]
+        let present = Set(progressLanes.map(\.group))
+        for key in preferred where present.contains(key) {
+            seen.insert(key)
+            ordered.append(key)
+        }
+        for lane in progressLanes where seen.insert(lane.group).inserted {
+            ordered.append(lane.group)
+        }
+        return ordered
+    }
+
     public var cpuText: String? {
         guard let cpuPct, cpuPct.isFinite else { return nil }
+        if cpuPct >= 100 {
+            return String(format: "%.1fc", cpuPct / 100.0)
+        }
         return String(format: "%.0f%%", cpuPct)
     }
 

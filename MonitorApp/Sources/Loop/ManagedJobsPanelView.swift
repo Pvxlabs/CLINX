@@ -1,18 +1,20 @@
 import Foundation
 import SwiftUI
 
-// MARK: - Managed jobs panel
+// MARK: - Managed jobs panel (Horizontal master bar + expandable parallel visualizer)
 
-/// Compact live view of a task's managed child jobs (`stage == "WAITING_JOBS"`).
+/// Live view of a task's managed long-running jobs (`stage == "WAITING_JOBS"` or terminal history).
 ///
-/// Presentation only: every value comes from the canonical `jobs` projection on
-/// `GET /v1/tasks/{ref}`. The panel never infers success and never invents progress.
+/// Default presentation is a compact horizontal progress bar with aggregated resources, ETA,
+/// and live-ticking summary metrics. Clicking the bar expands the parallel execution visualizer
+/// (by worker/core, symbol, or plan arm), live statistics grid, and auxiliary details.
 struct ManagedJobsPanelView: View {
     let jobs: [ManagedJob]
     /// Optional host-side cancellation (`loop-job cancel --job <ref>`). `nil` hides
     /// the Stop control; the view stays a pure reader when no action is wired.
     var onCancel: (@MainActor (ManagedJob) async -> String?)?
 
+    @State private var expanded = false
     @State private var cancelTarget: ManagedJob?
     @State private var cancelling: Set<String> = []
     @State private var cancelError: String?
@@ -23,25 +25,105 @@ struct ManagedJobsPanelView: View {
     }
 
     private var activeJobs: [ManagedJob] { jobs.filter(\.isActive) }
+    private var completedJobs: [ManagedJob] { jobs.filter { $0.status == .completed } }
+    private var failedJobs: [ManagedJob] { jobs.filter { $0.status == .failed } }
+    private var primaryJob: ManagedJob? { activeJobs.first ?? jobs.first }
 
-    private var summary: String {
-        let active = activeJobs.count
-        if active > 0 { return "\(active) running · \(jobs.count) total" }
-        let failed = jobs.filter { $0.status == .failed }.count
-        if failed > 0 { return "\(failed) failed · \(jobs.count) total" }
-        return jobs.count == 1 ? "1 job" : "\(jobs.count) jobs"
+    /// Overall progress fraction across all jobs (weighted by job count or single job fraction).
+    private var overallFraction: Double? {
+        if jobs.count == 1 { return jobs[0].progressFraction }
+        guard !jobs.isEmpty else { return nil }
+        let total = jobs.reduce(0.0) { acc, job in
+            if job.status == .completed { return acc + 1.0 }
+            return acc + (job.progressFraction ?? 0.0)
+        }
+        return min(1.0, max(0.0, total / Double(jobs.count)))
+    }
+
+    private var overallProgressLabel: String {
+        if jobs.count == 1, let job = jobs.first {
+            if let text = job.progressText { return text }
+            return job.isActive ? "Running…" : job.status.label
+        }
+        let done = completedJobs.count
+        var parts = ["\(done)/\(jobs.count) jobs"]
+        if !activeJobs.isEmpty { parts.append("\(activeJobs.count) running") }
+        if !failedJobs.isEmpty { parts.append("\(failedJobs.count) failed") }
+        if let f = overallFraction { parts.append("\(Int((f * 100).rounded()))%") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var totalCpuText: String? {
+        let sum = activeJobs.compactMap(\.cpuPct).reduce(0, +)
+        guard sum > 0 else { return nil }
+        return sum >= 100 ? String(format: "%.1fc", sum / 100.0) : String(format: "%.0f%%", sum)
+    }
+
+    private var totalRssText: String? {
+        let sum = activeJobs.compactMap(\.rssBytes).reduce(0, +)
+        guard sum > 0 else { return nil }
+        return ManagedJob.formatBytes(sum)
+    }
+
+    private var aggregateEtaText: String? {
+        guard !activeJobs.isEmpty else { return nil }
+        let etas = activeJobs.compactMap(\.effectiveEtaSeconds)
+        guard let maxEta = etas.max() else { return nil }
+        return "ETA \(ManagedJob.formatElapsed(maxEta))"
+    }
+
+    private var aggregateElapsedText: String? {
+        let maxElapsed = jobs.compactMap(\.elapsedSeconds).max()
+        return maxElapsed.map(ManagedJob.formatElapsed)
+    }
+
+    /// Top 4 live-updating metrics surfaced directly on the collapsed horizontal bar.
+    private var stripMetrics: [ManagedJobDisplayRow] {
+        guard let job = primaryJob else { return [] }
+        let rows = job.metricRows
+        guard !rows.isEmpty else { return [] }
+        let priority = ["fills", "net_usd", "net_bp", "maker_pct", "sharpe", "pnl_usd", "win_rate"]
+        let prioritized = priority.compactMap { key in
+            rows.first { $0.key.lowercased() == key }
+        }
+        let remainder = rows.filter { row in
+            !prioritized.contains(where: { $0.key == row.key })
+        }
+        return Array((prioritized + remainder).prefix(4))
+    }
+
+    private var masterTitle: String {
+        if jobs.count == 1, let job = jobs.first { return job.name }
+        if !activeJobs.isEmpty { return "\(activeJobs.count) running · \(jobs.count) jobs" }
+        if !failedJobs.isEmpty { return "\(failedJobs.count) failed · \(jobs.count) jobs" }
+        return "\(jobs.count) jobs completed"
+    }
+
+    private var masterStatus: ManagedJobStatus {
+        if !activeJobs.isEmpty { return .running }
+        if !failedJobs.isEmpty { return .failed }
+        if let first = jobs.first { return first.status }
+        return .unknown
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            header
+        VStack(alignment: .leading, spacing: 0) {
+            masterBar
 
-            ForEach(jobs) { job in
-                ManagedJobCardView(
-                    job: job,
-                    isCancelling: cancelling.contains(job.jobRef),
-                    onStop: (onCancel != nil && job.isActive) ? { cancelTarget = job } : nil
-                )
+            if expanded {
+                Divider()
+                    .overlay(DS.Palette.divider)
+                    .padding(.vertical, 8)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(jobs) { job in
+                        ManagedJobDetailCardView(
+                            job: job,
+                            isCancelling: cancelling.contains(job.jobRef),
+                            onStop: (onCancel != nil && job.isActive) ? { cancelTarget = job } : nil
+                        )
+                    }
+                }
             }
 
             if let cancelError {
@@ -63,14 +145,14 @@ struct ManagedJobsPanelView: View {
                     .help("Dismiss")
                 }
                 .foregroundStyle(DS.Palette.error)
-                .padding(.top, 2)
+                .padding(.top, 6)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: DS.Metric.blockerRadius)
-            .fill(DS.Palette.surfaceSecondary.opacity(0.55)))
+            .fill(DS.Palette.surfaceSecondary.opacity(0.6)))
         .overlay(RoundedRectangle(cornerRadius: DS.Metric.blockerRadius)
             .strokeBorder(DS.Palette.border, lineWidth: 1))
         .alert("Stop job?",
@@ -85,29 +167,147 @@ struct ManagedJobsPanelView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "gearshape.2")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(DS.Palette.textSecondary)
-            Text("MANAGED JOBS")
-                .font(DS.Font.mono(9, weight: .semibold))
-                .tracking(1)
-                .foregroundStyle(DS.Palette.textSecondary)
-            Text(summary)
-                .font(DS.Font.monoMicro)
-                .foregroundStyle(DS.Palette.textTertiary)
-            Spacer(minLength: 0)
-            if !activeJobs.isEmpty {
-                HStack(spacing: 4) {
-                    LayerSpinner(color: DS.Palette.running)
-                        .frame(width: 10, height: 10)
-                    Text("Jobs running")
-                        .font(DS.Font.micro)
+    // MARK: - Master Horizontal Bar (Collapsed default)
+
+    private var masterBar: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        if masterStatus.isActive {
+                            LayerSpinner(color: DS.Palette.running)
+                                .frame(width: 11, height: 11)
+                        } else {
+                            StatusGlyphView(glyph: masterStatus.glyph, color: masterStatus.color, size: 10)
+                        }
+
+                        Text(masterTitle)
+                            .font(DS.Font.bodyEmphasis)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .lineLimit(1)
+
+                        if let workers = primaryJob?.workersText, masterStatus.isActive {
+                            pillBadge(workers, icon: "square.grid.2x2")
+                        }
+                        if let cpu = totalCpuText {
+                            pillBadge(cpu, icon: "cpu")
+                        }
+                        if let rss = totalRssText {
+                            pillBadge(rss, icon: "memorychip")
+                        }
+                        if let rate = primaryJob?.rateText, masterStatus.isActive {
+                            pillBadge(rate, icon: "gauge.with.dots.needle.67percent")
+                        }
+                        if let eta = aggregateEtaText {
+                            pillBadge(eta, icon: "hourglass", accent: DS.Palette.running)
+                        } else if let elapsed = aggregateElapsedText {
+                            pillBadge(elapsed, icon: "clock")
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if jobs.count == 1, let job = primaryJob, job.isTerminal, let exit = job.exitCode {
+                            Text("exit \(exit)")
+                                .font(DS.Font.mono(9.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(exit == 0 ? DS.Palette.success : DS.Palette.error)
+                        }
+
+                        HStack(spacing: 3) {
+                            Text(expanded ? "收起" : "并行详情")
+                                .font(DS.Font.micro)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                        }
                         .foregroundStyle(DS.Palette.textSecondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+
+                if let onCancel, jobs.count == 1, let job = activeJobs.first {
+                    stopButton(job: job, action: { cancelTarget = job })
+                }
+            }
+
+            // Full-width horizontal progress visualization bar
+            HStack(spacing: 8) {
+                SegmentedProgressTrack(
+                    fraction: overallFraction,
+                    isActive: !activeJobs.isEmpty,
+                    isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
+                    lanes: primaryJob?.progressLanes ?? []
+                )
+                .frame(height: 6)
+
+                Text(overallProgressLabel)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            // Compact live-ticking metrics strip (visible even when collapsed)
+            if !expanded && !stripMetrics.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(stripMetrics) { row in
+                        HStack(spacing: 4) {
+                            Text(row.key)
+                                .font(DS.Font.mono(8.5))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                            Text(row.value)
+                                .font(DS.Font.mono(9.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(metricAccent(for: row))
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
             }
         }
+    }
+
+    private func pillBadge(_ text: String, icon: String, accent: Color? = nil) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 8))
+            Text(text)
+                .font(DS.Font.mono(9))
+                .monospacedDigit()
+        }
+        .foregroundStyle(accent ?? DS.Palette.textTertiary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 4)
+            .fill((accent ?? DS.Palette.surface).opacity(accent != nil ? 0.12 : 0.85)))
+    }
+
+    private func stopButton(job: ManagedJob, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: "stop.circle")
+                    .font(.system(size: 9.5))
+                Text("Stop")
+                    .font(DS.Font.mono(9, weight: .medium))
+            }
+            .foregroundStyle(DS.Palette.error)
+            .padding(.horizontal, 6)
+            .frame(height: 19)
+            .background(RoundedRectangle(cornerRadius: 4)
+                .fill(DS.Palette.error.opacity(0.10)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .disabled(cancelling.contains(job.jobRef))
+        .opacity(cancelling.contains(job.jobRef) ? 0.55 : 1)
+        .help("Run loop-job cancel --job \(job.jobRef)")
     }
 
     private func stop(_ job: ManagedJob) {
@@ -122,37 +322,94 @@ struct ManagedJobsPanelView: View {
     }
 }
 
-// MARK: - One job card
+// MARK: - Segmented horizontal progress track
 
-private struct ManagedJobCardView: View {
+private struct SegmentedProgressTrack: View {
+    let fraction: Double?
+    let isActive: Bool
+    let isFailed: Bool
+    let lanes: [ManagedJobLane]
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(0, geometry.size.width)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(DS.Palette.surface)
+                    .overlay(Capsule().strokeBorder(DS.Palette.border.opacity(0.7), lineWidth: 0.5))
+
+                if let fraction {
+                    let fillColor: Color = isFailed
+                        ? DS.Palette.error
+                        : (fraction >= 1.0 && !isActive ? DS.Palette.success : DS.Palette.running)
+                    Capsule()
+                        .fill(fillColor)
+                        .frame(width: max(fraction > 0 ? 4 : 0, width * min(1, max(0, fraction))))
+                        .animation(.easeOut(duration: 0.25), value: fraction)
+                } else if isActive {
+                    // Indeterminate active bar segment
+                    Capsule()
+                        .fill(DS.Palette.running.opacity(0.45))
+                        .frame(width: width * 0.28)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Expanded detail card (Parallel lanes + live stats + auxiliary details)
+
+private struct ManagedJobDetailCardView: View {
     let job: ManagedJob
     let isCancelling: Bool
     let onStop: (() -> Void)?
 
+    @State private var selectedGroup: String?
     @State private var paramsOpen = false
-    @State private var metricsOpen = false
     @State private var logOpen = false
 
     private var status: ManagedJobStatus { job.status }
+    private var groups: [String] { job.laneGroups }
+    private var activeGroup: String? {
+        if let selectedGroup, groups.contains(selectedGroup) { return selectedGroup }
+        return groups.first
+    }
+
+    private var lanesInActiveGroup: [ManagedJobLane] {
+        guard let activeGroup else { return [] }
+        return job.progressLanes.filter { $0.group == activeGroup }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 9) {
             header
-            if job.progressFraction != nil || status.isActive {
-                progress
+
+            // 1. Live statistics strip (always visible when metrics exist — no extra click)
+            if !job.metricRows.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("LIVE STATS")
+                        .font(DS.Font.mono(8.5, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                    liveMetricGrid(job.metricRows)
+                }
             }
+
+            // 2. Parallel visualization (Workers / Symbols / Plan Arms)
+            if !groups.isEmpty {
+                parallelSection
+            }
+
+            // 3. Expected artifacts
+            if !job.expectedArtifacts.isEmpty {
+                artifacts
+            }
+
+            // 4. Auxiliary collapsible sections
             if !job.paramRows.isEmpty {
                 disclosure("Parameters", isOpen: $paramsOpen) {
                     keyValueGrid(job.paramRows)
                 }
-            }
-            if !job.metricRows.isEmpty {
-                disclosure("Metrics", isOpen: $metricsOpen) {
-                    metricBadges(job.metricRows)
-                }
-            }
-            if !job.expectedArtifacts.isEmpty {
-                artifacts
             }
             if !job.logTail.isEmpty {
                 disclosure("Log tail", isOpen: $logOpen) {
@@ -180,102 +437,270 @@ private struct ManagedJobCardView: View {
                 .font(DS.Font.bodyEmphasis)
                 .foregroundStyle(DS.Palette.textPrimary)
                 .lineLimit(1)
-                .help(job.name)
             Spacer(minLength: 8)
-            meta
-        }
-    }
-
-    @ViewBuilder
-    private var meta: some View {
-        HStack(spacing: 8) {
-            if let elapsed = job.elapsedText {
-                metaText(elapsed, icon: "clock")
-            }
-            if status.isActive, let cpu = job.cpuText {
-                metaText(cpu, icon: "cpu")
-            }
-            if status.isActive, let rss = job.rssText {
-                metaText(rss, icon: "memorychip")
-            }
-            if status.isTerminal, let exit = job.exitCode {
-                Text("exit \(exit)")
-                    .font(DS.Font.mono(9.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(exit == 0 ? DS.Palette.success : DS.Palette.error)
-            }
-            if let onStop {
-                stopButton(onStop)
+            HStack(spacing: 8) {
+                if let elapsed = job.elapsedText {
+                    metaText(elapsed, icon: "clock")
+                }
+                if let eta = job.etaText {
+                    metaText(eta, icon: "hourglass")
+                }
+                if status.isActive, let cpu = job.cpuText {
+                    metaText(cpu, icon: "cpu")
+                }
+                if status.isActive, let rss = job.rssText {
+                    metaText(rss, icon: "memorychip")
+                }
+                if status.isTerminal, let exit = job.exitCode {
+                    Text("exit \(exit)")
+                        .font(DS.Font.mono(9.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(exit == 0 ? DS.Palette.success : DS.Palette.error)
+                }
+                if let onStop {
+                    Button(action: onStop) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "stop.circle").font(.system(size: 9.5))
+                            Text("Stop").font(DS.Font.mono(9, weight: .medium))
+                        }
+                        .foregroundStyle(DS.Palette.error)
+                        .padding(.horizontal, 6)
+                        .frame(height: 19)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.error.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .disabled(isCancelling)
+                    .opacity(isCancelling ? 0.55 : 1)
+                }
             }
         }
     }
 
     private func metaText(_ text: String, icon: String) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 8.5))
-            Text(text)
-                .font(DS.Font.mono(9.5))
-                .monospacedDigit()
+            Image(systemName: icon).font(.system(size: 8.5))
+            Text(text).font(DS.Font.mono(9.5)).monospacedDigit()
         }
         .foregroundStyle(DS.Palette.textTertiary)
     }
 
-    private func stopButton(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: "stop.circle")
-                    .font(.system(size: 9.5))
-                Text("Stop")
-                    .font(DS.Font.mono(9, weight: .medium))
-            }
-            .foregroundStyle(DS.Palette.error)
-            .padding(.horizontal, 6)
-            .frame(height: 19)
-            .background(RoundedRectangle(cornerRadius: 4)
-                .fill(DS.Palette.error.opacity(0.10)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .disabled(isCancelling)
-        .opacity(isCancelling ? 0.55 : 1)
-        .help("Run loop-job cancel --job \(job.jobRef)")
-    }
+    // MARK: Parallel lanes visualizer
 
-    // MARK: Progress
-
-    @ViewBuilder
-    private var progress: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private var parallelSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                if status.isActive, job.progressFraction == nil {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.7)
-                        .frame(width: 12, height: 12)
-                }
-                Text(job.progressText ?? (status.isActive ? "Running…" : status.label))
-                    .font(DS.Font.mono(9.5))
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            if let fraction = job.progressFraction {
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(DS.Palette.surfaceSecondary)
-                        Capsule()
-                            .fill(fraction >= 1 ? DS.Palette.success : DS.Palette.running)
-                            .frame(width: max(0, geometry.size.width * fraction))
+                Text("PARALLEL EXECUTION")
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(DS.Palette.textTertiary)
+
+                let lanes = lanesInActiveGroup
+                let runningCount = lanes.filter(\.state.isRunning).count
+                let doneCount = lanes.filter(\.state.isDone).count
+                Text("\(runningCount) running · \(doneCount)/\(lanes.count) done")
+                    .font(DS.Font.mono(8.5))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+
+                Spacer(minLength: 4)
+
+                if groups.count > 1 {
+                    HStack(spacing: 3) {
+                        ForEach(groups, id: \.self) { group in
+                            let selected = group == activeGroup
+                            Button {
+                                selectedGroup = group
+                            } label: {
+                                Text(groupDisplayName(group))
+                                    .font(DS.Font.mono(8.5, weight: selected ? .semibold : .regular))
+                                    .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(RoundedRectangle(cornerRadius: 4)
+                                        .fill(selected ? DS.Palette.surfaceSecondary : Color.clear))
+                                    .overlay(RoundedRectangle(cornerRadius: 4)
+                                        .strokeBorder(selected ? DS.Palette.border : Color.clear, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                        }
                     }
                 }
-                .frame(height: 4)
+            }
+
+            if activeGroup == "worker" {
+                workerGrid(lanesInActiveGroup)
+            } else {
+                laneRows(lanesInActiveGroup)
             }
         }
     }
 
-    // MARK: Collapsible sections
+    private func groupDisplayName(_ group: String) -> String {
+        switch group {
+        case "worker": return "按核心"
+        case "symbol": return "按标的"
+        case "arm": return "按配置臂"
+        case "plan": return "按计划"
+        case "stage": return "按阶段"
+        default: return group.uppercased()
+        }
+    }
+
+    /// Compact multi-column worker/core occupancy grid.
+    private func workerGrid(_ lanes: [ManagedJobLane]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 6)],
+                  alignment: .leading,
+                  spacing: 6) {
+            ForEach(lanes) { lane in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(laneColor(lane.state))
+                            .frame(width: 6, height: 6)
+                        Text(lane.label)
+                            .font(DS.Font.mono(9, weight: .semibold))
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if let elapsed = lane.elapsedText {
+                            Text(elapsed)
+                                .font(DS.Font.mono(8.5))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                    }
+                    Text(lane.current ?? lane.state.label)
+                        .font(DS.Font.mono(9))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let fraction = lane.fraction {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(DS.Palette.surface)
+                                Capsule()
+                                    .fill(laneColor(lane.state))
+                                    .frame(width: max(fraction > 0 ? 3 : 0, geo.size.width * fraction))
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                    if !lane.metrics.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(lane.metrics.prefix(2)) { row in
+                                Text("\(row.key) \(row.value)")
+                                    .font(DS.Font.mono(8))
+                                    .monospacedDigit()
+                                    .foregroundStyle(metricAccent(for: row))
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 6)
+                    .fill(DS.Palette.surfaceSecondary.opacity(lane.state.isRunning ? 0.95 : 0.55)))
+                .overlay(RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(lane.state.isRunning ? DS.Palette.running.opacity(0.35) : DS.Palette.border.opacity(0.6), lineWidth: 0.8))
+            }
+        }
+    }
+
+    /// Horizontal row list for symbols / plan items / arms with inline bars & live metrics.
+    private func laneRows(_ lanes: [ManagedJobLane]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(lanes) { lane in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(laneColor(lane.state))
+                        .frame(width: 6, height: 6)
+                    Text(lane.label)
+                        .font(DS.Font.mono(9.5, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .frame(minWidth: 72, alignment: .leading)
+                        .lineLimit(1)
+
+                    if let fraction = lane.fraction {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(DS.Palette.surfaceSecondary)
+                                Capsule()
+                                    .fill(laneColor(lane.state))
+                                    .frame(width: max(fraction > 0 ? 3 : 0, geo.size.width * fraction))
+                            }
+                        }
+                        .frame(width: 90, height: 4)
+                    }
+
+                    Text(lane.progressText ?? lane.current ?? lane.state.label)
+                        .font(DS.Font.mono(9))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    ForEach(lane.metrics.prefix(3)) { row in
+                        HStack(spacing: 2.5) {
+                            Text(row.key)
+                                .font(DS.Font.mono(8))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                            Text(row.value)
+                                .font(DS.Font.mono(8.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(metricAccent(for: row))
+                        }
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 5)
+                    .fill(DS.Palette.surfaceSecondary.opacity(0.55)))
+            }
+        }
+    }
+
+    private func laneColor(_ state: ManagedJobLaneState) -> Color {
+        switch state {
+        case .running: return DS.Palette.running
+        case .done: return DS.Palette.success
+        case .failed: return DS.Palette.error
+        case .cancelled: return DS.Palette.warning
+        case .queued, .idle: return DS.Palette.textTertiary.opacity(0.55)
+        }
+    }
+
+    // MARK: Live metrics grid
+
+    private func liveMetricGrid(_ rows: [ManagedJobDisplayRow]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)],
+                  alignment: .leading,
+                  spacing: 6) {
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.key)
+                        .font(DS.Font.mono(8.5))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .lineLimit(1)
+                    Text(row.value)
+                        .font(DS.Font.mono(10.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(metricAccent(for: row))
+                        .lineLimit(1)
+                        .help(row.value)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
+            }
+        }
+    }
+
+    // MARK: Collapsible auxiliary sections
 
     private func disclosure<Content: View>(_ title: String,
                                            isOpen: Binding<Bool>,
@@ -298,7 +723,6 @@ private struct ManagedJobCardView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .help(isOpen.wrappedValue ? "Collapse \(title)" : "Expand \(title)")
 
             if isOpen.wrappedValue { content() }
         }
@@ -327,36 +751,10 @@ private struct ManagedJobCardView: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary.opacity(0.7)))
     }
 
-    private func metricBadges(_ rows: [ManagedJobDisplayRow]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)],
-                  alignment: .leading,
-                  spacing: 6) {
-            ForEach(rows) { row in
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.key)
-                        .font(DS.Font.mono(8.5))
-                        .foregroundStyle(DS.Palette.textTertiary)
-                        .lineLimit(1)
-                    Text(row.value)
-                        .font(DS.Font.mono(10, weight: .medium))
-                        .foregroundStyle(DS.Palette.textPrimary)
-                        .lineLimit(1)
-                        .help(row.value)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
-            }
-        }
-    }
-
-    // MARK: Artifacts
-
     private var artifacts: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("ARTIFACTS")
-                .font(DS.Font.mono(9, weight: .semibold))
+                .font(DS.Font.mono(8.5, weight: .semibold))
                 .tracking(0.6)
                 .foregroundStyle(DS.Palette.textTertiary)
             ForEach(job.expectedArtifacts) { artifact in
@@ -386,8 +784,6 @@ private struct ManagedJobCardView: View {
         }
     }
 
-    // MARK: Log tail
-
     private var logTail: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -416,6 +812,20 @@ private struct ManagedJobCardView: View {
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.divider, lineWidth: 1))
         }
     }
+}
+
+private func metricAccent(for row: ManagedJobDisplayRow) -> Color {
+    let key = row.key.lowercased()
+    guard key.contains("pnl") || key.contains("net_bp") || key.contains("net_usd")
+            || key.contains("return") || key.contains("sharpe") else {
+        return DS.Palette.textPrimary
+    }
+    let cleaned = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let number = Double(cleaned) {
+        if number > 0 { return DS.Palette.success }
+        if number < 0 { return DS.Palette.error }
+    }
+    return DS.Palette.textPrimary
 }
 
 // MARK: - Host-side cancellation

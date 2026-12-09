@@ -15,7 +15,10 @@
 //!   cancel --job <ref>                SIGTERM then SIGKILL the process group
 #![forbid(unsafe_code)]
 
-use loop_decision_kernel::engine::{Result, Store, config, jobs, model, store::JobRegistration};
+use loop_decision_kernel::engine::{
+    Result, Store, config, experiments, jobs, model,
+    store::{ExperimentFilter, ExperimentWrite, JobRegistration},
+};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -36,6 +39,8 @@ struct Options {
     db: Option<PathBuf>,
     job: Option<String>,
     name: Option<String>,
+    tag: Option<String>,
+    hypothesis: Option<String>,
     cwd: Option<PathBuf>,
     params: Option<String>,
     progress_file: Option<PathBuf>,
@@ -47,6 +52,22 @@ struct Options {
     progress: Option<String>,
     metrics: Option<String>,
     command: Vec<String>,
+}
+
+#[derive(Default, Debug)]
+struct ExpOptions {
+    subcommand: String,
+    db: Option<PathBuf>,
+    workspace: Option<String>,
+    tag: Option<String>,
+    verdict: Option<String>,
+    task: Option<String>,
+    sort: Option<String>,
+    limit: usize,
+    note: Option<String>,
+    hypothesis: Option<String>,
+    json: bool,
+    positional: Vec<String>,
 }
 
 fn main() {
@@ -69,6 +90,9 @@ fn run() -> Result<i32> {
         print_usage();
         return Ok(0);
     }
+    if mode == "exp" {
+        return run_exp(args.collect());
+    }
     let options = parse(args.collect())?;
     match mode.as_str() {
         "run" => run_foreground_or_detach(options),
@@ -83,19 +107,22 @@ fn run() -> Result<i32> {
 fn print_usage() {
     println!(
         "\
-loop-job — register managed long-running jobs with loop-engine
+loop-job — register managed long-running jobs & query the experiment ledger
 
 Usage:
   loop-job run [options] -- <cmd> [args...]
   loop-job status --task <ref>
   loop-job update --job <ref> [--progress <json>] [--metrics <json>]
   loop-job cancel --job <ref>
+  loop-job exp <list|show|compare|note> [options]
   loop-job --help
 
 run options:
   --task <ref>               task to attach to (default: LOOP_TASK_REF)
   --db <path>                engine database (default: LOOP_ENGINE_DB)
   --name <name>              display name (default: command basename)
+  --tag <tag>                optional strategy tag (auto-inferred if omitted)
+  --hypothesis <text>        optional short hypothesis for the experiment ledger
   --cwd <dir>                working directory
   --params <json|@file>      structured parameters
   --progress-file <path>     file polled into progress_json
@@ -124,6 +151,8 @@ fn parse(args: Vec<String>) -> Result<Options> {
             "--db" => options.db = Some(PathBuf::from(next("--db")?)),
             "--job" => options.job = Some(next("--job")?),
             "--name" => options.name = Some(next("--name")?),
+            "--tag" => options.tag = Some(next("--tag")?),
+            "--hypothesis" => options.hypothesis = Some(next("--hypothesis")?),
             "--cwd" => options.cwd = Some(PathBuf::from(next("--cwd")?)),
             "--params" => options.params = Some(read_inline(&next("--params")?)?),
             "--progress-file" => {
@@ -296,6 +325,8 @@ fn spawn_args(
         }
     };
     push("--name", options.name.as_deref());
+    push("--tag", options.tag.as_deref());
+    push("--hypothesis", options.hypothesis.as_deref());
     push(
         "--cwd",
         options
@@ -386,12 +417,55 @@ fn detach(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) -> R
     Ok(0)
 }
 
+fn record_experiment_start(store: &Store, reg: &JobRegistration, options: &Options) {
+    let (workspace, project) = match store.get_task(&reg.task_ref).ok().flatten() {
+        Some(task) => (task.workspace, task.project),
+        None => (reg.cwd.clone(), model::project_name(Path::new(&reg.cwd))),
+    };
+    let git = experiments::capture_git_snapshot(Path::new(&reg.cwd));
+    let strategy_tag = options
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| experiments::infer_strategy_tag(&reg.name, &reg.command, &reg.cwd));
+    let hypothesis = options
+        .hypothesis
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let _ = store.upsert_experiment(&ExperimentWrite {
+        job_ref: reg.job_ref.clone(),
+        task_ref: reg.task_ref.clone(),
+        workspace,
+        project,
+        name: reg.name.clone(),
+        strategy_tag,
+        hypothesis,
+        command: reg.command.clone(),
+        cwd: reg.cwd.clone(),
+        git_sha: git.sha,
+        git_branch: git.branch,
+        git_dirty: git.dirty,
+        state: reg.state.clone(),
+        exit_code: None,
+        duration_seconds: None,
+        params_json: reg.params_json.clone(),
+        metrics_json: None,
+        artifacts_json: None,
+        created_at: reg.started_at.clone(),
+        completed_at: None,
+    });
+}
+
 fn foreground(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) -> Result<i32> {
     let store = open_store(&options)?;
     // Only a `--log` run writes the file; without it the child inherits the
     // agent's stdio, so recording a log path would be misleading.
     let log = options.log.as_deref();
-    store.register_job(&registration(
+    let reg = registration(
         &options,
         job_ref,
         task_ref,
@@ -399,7 +473,9 @@ fn foreground(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) 
         None,
         model::JOB_STARTING,
         log,
-    ))?;
+    );
+    store.register_job(&reg)?;
+    record_experiment_start(&store, &reg, &options);
     let mut command = command_for(&options)?;
     if options.log.is_some() {
         jobs::ensure_parent(log_path)?;
@@ -467,7 +543,7 @@ fn supervise(options: Options) -> Result<i32> {
     // Detach from the agent's session so a tmux teardown cannot take the
     // supervisor (and the job it owns) with it.
     let _ = rustix::process::setsid();
-    store.register_job(&registration(
+    let reg = registration(
         &options,
         &job_ref,
         &task_ref,
@@ -475,7 +551,9 @@ fn supervise(options: Options) -> Result<i32> {
         Some(std::process::id() as i64),
         model::JOB_STARTING,
         Some(&log_path),
-    ))?;
+    );
+    store.register_job(&reg)?;
+    record_experiment_start(&store, &reg, &options);
     jobs::ensure_parent(&log_path)?;
     let file = OpenOptions::new()
         .create(true)
@@ -584,6 +662,9 @@ fn update(options: &Options) -> Result<i32> {
         progress.as_deref(),
         metrics.as_deref(),
     )?;
+    if metrics.is_some() {
+        let _ = store.sync_experiment_from_job(&job_ref);
+    }
     println!("{}", json!({"job_ref": job_ref, "updated": true}));
     Ok(0)
 }
@@ -620,6 +701,255 @@ fn cancel(options: &Options) -> Result<i32> {
     Ok(0)
 }
 
+fn print_exp_usage() {
+    println!(
+        "\
+loop-job exp — query, compare & annotate the passive experiment ledger
+
+Usage:
+  loop-job exp list [--workspace <substr>] [--tag <tag>] [--verdict <v>]
+                    [--task <ref>] [--sort <metric>] [--limit <n>] [--db <path>] [--json]
+  loop-job exp show <exp_ref|job_ref> [--db <path>] [--json]
+  loop-job exp compare <exp_a> <exp_b> [--db <path>] [--json]
+  loop-job exp note <exp_ref|job_ref> [--verdict <EXPLORE|PASS|MARGINAL|NO_GO>]
+                    [--note <text>] [--tag <tag>] [--hypothesis <text>] [--db <path>] [--json]"
+    );
+}
+
+fn parse_exp(args: Vec<String>) -> Result<ExpOptions> {
+    let mut iter = args.into_iter();
+    let Some(sub) = iter.next() else {
+        return Ok(ExpOptions {
+            subcommand: "help".into(),
+            ..Default::default()
+        });
+    };
+    if matches!(sub.as_str(), "--help" | "-h" | "help") {
+        return Ok(ExpOptions {
+            subcommand: "help".into(),
+            ..Default::default()
+        });
+    }
+    let mut opts = ExpOptions {
+        subcommand: sub,
+        ..Default::default()
+    };
+    while let Some(arg) = iter.next() {
+        let mut next = |name: &str| -> Result<String> {
+            iter.next()
+                .ok_or_else(|| format!("EXP_ARGUMENT_MISSING:{name}"))
+        };
+        match arg.as_str() {
+            "--db" => opts.db = Some(PathBuf::from(next("--db")?)),
+            "--workspace" => opts.workspace = Some(next("--workspace")?),
+            "--tag" => opts.tag = Some(next("--tag")?),
+            "--verdict" => opts.verdict = Some(next("--verdict")?),
+            "--task" => opts.task = Some(next("--task")?),
+            "--sort" => opts.sort = Some(next("--sort")?),
+            "--limit" => {
+                let raw = next("--limit")?;
+                opts.limit = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("EXP_LIMIT_INVALID:{raw}"))?;
+            }
+            "--note" => opts.note = Some(next("--note")?),
+            "--hypothesis" => opts.hypothesis = Some(next("--hypothesis")?),
+            "--json" => opts.json = true,
+            "--help" | "-h" => {
+                opts.subcommand = "help".into();
+                return Ok(opts);
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("EXP_ARGUMENT_UNKNOWN:{other}"));
+            }
+            other => opts.positional.push(other.to_owned()),
+        }
+    }
+    Ok(opts)
+}
+
+fn open_exp_store(db: Option<&PathBuf>) -> Result<Store> {
+    let path = if let Some(path) = db {
+        path.clone()
+    } else if let Ok(value) = env::var("LOOP_ENGINE_DB")
+        && !value.trim().is_empty()
+    {
+        PathBuf::from(value)
+    } else {
+        config::data_dir()?.join("engine.sqlite3")
+    };
+    Store::open(&path)
+}
+
+fn run_exp(args: Vec<String>) -> Result<i32> {
+    let opts = parse_exp(args)?;
+    if opts.subcommand == "help" {
+        print_exp_usage();
+        return Ok(0);
+    }
+    let store = open_exp_store(opts.db.as_ref())?;
+    match opts.subcommand.as_str() {
+        "list" => {
+            let rows = store.list_experiments(&ExperimentFilter {
+                workspace: opts.workspace.clone(),
+                strategy_tag: opts.tag.clone(),
+                verdict: opts.verdict.clone(),
+                task_ref: opts.task.clone(),
+                sort_metric: opts.sort.clone(),
+                limit: opts.limit,
+            })?;
+            if opts.json {
+                let arr = Value::Array(rows.iter().map(experiments::experiment_json).collect());
+                println!("{}", serde_json::to_string_pretty(&arr).unwrap_or_default());
+            } else {
+                print!("{}", experiments::render_list_markdown(&rows, opts.sort.as_deref()));
+            }
+            Ok(0)
+        }
+        "show" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "EXP_REF_REQUIRED".to_owned())?;
+            let row = store
+                .get_experiment(reference)?
+                .ok_or_else(|| "EXPERIMENT_NOT_FOUND".to_owned())?;
+            let gates = experiments::evaluate_gates(&row);
+            let champion = store
+                .latest_champion(
+                    &row.workspace,
+                    row.strategy_tag.as_deref(),
+                    Some(&row.exp_ref),
+                )
+                .ok()
+                .flatten();
+            if opts.json {
+                let mut val = experiments::experiment_json(&row);
+                if let Some(obj) = val.as_object_mut() {
+                    if let Some(report) = gates.as_ref() {
+                        obj.insert("gates".into(), report.to_json());
+                    }
+                    if let Some(champ) = champion.as_ref()
+                        && let Some(delta) = experiments::champion_delta_json(&row, champ)
+                    {
+                        obj.insert("vs_champion".into(), delta);
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let git = match (row.git_sha.as_deref(), row.git_branch.as_deref(), row.git_dirty) {
+                    (Some(sha), Some(br), Some(true)) => format!("{sha} ({br}, dirty)"),
+                    (Some(sha), Some(br), _) => format!("{sha} ({br})"),
+                    (Some(sha), None, Some(true)) => format!("{sha} (dirty)"),
+                    (Some(sha), None, _) => sha.to_owned(),
+                    _ => "-".to_owned(),
+                };
+                println!("exp_ref:     {}", row.exp_ref);
+                println!("job_ref:     {}", row.job_ref);
+                println!("task_ref:    {}", row.task_ref);
+                println!("project:     {} ({})", row.project, row.workspace);
+                println!("name:        {}", row.name);
+                println!("tag:         {}", row.strategy_tag.as_deref().unwrap_or("-"));
+                println!("git:         {git}");
+                println!(
+                    "state:       {} (exit={})",
+                    row.state,
+                    row.exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".into())
+                );
+                println!(
+                    "duration:    {}",
+                    row.duration_seconds
+                        .map(|s| format!("{s}s"))
+                        .unwrap_or_else(|| "-".into())
+                );
+                println!("verdict:     {}", row.verdict);
+                if let Some(h) = row.hypothesis.as_deref() {
+                    println!("hypothesis:  {h}");
+                }
+                if let Some(n) = row.verdict_note.as_deref() {
+                    println!("note:        {n}");
+                }
+                if let Some(p) = row.params_json.as_deref() {
+                    println!("params:      {p}");
+                }
+                if let Some(m) = row.metrics_json.as_deref() {
+                    println!("metrics:     {m}");
+                }
+                if let Some(report) = gates.as_ref() {
+                    println!("{}", report.summary_line());
+                }
+                if let Some(champ) = champion.as_ref()
+                    && let Some(delta_line) = experiments::champion_delta_line(&row, champ)
+                {
+                    println!("{delta_line}");
+                }
+                if let Some(a) = row.artifacts_json.as_deref() {
+                    println!("artifacts:   {a}");
+                }
+            }
+            Ok(0)
+        }
+        "compare" => {
+            let ref_a = opts
+                .positional
+                .first()
+                .ok_or_else(|| "EXP_COMPARE_REQUIRES_TWO_REFS".to_owned())?;
+            let ref_b = opts
+                .positional
+                .get(1)
+                .ok_or_else(|| "EXP_COMPARE_REQUIRES_TWO_REFS".to_owned())?;
+            let a = store
+                .get_experiment(ref_a)?
+                .ok_or_else(|| format!("EXPERIMENT_NOT_FOUND:{ref_a}"))?;
+            let b = store
+                .get_experiment(ref_b)?
+                .ok_or_else(|| format!("EXPERIMENT_NOT_FOUND:{ref_b}"))?;
+            if opts.json {
+                let val = experiments::compare_json(&a, &b);
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                print!("{}", experiments::render_compare_markdown(&a, &b));
+            }
+            Ok(0)
+        }
+        "note" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "EXP_REF_REQUIRED".to_owned())?;
+            if opts.verdict.is_none()
+                && opts.note.is_none()
+                && opts.tag.is_none()
+                && opts.hypothesis.is_none()
+            {
+                return Err("EXP_NOTE_FIELDS_REQUIRED".into());
+            }
+            let updated = store.annotate_experiment(
+                reference,
+                opts.verdict.as_deref(),
+                opts.note.as_deref(),
+                opts.tag.as_deref(),
+                opts.hypothesis.as_deref(),
+            )?;
+            println!(
+                "{}",
+                json!({
+                    "exp_ref": updated.exp_ref,
+                    "job_ref": updated.job_ref,
+                    "verdict": updated.verdict,
+                    "verdict_note": updated.verdict_note,
+                    "strategy_tag": updated.strategy_tag,
+                    "hypothesis": updated.hypothesis,
+                })
+            );
+            Ok(0)
+        }
+        other => Err(format!("EXP_UNKNOWN_SUBCOMMAND:{other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,8 +958,8 @@ mod tests {
     fn parser_splits_flags_and_command() {
         let options = parse(
             [
-                "--task", "tsk_1", "--detach", "--name", "train", "--", "python", "train.py",
-                "--epochs", "2",
+                "--task", "tsk_1", "--detach", "--name", "train", "--tag", "leadmm",
+                "--hypothesis", "toxshield halt", "--", "python", "train.py", "--epochs", "2",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -639,6 +969,8 @@ mod tests {
         assert_eq!(options.task.as_deref(), Some("tsk_1"));
         assert!(options.detach);
         assert_eq!(options.name.as_deref(), Some("train"));
+        assert_eq!(options.tag.as_deref(), Some("leadmm"));
+        assert_eq!(options.hypothesis.as_deref(), Some("toxshield halt"));
         assert_eq!(options.command, ["python", "train.py", "--epochs", "2"]);
     }
 
@@ -661,5 +993,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(options.params.as_deref(), Some(r#"{"lr":0.1}"#));
+    }
+
+    #[test]
+    fn exp_parser_handles_list_compare_and_note() {
+        let list = parse_exp(
+            [
+                "list", "--workspace", "orion", "--tag", "leadmm", "--sort", "net_bp",
+                "--limit", "15", "--json",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        )
+        .unwrap();
+        assert_eq!(list.subcommand, "list");
+        assert_eq!(list.workspace.as_deref(), Some("orion"));
+        assert_eq!(list.tag.as_deref(), Some("leadmm"));
+        assert_eq!(list.sort.as_deref(), Some("net_bp"));
+        assert_eq!(list.limit, 15);
+        assert!(list.json);
+
+        let cmp = parse_exp(
+            ["compare", "exp_a", "exp_b"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(cmp.subcommand, "compare");
+        assert_eq!(cmp.positional, ["exp_a", "exp_b"]);
+
+        let note = parse_exp(
+            [
+                "note", "exp_a", "--verdict", "NO_GO", "--note", "2.5ms boot_p05 negative",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        )
+        .unwrap();
+        assert_eq!(note.subcommand, "note");
+        assert_eq!(note.verdict.as_deref(), Some("NO_GO"));
+        assert_eq!(note.note.as_deref(), Some("2.5ms boot_p05 negative"));
     }
 }

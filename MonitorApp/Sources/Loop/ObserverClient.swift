@@ -419,14 +419,15 @@ enum ObserverHostChannel {
         elif command -v loop-engine >/dev/null 2>&1; then
           tok="$(loop-engine --print-token 2>/dev/null | tr -d '[:space:]' || true)"
         fi
-        if [ -n "$tok" ] && curl -fsS --max-time 8 -X \(method) -H "Authorization: Bearer $tok" -H "Accept: application/json" \(bodyFlags) \(quotedEngineURL) 2>/dev/null; then
-          exit 0
+        if [ -n "$tok" ]; then
+          curl -fsS --noproxy '*' --max-time 12 -X \(method) -H "Authorization: Bearer $tok" -H "Accept: application/json" \(bodyFlags) \(quotedEngineURL) 2>/dev/null
+          exit $?
         fi
         obs_tok=""
         if [ -r "$HOME/.config/loop-observer/observer.env" ]; then
           obs_tok="$(sed -n 's/^LOOP_OBSERVER_TOKEN=//p' "$HOME/.config/loop-observer/observer.env" 2>/dev/null | head -n 1 | tr -d '[:space:]"\\x27')"
         fi
-        if [ -n "$obs_tok" ] && curl -fsS --max-time 8 -X \(method) -H "Authorization: Bearer $obs_tok" -H "Accept: application/json" \(bodyFlags) \(quotedObserverURL) 2>/dev/null; then
+        if [ -n "$obs_tok" ] && curl -fsS --noproxy '*' --max-time 12 -X \(method) -H "Authorization: Bearer $obs_tok" -H "Accept: application/json" \(bodyFlags) \(quotedObserverURL) 2>/dev/null; then
           exit 0
         fi
         exit 22
@@ -551,20 +552,17 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        // Stream a bounded response; data(for:) could allocate an unbounded hostile response.
-        let (bytes, response) = try await session.bytes(for: request)
+        // Read in native chunks rather than byte-by-byte async iteration (which stalls on 400KB+ recent lists).
+        let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw MonitorError.invalidResponse }
         guard response.statusCode == 200 else { throw MonitorError.server(response.statusCode) }
         guard response.mimeType == "application/json" else { throw MonitorError.invalidResponse }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < 2 * 1024 * 1024 else { throw MonitorError.invalidResponse }
-            data.append(byte)
-        }
+        guard data.count < 2 * 1024 * 1024 else { throw MonitorError.invalidResponse }
         return data
     }
     private var preferLoopbackUnifiedEngine = false
     private var checkedUnifiedUpgrade = false
+    private var hasSeenUnifiedEngine = false
 
     private func bootstrapHTTPSViaHostIfNeeded(force: Bool = false) async -> Bool {
         guard enableHostBridge, let account = credentialAccount else { return false }
@@ -592,6 +590,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
                         activeBaseURL = candidateURL
                         bridgedToken = candidateToken
                         preferLoopbackUnifiedEngine = false
+                        hasSeenUnifiedEngine = true
                         try? ObserverKeychain.replace(candidateToken, account: account)
                         return true
                     } else if legacyFallback == nil {
@@ -613,9 +612,11 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         let loopbackHealth = try? Self.decodeJSON(ObserverHealth.self, from: rawLoopback),
         loopbackHealth.authority == "UNIFIED_ENGINE" {
             preferLoopbackUnifiedEngine = true
+            hasSeenUnifiedEngine = true
             return false
         }
-        if let (fallbackURL, fallbackToken) = legacyFallback {
+        // Never downgrade a known UNIFIED_ENGINE connection to an empty legacy :443 observer on transient hiccups.
+        if !hasSeenUnifiedEngine, let (fallbackURL, fallbackToken) = legacyFallback {
             activeBaseURL = fallbackURL
             bridgedToken = fallbackToken
             try? ObserverKeychain.replace(fallbackToken, account: account)
@@ -721,12 +722,14 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
     }
     public func health() async throws -> ObserverHealth {
         var value: ObserverHealth = try await get("v1/health")
+        if value.authority == "UNIFIED_ENGINE" { hasSeenUnifiedEngine = true }
         if enableHostBridge, !checkedUnifiedUpgrade, value.authority != "UNIFIED_ENGINE" {
             checkedUnifiedUpgrade = true
             _ = await bootstrapHTTPSViaHostIfNeeded(force: true)
             if let upgraded: ObserverHealth = try? await get("v1/health"),
                upgraded.schemaVersion == "1", upgraded.readOnly {
                 value = upgraded
+                if value.authority == "UNIFIED_ENGINE" { hasSeenUnifiedEngine = true }
             }
         }
         guard value.schemaVersion == "1", value.readOnly else { throw MonitorError.incompatibleSchema }

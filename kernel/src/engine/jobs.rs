@@ -15,7 +15,7 @@ use std::{
 /// `/proc/<pid>/stat` stime+utime fields are expressed in `USER_HZ` ticks.
 const CLOCK_TICKS: f64 = 100.0;
 /// Bound on `progress_file` / `metrics_file` content persisted verbatim.
-pub const TELEMETRY_FILE_LIMIT: usize = 64 * 1024;
+pub const TELEMETRY_FILE_LIMIT: usize = 256 * 1024;
 /// Bound on one log tail included in a projection or resume summary.
 pub const LOG_TAIL_LIMIT: usize = 16 * 1024;
 pub const LOG_TAIL_LINES: usize = 20;
@@ -78,15 +78,21 @@ pub fn terminate_group(pgid: Option<i64>) {
     }
 }
 
-/// `utime + stime` for one process, in clock ticks.
-pub fn proc_cpu_ticks(pid_value: i64) -> Option<u64> {
+/// Parse `(pgrp, utime + stime)` from `/proc/<pid>/stat`.
+fn proc_stat_pgrp_and_ticks(pid_value: i64) -> Option<(i64, u64)> {
     let text = fs::read_to_string(format!("/proc/{pid_value}/stat")).ok()?;
     let rest = text.get(text.rfind(')')? + 1..)?;
     let fields = rest.split_whitespace().collect::<Vec<_>>();
-    // fields[0] is field 3 (state); utime is field 14, stime field 15.
+    // fields[0] is field 3 (state); pgrp is field 5 (index 2), utime 14 (11), stime 15 (12).
+    let pgrp: i64 = fields.get(2)?.parse().ok()?;
     let utime: u64 = fields.get(11)?.parse().ok()?;
     let stime: u64 = fields.get(12)?.parse().ok()?;
-    Some(utime + stime)
+    Some((pgrp, utime + stime))
+}
+
+/// `utime + stime` for one process, in clock ticks.
+pub fn proc_cpu_ticks(pid_value: i64) -> Option<u64> {
+    proc_stat_pgrp_and_ticks(pid_value).map(|(_, ticks)| ticks)
 }
 
 /// Resident set size in bytes from `/proc/<pid>/status` (`VmRSS`).
@@ -97,6 +103,45 @@ pub fn proc_rss_bytes(pid_value: i64) -> Option<i64> {
         .and_then(|value| value.split_whitespace().next())
         .and_then(|value| value.parse::<i64>().ok())
         .map(|kb| kb * 1024)
+}
+
+/// Aggregate `(cpu_ticks, rss_bytes)` across every process in `pgid`, falling
+/// back to the single `pid` when `pgid` is absent or `/proc` has no group match.
+pub fn proc_group_sample(pid_value: Option<i64>, pgid_value: Option<i64>) -> Option<(u64, Option<i64>)> {
+    if let Some(pgid) = pgid_value.filter(|&value| value > 1)
+        && let Ok(entries) = fs::read_dir("/proc")
+    {
+        let mut total_ticks: u64 = 0;
+        let mut total_rss: i64 = 0;
+        let mut saw_rss = false;
+        let mut matched = 0usize;
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(member_pid) = name.parse::<i64>() else {
+                continue;
+            };
+            let Some((pgrp, ticks)) = proc_stat_pgrp_and_ticks(member_pid) else {
+                continue;
+            };
+            if pgrp != pgid {
+                continue;
+            }
+            matched += 1;
+            total_ticks = total_ticks.saturating_add(ticks);
+            if let Some(rss) = proc_rss_bytes(member_pid) {
+                total_rss = total_rss.saturating_add(rss);
+                saw_rss = true;
+            }
+        }
+        if matched > 0 {
+            return Some((total_ticks, saw_rss.then_some(total_rss)));
+        }
+    }
+    let pid_value = pid_value?;
+    let ticks = proc_cpu_ticks(pid_value)?;
+    Some((ticks, proc_rss_bytes(pid_value)))
 }
 
 /// Percentage of one CPU over `elapsed` since the previous sample.
@@ -221,6 +266,65 @@ fn progress_counters(progress: Option<&Value>) -> Option<(String, String)> {
     None
 }
 
+fn progress_fraction(progress: Option<&Value>) -> Option<f64> {
+    let progress = progress?.as_object()?;
+    for (current_key, total_key) in [
+        ("done", "total"),
+        ("current", "total"),
+        ("completed", "total"),
+        ("step", "steps"),
+    ] {
+        if let (Some(current), Some(total)) = (
+            progress.get(current_key).and_then(Value::as_f64),
+            progress.get(total_key).and_then(Value::as_f64),
+        ) && total > 0.0
+        {
+            return Some((current / total).clamp(0.0, 1.0));
+        }
+    }
+    if let Some(fraction) = progress.get("fraction").and_then(Value::as_f64)
+        && fraction.is_finite()
+    {
+        return Some(fraction.clamp(0.0, 1.0));
+    }
+    for key in ["pct", "percent"] {
+        if let Some(pct) = progress.get(key).and_then(Value::as_f64)
+            && pct.is_finite()
+        {
+            return Some((pct / 100.0).clamp(0.0, 1.0));
+        }
+    }
+    None
+}
+
+fn estimate_eta_seconds(
+    state: &str,
+    elapsed: Option<i64>,
+    progress: Option<&Value>,
+) -> Option<i64> {
+    if !model::job_active(state) {
+        return None;
+    }
+    if let Some(explicit) = progress
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("eta_seconds"))
+        .and_then(Value::as_f64)
+        && explicit.is_finite()
+        && explicit >= 0.0
+    {
+        return Some(explicit.round() as i64);
+    }
+    let elapsed = elapsed.filter(|&secs| secs >= 2)?;
+    let fraction = progress_fraction(progress)?;
+    if fraction > 0.001 && fraction < 0.999 {
+        let remaining = (elapsed as f64) * (1.0 - fraction) / fraction;
+        if remaining.is_finite() && remaining >= 0.0 {
+            return Some(remaining.round() as i64);
+        }
+    }
+    None
+}
+
 /// Human label for `current_activity` while a task waits on jobs, e.g.
 /// `"Running job train (20/60)"`.
 pub fn activity_label(jobs: &[model::JobRow]) -> Option<String> {
@@ -233,7 +337,12 @@ pub fn activity_label(jobs: &[model::JobRow]) -> Option<String> {
         Some((current, total)) => format!(" ({current}/{total})"),
         None => progress
             .as_ref()
-            .and_then(|value| value.get("percent").and_then(Value::as_f64))
+            .and_then(|value| {
+                value
+                    .get("pct")
+                    .and_then(Value::as_f64)
+                    .or_else(|| value.get("percent").and_then(Value::as_f64))
+            })
             .map(|percent| format!(" ({percent:.0}%)"))
             .unwrap_or_default(),
     };
@@ -246,6 +355,11 @@ pub fn job_json(job: &model::JobRow, observed_at: &str) -> Value {
         &job.started_at,
         job.completed_at.as_deref().unwrap_or(observed_at),
     );
+    let progress = job
+        .progress_json
+        .as_deref()
+        .and_then(|value| serde_json::from_str::<Value>(value).ok());
+    let eta_seconds = estimate_eta_seconds(&job.state, elapsed, progress.as_ref());
     let artifacts = verify_artifacts(job.expected_artifacts_json.as_deref());
     json!({
         "job_ref": job.job_ref,
@@ -257,16 +371,14 @@ pub fn job_json(job: &model::JobRow, observed_at: &str) -> Value {
         "cpu_pct": job.cpu_pct,
         "rss_bytes": job.rss_bytes,
         "elapsed_seconds": elapsed,
+        "eta_seconds": eta_seconds,
         "command": job.command,
         "cwd": job.cwd,
         "params": job
             .params_json
             .as_deref()
             .and_then(|value| serde_json::from_str::<Value>(value).ok()),
-        "progress": job
-            .progress_json
-            .as_deref()
-            .and_then(|value| serde_json::from_str::<Value>(value).ok()),
+        "progress": progress,
         "metrics": job
             .metrics_json
             .as_deref()
@@ -287,6 +399,16 @@ pub fn jobs_json(jobs: &[model::JobRow], observed_at: &str) -> Value {
 /// Structured continuation context appended to `effective_prompt` when every
 /// job of a task has finished.
 pub fn summary_block(task: &model::TaskRow, jobs: &[model::JobRow]) -> String {
+    summary_block_with_notes(task, jobs, &std::collections::BTreeMap::new())
+}
+
+/// Same as `summary_block`, with optional per-job advisory lines (such as
+/// `.loop/gates.toml` checks and `vs champion` metric deltas).
+pub fn summary_block_with_notes(
+    task: &model::TaskRow,
+    jobs: &[model::JobRow],
+    notes: &std::collections::BTreeMap<String, Vec<String>>,
+) -> String {
     let mut block = String::new();
     block.push_str("[Managed Jobs Summary]\n");
     block.push_str(&format!("task: {}\n", task.task_ref));
@@ -317,6 +439,13 @@ pub fn summary_block(task: &model::TaskRow, jobs: &[model::JobRow]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             block.push_str(&format!("  artifacts: {rendered}\n"));
+        }
+        if let Some(job_notes) = notes.get(&job.job_ref) {
+            for line in job_notes {
+                if !line.trim().is_empty() {
+                    block.push_str(&format!("  {line}\n"));
+                }
+            }
         }
         let tail = log_tail(job.log_path.as_deref(), LOG_TAIL_LINES);
         if !tail.trim().is_empty() {

@@ -9,6 +9,7 @@
 
 pub mod agy_hooks;
 pub mod config;
+pub mod experiments;
 pub mod external;
 pub mod http;
 pub mod job_watcher;

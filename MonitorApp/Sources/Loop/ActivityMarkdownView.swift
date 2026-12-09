@@ -37,7 +37,7 @@ struct ActivityMarkdownView: View, Equatable {
                 case .codeBlock(_, let code):
                     ActivityCodeLogBlockView(code: code, style: preferences.style)
                 case .table(let headers, let rows):
-                    ActivityTableCardView(headers: headers, rows: rows, style: preferences.style)
+                    InteractiveMarkdownTableView(headers: headers, rows: rows, style: preferences.style)
                         .padding(.top, 2)
                         .padding(.bottom, 4)
                 }
@@ -135,7 +135,7 @@ private struct ActivityTableCardView: View {
 
 /// Wraps ultra-wide tables in a horizontal scroll view while keeping normal 1–5 column tables
 /// directly constrained to the card width so columns always span 100% edge-to-edge.
-private struct ActivityAdaptiveTableContainer<Content: View>: View {
+struct ActivityAdaptiveTableContainer<Content: View>: View {
     let columnCount: Int
     @ViewBuilder var content: () -> Content
     @State private var containerWidth: CGFloat = 0
@@ -201,7 +201,7 @@ private struct ActivityTableCellView: View {
     }
 }
 
-private struct SelectableTableCellTextView: NSViewRepresentable {
+struct SelectableTableCellTextView: NSViewRepresentable {
     let rawText: String
     let style: TypographyStyle
     let fontSize: CGFloat
@@ -262,7 +262,7 @@ private struct SelectableTableCellTextView: NSViewRepresentable {
 /// Deterministic two-pass table grid layout:
 /// 1. Resolves column widths that ALWAYS sum to the full proposed container width (zero right-side gap).
 /// 2. Measures every cell's exact TextKit 1 wrapped height at its resolved column width (zero vertical overlap).
-private struct ActivityTableGridLayout: Layout {
+struct ActivityTableGridLayout: Layout {
     let columnCount: Int
     let rowCount: Int
 
