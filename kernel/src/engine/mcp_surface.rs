@@ -5,9 +5,13 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    EngineConfig, MAX_CONCURRENT, Result, Store, exec_socket, jobs, model, projection, shell_exec,
+    EngineConfig, MAX_CONCURRENT, Result, Store, exec_socket, jobs, memory, model, projection,
+    shell_exec,
     store::{CancelOutcome, SubmitRequest},
-    supervisor::{SupervisorConfig, SupervisorHarness},
+    supervisor::{
+        SupervisorConfig, SupervisorHarness,
+        router::{EscalationRequest, RouteRequest},
+    },
     tmux, workspace_memory,
 };
 use serde_json::{Value, json};
@@ -117,6 +121,11 @@ impl Surface {
                 | "loop_supervisor_run"
                 | "loop_supervisor_supervise"
                 | "loop_supervisor_usage"
+                | "loop_supervisor_route"
+                | "loop_supervisor_escalate"
+                | "loop_memory_read"
+                | "loop_memory_write"
+                | "loop_memory_sync"
         ) && let Some(proxied) = exec_socket::try_invoke(&self.exec_socket, name, arguments)
         {
             return proxied;
@@ -140,6 +149,11 @@ impl Surface {
             "loop_supervisor_run" => self.supervisor_run(arguments),
             "loop_supervisor_supervise" => self.supervisor_supervise(arguments),
             "loop_supervisor_usage" => self.supervisor_usage(),
+            "loop_supervisor_route" => self.supervisor_route(arguments),
+            "loop_supervisor_escalate" => self.supervisor_escalate(arguments),
+            "loop_memory_read" => self.memory_read(arguments),
+            "loop_memory_write" => self.memory_write(arguments),
+            "loop_memory_sync" => self.memory_sync(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
     }
@@ -163,8 +177,9 @@ impl Surface {
     }
 
     fn submit(&self, arguments: &Value) -> Result<Value> {
-        let provider = required_str(arguments, "provider")?;
-        if !model::provider_supported(provider) {
+        let raw_provider = optional_str(arguments, "provider")?.unwrap_or_else(|| "auto".into());
+        let is_auto = raw_provider.eq_ignore_ascii_case("auto");
+        if !is_auto && !model::provider_supported(&raw_provider) {
             return Err("PROVIDER_UNSUPPORTED".into());
         }
         let prompt = required_str(arguments, "prompt")?;
@@ -203,12 +218,36 @@ impl Surface {
         let execution_mode = optional_str(arguments, "execution_mode")?;
         let tmux_tag = optional_str(arguments, "tmux_tag")?;
         let continue_session = optional_bool(arguments, "continue_session")?.unwrap_or(false);
-        let raw_model = optional_str(arguments, "model")?;
-        let raw_effort = optional_str(arguments, "effort")?;
+        let mut raw_model = optional_str(arguments, "model")?;
+        let mut raw_effort = optional_str(arguments, "effort")?;
+        let routing_decision = if is_auto {
+            let decision = self.supervisor_harness().route_task(RouteRequest {
+                prompt: prompt.to_owned(),
+                workspace: Some(resolution.workspace.clone()),
+                project: explicit_project
+                    .clone()
+                    .or_else(|| Some(resolution.project.clone())),
+                host: Some(self.store.host().to_owned()),
+                opencode_rolling_remaining_pct: None,
+            });
+            if raw_model.is_none() {
+                raw_model = decision.wire_model.clone().or_else(|| decision.model.clone());
+            }
+            if raw_effort.is_none() && !decision.use_orchestrator {
+                raw_effort = decision.effort.clone();
+            }
+            Some(decision)
+        } else {
+            None
+        };
+        let provider = routing_decision
+            .as_ref()
+            .map(|d| d.provider.clone())
+            .unwrap_or(raw_provider);
         let encoded_model =
             model::encode_model_effort(raw_model.as_deref(), raw_effort.as_deref())?;
         let task = self.store.submit(SubmitRequest {
-            provider: provider.to_owned(),
+            provider,
             workspace: resolution.workspace.clone(),
             prompt: prompt.to_owned(),
             title: optional_str(arguments, "title")?,
@@ -318,6 +357,7 @@ impl Surface {
             "attach_new_command": session.as_deref().map(attach_new_command),
             "attach_ready": attach_ready,
             "workspace_resolution": resolution,
+            "routing_decision": routing_decision,
         }))
     }
 
@@ -914,6 +954,95 @@ impl Surface {
 
     fn supervisor_usage(&self) -> Result<Value> {
         Ok(self.supervisor_harness().usage_report())
+    }
+
+    fn supervisor_route(&self, arguments: &Value) -> Result<Value> {
+        let prompt = required_str(arguments, "prompt")?.to_owned();
+        let workspace = optional_str(arguments, "workspace")?;
+        let project = optional_str(arguments, "project")?;
+        let host = optional_str(arguments, "host")?
+            .or_else(|| Some(self.store.host().to_owned()));
+        let opencode_rolling_remaining_pct = arguments
+            .get("opencode_rolling_remaining_pct")
+            .and_then(Value::as_f64);
+        let decision = self.supervisor_harness().route_task(RouteRequest {
+            prompt,
+            workspace,
+            project,
+            host,
+            opencode_rolling_remaining_pct,
+        });
+        serde_json::to_value(decision).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+    }
+
+    fn supervisor_escalate(&self, arguments: &Value) -> Result<Value> {
+        let current_provider = required_str(arguments, "current_provider")?.to_owned();
+        let current_model = optional_str(arguments, "current_model")?;
+        let current_effort = optional_str(arguments, "current_effort")?;
+        let failure_count = optional_usize(arguments, "failure_count")?.unwrap_or(1) as u32;
+        let error_summary = optional_str(arguments, "error_summary")?;
+        let broad_implementation =
+            optional_bool(arguments, "broad_implementation")?.unwrap_or(false);
+        let decision = self.supervisor_harness().escalate_task(&EscalationRequest {
+            current_provider,
+            current_model,
+            current_effort,
+            failure_count,
+            error_summary,
+            broad_implementation,
+        });
+        serde_json::to_value(decision).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+    }
+
+    fn memory_read(&self, arguments: &Value) -> Result<Value> {
+        let project = optional_str(arguments, "project")?;
+        let bucket = optional_str(arguments, "bucket")?;
+        let query = optional_str(arguments, "query")?;
+        let limit = optional_usize(arguments, "limit")?.unwrap_or(20).clamp(1, 100);
+        Ok(memory::read_summary_json(
+            &memory::memory_root(),
+            project.as_deref(),
+            bucket.as_deref(),
+            query.as_deref(),
+            limit,
+        ))
+    }
+
+    fn memory_write(&self, arguments: &Value) -> Result<Value> {
+        let text = required_str(arguments, "text")?;
+        let project = optional_str(arguments, "project")?;
+        let bucket = optional_str(arguments, "bucket")?.unwrap_or_else(|| "decisions".into());
+        let host = optional_str(arguments, "host")?
+            .unwrap_or_else(|| self.store.host().to_owned());
+        let task_ref = optional_str(arguments, "task_ref")?;
+        let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+        let root = memory::memory_root();
+        let entry = memory::append_entry(
+            &root,
+            project.as_deref(),
+            &bucket,
+            &host,
+            task_ref.as_deref(),
+            text,
+        )?;
+        let sync_report = if sync {
+            memory::default_sync_peer()
+                .and_then(|peer| memory::sync_with_peer(&root, &peer).ok())
+        } else {
+            None
+        };
+        Ok(json!({
+            "entry": entry,
+            "synced": sync_report,
+        }))
+    }
+
+    fn memory_sync(&self, arguments: &Value) -> Result<Value> {
+        let peer = optional_str(arguments, "peer")?
+            .or_else(memory::default_sync_peer)
+            .ok_or_else(|| "MEMORY_SYNC_PEER_REQUIRED".to_owned())?;
+        let report = memory::sync_with_peer(&memory::memory_root(), &peer)?;
+        serde_json::to_value(report).map_err(|e| format!("MEMORY_ENCODE:{e}"))
     }
 }
 

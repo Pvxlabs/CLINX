@@ -874,12 +874,19 @@ impl Store {
             }
         }
         // A follow-up reuses the native session, so no `[Upstream Task
-        // Context]` block is composed here; the tmux runner only injects the
-        // upstream summary when it must fall back to a fresh conversation.
+        // Context]` or `[Loop Shared Memory]` block is composed here; the tmux
+        // runner only injects the upstream summary when it must fall back to a
+        // fresh conversation.
         let effective_prompt = if request.continue_session {
             prompt.clone()
         } else {
-            model::compose_prompt(&prompt, parent.as_ref())
+            let base_effective = model::compose_prompt(&prompt, parent.as_ref());
+            crate::engine::memory::inject_memory_into_prompt(
+                &crate::engine::memory::memory_root(),
+                Some(&project),
+                &base_effective,
+                crate::engine::memory::DEFAULT_PROMPT_MEMORY_CHARS,
+            )
         };
         let parent_session_id = match (request.continue_session, parent.as_ref()) {
             (true, Some(parent)) => self.native_session_id(&parent.provider, &parent.task_ref)?,
@@ -2316,6 +2323,18 @@ impl Store {
         let _ = connection.execute_batch("PRAGMA incremental_vacuum(64);");
         drop(connection);
         let _ = crate::engine::campaigns::on_task_finished(self, task_ref);
+        if finish.state == model::TASK_COMPLETED
+            && let Some(result_text) = finish.result_text.as_deref().filter(|s| !s.trim().is_empty())
+            && let Ok(Some(task)) = self.get_task(task_ref)
+        {
+            crate::engine::memory::spawn_background_distill(
+                task.host,
+                task.project,
+                task.task_ref,
+                task.prompt,
+                result_text.to_owned(),
+            );
+        }
         Ok(())
     }
 

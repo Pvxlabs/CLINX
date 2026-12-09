@@ -11,7 +11,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "provider": { "type": "string", "enum": ["claude", "agy"] },
+          "provider": { "type": "string", "enum": ["claude", "agy", "auto"], "description": "Execution CLI provider, or 'auto' (default) to let JEV route across L0 DeepSeek Flash -> L1 Hydrogen -> L2 Neon -> L3 Carbon." },
           "workspace": {
             "type": "string",
             "description": "Optional absolute path to an existing directory (repository or worktree). Omit or pass 'auto' to let Loop infer the repository from prompt and workspace memory, falling back to the node root."
@@ -50,7 +50,7 @@
             "description": "Follow up in the terminal parent_task_id's native provider session. Requires parent_task_id and the same provider. Reuses the parent tmux pane when it is still alive, otherwise resumes the recorded session id (claude --resume / agy --resume); only a fallback fresh session repeats the upstream context."
           }
         },
-        "required": ["provider", "prompt"],
+        "required": ["prompt"],
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
@@ -419,6 +419,86 @@
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+    },
+    {
+      "name": "loop_supervisor_route",
+      "description": "Classify a task via System 1 (JEV) and OpenCode Go quota guardrails into L0 (Claude/DeepSeek Flash), L1 (AGY Hydrogen), L2 (AGY Neon / Orchestrator), or L3 (AGY Carbon / Orchestrator).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 200000 },
+          "workspace": { "type": "string" },
+          "project": { "type": "string" },
+          "host": { "type": "string" },
+          "opencode_rolling_remaining_pct": { "type": "number", "minimum": 0, "maximum": 100 }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+    },
+    {
+      "name": "loop_supervisor_escalate",
+      "description": "Compute the next model tier on the deterministic escalation ladder (DeepSeek Flash / Hydrogen -> Neon high -> Carbon high -> human) after task failures.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "current_provider": { "type": "string", "enum": ["claude", "agy"] },
+          "current_model": { "type": "string" },
+          "current_effort": { "type": "string" },
+          "failure_count": { "type": "integer", "minimum": 0, "maximum": 20, "default": 1 },
+          "error_summary": { "type": "string" },
+          "broad_implementation": { "type": "boolean", "default": false }
+        },
+        "required": ["current_provider"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_memory_read",
+      "description": "Read and rank shared cross-host Markdown memory entries (global + project decisions/research) from ~/.local/share/loop/memory/.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": { "type": "string" },
+          "bucket": { "type": "string", "enum": ["decisions", "research"] },
+          "query": { "type": "string" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_memory_write",
+      "description": "Append a durable decision or research finding to ~/.local/share/loop/memory/ (and optionally sync across iMac <-> P620).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "project": { "type": "string" },
+          "bucket": { "type": "string", "enum": ["decisions", "research"], "default": "decisions" },
+          "host": { "type": "string" },
+          "task_ref": { "type": "string" },
+          "sync": { "type": "boolean", "default": true }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_memory_sync",
+      "description": "Perform a conflict-free bidirectional Markdown union sync of ~/.local/share/loop/memory/ between iMac and P620 over SSH.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peer": { "type": "string", "description": "SSH host alias to sync with (defaults to p620 on macOS)." }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
     }
   ]
 }

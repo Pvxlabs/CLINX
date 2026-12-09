@@ -9,9 +9,12 @@
 //! executes `loop_exec*` and `loop_supervisor_*` with full user permissions.
 
 use crate::engine::{
-    Result,
+    Result, memory,
     shell_exec::{self, ExecRequest},
-    supervisor::{SupervisorConfig, SupervisorHarness},
+    supervisor::{
+        SupervisorConfig, SupervisorHarness,
+        router::{EscalationRequest, RouteRequest},
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -217,6 +220,11 @@ fn dispatch(shell: &Arc<shell_exec::Manager>, method: &str, arguments: &Value) -
         "loop_supervisor_run" => supervisor_run(shell, arguments),
         "loop_supervisor_supervise" => supervisor_supervise(shell, arguments),
         "loop_supervisor_usage" => supervisor_usage(shell),
+        "loop_supervisor_route" => supervisor_route(shell, arguments),
+        "loop_supervisor_escalate" => supervisor_escalate(shell, arguments),
+        "loop_memory_read" => memory_read(arguments),
+        "loop_memory_write" => memory_write(arguments),
+        "loop_memory_sync" => memory_sync(arguments),
         _ => Err("TOOL_NOT_FOUND".into()),
     }
 }
@@ -297,6 +305,97 @@ fn supervisor_supervise(shell: &Arc<shell_exec::Manager>, arguments: &Value) -> 
 
 fn supervisor_usage(shell: &Arc<shell_exec::Manager>) -> Result<Value> {
     Ok(supervisor_harness(shell).usage_report())
+}
+
+fn supervisor_route(shell: &Arc<shell_exec::Manager>, arguments: &Value) -> Result<Value> {
+    let prompt = required_str(arguments, "prompt")?.to_owned();
+    let workspace = optional_str(arguments, "workspace")?;
+    let project = optional_str(arguments, "project")?;
+    let host = optional_str(arguments, "host")?;
+    let opencode_rolling_remaining_pct = arguments
+        .get("opencode_rolling_remaining_pct")
+        .and_then(Value::as_f64);
+    let decision = supervisor_harness(shell).route_task(RouteRequest {
+        prompt,
+        workspace,
+        project,
+        host,
+        opencode_rolling_remaining_pct,
+    });
+    serde_json::to_value(decision).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+}
+
+fn supervisor_escalate(shell: &Arc<shell_exec::Manager>, arguments: &Value) -> Result<Value> {
+    let current_provider = required_str(arguments, "current_provider")?.to_owned();
+    let current_model = optional_str(arguments, "current_model")?;
+    let current_effort = optional_str(arguments, "current_effort")?;
+    let failure_count = optional_usize(arguments, "failure_count")?.unwrap_or(1) as u32;
+    let error_summary = optional_str(arguments, "error_summary")?;
+    let broad_implementation = optional_bool(arguments, "broad_implementation")?.unwrap_or(false);
+    let decision = supervisor_harness(shell).escalate_task(&EscalationRequest {
+        current_provider,
+        current_model,
+        current_effort,
+        failure_count,
+        error_summary,
+        broad_implementation,
+    });
+    serde_json::to_value(decision).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
+}
+
+fn memory_read(arguments: &Value) -> Result<Value> {
+    let project = optional_str(arguments, "project")?;
+    let bucket = optional_str(arguments, "bucket")?;
+    let query = optional_str(arguments, "query")?;
+    let limit = optional_usize(arguments, "limit")?.unwrap_or(20).clamp(1, 100);
+    Ok(memory::read_summary_json(
+        &memory::memory_root(),
+        project.as_deref(),
+        bucket.as_deref(),
+        query.as_deref(),
+        limit,
+    ))
+}
+
+fn memory_write(arguments: &Value) -> Result<Value> {
+    let text = required_str(arguments, "text")?;
+    let project = optional_str(arguments, "project")?;
+    let bucket = optional_str(arguments, "bucket")?.unwrap_or_else(|| "decisions".into());
+    let host = optional_str(arguments, "host")?.unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            "imac".to_owned()
+        } else {
+            "p620".to_owned()
+        }
+    });
+    let task_ref = optional_str(arguments, "task_ref")?;
+    let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+    let root = memory::memory_root();
+    let entry = memory::append_entry(
+        &root,
+        project.as_deref(),
+        &bucket,
+        &host,
+        task_ref.as_deref(),
+        text,
+    )?;
+    let sync_report = if sync {
+        memory::default_sync_peer().and_then(|peer| memory::sync_with_peer(&root, &peer).ok())
+    } else {
+        None
+    };
+    Ok(json!({
+        "entry": entry,
+        "synced": sync_report,
+    }))
+}
+
+fn memory_sync(arguments: &Value) -> Result<Value> {
+    let peer = optional_str(arguments, "peer")?
+        .or_else(memory::default_sync_peer)
+        .ok_or_else(|| "MEMORY_SYNC_PEER_REQUIRED".to_owned())?;
+    let report = memory::sync_with_peer(&memory::memory_root(), &peer)?;
+    serde_json::to_value(report).map_err(|e| format!("MEMORY_ENCODE:{e}"))
 }
 
 fn default_home_dir() -> String {

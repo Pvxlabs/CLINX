@@ -17,6 +17,7 @@ pub mod http;
 pub mod job_watcher;
 pub mod jobs;
 pub mod mcp_surface;
+pub mod memory;
 pub mod model;
 pub mod projection;
 pub mod providers;

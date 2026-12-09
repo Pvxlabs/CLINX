@@ -1186,9 +1186,11 @@ struct ModelEffortSelectorButton: View {
     }
 
     var body: some View {
+        let isAuto = providerID == "auto"
         let preset = dispatch.activeModelPreset(for: providerID)
         let effort = dispatch.selectedEffort(for: providerID)
-        let modelLabel = compact ? preset.compactBadge : preset.shortBadge
+        let modelLabel = isAuto ? "Auto" : (compact ? preset.compactBadge : preset.shortBadge)
+        let secondaryLabel: String? = isAuto ? "JEV" : (preset.supportsEffort ? effort.displayName : nil)
         let active = hovering || popoverOpen
 
         Button {
@@ -1199,8 +1201,8 @@ struct ModelEffortSelectorButton: View {
                     .interfaceFont(size: compact ? 11.5 : 12, weight: .regular)
                     .foregroundStyle(DS.Palette.textPrimary)
                     .lineLimit(1)
-                if preset.supportsEffort {
-                    Text(effort.displayName)
+                if let secondaryLabel {
+                    Text(secondaryLabel)
                         .interfaceFont(size: compact ? 11.5 : 12, weight: .regular)
                         .foregroundStyle(DS.Palette.textSecondary)
                         .lineLimit(1)
@@ -1260,12 +1262,13 @@ private struct CodexModelEffortPopoverView: View {
                 modelPickerPage
             }
         }
-        .frame(width: 254)
+        .frame(width: 268)
     }
 
     // MARK: Overview Page (Codex Desktop frosted layout)
 
     private var overviewPage: some View {
+        let isAuto = providerID == "auto"
         let preset = dispatch.activeModelPreset(for: providerID)
         let effort = dispatch.selectedEffort(for: providerID)
         let canReset = dispatch.hasNonDefaultModelOrEffort(for: providerID)
@@ -1276,7 +1279,7 @@ private struct CodexModelEffortPopoverView: View {
         return VStack(spacing: 12) {
             if fixedProvider == nil {
                 HStack(spacing: 3) {
-                    ForEach(dispatch.currentCLIOptions) { option in
+                    ForEach(dispatch.currentCLIOptionsWithAuto) { option in
                         CodexCLIProviderSegment(
                             option: option,
                             selected: dispatch.selectedCLI.lowercased() == option.id.lowercased()
@@ -1295,6 +1298,10 @@ private struct CodexModelEffortPopoverView: View {
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
             }
+
+            if isAuto {
+                autoTierMatrix
+            } else {
 
             VStack(spacing: 2) {
                 ZStack {
@@ -1369,9 +1376,39 @@ private struct CodexModelEffortPopoverView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
             }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
+    }
+
+    private var autoTierMatrix: some View {
+        let tiers: [(code: String, model: String)] = [
+            ("L0", "DeepSeek Flash"),
+            ("L1", "4 Hydrogen"),
+            ("L2", "4 Neon"),
+            ("L3", "4 Carbon"),
+        ]
+        return VStack(spacing: 5) {
+            ForEach(tiers, id: \.code) { item in
+                HStack(spacing: 8) {
+                    Text(item.code)
+                        .font(DS.Font.mono(10.5))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .frame(width: 22, alignment: .leading)
+                    Text(item.model)
+                        .interfaceFont(size: 12, weight: .regular)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.035))
+                )
+            }
+        }
     }
 
     // MARK: Model Picker Page

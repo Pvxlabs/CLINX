@@ -12,12 +12,14 @@
 pub mod http_client;
 pub mod jev;
 pub mod opencode_go;
+pub mod router;
 pub mod usage;
 
 use crate::engine::Result;
 use crate::engine::shell_exec::{ExecRequest, Manager as ShellExecManager};
 use jev::{JevClient, TriageAction, WaitingInputTriage};
 use opencode_go::{ChatMessage, OpenCodeGoClient, ToolDef};
+use router::{EscalationDecision, EscalationRequest, RouteDecision, RouteRequest};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -146,6 +148,33 @@ impl SupervisorHarness {
             .as_ref()
             .ok_or_else(|| "SUPERVISOR_MISSING_TYPESAFE_API_KEY".to_string())?;
         jev.triage_waiting_input(state)
+    }
+
+    /// Route an incoming task to the optimal `(provider, model, effort)` tier
+    /// (`L0` DeepSeek Flash -> `L1` Hydrogen -> `L2` Neon / Orchestrator -> `L3` Carbon / Orchestrator).
+    /// Uses System 1 (JEV) when configured and falls back cleanly to deterministic heuristics.
+    pub fn route_task(&self, mut request: RouteRequest) -> RouteDecision {
+        if request.opencode_rolling_remaining_pct.is_none()
+            && self.config.opencode_go_api_key.is_some()
+        {
+            let snapshot = usage::fetch_usage_snapshot(&self.config);
+            if let Some(used) = snapshot
+                .pointer("/opencode_go/live/rolling/percent")
+                .and_then(Value::as_f64)
+            {
+                request.opencode_rolling_remaining_pct = Some((100.0 - used).clamp(0.0, 100.0));
+            }
+        }
+        if let Some(jev) = self.jev.as_ref()
+            && let Ok(decision) = router::route_with_jev(jev, &request)
+        {
+            return decision;
+        }
+        router::route_heuristic(&request)
+    }
+
+    pub fn escalate_task(&self, request: &EscalationRequest) -> EscalationDecision {
+        router::compute_escalation(request)
     }
 
     /// Run DeepSeek System 2 in a bounded ReAct loop with local `local_shell` tool.

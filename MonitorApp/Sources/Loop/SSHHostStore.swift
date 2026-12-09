@@ -116,6 +116,7 @@ struct CLIProviderOption: Identifiable, Equatable {
 
     static func displayName(for id: String) -> String {
         switch id.lowercased() {
+        case "auto": return "Auto"
         case "claude": return "Claude Code"
         case "agy": return "AGY"
         default: return id
@@ -131,6 +132,10 @@ struct CLIProviderOption: Identifiable, Equatable {
         return supported.map { id in
             CLIProviderOption(id: id, label: displayName(for: id), available: normalized.contains(id))
         }
+    }
+
+    static func optionsWithAuto(from detected: [String]) -> [CLIProviderOption] {
+        [CLIProviderOption(id: "auto", label: "Auto", available: true)] + options(from: detected)
     }
 }
 
@@ -1190,6 +1195,70 @@ enum DispatchClient {
         }
     }
 
+    struct AutoRouteDecision: Sendable {
+        let provider: String
+        let wireModel: String?
+        let effort: String?
+        let tier: String
+        let reason: String
+    }
+
+    /// Resolves `Auto (JEV)` locally on iMac via `loop-supervisor route`, returning an exact
+    /// `(provider, wireModel, effort)` tuple usable on both `.local` (iMac) and `.ssh("p620")`.
+    static func resolveAutoRoute(
+        prompt: String,
+        workspace: String?,
+        project: String?,
+        host: String?
+    ) async -> AutoRouteDecision {
+        await Task.detached(priority: .userInitiated) {
+            var parts = [
+                "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"",
+                "loop-supervisor route",
+                "--prompt", shellQuote(prompt),
+            ]
+            if let workspace, !workspace.isEmpty {
+                parts += ["--workspace", shellQuote(workspace)]
+            }
+            if let project, !project.isEmpty {
+                parts += ["--project", shellQuote(project)]
+            }
+            if let host, !host.isEmpty {
+                parts += ["--host", shellQuote(host)]
+            }
+            let cmd = parts.joined(separator: " ")
+            let output = runProcess(executable: "/bin/sh", arguments: ["-lc", cmd], stdinData: nil)
+            if output.status == 0 {
+                for line in output.stdout.components(separatedBy: .newlines).reversed() {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard trimmed.hasPrefix("{"),
+                          let data = trimmed.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let provider = obj["provider"] as? String,
+                          !provider.isEmpty else { continue }
+                    let wireModel = obj["wire_model"] as? String
+                    let effort = obj["effort"] as? String
+                    let tier = (obj["tier"] as? String) ?? "L2"
+                    let reason = (obj["reason"] as? String) ?? ""
+                    return AutoRouteDecision(
+                        provider: provider,
+                        wireModel: wireModel,
+                        effort: effort,
+                        tier: tier,
+                        reason: reason
+                    )
+                }
+            }
+            return AutoRouteDecision(
+                provider: "agy",
+                wireModel: "gemini-4-neon-high",
+                effort: "high",
+                tier: "L2",
+                reason: "fallback to Gemini 4 Neon (high)"
+            )
+        }.value
+    }
+
     static func submitTask(
         target: ExecutionTarget,
         workspace: String,
@@ -1587,6 +1656,15 @@ final class DispatchStore: ObservableObject {
         }
     }
 
+    var currentCLIOptionsWithAuto: [CLIProviderOption] {
+        switch selectedTarget {
+        case .local:
+            return CLIProviderOption.optionsWithAuto(from: localCLIs)
+        case .ssh:
+            return CLIProviderOption.optionsWithAuto(from: currentHostProfile?.availableCLIs ?? [])
+        }
+    }
+
     var selectedProjectDisplayName: String {
         guard !selectedProject.isEmpty else { return "自动推断" }
         return (selectedProject as NSString).lastPathComponent
@@ -1750,13 +1828,31 @@ final class DispatchStore: ObservableObject {
         do {
             let staged = try await DispatchClient.stageAttachments(attachments, target: selectedTarget)
             let wirePrompt = ComposerAttachment.composeWirePrompt(text: basePrompt, staged: staged)
-            let resolved = resolvedDispatchConfig(for: selectedCLI)
+            let effectiveProvider: String
+            let effectiveModel: String?
+            let effectiveEffort: String?
+            if selectedCLI.lowercased() == "auto" {
+                let route = await DispatchClient.resolveAutoRoute(
+                    prompt: basePrompt,
+                    workspace: workspace.isEmpty ? nil : workspace,
+                    project: projectName,
+                    host: selectedTarget.isSSH ? selectedTarget.displayName : "imac"
+                )
+                effectiveProvider = route.provider
+                effectiveModel = route.wireModel
+                effectiveEffort = route.effort
+            } else {
+                let resolved = resolvedDispatchConfig(for: selectedCLI)
+                effectiveProvider = selectedCLI
+                effectiveModel = resolved.model
+                effectiveEffort = resolved.effort
+            }
             let taskRef = try await DispatchClient.submitTask(
                 target: selectedTarget,
                 workspace: workspace,
-                provider: selectedCLI,
-                model: resolved.model,
-                effort: resolved.effort,
+                provider: effectiveProvider,
+                model: effectiveModel,
+                effort: effectiveEffort,
                 prompt: wirePrompt,
                 title: structuredTitle,
                 project: projectName,
@@ -2004,6 +2100,7 @@ final class DispatchStore: ObservableObject {
     }
 
     private func rememberCLI(_ provider: String) {
+        if selectedCLI.lowercased() == "auto" { return }
         let key = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard key == "claude" || key == "agy" else { return }
         if selectedCLI != key {
@@ -2017,7 +2114,7 @@ final class DispatchStore: ObservableObject {
             selectedProject = ""
         }
         let normalized = selectedCLI.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized != "claude" && normalized != "agy" {
+        if normalized != "auto" && normalized != "claude" && normalized != "agy" {
             let clis = currentCLIOptions.filter(\.available)
             selectedCLI = clis.first?.id ?? "claude"
         } else if selectedCLI != normalized {
