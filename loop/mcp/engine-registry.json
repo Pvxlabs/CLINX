@@ -203,6 +203,102 @@
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_exec",
+      "description": "Execute a local shell command in an isolated process group without confirmation prompts. Short commands return bounded, redacted stdout/stderr and exit_code; commands still running after timeout_ms continue in the background and return status=running with an exec_id for loop_exec_read and loop_exec_stop.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768,
+            "description": "Shell command line executed via /bin/sh -c with enriched PATH."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Optional absolute path to an existing working directory (defaults to HOME)."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 300000,
+            "default": 30000,
+            "description": "Maximum milliseconds to wait synchronously before continuing in the background."
+          },
+          "background": {
+            "type": "boolean",
+            "default": false,
+            "description": "Start immediately in the background and return exec_id without waiting."
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Optional extra environment variables passed to the command."
+          }
+        },
+        "required": ["command"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_exec_read",
+      "description": "Read incremental redacted output from a running or completed loop_exec session, optionally blocking up to wait_ms until new output arrives or the process exits.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "exec_id": {
+            "type": "string",
+            "pattern": "^sh_[a-f0-9]{16}$"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Byte offset in the execution log to read from."
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0,
+            "description": "Optional long-poll wait in milliseconds for new output or process exit."
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 65536,
+            "default": 16384,
+            "description": "Maximum bytes to return in this read chunk."
+          }
+        },
+        "required": ["exec_id"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_exec_stop",
+      "description": "Send a POSIX signal (SIGTERM, SIGINT, or SIGKILL) to the isolated process group of a running loop_exec command.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "exec_id": {
+            "type": "string",
+            "pattern": "^sh_[a-f0-9]{16}$"
+          },
+          "signal": {
+            "type": "string",
+            "enum": ["SIGTERM", "SIGINT", "SIGKILL"],
+            "default": "SIGTERM"
+          }
+        },
+        "required": ["exec_id"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
     }
   ]
 }

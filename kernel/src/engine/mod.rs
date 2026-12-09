@@ -21,6 +21,7 @@ pub mod projection;
 pub mod providers;
 pub mod runner;
 pub mod scheduler;
+pub mod shell_exec;
 pub mod store;
 pub mod tmux;
 pub mod tmux_runner;

@@ -36,7 +36,10 @@ fn registry_exposes_nine_tools_with_wait_and_event_defaults() {
             "loop_cancel_task",
             "loop_send_input",
             "loop_peek_pane",
-            "loop_engine_status"
+            "loop_engine_status",
+            "loop_exec",
+            "loop_exec_read",
+            "loop_exec_stop"
         ]
     );
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
@@ -89,6 +92,12 @@ fn registry_exposes_nine_tools_with_wait_and_event_defaults() {
     let status = tool("loop_engine_status");
     assert_eq!(status["inputSchema"]["additionalProperties"], false);
     assert_eq!(status["annotations"]["readOnlyHint"], true);
+
+    for name in ["loop_exec", "loop_exec_read", "loop_exec_stop"] {
+        let t = tool(name);
+        assert_eq!(t["inputSchema"]["additionalProperties"], false);
+        assert_eq!(t["annotations"]["destructiveHint"], false);
+    }
 }
 
 #[test]
@@ -837,5 +846,76 @@ fn wait_task_rejects_missing_task_and_out_of_range_options() {
             )
             .unwrap_err(),
         "POLL_MS_INVALID"
+    );
+}
+
+#[test]
+fn loop_exec_runs_sync_command_with_cwd_env_and_redaction() {
+    let (dir, _store, surface) = setup();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let result = surface
+        .invoke(
+            "loop_exec",
+            &json!({
+                "command": "pwd && printf 'val=%s Bearer secret_token_123456' \"$LOOP_TEST_VAR\"",
+                "cwd": cwd,
+                "env": {"LOOP_TEST_VAR": "ok"}
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "done");
+    assert_eq!(result["exit_code"], 0);
+    assert_eq!(result["timed_out"], false);
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(stdout.contains("val=ok"));
+    assert!(stdout.contains("Bearer [REDACTED]"));
+    assert!(!stdout.contains("secret_token_123456"));
+    assert!(std::path::Path::new(result["log_path"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn loop_exec_background_read_and_stop_lifecycle() {
+    let (dir, _store, surface) = setup();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let started = surface
+        .invoke(
+            "loop_exec",
+            &json!({
+                "command": "printf 'first\n'; sleep 30",
+                "cwd": cwd,
+                "timeout_ms": 200
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["status"], "running");
+    assert_eq!(started["timed_out"], true);
+    let exec_id = started["exec_id"].as_str().unwrap().to_owned();
+
+    let read = surface
+        .invoke(
+            "loop_exec_read",
+            &json!({"exec_id": exec_id, "cursor": 0, "wait_ms": 1000}),
+        )
+        .unwrap();
+    assert!(read["output"].as_str().unwrap().contains("first"));
+
+    let stopped = surface
+        .invoke(
+            "loop_exec_stop",
+            &json!({"exec_id": exec_id, "signal": "SIGTERM"}),
+        )
+        .unwrap();
+    assert_eq!(stopped["delivered"], true);
+    assert_eq!(stopped["status"], "done");
+}
+
+#[test]
+fn loop_exec_blocks_catastrophic_commands() {
+    let (_dir, _store, surface) = setup();
+    assert_eq!(
+        surface
+            .invoke("loop_exec", &json!({"command": "rm -rf /"}))
+            .unwrap_err(),
+        "COMMAND_BLOCKED_CATASTROPHIC_RM"
     );
 }
