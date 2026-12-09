@@ -61,7 +61,14 @@ fn main() {
 
 fn run() -> Result<i32> {
     let mut args = env::args().skip(1);
-    let mode = args.next().ok_or("JOB_USAGE")?;
+    let Some(mode) = args.next() else {
+        print_usage();
+        return Ok(0);
+    };
+    if matches!(mode.as_str(), "--help" | "-h" | "help") {
+        print_usage();
+        return Ok(0);
+    }
     let options = parse(args.collect())?;
     match mode.as_str() {
         "run" => run_foreground_or_detach(options),
@@ -71,6 +78,37 @@ fn run() -> Result<i32> {
         "cancel" => cancel(&options),
         other => Err(format!("JOB_UNKNOWN_MODE:{other}")),
     }
+}
+
+fn print_usage() {
+    println!(
+        "\
+loop-job — register managed long-running jobs with loop-engine
+
+Usage:
+  loop-job run [options] -- <cmd> [args...]
+  loop-job status --task <ref>
+  loop-job update --job <ref> [--progress <json>] [--metrics <json>]
+  loop-job cancel --job <ref>
+  loop-job --help
+
+run options:
+  --task <ref>               task to attach to (default: LOOP_TASK_REF)
+  --db <path>                engine database (default: LOOP_ENGINE_DB)
+  --name <name>              display name (default: command basename)
+  --cwd <dir>                working directory
+  --params <json|@file>      structured parameters
+  --progress-file <path>     file polled into progress_json
+  --metrics-file <path>      file polled into metrics_json
+  --expected-artifacts <json|@file>
+                             paths verified before the task resumes
+  --on-complete <prompt>     instruction added to the resume summary
+  --log <path>               stdout/stderr log (default under /tmp/loop-jobs)
+  --detach                   return immediately; a detached supervisor owns the job
+
+Environment:
+  LOOP_TASK_REF, LOOP_EXECUTION_REF, LOOP_ENGINE_DB"
+    );
 }
 
 fn parse(args: Vec<String>) -> Result<Options> {
