@@ -188,6 +188,7 @@ private enum FlattenedTranscriptRow: Identifiable {
         entry: ChatTranscriptEntry,
         isLastInTurn: Bool,
         isLastExecutionGroup: Bool,
+        isLastAssistantInTurn: Bool,
         isTurnStart: Bool
     )
     case fallbackSummary(id: String, section: RenderedTurnSection, summary: String, isTurnStart: Bool)
@@ -200,7 +201,7 @@ private enum FlattenedTranscriptRow: Identifiable {
         switch self {
         case .notice(let id, _, _): return id
         case .loadEarlier(let id, _, _, _): return id
-        case .entry(let id, _, _, _, _, _): return id
+        case .entry(let id, _, _, _, _, _, _): return id
         case .fallbackSummary(let id, _, _, _): return id
         case .pendingQuestion(let id, _, _, _): return id
         case .liveStatus(let id, _, _, _): return id
@@ -213,7 +214,7 @@ private enum FlattenedTranscriptRow: Identifiable {
         switch self {
         case .notice(_, _, let start),
              .loadEarlier(_, _, _, let start),
-             .entry(_, _, _, _, _, let start),
+             .entry(_, _, _, _, _, _, let start),
              .fallbackSummary(_, _, _, let start),
              .pendingQuestion(_, _, _, let start),
              .liveStatus(_, _, _, let start),
@@ -462,6 +463,10 @@ private struct ActivityContentView: View {
                 if case .executionGroup = $0 { return true }
                 return false
             })?.id
+            let lastAssistantID: String? = entries.last(where: {
+                if case .assistant = $0 { return true }
+                return false
+            })?.id
 
             if let notice = section.notice {
                 rows.append(.notice(id: "\(section.id)::notice", text: notice, isTurnStart: consumeTurnGap()))
@@ -483,6 +488,7 @@ private struct ActivityContentView: View {
                     entry: entry,
                     isLastInTurn: entry.id == lastEntryID,
                     isLastExecutionGroup: entry.id == lastGroupID,
+                    isLastAssistantInTurn: entry.id == lastAssistantID,
                     isTurnStart: consumeTurnGap()
                 ))
             }
@@ -637,12 +643,13 @@ private struct ActivityContentView: View {
         case .loadEarlier(_, let feed, let firstID, _):
             loadEarlierButton(feed: feed, firstID: firstID, proxy: proxy)
 
-        case .entry(_, let section, let entry, let isLastInTurn, let isLastExecutionGroup, _):
+        case .entry(_, let section, let entry, let isLastInTurn, let isLastExecutionGroup, let isLastAssistantInTurn, _):
             entryView(
                 for: entry,
                 section: section,
                 isLastInTurn: isLastInTurn,
                 isLastExecutionGroup: isLastExecutionGroup,
+                isLastAssistantInTurn: isLastAssistantInTurn,
                 detailMaxHeight: detailMaxHeight,
                 contentWidth: contentWidth
             )
@@ -654,6 +661,7 @@ private struct ActivityContentView: View {
                 providerName: section.turn.providerDisplayName,
                 date: section.turn.completedDate,
                 truncated: false,
+                showActions: !section.isRunning,
                 onSendToGemini: {
                     GeminiDesktopBridge.handoff(
                         rootTitle: turns.first?.titleText ?? section.turn.titleText,
@@ -737,6 +745,7 @@ private struct ActivityContentView: View {
         section: RenderedTurnSection,
         isLastInTurn: Bool,
         isLastExecutionGroup: Bool,
+        isLastAssistantInTurn: Bool,
         detailMaxHeight: CGFloat,
         contentWidth: CGFloat
     ) -> some View {
@@ -770,6 +779,7 @@ private struct ActivityContentView: View {
                 providerName: turn.providerDisplayName,
                 date: date,
                 truncated: truncated,
+                showActions: !section.isRunning && isLastAssistantInTurn,
                 onSendToGemini: {
                     GeminiDesktopBridge.handoff(
                         rootTitle: turns.first?.titleText ?? turn.titleText,
@@ -861,6 +871,7 @@ private struct ActivityContentView: View {
                 providerName: section.turn.providerDisplayName,
                 date: section.turn.completedDate,
                 truncated: false,
+                showActions: !section.isRunning,
                 onSendToGemini: {
                     GeminiDesktopBridge.handoff(
                         rootTitle: turns.first?.titleText ?? section.turn.titleText,
@@ -1279,7 +1290,7 @@ private struct UserMessageBubbleView: View {
             HStack(spacing: 6) {
                 Text("你")
                     .font(DS.Font.metaEmphasis)
-                    .foregroundStyle(isPaneDimmed ? DS.Palette.textSecondary : DS.Palette.accent)
+                    .foregroundStyle(isPaneDimmed ? DS.Palette.textTertiary : DS.Palette.textSecondary)
                 if let date {
                     Text(RelativeTime.clock(date))
                         .font(DS.Font.mono(10))
@@ -1315,23 +1326,23 @@ private struct UserMessageBubbleView: View {
                         .opacity(isPaneDimmed ? 0.48 : 1.0)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
                 .background(
-                    RoundedRectangle(cornerRadius: 14)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(
                             isPaneDimmed
-                                ? DS.Palette.textTertiary.opacity(0.08)
-                                : DS.Palette.accent.opacity(0.12)
+                                ? Color.primary.opacity(0.025)
+                                : Color.primary.opacity(0.045)
                         )
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(
                             isPaneDimmed
-                                ? DS.Palette.border.opacity(0.85)
-                                : DS.Palette.accent.opacity(0.30),
-                            lineWidth: 1
+                                ? Color.primary.opacity(0.04)
+                                : Color.primary.opacity(0.08),
+                            lineWidth: 0.5
                         )
                 )
                 .contextMenu {
@@ -1675,6 +1686,7 @@ private struct AssistantMessageView: View {
     let providerName: String
     let date: Date?
     let truncated: Bool
+    let showActions: Bool
     let onSendToGemini: (() -> Void)?
     let onRetry: (() -> Void)?
     @State private var copiedFlash = false
@@ -1688,6 +1700,7 @@ private struct AssistantMessageView: View {
         providerName: String,
         date: Date?,
         truncated: Bool,
+        showActions: Bool = true,
         onSendToGemini: (() -> Void)? = nil,
         onRetry: (() -> Void)? = nil
     ) {
@@ -1696,6 +1709,7 @@ private struct AssistantMessageView: View {
         self.providerName = providerName
         self.date = date
         self.truncated = truncated
+        self.showActions = showActions
         self.onSendToGemini = onSendToGemini
         self.onRetry = onRetry
     }
@@ -1725,52 +1739,54 @@ private struct AssistantMessageView: View {
                     .foregroundStyle(DS.Palette.textTertiary)
                     .opacity(isPaneDimmed ? 0.48 : 1.0)
             }
-            HStack(spacing: 4) {
-                AssistantIconActionButton(
-                    systemImage: copiedFlash ? "checkmark" : "doc.on.doc",
-                    active: copiedFlash,
-                    help: "复制回复"
-                ) {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(text, forType: .string)
-                    copiedFlash = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        copiedFlash = false
-                    }
-                }
-
-                if let onSendToGemini {
+            if showActions {
+                HStack(spacing: 4) {
                     AssistantIconActionButton(
-                        systemImage: sentFlash ? "checkmark" : "sparkles",
-                        active: sentFlash,
-                        help: "发给 Gemini"
+                        systemImage: copiedFlash ? "checkmark" : "doc.on.doc",
+                        active: copiedFlash,
+                        help: "复制回复"
                     ) {
-                        onSendToGemini()
-                        sentFlash = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                            sentFlash = false
-                        }
-                    }
-                }
-
-                if let onRetry {
-                    AssistantIconActionButton(
-                        systemImage: retryFlash ? "checkmark" : "arrow.clockwise",
-                        active: retryFlash,
-                        help: "重试此轮任务"
-                    ) {
-                        onRetry()
-                        retryFlash = true
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(text, forType: .string)
+                        copiedFlash = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                            retryFlash = false
+                            copiedFlash = false
                         }
                     }
+
+                    if let onSendToGemini {
+                        AssistantIconActionButton(
+                            systemImage: sentFlash ? "checkmark" : "sparkles",
+                            active: sentFlash,
+                            help: "发给 Gemini"
+                        ) {
+                            onSendToGemini()
+                            sentFlash = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                                sentFlash = false
+                            }
+                        }
+                    }
+
+                    if let onRetry {
+                        AssistantIconActionButton(
+                            systemImage: retryFlash ? "checkmark" : "arrow.clockwise",
+                            active: retryFlash,
+                            help: "重试此轮任务"
+                        ) {
+                            onRetry()
+                            retryFlash = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                                retryFlash = false
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .padding(.top, 2)
+                .opacity(isPaneDimmed ? 0.42 : 1.0)
             }
-            .padding(.top, 2)
-            .opacity(isPaneDimmed ? 0.42 : 1.0)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
