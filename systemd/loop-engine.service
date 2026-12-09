@@ -25,6 +25,8 @@ Environment=LOOP_ENGINE_JITTER_MS=1500
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGTERM
+KillMode=process
+TimeoutStopSec=90
 
 [Install]
 WantedBy=default.target
