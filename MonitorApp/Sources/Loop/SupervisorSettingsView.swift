@@ -65,8 +65,6 @@ struct SupervisorSettingsView: View {
                 LinearSettingsActionRow(
                     title: "API Key",
                     icon: "key",
-                    meta: supervisor.jevKeyMask,
-                    monoMeta: true,
                     statusColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
                     trailingValue: statusBadge(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
                     trailingColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline)
@@ -79,9 +77,7 @@ struct SupervisorSettingsView: View {
                 LinearSettingsActionRow(
                     title: "本月 Token 预算",
                     icon: "gauge.with.dots.needle.33percent",
-                    meta: "已用 \(SupervisorStore.formatTokenCount(supervisor.jevMeter.totalTokens)) · \(supervisor.jevMeter.calls) 次 · 剩余 \(Int(supervisor.jevRemainingPercent.rounded()))%",
-                    monoMeta: true,
-                    trailingValue: SupervisorStore.formatTokenCount(supervisor.jevMonthlyBudget),
+                    trailingValue: "已用 \(SupervisorStore.formatTokenCount(supervisor.jevMeter.totalTokens)) / \(SupervisorStore.formatTokenCount(supervisor.jevMonthlyBudget)) · \(supervisor.jevMeter.calls) 次 · 剩余 \(Int(supervisor.jevRemainingPercent.rounded()))%",
                     trailingColor: DS.Palette.textSecondary,
                     monoTrailing: true
                 ) {
@@ -94,8 +90,6 @@ struct SupervisorSettingsView: View {
                 LinearSettingsActionRow(
                     title: "API Key",
                     icon: "key",
-                    meta: supervisor.opencodeKeyMask,
-                    monoMeta: true,
                     statusColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
                     trailingValue: statusBadge(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
                     trailingColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline)

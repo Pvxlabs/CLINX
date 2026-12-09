@@ -297,39 +297,25 @@ private struct SSHHostListRow: View {
 
     @State private var hovering = false
 
-    private var endpointSummary: String {
-        let userPrefix = host.user.isEmpty ? "" : "\(host.user)@"
-        let targetHost = host.hostname.isEmpty ? host.alias : host.hostname
-        let portSuffix = host.port == 22 ? "" : ":\(host.port)"
-        return "\(userPrefix)\(targetHost)\(portSuffix) · \(host.workspaceRoot)"
-    }
-
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Button(action: onManage) {
                 HStack(alignment: .center, spacing: 12) {
                     LinearRowIcon(systemImage: "server.rack", hovered: hovering)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(statusColor)
-                                .frame(width: 6, height: 6)
-                            Text(host.alias)
-                                .interfaceFont(size: 13, weight: .medium)
-                                .foregroundStyle(DS.Palette.textPrimary)
-                                .lineLimit(1)
-                            if !host.availableCLIs.isEmpty {
-                                Text(host.availableCLIs.map(CLIProviderOption.displayName(for:)).joined(separator: " / "))
-                                    .font(DS.Font.mono(10))
-                                    .foregroundStyle(DS.Palette.textTertiary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Text(endpointSummary)
-                            .font(DS.Font.mono(11))
-                            .foregroundStyle(DS.Palette.textTertiary)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                        Text(host.alias)
+                            .interfaceFont(size: 13, weight: .medium)
+                            .foregroundStyle(DS.Palette.textPrimary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                        if !host.availableCLIs.isEmpty {
+                            Text(host.availableCLIs.map(CLIProviderOption.displayName(for:)).joined(separator: " / "))
+                                .font(DS.Font.mono(10))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 10)
                 }

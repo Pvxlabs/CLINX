@@ -331,17 +331,17 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
             }
             .padding(.top, 2)
         }
-        .padding(22)
+        .padding(20)
         .frame(width: width)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(DS.Palette.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(DS.Palette.border, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.42), radius: 28, x: 0, y: 12)
+        .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 3)
     }
 }
 
@@ -362,7 +362,7 @@ extension LinearSettingsModal where FooterLeading == EmptyView {
     }
 }
 
-/// Grouped inner card inside a `LinearSettingsModal`, matching Linear's inset rounded field block.
+/// Flat grouped inner card inside a `LinearSettingsModal`, matching Linear's hairline field block.
 struct LinearModalCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -371,11 +371,11 @@ struct LinearModalCard<Content: View>: View {
             content()
         }
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(DS.Palette.surfaceSecondary)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(DS.Palette.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(DS.Palette.border, lineWidth: 1)
         )
     }
@@ -475,7 +475,7 @@ private struct LinearModalOverlayModifier<ModalContent: View>: ViewModifier {
         ZStack {
             content
             if isPresented {
-                Color.black.opacity(0.48)
+                Color.black.opacity(0.24)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { onDismiss() }
@@ -959,8 +959,6 @@ private struct AgentInstructionsSettingsView: View {
                             LinearSettingsActionRow(
                                 title: doc.name,
                                 icon: doc.exists ? "doc.text" : "doc.badge.plus",
-                                meta: doc.path,
-                                monoMeta: true,
                                 trailingValue: doc.exists ? doc.sizeLabel : "新建",
                                 trailingColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale,
                                 monoTrailing: doc.exists
@@ -984,8 +982,6 @@ private struct AgentInstructionsSettingsView: View {
                             LinearSettingsActionRow(
                                 title: "\(doc.subtitle) · \(doc.name)",
                                 icon: doc.exists ? "doc.plaintext" : "doc.badge.plus",
-                                meta: doc.path,
-                                monoMeta: true,
                                 trailingValue: doc.exists ? doc.sizeLabel : "新建",
                                 trailingColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale,
                                 monoTrailing: doc.exists
