@@ -5,7 +5,7 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    EngineConfig, MAX_CONCURRENT, Result, Store, jobs, model, projection, shell_exec,
+    EngineConfig, MAX_CONCURRENT, Result, Store, exec_socket, jobs, model, projection, shell_exec,
     store::{CancelOutcome, SubmitRequest},
     supervisor::{SupervisorConfig, SupervisorHarness},
     tmux,
@@ -49,6 +49,7 @@ pub struct Surface {
     store: Arc<Store>,
     tmux: tmux::Runtime,
     shell: Arc<shell_exec::Manager>,
+    exec_socket: PathBuf,
     max_concurrent: usize,
     providers: Vec<ProviderStatus>,
 }
@@ -57,6 +58,7 @@ impl Surface {
     /// tmux-disabled surface for embedded/unit use. Production callers use
     /// `with_tmux` so placeholder sessions are created at submit time.
     pub fn new(store: Arc<Store>) -> Self {
+        let exec_socket = exec_socket::socket_path_for_db(store.path());
         let shell = Arc::new(shell_exec::Manager::new(
             shell_log_dir(&store),
             shell_exec::default_child_path(),
@@ -65,12 +67,14 @@ impl Surface {
             store,
             tmux: tmux::Runtime::disabled(),
             shell,
+            exec_socket,
             max_concurrent: MAX_CONCURRENT,
             providers: unknown_providers(),
         }
     }
 
     pub fn with_tmux(store: Arc<Store>, tmux: tmux::Runtime) -> Self {
+        let exec_socket = exec_socket::socket_path_for_db(store.path());
         let shell = Arc::new(shell_exec::Manager::new(
             shell_log_dir(&store),
             shell_exec::default_child_path(),
@@ -79,6 +83,7 @@ impl Surface {
             store,
             tmux,
             shell,
+            exec_socket,
             max_concurrent: MAX_CONCURRENT,
             providers: unknown_providers(),
         }
@@ -89,6 +94,7 @@ impl Surface {
     /// checks are read-only and never launch a provider.
     pub fn with_config(mut self, config: &EngineConfig) -> Self {
         self.max_concurrent = config.max_concurrent;
+        self.exec_socket = exec_socket::socket_path_for_db(&config.db_path);
         let path = config.child_path();
         self.shell.set_child_path(path.clone());
         self.providers = vec![
@@ -101,6 +107,19 @@ impl Surface {
     pub fn invoke(&self, name: &str, arguments: &Value) -> Result<Value> {
         if !arguments.is_object() {
             return Err("INVALID_ARGUMENTS".into());
+        }
+        if matches!(
+            name,
+            "loop_exec"
+                | "loop_exec_read"
+                | "loop_exec_stop"
+                | "loop_supervisor_triage"
+                | "loop_supervisor_run"
+                | "loop_supervisor_supervise"
+                | "loop_supervisor_usage"
+        ) && let Some(proxied) = exec_socket::try_invoke(&self.exec_socket, name, arguments)
+        {
+            return proxied;
         }
         match name {
             "loop_submit_task" => self.submit(arguments),

@@ -18,6 +18,9 @@
   "loop-engine"
  ],
  "sources": {
+  "scripts/install-imac-engine-agent.sh": {
+   "role": "glue"
+  },
   "scripts/install-loop-admin.sh": {
    "role": "glue"
   },
@@ -1522,11 +1525,18 @@
     "kernel/src/engine/mod.rs"
    ]
   },
+  "kernel/src/engine/exec_socket.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
   "kernel/src/engine/mod.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/engine/agy_hooks.rs",
     "kernel/src/engine/config.rs",
+    "kernel/src/engine/exec_socket.rs",
     "kernel/src/engine/external/mod.rs",
     "kernel/src/engine/http.rs",
     "kernel/src/engine/mcp_surface.rs",

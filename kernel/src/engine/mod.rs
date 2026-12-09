@@ -10,6 +10,7 @@
 pub mod agy_hooks;
 pub mod campaigns;
 pub mod config;
+pub mod exec_socket;
 pub mod experiments;
 pub mod external;
 pub mod http;

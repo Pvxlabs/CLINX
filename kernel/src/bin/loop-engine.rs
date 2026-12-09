@@ -5,7 +5,10 @@
 //! participates.
 #![forbid(unsafe_code)]
 use loop_decision_kernel::{
-    engine::{EngineConfig, Result, Store, external, http, job_watcher, scheduler::Scheduler},
+    engine::{
+        EngineConfig, Result, Store, exec_socket, external, http, job_watcher,
+        scheduler::Scheduler, shell_exec,
+    },
     observer_http,
 };
 use serde_json::json;
@@ -77,6 +80,16 @@ fn run() -> Result<()> {
     let external = external::start(store.clone(), config.clone());
     let job_watcher = job_watcher::start(store.clone());
 
+    let shell_logs = config
+        .db_path
+        .parent()
+        .map(|parent| parent.join("shell-exec"))
+        .unwrap_or_else(|| std::env::temp_dir().join("loop-shell-exec"));
+    let shell_manager = Arc::new(shell_exec::Manager::new(shell_logs, config.child_path()));
+    let exec_sock_path = exec_socket::socket_path_for_db(&config.db_path);
+    let exec_server = exec_socket::start(exec_sock_path.clone(), shell_manager)?;
+    eprintln!("loop-engine: exec_socket={}", exec_sock_path.display());
+
     let runtime = observer_http::Runtime::default();
     let heartbeat = scheduler.heartbeat();
     let make_callback = || http::callback(store.clone(), config.token.clone(), heartbeat.clone());
@@ -102,6 +115,7 @@ fn run() -> Result<()> {
     while !stop.load(Ordering::Acquire) {
         thread::sleep(Duration::from_millis(200));
     }
+    exec_server.stop();
     if let Some(handle) = external {
         external::stop(handle);
     }

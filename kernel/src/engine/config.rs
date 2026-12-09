@@ -303,6 +303,7 @@ impl EngineConfig {
             }
         }
         dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".cargo/bin"));
         dirs.extend(nvm_bin_dirs(home));
         if let Some(path) = std::env::var_os("PATH") {
             dirs.extend(std::env::split_paths(&path));
