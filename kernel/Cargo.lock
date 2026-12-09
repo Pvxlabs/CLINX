@@ -154,51 +154,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "loop-decision-kernel"
-version = "0.1.0"
-dependencies = [
- "base64",
- "chrono",
- "loop-opaque",
- "flate2",
- "hmac",
- "if-addrs",
- "nix",
- "pkcs8",
- "pretty_assertions",
- "rcgen",
- "regex",
- "ring",
- "rusqlite",
- "rustix",
- "rustls",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "signal-hook",
- "tar",
- "tempfile",
- "time",
- "toml",
- "unicode-casefold",
- "unicode-normalization",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
-name = "loop-opaque"
-version = "0.1.0"
-dependencies = [
- "opaque-ke",
- "rand",
- "sha2",
- "zeroize",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -625,6 +580,51 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "loop-decision-kernel"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "flate2",
+ "hmac",
+ "if-addrs",
+ "loop-opaque",
+ "nix",
+ "pkcs8",
+ "pretty_assertions",
+ "rcgen",
+ "regex",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "signal-hook",
+ "tar",
+ "tempfile",
+ "time",
+ "toml",
+ "unicode-casefold",
+ "unicode-normalization",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "loop-opaque"
+version = "0.1.0"
+dependencies = [
+ "opaque-ke",
+ "rand",
+ "sha2",
+ "zeroize",
+]
 
 [[package]]
 name = "memchr"
