@@ -297,10 +297,7 @@ struct TaskComposerCard: View {
                 .padding(.horizontal, 8)
                 .padding(.top, 6)
                 .padding(.bottom, 16)
-                .background(
-                    PanelShape(radius: 14, corners: [.topLeft, .topRight])
-                        .fill(DS.Palette.surfaceSecondary)
-                )
+                .background(contextStripBackground)
                 .overlay {
                     PanelShape(radius: 14, corners: [.topLeft, .topRight])
                         .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 1)
@@ -560,35 +557,76 @@ struct TaskComposerCard: View {
                             .scaleEffect(0.65)
                     }
 
-                    composerUsageBadge
+                    composerUsageValue
                 }
                 .padding(.trailing, 6)
-                .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusable(false)
             .onHover { usageStripHovering = $0 }
-            .help("点击查看全部套餐用量")
+            .help(usageStripTooltip)
             .nativeFloatingPopover(isPresented: $usagePopoverOpen, preferredEdge: .maxY) {
                 ComposerUsagePopoverView(supervisor: supervisor)
             }
         }
+        .frame(height: 26)
     }
 
-    private var composerUsageBadge: some View {
+    private var contextStripBackground: some View {
         let summary = supervisor.featuredUsageSummary
+        let fraction = summary.configured
+            ? CGFloat(max(0, min(1, (summary.remainingPercent ?? 0) / 100.0)))
+            : 0
         let tint = usageTint(configured: summary.configured, remainingPercent: summary.remainingPercent)
         let active = usageStripHovering || usagePopoverOpen
 
-        return HStack(spacing: 6) {
-            Text(summary.plan.displayName)
-                .interfaceFont(size: 11, weight: .regular)
-                .foregroundStyle(active ? DS.Palette.textSecondary : DS.Palette.textTertiary)
-                .lineLimit(1)
-            UsageProgressTrack(remainingPercent: summary.remainingPercent ?? 0, tint: tint)
-                .frame(width: 28, height: 3)
-                .opacity(summary.configured ? (active ? 0.95 : 0.72) : 0.4)
+        return ZStack(alignment: .leading) {
+            PanelShape(radius: 14, corners: [.topLeft, .topRight])
+                .fill(DS.Palette.surfaceSecondary)
+
+            if fraction > 0 {
+                GeometryReader { geo in
+                    let fillWidth = geo.size.width * fraction
+                    ZStack(alignment: .trailing) {
+                        LinearGradient(
+                            colors: [
+                                tint.opacity(active ? 0.10 : 0.06),
+                                tint.opacity(active ? 0.20 : 0.13)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        if fraction < 0.995 {
+                            Rectangle()
+                                .fill(tint.opacity(active ? 0.34 : 0.22))
+                                .frame(width: 1)
+                        }
+                    }
+                    .frame(width: fillWidth, height: geo.size.height)
+                    .animation(.easeOut(duration: 0.25), value: fraction)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .clipShape(PanelShape(radius: 14, corners: [.topLeft, .topRight]))
+    }
+
+    private var usageStripTooltip: String {
+        let summary = supervisor.featuredUsageSummary
+        if summary.configured {
+            return "\(summary.plan.displayName) 剩余 \(summary.valueLabel) · 点击查看全部套餐用量"
+        }
+        return "点击查看全部套餐用量"
+    }
+
+    @ViewBuilder
+    private var composerUsageValue: some View {
+        let summary = supervisor.featuredUsageSummary
+        let active = usageStripHovering || usagePopoverOpen
+        if summary.configured {
             Text(summary.valueLabel)
                 .font(DS.Font.mono(10.5))
                 .monospacedDigit()
