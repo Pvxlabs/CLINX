@@ -80,9 +80,17 @@ impl Scheduler {
         if queued.is_empty() && pending.is_empty() && running == 0 {
             return;
         }
-        let mut busy = self.store.running_workspaces().unwrap_or_default();
+        let mut busy: HashSet<String> = self
+            .store
+            .running_workspaces()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|ws| !crate::engine::workspace_memory::is_node_root(ws))
+            .collect();
         for workspace in pending.values() {
-            busy.insert(workspace.clone());
+            if !crate::engine::workspace_memory::is_node_root(workspace) {
+                busy.insert(workspace.clone());
+            }
         }
         let mut slots = self
             .config
@@ -93,10 +101,14 @@ impl Scheduler {
             if slots == 0 {
                 break;
             }
-            if pending.contains_key(&task.task_ref) || busy.contains(&task.workspace) {
+            let exclusive = !crate::engine::workspace_memory::is_node_root(&task.workspace);
+            if pending.contains_key(&task.task_ref) || (exclusive && busy.contains(&task.workspace))
+            {
                 continue;
             }
-            busy.insert(task.workspace.clone());
+            if exclusive {
+                busy.insert(task.workspace.clone());
+            }
             selected.push(task.clone());
             slots -= 1;
         }
@@ -106,7 +118,8 @@ impl Scheduler {
             {
                 continue;
             }
-            let reason = if busy.contains(&task.workspace) {
+            let exclusive = !crate::engine::workspace_memory::is_node_root(&task.workspace);
+            let reason = if exclusive && busy.contains(&task.workspace) {
                 "WORKSPACE_BUSY"
             } else {
                 "CONCURRENCY_LIMIT"

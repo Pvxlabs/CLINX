@@ -7,7 +7,7 @@
 use loop_decision_kernel::{
     engine::{
         EngineConfig, Result, Store, exec_socket, external, http, job_watcher,
-        scheduler::Scheduler, shell_exec,
+        scheduler::Scheduler, shell_exec, workspace_memory,
     },
     observer_http,
 };
@@ -66,12 +66,18 @@ fn run() -> Result<()> {
     let store = Arc::new(Store::open(&config.db_path)?.with_host(config.host.clone()));
     let recovered = store.recover_interrupted()?;
     let pruned = store.prune_managed_events().unwrap_or(0);
+    let discovered = workspace_memory::discover_and_sync(
+        &store,
+        &workspace_memory::default_scan_roots(),
+    )
+    .unwrap_or(0);
     eprintln!(
-        "loop-engine: db={} schema={} recovered={} pruned_events={}",
+        "loop-engine: db={} schema={} recovered={} pruned_events={} workspaces={}",
         config.db_path.display(),
         store.schema_version()?,
         recovered,
-        pruned
+        pruned,
+        discovered
     );
 
     let config = Arc::new(config);

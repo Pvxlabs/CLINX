@@ -10,6 +10,7 @@ struct ActivityView: View, Equatable {
     let turnMetaRevision: Int
     let pendingFollowUp: PendingFollowUp?
     let onAnswerQuestion: ((ObservedTask, String) async throws -> Void)?
+    let onRetryTurn: ((ObservedTask) -> Void)?
 
     init(
         turns: [ObservedTask],
@@ -17,7 +18,8 @@ struct ActivityView: View, Equatable {
         service: (any ActivityServing)?,
         turnMetaRevision: Int = 0,
         pendingFollowUp: PendingFollowUp? = nil,
-        onAnswerQuestion: ((ObservedTask, String) async throws -> Void)? = nil
+        onAnswerQuestion: ((ObservedTask, String) async throws -> Void)? = nil,
+        onRetryTurn: ((ObservedTask) -> Void)? = nil
     ) {
         let resolvedTurns = turns.isEmpty ? [] : turns
         self.turns = resolvedTurns
@@ -26,6 +28,7 @@ struct ActivityView: View, Equatable {
         self.turnMetaRevision = turnMetaRevision
         self.pendingFollowUp = pendingFollowUp
         self.onAnswerQuestion = onAnswerQuestion
+        self.onRetryTurn = onRetryTurn
     }
 
     /// Backwards-compatible single-task initializer for tests and standalone views.
@@ -66,7 +69,8 @@ struct ActivityView: View, Equatable {
             turns: turns,
             threadIdentity: threadIdentity,
             service: service,
-            onAnswerQuestion: onAnswerQuestion
+            onAnswerQuestion: onAnswerQuestion,
+            onRetryTurn: onRetryTurn
         )
     }
 }
@@ -222,6 +226,7 @@ private struct ActivityContentView: View {
     let threadIdentity: String
     let service: (any ActivityServing)?
     let onAnswerQuestion: ((ObservedTask, String) async throws -> Void)?
+    let onRetryTurn: ((ObservedTask) -> Void)?
 
     @StateObject private var coordinator = ThreadActivityCoordinator()
     @ObservedObject private var turnMetaStore = ConversationTurnStore.shared
@@ -630,7 +635,10 @@ private struct ActivityContentView: View {
                         turnCount: turns.count,
                         replyText: summary
                     )
-                }
+                },
+                onRetry: (!section.turn.isExternalSession && !section.isRunning && onRetryTurn != nil)
+                    ? { onRetryTurn?(section.turn) }
+                    : nil
             )
 
         case .pendingQuestion(_, let section, let pendingQuestion, _):
@@ -741,7 +749,10 @@ private struct ActivityContentView: View {
                         turnCount: turns.count,
                         replyText: text
                     )
-                }
+                },
+                onRetry: (!turn.isExternalSession && !section.isRunning && onRetryTurn != nil)
+                    ? { onRetryTurn?(turn) }
+                    : nil
             )
         }
     }
@@ -829,7 +840,10 @@ private struct ActivityContentView: View {
                         turnCount: turns.count,
                         replyText: summary
                     )
-                }
+                },
+                onRetry: (!section.turn.isExternalSession && !section.isRunning && onRetryTurn != nil)
+                    ? { onRetryTurn?(section.turn) }
+                    : nil
             )
         }
     }
@@ -1633,8 +1647,10 @@ private struct AssistantMessageView: View {
     let date: Date?
     let truncated: Bool
     let onSendToGemini: (() -> Void)?
+    let onRetry: (() -> Void)?
     @State private var copiedFlash = false
     @State private var sentFlash = false
+    @State private var retryFlash = false
     @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
 
     init(
@@ -1643,7 +1659,8 @@ private struct AssistantMessageView: View {
         providerName: String,
         date: Date?,
         truncated: Bool,
-        onSendToGemini: (() -> Void)? = nil
+        onSendToGemini: (() -> Void)? = nil,
+        onRetry: (() -> Void)? = nil
     ) {
         self.text = text
         self.prepared = prepared
@@ -1651,6 +1668,7 @@ private struct AssistantMessageView: View {
         self.date = date
         self.truncated = truncated
         self.onSendToGemini = onSendToGemini
+        self.onRetry = onRetry
     }
 
     var body: some View {
@@ -1703,6 +1721,20 @@ private struct AssistantMessageView: View {
                         sentFlash = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                             sentFlash = false
+                        }
+                    }
+                }
+
+                if let onRetry {
+                    AssistantIconActionButton(
+                        systemImage: retryFlash ? "checkmark" : "arrow.clockwise",
+                        active: retryFlash,
+                        help: "重试此轮任务"
+                    ) {
+                        onRetry()
+                        retryFlash = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            retryFlash = false
                         }
                     }
                 }

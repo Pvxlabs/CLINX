@@ -32,6 +32,35 @@ for bin in loop-engine loop-mcp loop-supervisor; do
     echo "    installed $BIN_DIR/$bin"
 done
 
+echo "==> 1b. Ensuring AGY hook config in $HOME/.gemini/config/hooks.json"
+python3 - <<'PY'
+import json, os
+path = os.path.expanduser("~/.gemini/config/hooks.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:
+        pass
+cmd = "/bin/sh -c 'if [ -n \"${LOOP_HOOK_SINK:-}\" ]; then mkdir -p \"$(dirname \"$LOOP_HOOK_SINK\")\" 2>/dev/null; /usr/bin/env cat >> \"$LOOP_HOOK_SINK\"; printf \"\\n\" >> \"$LOOP_HOOK_SINK\"; else /usr/bin/env cat >/dev/null 2>&1; fi; printf \"%s\\n\" \"{}\"'"
+if "loop-task" not in data:
+    data["loop-task"] = {
+        "SessionStart": [{"type": "command", "command": cmd, "timeout": 10}],
+        "Stop": [{"type": "command", "command": cmd, "timeout": 10}],
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.chmod(path, 0o600)
+    print("    installed loop-task hook in", path)
+else:
+    print("    loop-task hook already present in", path)
+PY
+
 echo "==> 2. Writing LaunchAgent plist: $PLIST"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

@@ -322,6 +322,24 @@ CREATE INDEX IF NOT EXISTS campaign_rounds_campaign
   ON campaign_rounds(campaign_ref, round_num ASC, id ASC);
 "#;
 
+/// Node-local workspace discovery & behavioral memory for zero-friction prompt routing.
+const WORKSPACE_MEMORY_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS workspace_memory (
+  workspace      TEXT PRIMARY KEY,
+  name           TEXT NOT NULL,
+  git_remote     TEXT,
+  summary        TEXT,
+  keywords       TEXT NOT NULL DEFAULT '',
+  use_count      INTEGER NOT NULL DEFAULT 0,
+  last_used_at   TEXT,
+  discovered_at  TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS workspace_memory_rank
+  ON workspace_memory(use_count DESC, last_used_at DESC, updated_at DESC);
+"#;
+
 /// External event retention: keep seven days and at most this many rows per
 /// session. Both bounds are applied transactionally after every append.
 pub const EXTERNAL_EVENT_RETENTION_DAYS: i64 = 7;
@@ -429,6 +447,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     db(transaction.execute_batch(EXTERNAL_MIGRATION))?;
     db(transaction.execute_batch(EXPERIMENT_MIGRATION))?;
     db(transaction.execute_batch(CAMPAIGN_MIGRATION))?;
+    db(transaction.execute_batch(WORKSPACE_MEMORY_MIGRATION))?;
     db(transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -3568,16 +3587,60 @@ impl Store {
             )?;
         }
         let mut statement = db(transaction.prepare(
-            "SELECT task_ref, execution_ref FROM executions WHERE state IN ('STARTING','RUNNING')",
+            "SELECT e.task_ref, e.execution_ref, e.provider, e.provider_handle \
+             FROM executions e WHERE e.state IN ('STARTING','RUNNING')",
         ))?;
         let rows = db(statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
         }))?;
         let interrupted = rows
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
         drop(statement);
-        for (task_ref, execution_ref) in &interrupted {
+        let agy_hook_root = self
+            .path
+            .parent()
+            .map(|parent| parent.join("runs"))
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        for (task_ref, execution_ref, provider, provider_handle) in &interrupted {
+            if let Some((source, result_text)) = recover_completed_evidence(
+                &transaction,
+                &agy_hook_root,
+                task_ref,
+                execution_ref,
+                provider,
+                provider_handle.as_deref(),
+            )? {
+                let text_opt = (!result_text.trim().is_empty()).then_some(result_text);
+                db(transaction.execute(
+                    "UPDATE executions SET state = 'COMPLETED', completed_at = ?1, \
+                     error_code = NULL WHERE execution_ref = ?2",
+                    params![now, execution_ref],
+                ))?;
+                db(transaction.execute(
+                    "UPDATE tasks SET state = 'COMPLETED', stage = 'COMPLETED', completed_at = ?1, \
+                     updated_at = ?1, last_progress_at = ?1, result_status = 'PASS', \
+                     result_text = COALESCE(?2, result_text), error_code = NULL, \
+                     error_message = NULL, retry_required = 0, queue_reason = NULL \
+                     WHERE task_ref = ?3",
+                    params![now, text_opt, task_ref],
+                ))?;
+                insert_event(
+                    &transaction,
+                    task_ref,
+                    Some(execution_ref),
+                    "engine.recovered",
+                    "exact",
+                    Some(&now),
+                    &json!({"outcome": "COMPLETED", "source": source}),
+                )?;
+                continue;
+            }
             db(transaction.execute(
                 "UPDATE executions SET state = 'FAILED', completed_at = ?1, \
                  error_code = 'ENGINE_RESTARTED' WHERE execution_ref = ?2",
@@ -3596,12 +3659,225 @@ impl Store {
                 "engine.recovered",
                 "unknown",
                 Some(&now),
-                &json!({"error_code": "ENGINE_RESTARTED"}),
+                &json!({"outcome": "FAILED", "error_code": "ENGINE_RESTARTED"}),
             )?;
         }
         db(transaction.commit())?;
         Ok(interrupted.len())
     }
+
+    // ------------------------------------------------------------------
+    // Node-local workspace memory (`workspace_memory`).
+    // ------------------------------------------------------------------
+
+    /// Insert or refresh discovered metadata for a repository without clobbering
+    /// accumulated behavioral keywords or usage counters.
+    pub fn upsert_workspace_memory(
+        &self,
+        workspace: &str,
+        name: &str,
+        git_remote: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "INSERT INTO workspace_memory (workspace, name, git_remote, summary, keywords, \
+             use_count, last_used_at, discovered_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, '', 0, NULL, ?5, ?5) \
+             ON CONFLICT(workspace) DO UPDATE SET \
+             name = excluded.name, \
+             git_remote = COALESCE(excluded.git_remote, workspace_memory.git_remote), \
+             summary = COALESCE(excluded.summary, workspace_memory.summary), \
+             updated_at = excluded.updated_at",
+            params![workspace, name, git_remote, summary, now],
+        ))?;
+        Ok(())
+    }
+
+    /// Increment usage count and merge newly learned prompt keywords into a workspace row.
+    pub fn record_workspace_usage(&self, workspace: &str, incoming_keywords: &[String]) -> Result<()> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let existing: Option<String> = db(transaction
+            .query_row(
+                "SELECT keywords FROM workspace_memory WHERE workspace = ?1",
+                params![workspace],
+                |row| row.get(0),
+            )
+            .optional())?;
+        let Some(existing_keywords) = existing else {
+            db(transaction.commit())?;
+            return Ok(());
+        };
+        let merged = crate::engine::workspace_memory::merge_keywords(
+            &existing_keywords,
+            incoming_keywords,
+        );
+        db(transaction.execute(
+            "UPDATE workspace_memory SET keywords = ?1, use_count = use_count + 1, \
+             last_used_at = ?2, updated_at = ?2 WHERE workspace = ?3",
+            params![merged, now, workspace],
+        ))?;
+        db(transaction.commit())
+    }
+
+    /// List known workspaces ordered by frequency and recency.
+    pub fn list_workspace_memory(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<crate::engine::workspace_memory::WorkspaceMemoryRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(
+            "SELECT workspace, name, git_remote, summary, keywords, use_count, \
+             last_used_at, discovered_at, updated_at FROM workspace_memory \
+             ORDER BY use_count DESC, COALESCE(last_used_at, '') DESC, updated_at DESC \
+             LIMIT ?1",
+        ))?;
+        let rows = db(statement.query_map(params![limit.clamp(1, 200) as i64], |row| {
+            Ok(crate::engine::workspace_memory::WorkspaceMemoryRow {
+                workspace: row.get(0)?,
+                name: row.get(1)?,
+                git_remote: row.get(2)?,
+                summary: row.get(3)?,
+                keywords: row.get(4)?,
+                use_count: row.get(5)?,
+                last_used_at: row.get(6)?,
+                discovered_at: row.get(7)?,
+                updated_at: row.get(8)?,
+            })
+        }))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+}
+
+/// Check whether an execution left RUNNING across an engine/MCP restart had
+/// already produced verifiable completion evidence before or during shutdown.
+/// Prevents false `FAILED (ENGINE_RESTARTED)` verdicts when the provider turn
+/// actually finished.
+fn recover_completed_evidence(
+    connection: &Connection,
+    agy_hook_root: &Path,
+    task_ref: &str,
+    execution_ref: &str,
+    provider: &str,
+    provider_handle: Option<&str>,
+) -> Result<Option<(&'static str, String)>> {
+    // 1. Persisted `provider.result` event for this execution.
+    let result_payload: Option<String> = db(connection
+        .query_row(
+            "SELECT payload FROM events \
+             WHERE task_ref = ?1 AND execution_ref = ?2 AND kind = 'provider.result' \
+             ORDER BY seq DESC LIMIT 1",
+            params![task_ref, execution_ref],
+            |row| row.get(0),
+        )
+        .optional())?;
+    if let Some(raw) = result_payload
+        && let Ok(value) = serde_json::from_str::<Value>(&raw)
+    {
+        let status = value["result_status"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let failed = matches!(status.as_str(), "FAILED" | "CANCELLED" | "ERROR")
+            || value["error_code"]
+                .as_str()
+                .is_some_and(|code| !code.trim().is_empty());
+        if !failed {
+            let text = value["text"]
+                .as_str()
+                .or_else(|| value["result_text"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            return Ok(Some(("event.provider.result", text)));
+        }
+    }
+
+    // 2. Persisted `provider.hook.stop` event for this execution.
+    let stop_payload: Option<String> = db(connection
+        .query_row(
+            "SELECT payload FROM events \
+             WHERE task_ref = ?1 AND execution_ref = ?2 AND kind = 'provider.hook.stop' \
+             ORDER BY seq DESC LIMIT 1",
+            params![task_ref, execution_ref],
+            |row| row.get(0),
+        )
+        .optional())?;
+    if let Some(raw) = stop_payload
+        && let Ok(value) = serde_json::from_str::<Value>(&raw)
+    {
+        let fully_idle = value
+            .get("fully_idle")
+            .or_else(|| value.get("fullyIdle"))
+            .and_then(Value::as_bool);
+        let has_error = value["error"]
+            .as_str()
+            .is_some_and(|err| !err.trim().is_empty());
+        let terminal = match fully_idle {
+            Some(true) => true,
+            Some(false) => false,
+            None => value
+                .get("termination_reason")
+                .or_else(|| value.get("terminationReason"))
+                .and_then(Value::as_str)
+                .is_some_and(|reason| !reason.trim().is_empty()),
+        };
+        if terminal && !has_error {
+            let text = value
+                .get("transcript_path")
+                .or_else(|| value.get("transcriptPath"))
+                .and_then(Value::as_str)
+                .and_then(|path| crate::engine::agy_hooks::last_assistant_text(Path::new(path)))
+                .or_else(|| value["text"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            return Ok(Some(("event.provider.hook.stop", text)));
+        }
+    }
+
+    // 3. On-disk `agy` hook sink (Stop may have landed while the engine was restarting).
+    if provider == "agy" {
+        let sink = crate::engine::agy_hooks::existing_sink_path(agy_hook_root, task_ref);
+        if sink.is_file() {
+            let mut tailer = crate::engine::agy_hooks::Tailer::new(sink);
+            if let Ok(records) = tailer.poll()
+                && let Some(stop) = records.iter().rev().find(|record| record.is_stop())
+                && stop.is_terminal_stop()
+                && !stop.failed()
+            {
+                let text = stop
+                    .transcript_path
+                    .as_deref()
+                    .and_then(crate::engine::agy_hooks::last_assistant_text)
+                    .unwrap_or_default();
+                return Ok(Some(("disk.agy_hook_stop", text)));
+            }
+        }
+    }
+
+    // 4. On-disk Claude JSONL transcript (turn may have ended during restart).
+    if provider == "claude"
+        && let Some(handle) = provider_handle
+            .map(str::trim)
+            .filter(|handle| !handle.is_empty() && !handle.starts_with(tmux::SESSION_PREFIX))
+        && let Ok(home) = std::env::var("HOME")
+    {
+        let projects_dir = PathBuf::from(home).join(".claude").join("projects");
+        if projects_dir.is_dir() {
+            let mut tailer = crate::engine::transcript::Tailer::from_start(handle);
+            if tailer.poll(&projects_dir).is_ok()
+                && tailer.last_end_turn()
+                && !tailer.pending_tool_use()
+            {
+                let text = tailer.last_text().unwrap_or_default().to_owned();
+                return Ok(Some(("disk.claude_transcript", text)));
+            }
+        }
+    }
+
+    Ok(None)
 }
 
 fn managed_event_cutoff() -> String {
@@ -4079,5 +4355,119 @@ value = 0.0
         assert!(resumed.contains("gates (advisory): FAIL (0/1 passed)"));
         assert!(resumed.contains("vs champion ("));
         assert!(resumed.contains("net_bp +0.85 bp"));
+    }
+
+    #[test]
+    fn recover_interrupted_completes_finished_executions_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("recover.sqlite3")).unwrap();
+
+        // Case 1: Execution already logged `provider.result` before engine restarted.
+        let t_result = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "finish before restart".into(),
+                title: Some("Finished Result".into()),
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&t_result.task_ref, "exe_rec_result").unwrap());
+        store
+            .append_event(
+                &t_result.task_ref,
+                Some("exe_rec_result"),
+                "provider.result",
+                "exact",
+                None,
+                &json!({"result_status": "PASS", "text": "all done before restart"}),
+            )
+            .unwrap();
+
+        // Case 2: agy task wrote terminal Stop hook to disk while engine was restarting.
+        let t_agy = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "agy finish during restart".into(),
+                title: Some("Agy Finished".into()),
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&t_agy.task_ref, "exe_rec_agy").unwrap());
+        let transcript = dir.path().join("transcript_full.jsonl");
+        fs::write(
+            &transcript,
+            format!(
+                "{}\n",
+                json!({"type": "PLANNER_RESPONSE", "content": "agy completed cleanly"})
+            ),
+        )
+        .unwrap();
+        let sink = crate::engine::agy_hooks::sink_path(&dir.path().join("runs"), &t_agy.task_ref)
+            .unwrap();
+        fs::write(
+            &sink,
+            format!(
+                "{}\n",
+                json!({
+                    "hookEventName": "Stop",
+                    "conversationId": "conv-recover-1",
+                    "transcriptPath": transcript.display().to_string(),
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": true,
+                    "error": ""
+                })
+            ),
+        )
+        .unwrap();
+
+        // Case 3: Truly interrupted execution with no completion evidence must still fail.
+        let t_interrupted = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "interrupted mid flight".into(),
+                title: Some("Interrupted".into()),
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&t_interrupted.task_ref, "exe_rec_fail").unwrap());
+
+        assert_eq!(store.recover_interrupted().unwrap(), 3);
+
+        let r1 = store.get_task(&t_result.task_ref).unwrap().unwrap();
+        assert_eq!(r1.state, model::TASK_COMPLETED);
+        assert_eq!(r1.result_status.as_deref(), Some("PASS"));
+        assert_eq!(r1.result_text.as_deref(), Some("all done before restart"));
+        assert_eq!(r1.error_code, None);
+        assert!(!r1.retry_required);
+
+        let r2 = store.get_task(&t_agy.task_ref).unwrap().unwrap();
+        assert_eq!(r2.state, model::TASK_COMPLETED);
+        assert_eq!(r2.result_status.as_deref(), Some("PASS"));
+        assert_eq!(r2.result_text.as_deref(), Some("agy completed cleanly"));
+        assert_eq!(r2.error_code, None);
+        assert!(!r2.retry_required);
+
+        let r3 = store.get_task(&t_interrupted.task_ref).unwrap().unwrap();
+        assert_eq!(r3.state, model::TASK_FAILED);
+        assert_eq!(r3.error_code.as_deref(), Some("ENGINE_RESTARTED"));
+        assert!(r3.retry_required);
     }
 }

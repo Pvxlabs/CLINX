@@ -4,6 +4,7 @@ import SwiftUI
 /// Level 3 — Codex-style streaming conversation view for the selected task.
 struct InspectorView: View {
     @ObservedObject var store: MonitorStore
+    @EnvironmentObject private var dispatch: DispatchStore
     let stacked: Bool
 
     @ObservedObject private var turnMetaStore = ConversationTurnStore.shared
@@ -52,7 +53,12 @@ struct InspectorView: View {
                     threadIdentity: threadID,
                     service: store.activityService,
                     turnMetaRevision: turnMetaStore.revision,
-                    pendingFollowUp: turnMetaStore.pendingFollowUp
+                    pendingFollowUp: turnMetaStore.pendingFollowUp,
+                    onRetryTurn: { turn in
+                        Task {
+                            _ = await dispatch.retryTurn(turn, threadIdentity: threadID, monitor: store)
+                        }
+                    }
                 )
                     .equatable()
                     .id(store.activitySource + "::" + threadID)

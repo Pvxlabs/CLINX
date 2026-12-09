@@ -107,6 +107,7 @@ struct TaskComposerCard: View {
     @State private var customPathInput = ""
     @State private var hostMenuHovering = false
     @State private var projectMenuHovering = false
+    @State private var clearProjectHovering = false
     @State private var sendButtonHovering = false
 
     private var isFollowUpTurnBusy: Bool {
@@ -430,83 +431,83 @@ struct TaskComposerCard: View {
             .onHover { hostMenuHovering = $0 }
             .help("选择目标运行主机")
 
-            Menu {
-                if dispatch.currentProjectOptions.isEmpty {
-                    Text(dispatch.selectedTarget.isSSH ? "尚未扫描到远端项目" : "暂无最近项目")
-                } else {
-                    ForEach(dispatch.currentProjectOptions, id: \.self) { path in
-                        Button {
-                            dispatch.selectedProject = path
-                        } label: {
-                            let name = (path as NSString).lastPathComponent
-                            Label(name, systemImage: dispatch.selectedProject == path ? "checkmark" : "folder")
-                        }
-                    }
-                }
-                Divider()
-                if dispatch.selectedTarget == .local {
-                    Button {
-                        dispatch.selectLocalFolder()
-                    } label: {
-                        Label("选择本地文件夹…", systemImage: "folder.badge.plus")
-                    }
-                    Button {
-                        Task { await dispatch.probeLocal() }
-                    } label: {
-                        Label("刷新本地项目与 CLI", systemImage: "arrow.clockwise")
-                    }
-                } else {
-                    Button {
-                        customPathInput = dispatch.selectedProject.isEmpty
-                            ? (dispatch.currentHostProfile?.workspaceRoot ?? "/work/dev/")
-                            : dispatch.selectedProject
-                        customPathOpen = true
-                    } label: {
-                        Label("输入自定义远端路径…", systemImage: "pencil")
-                    }
-                    if let host = dispatch.currentHostProfile {
-                        Button {
-                            Task { _ = await dispatch.probeHost(host) }
-                        } label: {
-                            Label("刷新远端项目与 CLI", systemImage: "arrow.clockwise")
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
+            if dispatch.selectedProject.isEmpty {
+                Menu {
+                    workspaceOverrideMenuItems
+                } label: {
                     Image(systemName: "folder")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-                    Text(dispatch.selectedProjectDisplayName)
-                        .interfaceFont(size: 12.5, weight: projectMenuHovering ? .medium : .regular)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(
-                            dispatch.selectedProject.isEmpty
-                                ? (projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-                                : DS.Palette.textPrimary
-                        )
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .regular))
                         .foregroundStyle(projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .contentShape(Rectangle())
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(projectMenuHovering ? DS.Palette.hover : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(projectMenuHovering ? DS.Palette.border.opacity(0.8) : Color.clear, lineWidth: 1)
+                )
+                .onHover { projectMenuHovering = $0 }
+                .help("工作区自动推断 · 点击可手动指定目录")
+            } else {
+                HStack(spacing: 2) {
+                    Menu {
+                        workspaceOverrideMenuItems
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 11))
+                                .foregroundStyle(DS.Palette.textSecondary)
+                            Text(dispatch.selectedProjectDisplayName)
+                                .interfaceFont(size: 12, weight: .medium)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .foregroundStyle(DS.Palette.textPrimary)
+                        }
+                        .padding(.leading, 8)
+                        .padding(.trailing, 4)
+                        .frame(height: 24)
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(dispatch.selectedProject)
+
+                    Button {
+                        dispatch.selectedProject = ""
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(clearProjectHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                            .frame(width: 18, height: 18)
+                            .background(
+                                Circle()
+                                    .fill(clearProjectHovering ? Color.primary.opacity(0.10) : Color.clear)
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .padding(.trailing, 3)
+                    .onHover { clearProjectHovering = $0 }
+                    .help("清除目录覆盖，恢复自动推断")
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(projectMenuHovering ? DS.Palette.hover : Color.primary.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(DS.Palette.border.opacity(0.8), lineWidth: 1)
+                )
+                .onHover { projectMenuHovering = $0 }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(projectMenuHovering ? DS.Palette.hover : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(projectMenuHovering ? DS.Palette.border.opacity(0.8) : Color.clear, lineWidth: 1)
-            )
-            .onHover { projectMenuHovering = $0 }
-            .help(dispatch.selectedProject.isEmpty ? "选择工作项目目录" : dispatch.selectedProject)
 
             Spacer(minLength: 0)
 
@@ -515,6 +516,57 @@ struct TaskComposerCard: View {
                     .controlSize(.small)
                     .scaleEffect(0.65)
                     .padding(.trailing, 4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var workspaceOverrideMenuItems: some View {
+        Button {
+            dispatch.selectedProject = ""
+        } label: {
+            Label("自动推断（默认）", systemImage: dispatch.selectedProject.isEmpty ? "checkmark" : "sparkles")
+        }
+        Divider()
+        if dispatch.currentProjectOptions.isEmpty {
+            Text(dispatch.selectedTarget.isSSH ? "尚未扫描到远端项目" : "暂无最近项目")
+        } else {
+            ForEach(dispatch.currentProjectOptions, id: \.self) { path in
+                Button {
+                    dispatch.selectedProject = path
+                } label: {
+                    let name = (path as NSString).lastPathComponent
+                    Label(name, systemImage: dispatch.selectedProject == path ? "checkmark" : "folder")
+                }
+            }
+        }
+        Divider()
+        if dispatch.selectedTarget == .local {
+            Button {
+                dispatch.selectLocalFolder()
+            } label: {
+                Label("选择本地文件夹…", systemImage: "folder.badge.plus")
+            }
+            Button {
+                Task { await dispatch.probeLocal() }
+            } label: {
+                Label("刷新本地项目与 CLI", systemImage: "arrow.clockwise")
+            }
+        } else {
+            Button {
+                customPathInput = dispatch.selectedProject.isEmpty
+                    ? (dispatch.currentHostProfile?.workspaceRoot ?? "/work/dev/")
+                    : dispatch.selectedProject
+                customPathOpen = true
+            } label: {
+                Label("输入自定义远端路径…", systemImage: "pencil")
+            }
+            if let host = dispatch.currentHostProfile {
+                Button {
+                    Task { _ = await dispatch.probeHost(host) }
+                } label: {
+                    Label("刷新远端项目与 CLI", systemImage: "arrow.clockwise")
+                }
             }
         }
     }

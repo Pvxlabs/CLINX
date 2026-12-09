@@ -8,7 +8,7 @@ use crate::engine::{
     EngineConfig, MAX_CONCURRENT, Result, Store, exec_socket, jobs, model, projection, shell_exec,
     store::{CancelOutcome, SubmitRequest},
     supervisor::{SupervisorConfig, SupervisorHarness},
-    tmux,
+    tmux, workspace_memory,
 };
 use serde_json::{Value, json};
 use std::{
@@ -123,6 +123,7 @@ impl Surface {
         }
         match name {
             "loop_submit_task" => self.submit(arguments),
+            "loop_resolve_workspace" => self.resolve_workspace(arguments),
             "loop_list_tasks" => self.list(arguments),
             "loop_get_task" => self.get(arguments),
             "loop_get_events" => self.events(arguments),
@@ -142,14 +143,62 @@ impl Surface {
         }
     }
 
+    fn resolve_workspace(&self, arguments: &Value) -> Result<Value> {
+        let prompt = required_str(arguments, "prompt")?;
+        let refresh = optional_bool(arguments, "refresh")?.unwrap_or(false);
+        if refresh {
+            let _ = workspace_memory::discover_and_sync(
+                &self.store,
+                &workspace_memory::default_scan_roots(),
+            );
+        }
+        let allow_jev = optional_bool(arguments, "use_jev")?.unwrap_or(true);
+        let resolution = workspace_memory::resolve_for_prompt(&self.store, prompt, allow_jev)?;
+        let memory = self.store.list_workspace_memory(25)?;
+        Ok(json!({
+            "resolution": resolution,
+            "known_workspaces": memory,
+        }))
+    }
+
     fn submit(&self, arguments: &Value) -> Result<Value> {
         let provider = required_str(arguments, "provider")?;
         if !model::provider_supported(provider) {
             return Err("PROVIDER_UNSUPPORTED".into());
         }
-        let workspace = required_str(arguments, "workspace")?;
         let prompt = required_str(arguments, "prompt")?;
         let parent_task_id = optional_str(arguments, "parent_task_id")?;
+        let explicit_workspace = optional_str(arguments, "workspace")?
+            .filter(|w| !w.eq_ignore_ascii_case("auto"));
+        let explicit_project = optional_str(arguments, "project")?;
+        let resolution = if let Some(ws) = explicit_workspace {
+            let is_root = workspace_memory::is_node_root(&ws);
+            let project = explicit_project
+                .clone()
+                .unwrap_or_else(|| model::project_name(Path::new(&ws)));
+            workspace_memory::WorkspaceResolution {
+                workspace: ws,
+                project,
+                mode: "explicit".into(),
+                confidence: 1.0,
+                reason: "caller supplied explicit workspace".into(),
+                is_node_root: is_root,
+            }
+        } else if let Some(parent_ref) = parent_task_id.as_deref()
+            && let Some(parent_row) = self.store.get_task(parent_ref)?
+        {
+            let is_root = workspace_memory::is_node_root(&parent_row.workspace);
+            workspace_memory::WorkspaceResolution {
+                workspace: parent_row.workspace,
+                project: explicit_project.clone().unwrap_or(parent_row.project),
+                mode: "parent_inherited".into(),
+                confidence: 1.0,
+                reason: "inherited workspace from parent task".into(),
+                is_node_root: is_root,
+            }
+        } else {
+            workspace_memory::resolve_for_prompt(&self.store, prompt, true)?
+        };
         let execution_mode = optional_str(arguments, "execution_mode")?;
         let tmux_tag = optional_str(arguments, "tmux_tag")?;
         let continue_session = optional_bool(arguments, "continue_session")?.unwrap_or(false);
@@ -159,16 +208,17 @@ impl Surface {
             model::encode_model_effort(raw_model.as_deref(), raw_effort.as_deref())?;
         let task = self.store.submit(SubmitRequest {
             provider: provider.to_owned(),
-            workspace: workspace.to_owned(),
+            workspace: resolution.workspace.clone(),
             prompt: prompt.to_owned(),
             title: optional_str(arguments, "title")?,
-            project: optional_str(arguments, "project")?,
+            project: explicit_project.or_else(|| Some(resolution.project.clone())),
             model: encoded_model,
             parent_task_id,
             execution_mode,
             tmux_tag,
             continue_session,
         })?;
+        workspace_memory::record_task_usage(&self.store, &task.workspace, &task.prompt);
         let (clean_model, clean_effort) = model::split_model_effort(task.model.as_deref());
         let parent = match task.parent_task_id.as_deref() {
             Some(reference) => self.store.get_task(reference)?,
@@ -266,6 +316,7 @@ impl Surface {
             "attach_command": session.as_deref().map(attach_command),
             "attach_new_command": session.as_deref().map(attach_new_command),
             "attach_ready": attach_ready,
+            "workspace_resolution": resolution,
         }))
     }
 

@@ -14,7 +14,7 @@
           "provider": { "type": "string", "enum": ["claude", "agy"] },
           "workspace": {
             "type": "string",
-            "description": "Absolute path to an existing directory (repository or worktree)."
+            "description": "Optional absolute path to an existing directory (repository or worktree). Omit or pass 'auto' to let Loop infer the repository from prompt and workspace memory, falling back to the node root."
           },
           "prompt": { "type": "string", "minLength": 1, "maxLength": 200000 },
           "title": {
@@ -50,10 +50,25 @@
             "description": "Follow up in the terminal parent_task_id's native provider session. Requires parent_task_id and the same provider. Reuses the parent tmux pane when it is still alive, otherwise resumes the recorded session id (claude --resume / agy --resume); only a fallback fresh session repeats the upstream context."
           }
         },
-        "required": ["provider", "workspace", "prompt"],
+        "required": ["provider", "prompt"],
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "loop_resolve_workspace",
+      "description": "Preview which repository or node root a prompt resolves to using node-local workspace memory and System 1 JEV routing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 200000 },
+          "refresh": { "type": "boolean", "default": false, "description": "Rescan standard workspace roots on disk before resolving." },
+          "use_jev": { "type": "boolean", "default": true, "description": "Use fast System 1 JEV routing when exact path/name matching does not match." }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
     },
     {
       "name": "loop_list_tasks",

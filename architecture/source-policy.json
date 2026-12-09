@@ -1550,7 +1550,8 @@
     "kernel/src/engine/supervisor/mod.rs",
     "kernel/src/engine/tmux.rs",
     "kernel/src/engine/tmux_runner.rs",
-    "kernel/src/engine/transcript.rs"
+    "kernel/src/engine/transcript.rs",
+    "kernel/src/engine/workspace_memory.rs"
    ]
   },
   "kernel/src/engine/shell_exec.rs": {
@@ -1630,6 +1631,12 @@
    ]
   },
   "kernel/src/engine/store.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/workspace_memory.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/engine/mod.rs"

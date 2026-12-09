@@ -28,6 +28,7 @@ pub mod supervisor;
 pub mod tmux;
 pub mod tmux_runner;
 pub mod transcript;
+pub mod workspace_memory;
 
 /// Engine-local error type. Engine modules must not depend on the legacy
 /// authority/provider error alias; errors are stable uppercase codes.

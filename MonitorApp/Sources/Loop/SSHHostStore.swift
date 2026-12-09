@@ -816,11 +816,14 @@ enum DispatchClient {
         if command -v agy >/dev/null 2>&1; then clis="${clis:+$clis,}agy"; fi
         echo "CLIS=$clis"
         root=\(quotedRoot)
-        if [ -z "$root" ]; then root="$HOME"; fi
         case "$root" in "~"|"~"/*) root="$HOME${root#\\~}" ;; esac
-        if [ -d "$root" ]; then
-          find "$root" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null | sort | head -n 40 | while IFS= read -r d; do echo "PROJECT=$d"; done
-        fi
+        {
+          for base in "$root" "$HOME/github" "$HOME/Developer" "$HOME/work" "$HOME/projects" "/work/dev"; do
+            if [ -n "$base" ] && [ -d "$base" ]; then
+              find "$base" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null | sort
+            fi
+          done
+        } | awk '!seen[$0]++' | head -n 40 | while IFS= read -r d; do echo "PROJECT=$d"; done
         """
     }
 
@@ -1208,9 +1211,11 @@ enum DispatchClient {
 
         var arguments: [String: Any] = [
             "provider": provider,
-            "workspace": resolvedWorkspace,
             "prompt": prompt,
         ]
+        if !resolvedWorkspace.isEmpty {
+            arguments["workspace"] = resolvedWorkspace
+        }
         if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
             arguments["model"] = model
         }
@@ -1436,8 +1441,11 @@ final class DispatchStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let defaultDev = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Developer").path
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let githubDir = home.appendingPathComponent("github").path
+        let defaultDev = FileManager.default.fileExists(atPath: githubDir)
+            ? githubDir
+            : home.appendingPathComponent("Developer").path
         self.localWorkspaceRoot = defaults.string(forKey: Self.localRootKey) ?? defaultDev
         self.localProjects = defaults.stringArray(forKey: Self.localProjectsKey) ?? []
         self.localCLIs = defaults.stringArray(forKey: Self.localCLIsKey) ?? ["claude", "agy"]
@@ -1452,7 +1460,8 @@ final class DispatchStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(ExecutionTarget.self, from: data) {
             self.selectedTarget = decoded
         }
-        self.selectedProject = defaults.string(forKey: Self.selectedProjectKey) ?? ""
+        let savedProject = defaults.string(forKey: Self.selectedProjectKey) ?? ""
+        self.selectedProject = savedProject.hasSuffix("/Archives") ? "" : savedProject
         self.selectedCLI = defaults.string(forKey: Self.selectedCLIKey) ?? "claude"
         if let modelData = defaults.data(forKey: Self.selectedModelsByCLIKey),
            let decodedModels = try? JSONDecoder().decode([String: String].self, from: modelData) {
@@ -1574,7 +1583,7 @@ final class DispatchStore: ObservableObject {
     }
 
     var selectedProjectDisplayName: String {
-        guard !selectedProject.isEmpty else { return "选择项目" }
+        guard !selectedProject.isEmpty else { return "自动推断" }
         return (selectedProject as NSString).lastPathComponent
     }
 
@@ -1718,22 +1727,18 @@ final class DispatchStore: ObservableObject {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty || !attachments.isEmpty else { return nil }
         let workspace = selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !workspace.isEmpty else {
-            submitError = "请先选择一个项目目录"
-            return nil
-        }
 
         isSubmitting = true
         submitError = nil
         defer { isSubmitting = false }
 
         let basePrompt = trimmedPrompt.isEmpty ? "请查看并处理以下附件：" : trimmedPrompt
-        let projectName = (workspace as NSString).lastPathComponent
+        let projectName: String? = workspace.isEmpty ? nil : (workspace as NSString).lastPathComponent
         let titleSeed = trimmedPrompt.isEmpty
             ? "附件 · \(attachments.first?.name ?? "文件")"
             : (trimmedPrompt.components(separatedBy: .newlines).first ?? trimmedPrompt)
         let shortTitle = String(titleSeed.prefix(48))
-        let structuredTitle = "\(projectName)「\(shortTitle)」"
+        let structuredTitle = projectName.map { "\($0)「\(shortTitle)」" } ?? shortTitle
         let nowISO = ISO8601DateFormatter().string(from: Date())
         let displayPrompt = ComposerAttachment.composeDisplayPrompt(text: basePrompt, attachments: attachments)
 
@@ -1760,7 +1765,9 @@ final class DispatchStore: ObservableObject {
                 host: selectedTarget.isSSH ? selectedTarget.displayName : "imac",
                 createdAt: nowISO
             )
-            rememberProject(workspace, for: selectedTarget)
+            if !workspace.isEmpty {
+                rememberProject(workspace, for: selectedTarget)
+            }
             if monitor.view != .recent && monitor.view != .active {
                 monitor.view = .recent
             }
@@ -1936,6 +1943,46 @@ final class DispatchStore: ObservableObject {
         }
     }
 
+    /// Retries a completed or failed turn inside the same conversation thread,
+    /// preserving the original user prompt and updating the thread's latest status.
+    func retryTurn(
+        _ turn: ObservedTask,
+        threadIdentity: String,
+        monitor: MonitorStore
+    ) async -> String? {
+        guard !isSubmitting else { return nil }
+        let target = targetForTask(turn)
+        var prompt = ConversationTurnStore.shared.prompt(for: turn.taskRef)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if prompt.isEmpty {
+            let fetched = await DispatchClient.fetchTaskTurnMetadata(target: target, taskRefs: [turn.taskRef])
+            if let meta = fetched[turn.taskRef] {
+                ConversationTurnStore.shared.record(
+                    taskRef: turn.taskRef,
+                    prompt: meta.prompt,
+                    parentTaskID: meta.parentTaskID,
+                    host: turn.hostText,
+                    createdAt: meta.createdAt
+                )
+                prompt = meta.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if prompt.isEmpty {
+            prompt = turn.titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !prompt.isEmpty else {
+            submitError = "无法获取该轮任务的原始指令"
+            return nil
+        }
+        return await submitFollowUpReference(
+            task: turn,
+            threadIdentity: threadIdentity,
+            prompt: prompt,
+            attachments: [],
+            monitor: monitor
+        )
+    }
+
     func targetForTask(_ task: ObservedTask) -> ExecutionTarget {
         ConversationTurnStore.shared.resolveTarget(for: task, configuredHosts: hosts)
     }
@@ -1948,8 +1995,8 @@ final class DispatchStore: ObservableObject {
 
     private func syncProjectAndCLIForSelectedTarget() {
         let options = currentProjectOptions
-        if !options.contains(selectedProject) {
-            selectedProject = options.first ?? ""
+        if !selectedProject.isEmpty && !options.contains(selectedProject) {
+            selectedProject = ""
         }
         let clis = currentCLIOptions.filter(\.available)
         if !clis.isEmpty && !clis.contains(where: { $0.id == selectedCLI }) {
