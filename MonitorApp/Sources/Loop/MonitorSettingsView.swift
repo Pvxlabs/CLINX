@@ -36,37 +36,26 @@ struct InlineSettingsPaneView: View {
 
 struct LinearSettingsPage<HeaderTrailing: View, Content: View>: View {
     let title: String
-    var subtitle: String? = nil
     @ViewBuilder let headerTrailing: () -> HeaderTrailing
     @ViewBuilder let content: () -> Content
 
     init(title: String,
-         subtitle: String? = nil,
          @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title
-        self.subtitle = subtitle
         self.headerTrailing = headerTrailing
         self.content = content
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(title)
-                            .interfaceFont(size: 22, weight: .semibold)
-                            .foregroundStyle(DS.Palette.textPrimary)
-                        if let subtitle, !subtitle.isEmpty {
-                            Text(subtitle)
-                                .interfaceFont(size: 12.5, weight: .regular)
-                                .foregroundStyle(DS.Palette.textTertiary)
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(alignment: .center, spacing: 14) {
+                    Text(title)
+                        .interfaceFont(size: 22, weight: .medium)
+                        .foregroundStyle(DS.Palette.textPrimary)
                     Spacer(minLength: 12)
                     headerTrailing()
-                        .padding(.top, 2)
                 }
                 content()
             }
@@ -81,43 +70,32 @@ struct LinearSettingsPage<HeaderTrailing: View, Content: View>: View {
 
 extension LinearSettingsPage where HeaderTrailing == EmptyView {
     init(title: String,
-         subtitle: String? = nil,
          @ViewBuilder content: @escaping () -> Content) {
-        self.init(title: title, subtitle: subtitle, headerTrailing: { EmptyView() }, content: content)
+        self.init(title: title, headerTrailing: { EmptyView() }, content: content)
     }
 }
 
 struct LinearSettingsSection<HeaderTrailing: View, Content: View>: View {
     let title: String?
-    var subtitle: String? = nil
     @ViewBuilder let headerTrailing: () -> HeaderTrailing
     @ViewBuilder let content: () -> Content
 
     init(_ title: String? = nil,
-         subtitle: String? = nil,
          @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title
-        self.subtitle = subtitle
         self.headerTrailing = headerTrailing
         self.content = content
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if title != nil || subtitle != nil || HeaderTrailing.self != EmptyView.self {
+            if title != nil || HeaderTrailing.self != EmptyView.self {
                 HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let title, !title.isEmpty {
-                            Text(title)
-                                .interfaceFont(size: 13.5, weight: .semibold)
-                                .foregroundStyle(DS.Palette.textPrimary)
-                        }
-                        if let subtitle, !subtitle.isEmpty {
-                            Text(subtitle)
-                                .interfaceFont(size: 12, weight: .regular)
-                                .foregroundStyle(DS.Palette.textTertiary)
-                        }
+                    if let title, !title.isEmpty {
+                        Text(title)
+                            .interfaceFont(size: 13, weight: .medium)
+                            .foregroundStyle(DS.Palette.textSecondary)
                     }
                     Spacer(minLength: 8)
                     headerTrailing()
@@ -128,8 +106,8 @@ struct LinearSettingsSection<HeaderTrailing: View, Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 content()
             }
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(DS.Palette.surfaceSecondary))
+            .background(DS.Palette.surfaceSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(DS.Palette.border, lineWidth: 1))
         }
@@ -138,9 +116,8 @@ struct LinearSettingsSection<HeaderTrailing: View, Content: View>: View {
 
 extension LinearSettingsSection where HeaderTrailing == EmptyView {
     init(_ title: String? = nil,
-         subtitle: String? = nil,
          @ViewBuilder content: @escaping () -> Content) {
-        self.init(title, subtitle: subtitle, headerTrailing: { EmptyView() }, content: content)
+        self.init(title, headerTrailing: { EmptyView() }, content: content)
     }
 }
 
@@ -155,8 +132,29 @@ struct LinearSettingsDivider: View {
     }
 }
 
+struct LinearRowIcon: View {
+    let systemImage: String
+    var hovered: Bool = false
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(hovered ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+            .frame(width: 26, height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(hovered ? 0.06 : 0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(DS.Palette.border, lineWidth: 1)
+            )
+    }
+}
+
 struct LinearSettingsRow<Trailing: View>: View {
     let title: String
+    var icon: String? = nil
     var meta: String? = nil
     var monoMeta: Bool = false
     var wrapMeta: Bool = false
@@ -166,8 +164,11 @@ struct LinearSettingsRow<Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .center, spacing: 12) {
+            if let icon {
+                LinearRowIcon(systemImage: icon)
+            }
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if let statusColor {
                         Circle()
@@ -197,8 +198,74 @@ struct LinearSettingsRow<Trailing: View>: View {
             trailing()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .frame(minHeight: 52)
+        .padding(.vertical, 12)
+        .frame(minHeight: 50)
+    }
+}
+
+/// Full-row interactive Linear settings row with leading icon badge, hover lift, trailing value, and chevron.
+struct LinearSettingsActionRow: View {
+    let title: String
+    var icon: String? = nil
+    var meta: String? = nil
+    var monoMeta: Bool = false
+    var statusColor: Color? = nil
+    var trailingValue: String? = nil
+    var trailingColor: Color = DS.Palette.textSecondary
+    var monoTrailing: Bool = false
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                if let icon {
+                    LinearRowIcon(systemImage: icon, hovered: hovering)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        if let statusColor {
+                            Circle()
+                                .fill(statusColor)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(title)
+                            .interfaceFont(size: 13, weight: .medium)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .lineLimit(1)
+                    }
+                    if let meta, !meta.isEmpty {
+                        Text(meta)
+                            .font(monoMeta ? DS.Font.mono(11) : DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(monoMeta ? .middle : .tail)
+                    }
+                }
+                Spacer(minLength: 14)
+                HStack(spacing: 8) {
+                    if let trailingValue, !trailingValue.isEmpty {
+                        Text(trailingValue)
+                            .font(monoTrailing ? DS.Font.mono(11.5) : InterfaceFont(size: 12, weight: .medium))
+                            .foregroundStyle(trailingColor)
+                            .lineLimit(1)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(hovering ? DS.Palette.textSecondary : DS.Palette.textTertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: 50)
+            .background(Color.primary.opacity(hovering ? 0.035 : 0))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
@@ -209,7 +276,6 @@ struct LinearSettingsRow<Trailing: View>: View {
 /// grouped inner rounded containers, and consistent left/right footer action bar.
 struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailing: View>: View {
     let title: String
-    var subtitle: String? = nil
     var width: CGFloat = 440
     let onClose: () -> Void
     @ViewBuilder let bodyContent: () -> BodyContent
@@ -219,14 +285,12 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
     @State private var closeHovered = false
 
     init(title: String,
-         subtitle: String? = nil,
          width: CGFloat = 440,
          onClose: @escaping () -> Void,
          @ViewBuilder body: @escaping () -> BodyContent,
          @ViewBuilder footerLeading: @escaping () -> FooterLeading,
          @ViewBuilder footerTrailing: @escaping () -> FooterTrailing) {
         self.title = title
-        self.subtitle = subtitle
         self.width = width
         self.onClose = onClose
         self.bodyContent = body
@@ -236,18 +300,10 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .interfaceFont(size: 15.5, weight: .semibold)
-                        .foregroundStyle(DS.Palette.textPrimary)
-                    if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .interfaceFont(size: 12, weight: .regular)
-                            .foregroundStyle(DS.Palette.textTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            HStack(alignment: .center, spacing: 12) {
+                Text(title)
+                    .interfaceFont(size: 15, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
                 Spacer(minLength: 8)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -255,7 +311,7 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
                         .foregroundStyle(closeHovered ? DS.Palette.textPrimary : DS.Palette.textTertiary)
                         .frame(width: 24, height: 24)
                         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(closeHovered ? DS.Palette.hover : Color.clear))
+                            .fill(closeHovered ? Color.primary.opacity(0.06) : Color.clear))
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -291,14 +347,12 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
 
 extension LinearSettingsModal where FooterLeading == EmptyView {
     init(title: String,
-         subtitle: String? = nil,
          width: CGFloat = 440,
          onClose: @escaping () -> Void,
          @ViewBuilder body: @escaping () -> BodyContent,
          @ViewBuilder footerTrailing: @escaping () -> FooterTrailing) {
         self.init(
             title: title,
-            subtitle: subtitle,
             width: width,
             onClose: onClose,
             body: body,
@@ -391,13 +445,13 @@ struct LinearChoicePill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .interfaceFont(size: 12, weight: selected ? .semibold : .medium)
+                .interfaceFont(size: 12, weight: .medium)
                 .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
                 .padding(.horizontal, 11)
                 .frame(height: 28)
                 .background(
                     Capsule()
-                        .fill(selected ? DS.Palette.hover : (hovering ? DS.Palette.hover.opacity(0.5) : Color.clear))
+                        .fill(selected ? Color.primary.opacity(0.08) : (hovering ? Color.primary.opacity(0.04) : Color.clear))
                 )
                 .overlay(
                     Capsule()
@@ -408,6 +462,7 @@ struct LinearChoicePill: View {
         .buttonStyle(.plain)
         .focusable(false)
         .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
@@ -495,7 +550,7 @@ struct LinearPillButton: View {
         case .primary:
             return hovering ? DS.Palette.accent.opacity(0.9) : DS.Palette.accent
         case .secondary:
-            return hovering ? DS.Palette.hover : DS.Palette.surface
+            return hovering ? Color.primary.opacity(0.06) : DS.Palette.surface
         case .destructive:
             return hovering ? DS.Palette.error.opacity(0.14) : DS.Palette.surface
         }
@@ -534,6 +589,7 @@ struct LinearPillButton: View {
         .disabled(disabled)
         .opacity(disabled ? 0.42 : 1)
         .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
@@ -555,7 +611,7 @@ struct LinearIconButton: View {
                                  : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(hovering ? (destructive ? DS.Palette.error.opacity(0.12) : DS.Palette.hover) : DS.Palette.surface))
+                    .fill(hovering ? (destructive ? DS.Palette.error.opacity(0.12) : Color.primary.opacity(0.06)) : DS.Palette.surface))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(DS.Palette.border, lineWidth: 1))
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -565,6 +621,7 @@ struct LinearIconButton: View {
         .disabled(disabled)
         .opacity(disabled ? 0.42 : 1)
         .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .help(help)
     }
 }
@@ -572,6 +629,8 @@ struct LinearIconButton: View {
 struct LinearMenuLabel: View {
     let title: String
     var systemImage: String? = nil
+
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -590,8 +649,11 @@ struct LinearMenuLabel: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(hovering ? Color.primary.opacity(0.06) : DS.Palette.surface))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
@@ -841,10 +903,7 @@ private struct AgentInstructionsSettingsView: View {
     }
 
     private var listView: some View {
-        LinearSettingsPage(
-            title: "AGENTS & CLAUDE",
-            subtitle: "管理全局与各工作区仓库的 Agent 指令文档"
-        ) {
+        LinearSettingsPage(title: "AGENTS & CLAUDE") {
             HStack(spacing: 8) {
                 Menu {
                     ForEach(availableTargets, id: \.self) { target in
@@ -896,17 +955,17 @@ private struct AgentInstructionsSettingsView: View {
                 if !globalDocs.isEmpty {
                     LinearSettingsSection("全局指令") {
                         ForEach(Array(globalDocs.enumerated()), id: \.element.id) { idx, doc in
-                            if idx > 0 { LinearSettingsDivider(inset: 16) }
-                            LinearSettingsRow(
+                            if idx > 0 { LinearSettingsDivider(inset: 54) }
+                            LinearSettingsActionRow(
                                 title: doc.name,
+                                icon: doc.exists ? "doc.text" : "doc.badge.plus",
                                 meta: doc.path,
                                 monoMeta: true,
-                                badge: doc.sizeLabel,
-                                badgeColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale
+                                trailingValue: doc.exists ? doc.sizeLabel : "新建",
+                                trailingColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale,
+                                monoTrailing: doc.exists
                             ) {
-                                LinearPillButton(title: doc.exists ? "编辑" : "创建") {
-                                    openEditor(for: doc)
-                                }
+                                openEditor(for: doc)
                             }
                         }
                     }
@@ -921,17 +980,17 @@ private struct AgentInstructionsSettingsView: View {
                             .padding(.vertical, 14)
                     } else {
                         ForEach(Array(projectDocs.enumerated()), id: \.element.id) { idx, doc in
-                            if idx > 0 { LinearSettingsDivider(inset: 16) }
-                            LinearSettingsRow(
+                            if idx > 0 { LinearSettingsDivider(inset: 54) }
+                            LinearSettingsActionRow(
                                 title: "\(doc.subtitle) · \(doc.name)",
+                                icon: doc.exists ? "doc.plaintext" : "doc.badge.plus",
                                 meta: doc.path,
                                 monoMeta: true,
-                                badge: doc.sizeLabel,
-                                badgeColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale
+                                trailingValue: doc.exists ? doc.sizeLabel : "新建",
+                                trailingColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale,
+                                monoTrailing: doc.exists
                             ) {
-                                LinearPillButton(title: doc.exists ? "编辑" : "创建") {
-                                    openEditor(for: doc)
-                                }
+                                openEditor(for: doc)
                             }
                         }
                     }
@@ -940,8 +999,7 @@ private struct AgentInstructionsSettingsView: View {
         }
         .linearModal(isPresented: $newDocModalOpen) {
             LinearSettingsModal(
-                title: "打开指令文档",
-                subtitle: "在 \(selectedTarget.displayName) 上打开指定路径，文件不存在时可在保存后创建",
+                title: "打开路径",
                 onClose: { newDocModalOpen = false }
             ) {
                 LinearModalCard {
@@ -1199,10 +1257,7 @@ private struct ConnectionSettingsView: View {
     }
 
     var body: some View {
-        LinearSettingsPage(
-            title: "节点与连接",
-            subtitle: "管理主 Observer 节点、附加节点与终端接入命令"
-        ) {
+        LinearSettingsPage(title: "节点与连接") {
             if let status {
                 Text(status)
                     .font(DS.Font.meta)
@@ -1210,14 +1265,17 @@ private struct ConnectionSettingsView: View {
             }
         } content: {
             LinearSettingsSection("主节点") {
-                HStack(spacing: 10) {
-                    StatusGlyphView(glyph: statusGlyph, color: statusColor, size: 11)
-                    Text(store.linkedDeviceName ?? "Observer")
-                        .interfaceFont(size: 13, weight: .medium)
-                        .foregroundStyle(DS.Palette.textPrimary)
-                    Text(statusText)
-                        .font(DS.Font.meta)
-                        .foregroundStyle(DS.Palette.textSecondary)
+                HStack(spacing: 12) {
+                    LinearRowIcon(systemImage: "dot.radiowaves.left.and.right")
+                    HStack(spacing: 8) {
+                        StatusGlyphView(glyph: statusGlyph, color: statusColor, size: 11)
+                        Text(store.linkedDeviceName ?? "Observer")
+                            .interfaceFont(size: 13, weight: .medium)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                        Text(statusText)
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
                     Spacer(minLength: 8)
                     if let authority = store.health?.authority {
                         Text(authority)
@@ -1228,41 +1286,36 @@ private struct ConnectionSettingsView: View {
                 .padding(.horizontal, 16)
                 .frame(height: 50)
 
-                LinearSettingsDivider(inset: 16)
+                LinearSettingsDivider(inset: 54)
 
-                LinearSettingsRow(
+                LinearSettingsActionRow(
                     title: "服务地址",
-                    meta: store.manualEndpoint.isEmpty ? "尚未配置" : store.manualEndpoint,
+                    icon: "globe",
+                    meta: store.manualEndpoint.isEmpty ? "未配置" : store.manualEndpoint,
                     monoMeta: !store.manualEndpoint.isEmpty
                 ) {
-                    LinearPillButton(title: "编辑") {
-                        endpointDraft = store.manualEndpoint
-                        modalError = nil
-                        activeModal = .editEndpoint
-                    }
+                    endpointDraft = store.manualEndpoint
+                    modalError = nil
+                    activeModal = .editEndpoint
                 }
 
-                LinearSettingsDivider(inset: 16)
+                LinearSettingsDivider(inset: 54)
 
-                LinearSettingsRow(
+                LinearSettingsActionRow(
                     title: "主机通道",
+                    icon: "network",
                     meta: effectiveHostChannel.isEmpty ? "自动推断" : effectiveHostChannel,
                     monoMeta: !effectiveHostChannel.isEmpty,
-                    badge: effectiveHostChannel == "local" ? "本机直连" : "SSH 免 Token",
-                    badgeColor: DS.Palette.success
+                    trailingValue: effectiveHostChannel == "local" ? "本机直连" : "SSH 免 Token",
+                    trailingColor: DS.Palette.success
                 ) {
-                    LinearPillButton(title: "编辑") {
-                        sshHostDraft = savedHostChannel.isEmpty ? effectiveHostChannel : savedHostChannel
-                        modalError = nil
-                        activeModal = .editHostChannel
-                    }
+                    sshHostDraft = savedHostChannel.isEmpty ? effectiveHostChannel : savedHostChannel
+                    modalError = nil
+                    activeModal = .editHostChannel
                 }
             }
 
-            LinearSettingsSection(
-                "附加节点",
-                subtitle: "接入额外的 Observer 实例以统一聚合任务流"
-            ) {
+            LinearSettingsSection("附加节点") {
                 LinearPillButton(title: "添加节点", systemImage: "plus") {
                     nodeLabel = ""
                     nodeEndpoint = ""
@@ -1279,8 +1332,8 @@ private struct ConnectionSettingsView: View {
                         .padding(.vertical, 15)
                 } else {
                     ForEach(Array(store.additionalNodes.enumerated()), id: \.element.id) { idx, node in
-                        if idx > 0 { LinearSettingsDivider(inset: 16) }
-                        LinearSettingsRow(title: node.label, meta: node.endpoint, monoMeta: true) {
+                        if idx > 0 { LinearSettingsDivider(inset: 54) }
+                        LinearSettingsRow(title: node.label, icon: "server.rack", meta: node.endpoint, monoMeta: true) {
                             LinearIconButton(systemImage: "trash", destructive: true, help: "移除节点") {
                                 store.removeAdditionalNode(id: node.id)
                                 statusIsError = false
@@ -1292,18 +1345,17 @@ private struct ConnectionSettingsView: View {
             }
 
             LinearSettingsSection("终端") {
-                LinearSettingsRow(
+                LinearSettingsActionRow(
                     title: "tmux 启动命令",
+                    icon: "terminal",
                     meta: tmuxTemplate,
                     monoMeta: true,
-                    badge: tmuxTemplate != TmuxSessionAccess.defaultTemplate ? "已自定义" : nil,
-                    badgeColor: DS.Palette.accent
+                    trailingValue: tmuxTemplate != TmuxSessionAccess.defaultTemplate ? "已自定义" : nil,
+                    trailingColor: DS.Palette.accent
                 ) {
-                    LinearPillButton(title: "编辑") {
-                        tmuxDraft = tmuxTemplate
-                        modalError = nil
-                        activeModal = .editTmux
-                    }
+                    tmuxDraft = tmuxTemplate
+                    modalError = nil
+                    activeModal = .editTmux
                 }
             }
         }
@@ -1323,8 +1375,7 @@ private struct ConnectionSettingsView: View {
 
     private var editEndpointModal: some View {
         LinearSettingsModal(
-            title: "编辑服务地址",
-            subtitle: "输入主 Observer 节点的 HTTPS 地址",
+            title: "服务地址",
             onClose: { activeModal = nil }
         ) {
             LinearModalCard {
@@ -1357,8 +1408,7 @@ private struct ConnectionSettingsView: View {
 
     private var editHostChannelModal: some View {
         LinearSettingsModal(
-            title: "编辑主机通道",
-            subtitle: "指定 SSH 主机别名以通过免密通道访问，留空则根据服务地址自动推断",
+            title: "主机通道",
             onClose: { activeModal = nil }
         ) {
             LinearModalCard {
@@ -1368,7 +1418,7 @@ private struct ConnectionSettingsView: View {
                     trailingColor: DS.Palette.success
                 ) {
                     LinearInlineField(
-                        placeholder: "p620 或 local（留空自动推断）",
+                        placeholder: "p620 或 local",
                         text: $sshHostDraft,
                         mono: true,
                         width: nil,
@@ -1386,8 +1436,7 @@ private struct ConnectionSettingsView: View {
 
     private var addNodeModal: some View {
         LinearSettingsModal(
-            title: "添加附加节点",
-            subtitle: "输入节点名称与 Observer HTTPS 地址",
+            title: "添加节点",
             width: 460,
             onClose: { activeModal = nil }
         ) {
@@ -1400,7 +1449,7 @@ private struct ConnectionSettingsView: View {
                     LinearInlineField(placeholder: "https://node.example.ts.net", text: $nodeEndpoint, mono: true, width: 250)
                 }
                 LinearSettingsDivider(inset: 14)
-                LinearModalFieldRow(label: "主机通道", hint: "留空自动匹配") {
+                LinearModalFieldRow(label: "主机通道") {
                     LinearInlineField(placeholder: "imac", text: $nodeSSHHost, mono: true, width: 250, onSubmit: { addAdditionalNode() })
                 }
             }
@@ -1424,8 +1473,7 @@ private struct ConnectionSettingsView: View {
 
     private var editTmuxModal: some View {
         LinearSettingsModal(
-            title: "编辑 tmux 启动命令",
-            subtitle: "自定义点击终端会话时执行的命令模板",
+            title: "tmux 启动命令",
             width: 480,
             onClose: { activeModal = nil }
         ) {
@@ -1531,10 +1579,7 @@ private struct AppearanceSettingsView: View {
     var preferences = TypographyPreferences()
 
     var body: some View {
-        LinearSettingsPage(
-            title: "外观与字体",
-            subtitle: "调整界面排版、代码字号与调试视图"
-        ) {
+        LinearSettingsPage(title: "外观与字体") {
             LinearPillButton(title: "恢复默认") {
                 preferences.reset()
             }
@@ -1542,10 +1587,7 @@ private struct AppearanceSettingsView: View {
             TextSettingsView()
 
             LinearSettingsSection("调试") {
-                LinearSettingsRow(
-                    title: "模拟数据",
-                    meta: "启用本地内置测试场景，不影响真实节点状态"
-                ) {
+                LinearSettingsRow(title: "模拟数据", icon: "ladybug") {
                     Toggle("模拟数据", isOn: Binding(
                         get: { store.syntheticScenario != nil },
                         set: { enabled in
@@ -1563,8 +1605,8 @@ private struct AppearanceSettingsView: View {
                 }
 
                 if let activeScenario = store.syntheticScenario {
-                    LinearSettingsDivider(inset: 16)
-                    LinearSettingsRow(title: "模拟场景") {
+                    LinearSettingsDivider(inset: 54)
+                    LinearSettingsRow(title: "模拟场景", icon: "theatermasks") {
                         Menu {
                             ForEach(SyntheticScenario.allCases) { scenario in
                                 Button(scenario.label) {
@@ -1599,26 +1641,36 @@ private struct ShortcutSettingsView: View {
     ]
 
     var body: some View {
-        LinearSettingsPage(
-            title: "快捷键",
-            subtitle: "常用全局键盘快捷键参考"
-        ) {
+        LinearSettingsPage(title: "快捷键") {
             LinearSettingsSection {
                 ForEach(rows.indices, id: \.self) { index in
                     if index > 0 {
                         LinearSettingsDivider(inset: 16)
                     }
-                    HStack {
-                        Text(rows[index].0)
-                            .interfaceFont(size: 13, weight: .medium)
-                            .foregroundStyle(DS.Palette.textPrimary)
-                        Spacer()
-                        Kbd(text: rows[index].1)
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 46)
+                    ShortcutRow(label: rows[index].0, key: rows[index].1)
                 }
             }
         }
+    }
+}
+
+private struct ShortcutRow: View {
+    let label: String
+    let key: String
+    @State private var hovering = false
+
+    var body: some View {
+        HStack {
+            Text(label)
+                .interfaceFont(size: 13, weight: .medium)
+                .foregroundStyle(DS.Palette.textPrimary)
+            Spacer()
+            Kbd(text: key)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 46)
+        .background(Color.primary.opacity(hovering ? 0.03 : 0))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }

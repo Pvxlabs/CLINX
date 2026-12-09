@@ -44,10 +44,7 @@ struct SupervisorSettingsView: View {
     ]
 
     var body: some View {
-        LinearSettingsPage(
-            title: "Supervisor & Keys",
-            subtitle: "管理双层监管模型 API 凭据、月度预算与启动栏用量展示"
-        ) {
+        LinearSettingsPage(title: "Supervisor & Keys") {
             HStack(spacing: 8) {
                 if let notice {
                     Text(notice)
@@ -64,61 +61,50 @@ struct SupervisorSettingsView: View {
             }
         } content: {
             // MARK: - TypeSafe AI JEV (System 1)
-            LinearSettingsSection(
-                "JEV · System 1 快速决策",
-                subtitle: "负责轻量级意图分流、快速巡检与低延迟监管决策"
-            ) {
-                LinearSettingsRow(
+            LinearSettingsSection("JEV · System 1") {
+                LinearSettingsActionRow(
                     title: "API Key",
-                    meta: supervisor.jevKeyMask ?? "尚未配置 · 凭据保存在本地 0600 配置文件",
-                    monoMeta: supervisor.hasJevKey,
+                    icon: "key",
+                    meta: supervisor.jevKeyMask,
+                    monoMeta: true,
                     statusColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
-                    badge: statusBadge(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
-                    badgeColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline)
+                    trailingValue: statusBadge(configured: supervisor.hasJevKey, online: supervisor.jevOnline),
+                    trailingColor: statusColor(configured: supervisor.hasJevKey, online: supervisor.jevOnline)
                 ) {
-                    LinearPillButton(title: supervisor.hasJevKey ? "管理" : "配置") {
-                        openKeyModal(.jevKey)
-                    }
+                    openKeyModal(.jevKey)
                 }
 
-                LinearSettingsDivider(inset: 16)
+                LinearSettingsDivider(inset: 54)
 
-                LinearSettingsRow(
+                LinearSettingsActionRow(
                     title: "本月 Token 预算",
-                    meta: "已用 \(SupervisorStore.formatTokenCount(supervisor.jevMeter.totalTokens)) · \(supervisor.jevMeter.calls) 次决策 · 剩余 \(Int(supervisor.jevRemainingPercent.rounded()))%",
-                    monoMeta: true
+                    icon: "gauge.with.dots.needle.33percent",
+                    meta: "已用 \(SupervisorStore.formatTokenCount(supervisor.jevMeter.totalTokens)) · \(supervisor.jevMeter.calls) 次 · 剩余 \(Int(supervisor.jevRemainingPercent.rounded()))%",
+                    monoMeta: true,
+                    trailingValue: SupervisorStore.formatTokenCount(supervisor.jevMonthlyBudget),
+                    trailingColor: DS.Palette.textSecondary,
+                    monoTrailing: true
                 ) {
-                    HStack(spacing: 10) {
-                        Text(SupervisorStore.formatTokenCount(supervisor.jevMonthlyBudget))
-                            .font(DS.Font.mono(11.5))
-                            .foregroundStyle(DS.Palette.textSecondary)
-                        LinearPillButton(title: "调整") {
-                            openBudgetModal()
-                        }
-                    }
+                    openBudgetModal()
                 }
             }
 
             // MARK: - OpenCode Go DeepSeek (System 2)
-            LinearSettingsSection(
-                "OpenCode Go · System 2 编排与执行",
-                subtitle: "负责复杂任务编排与多时间窗口配额监控"
-            ) {
-                LinearSettingsRow(
+            LinearSettingsSection("OpenCode Go · System 2") {
+                LinearSettingsActionRow(
                     title: "API Key",
-                    meta: supervisor.opencodeKeyMask ?? "尚未配置 · 凭据保存在本地 0600 配置文件",
-                    monoMeta: supervisor.hasOpenCodeKey,
+                    icon: "key",
+                    meta: supervisor.opencodeKeyMask,
+                    monoMeta: true,
                     statusColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
-                    badge: statusBadge(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
-                    badgeColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline)
+                    trailingValue: statusBadge(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline),
+                    trailingColor: statusColor(configured: supervisor.hasOpenCodeKey, online: supervisor.opencodeOnline)
                 ) {
-                    LinearPillButton(title: supervisor.hasOpenCodeKey ? "管理" : "配置") {
-                        openKeyModal(.opencodeKey)
-                    }
+                    openKeyModal(.opencodeKey)
                 }
 
                 if let quota = supervisor.opencodeQuota {
-                    LinearSettingsDivider(inset: 16)
+                    LinearSettingsDivider(inset: 54)
                     VStack(spacing: 10) {
                         if let rolling = quota.rolling {
                             quotaDetailRow(label: "5h 滚动窗口", window: rolling)
@@ -136,10 +122,10 @@ struct SupervisorSettingsView: View {
             }
 
             // MARK: - Composer Bar Usage Display
-            LinearSettingsSection("启动栏用量显示") {
+            LinearSettingsSection("启动栏") {
                 LinearSettingsRow(
                     title: "+ Loop 顶部横条",
-                    meta: "默认以背景进度展示所选套餐余量，点击横条空白处可展开全部套餐"
+                    icon: "chart.bar"
                 ) {
                     Menu {
                         ForEach(SupervisorStore.UsagePlan.allCases) { plan in
@@ -163,19 +149,21 @@ struct SupervisorSettingsView: View {
             }
 
             // MARK: - Local Daemon / MCP Info
-            LinearSettingsSection("本地守护与 MCP 工具") {
+            LinearSettingsSection("本地守护") {
                 LinearSettingsRow(
                     title: "凭据文件",
+                    icon: "lock.doc",
                     meta: supervisor.envFilePath,
-                    monoMeta: true,
-                    badge: "chmod 600",
-                    badgeColor: DS.Palette.success
+                    monoMeta: true
                 ) {
-                    EmptyView()
+                    Text("chmod 600")
+                        .font(DS.Font.mono(10.5))
+                        .foregroundStyle(DS.Palette.success)
                 }
-                LinearSettingsDivider(inset: 16)
+                LinearSettingsDivider(inset: 54)
                 LinearSettingsRow(
-                    title: "已暴露 MCP 工具",
+                    title: "MCP 工具",
+                    icon: "wrench.and.screwdriver",
                     meta: "loop_supervisor_triage · loop_supervisor_run · loop_supervisor_supervise · loop_supervisor_usage",
                     monoMeta: true,
                     wrapMeta: true
@@ -188,9 +176,8 @@ struct SupervisorSettingsView: View {
             switch modal {
             case .jevKey:
                 apiKeyModal(
-                    title: supervisor.hasJevKey ? "管理 JEV API Key" : "配置 JEV API Key",
-                    subtitle: "凭据仅写入本机 ~/.config/loop/supervisor.env (chmod 600)",
-                    placeholder: supervisor.hasJevKey ? "输入新 Key 以覆盖当前凭据…" : "apikey_…",
+                    title: "JEV API Key",
+                    placeholder: supervisor.hasJevKey ? "输入新 Key 覆盖…" : "apikey_…",
                     isConfigured: supervisor.hasJevKey,
                     maskedKey: supervisor.jevKeyMask,
                     online: supervisor.jevOnline,
@@ -200,9 +187,8 @@ struct SupervisorSettingsView: View {
                 )
             case .opencodeKey:
                 apiKeyModal(
-                    title: supervisor.hasOpenCodeKey ? "管理 OpenCode Go API Key" : "配置 OpenCode Go API Key",
-                    subtitle: "凭据仅写入本机 ~/.config/loop/supervisor.env (chmod 600)",
-                    placeholder: supervisor.hasOpenCodeKey ? "输入新 Key 以覆盖当前凭据…" : "oc_sk_…",
+                    title: "OpenCode Go API Key",
+                    placeholder: supervisor.hasOpenCodeKey ? "输入新 Key 覆盖…" : "oc_sk_…",
                     isConfigured: supervisor.hasOpenCodeKey,
                     maskedKey: supervisor.opencodeKeyMask,
                     online: supervisor.opencodeOnline,
@@ -224,7 +210,6 @@ struct SupervisorSettingsView: View {
 
     private func apiKeyModal(
         title: String,
-        subtitle: String,
         placeholder: String,
         isConfigured: Bool,
         maskedKey: String?,
@@ -235,8 +220,7 @@ struct SupervisorSettingsView: View {
     ) -> some View {
         LinearSettingsModal(
             title: title,
-            subtitle: subtitle,
-            width: 450,
+            width: 440,
             onClose: { activeModal = nil }
         ) {
             LinearModalCard {
@@ -252,7 +236,7 @@ struct SupervisorSettingsView: View {
                                     .foregroundStyle(statusColor(configured: true, online: online))
                             }
                             LinearPillButton(
-                                title: testingInModal ? "测试中…" : "测试连通",
+                                title: testingInModal ? "测试中…" : "测试",
                                 disabled: testingInModal
                             ) {
                                 onTest()
@@ -262,7 +246,7 @@ struct SupervisorSettingsView: View {
                     LinearSettingsDivider(inset: 14)
                 }
 
-                LinearModalStackedField(label: isConfigured ? "更新 API Key" : "API Key") {
+                LinearModalStackedField(label: isConfigured ? "新 Key" : "API Key") {
                     LinearInlineSecureField(
                         placeholder: placeholder,
                         text: $keyInput,
@@ -279,14 +263,14 @@ struct SupervisorSettingsView: View {
             }
         } footerLeading: {
             if isConfigured {
-                LinearPillButton(title: "删除 Key", style: .destructive, disabled: testingInModal) {
+                LinearPillButton(title: "删除", style: .destructive, disabled: testingInModal) {
                     onDelete()
                 }
             }
         } footerTrailing: {
             LinearPillButton(title: "取消") { activeModal = nil }
             LinearPillButton(
-                title: isConfigured ? "保存更新" : "保存",
+                title: "保存",
                 style: .primary,
                 disabled: keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || testingInModal
             ) {
@@ -305,13 +289,12 @@ struct SupervisorSettingsView: View {
         }()
 
         return LinearSettingsModal(
-            title: "调整月度 Token 预算",
-            subtitle: "用于计算 JEV 当月配额余量及 + Loop 启动栏进度显示",
-            width: 440,
+            title: "月度 Token 预算",
+            width: 430,
             onClose: { activeModal = nil }
         ) {
             LinearModalCard {
-                LinearModalFieldRow(label: "预算额度") {
+                LinearModalFieldRow(label: "额度") {
                     HStack(spacing: 4) {
                         ForEach(budgetPresets, id: \.value) { preset in
                             LinearChoicePill(
@@ -337,7 +320,7 @@ struct SupervisorSettingsView: View {
 
                 if budgetChoice == .custom {
                     LinearSettingsDivider(inset: 14)
-                    LinearModalFieldRow(label: "自定义 Tokens", hint: "正整数") {
+                    LinearModalFieldRow(label: "Tokens") {
                         LinearInlineField(
                             placeholder: "\(SupervisorStore.defaultJevBudget)",
                             text: $customBudgetInput,
@@ -359,7 +342,7 @@ struct SupervisorSettingsView: View {
         } footerTrailing: {
             LinearPillButton(title: "取消") { activeModal = nil }
             LinearPillButton(
-                title: "应用预算",
+                title: "应用",
                 style: .primary,
                 disabled: resolvedBudget == nil || (resolvedBudget ?? 0) == 0
             ) {

@@ -9,10 +9,7 @@ struct DevicesSettingsView: View {
     @State private var pin = ""
 
     var body: some View {
-        LinearSettingsPage(
-            title: "配对设备",
-            subtitle: "管理本机 Loop 节点服务与局域网内的受信任设备"
-        ) {
+        LinearSettingsPage(title: "配对设备") {
             LinearPillButton(
                 title: devices.scanning ? "扫描中…" : "扫描",
                 systemImage: "arrow.clockwise",
@@ -30,9 +27,10 @@ struct DevicesSettingsView: View {
             LinearSettingsSection("本机节点") {
                 localNodeRow
                 if monitor.linkedDeviceID != nil {
-                    LinearSettingsDivider(inset: 16)
+                    LinearSettingsDivider(inset: 54)
                     LinearSettingsRow(
                         title: monitor.linkedDeviceName ?? "已连接设备",
+                        icon: "link",
                         meta: monitor.runtimeStatus.connection
                     ) {
                         LinearPillButton(title: "断开") {
@@ -51,7 +49,7 @@ struct DevicesSettingsView: View {
                         .padding(.vertical, 15)
                 } else {
                     ForEach(Array(devices.paired.enumerated()), id: \.element.id) { idx, device in
-                        if idx > 0 { LinearSettingsDivider(inset: 16) }
+                        if idx > 0 { LinearSettingsDivider(inset: 54) }
                         deviceRow(device)
                     }
                 }
@@ -66,7 +64,7 @@ struct DevicesSettingsView: View {
                         .padding(.vertical, 15)
                 } else {
                     ForEach(Array(devices.nearby.enumerated()), id: \.element.id) { idx, device in
-                        if idx > 0 { LinearSettingsDivider(inset: 16) }
+                        if idx > 0 { LinearSettingsDivider(inset: 54) }
                         deviceRow(device)
                     }
                 }
@@ -102,9 +100,6 @@ struct DevicesSettingsView: View {
 
         return LinearSettingsModal(
             title: "\(alreadyPaired ? "连接" : "配对") \(device.displayName)",
-            subtitle: alreadyPaired
-                ? "确认重新连接至该受信任设备"
-                : "输入目标设备上显示的 4 位数字配对码以建立加密连接",
             width: 400,
             onClose: {
                 pin = ""
@@ -114,8 +109,8 @@ struct DevicesSettingsView: View {
         ) {
             if !alreadyPaired {
                 LinearModalCard {
-                    LinearModalFieldRow(label: "配对码", hint: "4 位数字") {
-                        LinearInlineSecureField(placeholder: "0000", text: $pin, width: 140) {
+                    LinearModalFieldRow(label: "配对码") {
+                        LinearInlineSecureField(placeholder: "4 位数字", text: $pin, width: 140) {
                             connectDevice(device, alreadyPaired: alreadyPaired)
                         }
                         .disabled(busy)
@@ -158,9 +153,8 @@ struct DevicesSettingsView: View {
 
     private func forgetDeviceModal(_ device: NearbyDevice) -> some View {
         LinearSettingsModal(
-            title: "移除配对设备",
-            subtitle: "移除 \(device.displayName) 后将断开当前信任关系，再次连接需重新输入配对码。",
-            width: 400,
+            title: "移除 \(device.displayName)？",
+            width: 380,
             onClose: { forgetting = nil }
         ) {
             EmptyView()
@@ -205,6 +199,7 @@ struct DevicesSettingsView: View {
 
         return LinearSettingsRow(
             title: "此 Mac · Loop 节点服务",
+            icon: "desktopcomputer",
             statusColor: suppressedInManual ? nil : badgeColor,
             badge: suppressedInManual ? "手动连接模式" : nodeService.state.label,
             badgeColor: badgeColor
@@ -229,6 +224,7 @@ struct DevicesSettingsView: View {
     private func deviceRow(_ device: NearbyDevice) -> some View {
         LinearSettingsRow(
             title: device.displayName,
+            icon: "laptopcomputer",
             meta: deviceStatus(device),
             statusColor: device.identityMismatch ? DS.Palette.error : (device.online ? DS.Palette.success : DS.Palette.textTertiary),
             badgeColor: device.identityMismatch ? DS.Palette.error : DS.Palette.textTertiary

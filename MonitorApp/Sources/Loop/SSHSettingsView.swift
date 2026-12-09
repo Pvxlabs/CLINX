@@ -19,10 +19,7 @@ struct SSHSettingsView: View {
     @State private var lastProbe: HostProbeResult?
 
     var body: some View {
-        LinearSettingsPage(
-            title: "SSH 主机",
-            subtitle: "管理远端执行主机与免密 SSH 通道，用于派发任务与访问工作区"
-        ) {
+        LinearSettingsPage(title: "SSH 主机") {
             HStack(spacing: 8) {
                 LinearPillButton(title: "同步配置", systemImage: "arrow.clockwise") {
                     dispatch.mergeDiscoveredSSHConfig()
@@ -41,10 +38,10 @@ struct SSHSettingsView: View {
                     .foregroundStyle(feedbackIsError ? DS.Palette.error : DS.Palette.success)
             }
 
-            LinearSettingsSection("已配置主机") {
+            LinearSettingsSection("已配置") {
                 if dispatch.hosts.isEmpty {
                     HStack(spacing: 12) {
-                        Text("暂无已配置的 SSH 主机")
+                        Text("暂无 SSH 主机")
                             .font(DS.Font.meta)
                             .foregroundStyle(DS.Palette.textTertiary)
                         Spacer()
@@ -54,11 +51,27 @@ struct SSHSettingsView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 15)
+                    .padding(.vertical, 14)
                 } else {
                     ForEach(Array(dispatch.hosts.enumerated()), id: \.element.id) { idx, host in
-                        if idx > 0 { LinearSettingsDivider(inset: 16) }
-                        hostRow(host)
+                        if idx > 0 { LinearSettingsDivider(inset: 54) }
+                        SSHHostListRow(
+                            host: host,
+                            statusColor: statusColor(for: host),
+                            isProbing: dispatch.probingHostID == host.id,
+                            onProbe: {
+                                Task {
+                                    let res = await dispatch.probeHost(host)
+                                    lastProbe = res
+                                    feedbackIsError = !res.sshReachable
+                                    feedback = res.sshReachable ? "\(host.alias) 连通正常" : res.detail
+                                }
+                            },
+                            onManage: {
+                                loadIntoForm(host)
+                                modalOpen = true
+                            }
+                        )
                     }
                 }
             }
@@ -97,9 +110,8 @@ struct SSHSettingsView: View {
         let isAliasEmpty = alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return LinearSettingsModal(
-            title: isEditing ? "管理主机 · \(alias)" : "新增 SSH 主机",
-            subtitle: "配置远端主机连接信息与默认项目根目录",
-            width: 480,
+            title: isEditing ? alias : "新增 SSH 主机",
+            width: 470,
             onClose: {
                 modalOpen = false
                 resetForm()
@@ -107,11 +119,8 @@ struct SSHSettingsView: View {
         ) {
             if !isEditing {
                 HStack {
-                    Text("快速预设")
-                        .font(DS.Font.meta)
-                        .foregroundStyle(DS.Palette.textTertiary)
                     Spacer()
-                    LinearPillButton(title: "填充 P620 模板") {
+                    LinearPillButton(title: "P620 模板") {
                         fillP620Template()
                     }
                 }
@@ -157,10 +166,10 @@ struct SSHSettingsView: View {
             }
         } footerLeading: {
             if let editingID {
-                LinearPillButton(title: "删除主机", style: .destructive) {
+                LinearPillButton(title: "删除", style: .destructive) {
                     dispatch.removeHost(id: editingID)
                     feedbackIsError = false
-                    feedback = "已移除主机 \(alias)"
+                    feedback = "已移除 \(alias)"
                     modalOpen = false
                     resetForm()
                 }
@@ -181,62 +190,6 @@ struct SSHSettingsView: View {
                 saveAndProbe()
             }
         }
-    }
-
-    private func hostRow(_ host: SSHHostProfile) -> some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(statusColor(for: host))
-                .frame(width: 7, height: 7)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(host.alias)
-                        .interfaceFont(size: 13, weight: .medium)
-                        .foregroundStyle(DS.Palette.textPrimary)
-                    ForEach(host.availableCLIs, id: \.self) { cli in
-                        Text(CLIProviderOption.displayName(for: cli))
-                            .font(DS.Font.mono(9.5))
-                            .foregroundStyle(DS.Palette.textSecondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surface))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 1))
-                    }
-                }
-                Text(host.endpointSummary)
-                    .font(DS.Font.mono(10.5))
-                    .foregroundStyle(DS.Palette.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer(minLength: 10)
-
-            if dispatch.probingHostID == host.id {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.75)
-                    .frame(width: 48)
-            } else {
-                LinearPillButton(title: "检测") {
-                    Task {
-                        let res = await dispatch.probeHost(host)
-                        lastProbe = res
-                        feedbackIsError = !res.sshReachable
-                        feedback = res.sshReachable ? "\(host.alias) 连通正常" : res.detail
-                    }
-                }
-            }
-
-            LinearPillButton(title: "管理") {
-                loadIntoForm(host)
-                modalOpen = true
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(minHeight: 54)
     }
 
     private func probeBadge(_ title: String, ok: Bool) -> some View {
@@ -332,5 +285,74 @@ struct SSHSettingsView: View {
         } catch {
             modalError = error.localizedDescription
         }
+    }
+}
+
+private struct SSHHostListRow: View {
+    let host: SSHHostProfile
+    let statusColor: Color
+    let isProbing: Bool
+    let onProbe: () -> Void
+    let onManage: () -> Void
+
+    @State private var hovering = false
+
+    private var endpointSummary: String {
+        let userPrefix = host.user.isEmpty ? "" : "\(host.user)@"
+        let targetHost = host.hostname.isEmpty ? host.alias : host.hostname
+        let portSuffix = host.port == 22 ? "" : ":\(host.port)"
+        return "\(userPrefix)\(targetHost)\(portSuffix) · \(host.workspaceRoot)"
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: onManage) {
+                HStack(alignment: .center, spacing: 12) {
+                    LinearRowIcon(systemImage: "server.rack", hovered: hovering)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(statusColor)
+                                .frame(width: 6, height: 6)
+                            Text(host.alias)
+                                .interfaceFont(size: 13, weight: .medium)
+                                .foregroundStyle(DS.Palette.textPrimary)
+                                .lineLimit(1)
+                            if !host.availableCLIs.isEmpty {
+                                Text(host.availableCLIs.map(CLIProviderOption.displayName(for:)).joined(separator: " / "))
+                                    .font(DS.Font.mono(10))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Text(endpointSummary)
+                            .font(DS.Font.mono(11))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 10)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+
+            HStack(spacing: 10) {
+                LinearPillButton(title: isProbing ? "检测中…" : "检测", disabled: isProbing) {
+                    onProbe()
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hovering ? DS.Palette.textSecondary : DS.Palette.textTertiary)
+                    .onTapGesture { onManage() }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 50)
+        .background(Color.primary.opacity(hovering ? 0.035 : 0))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
