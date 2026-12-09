@@ -23,6 +23,10 @@ public struct TaskPage: Codable, Sendable {
     public let hasMore: Bool
 }
 
+private struct ReasoningEffortEnvelope: Decodable {
+    let effort: String?
+}
+
 public struct ObservedTask: Codable, Identifiable, Sendable {
     public var id: String { taskRef }
     public let schemaVersion: String
@@ -69,6 +73,151 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     public var tmuxSession: String? = nil
     public var attachCommand: String? = nil
     public var attachNewCommand: String? = nil
+
+    public init(
+        schemaVersion: String,
+        taskRef: String,
+        executionRef: String?,
+        project: String?,
+        title: String?,
+        host: String?,
+        state: String,
+        stage: String,
+        executionState: String,
+        executionStage: String,
+        model: ModelIdentity,
+        reasoning: String?,
+        currentActivity: CurrentActivity,
+        blocker: Blocker?,
+        timestamps: TaskTimestamps,
+        elapsedSeconds: Int?,
+        codexRunning: Bool,
+        retryRequired: Bool,
+        mutationBoundary: MutationBoundary,
+        routing: Routing,
+        phases: [Phase],
+        progressPercent: Double?,
+        progressBasis: String,
+        recentEvents: EventPage,
+        hostOperations: [HostOperation],
+        hostOperationsHasMore: Bool,
+        finalResult: FinalResult?,
+        artifacts: [ArtifactMetadata],
+        artifactsStatus: String,
+        menuState: String,
+        observationId: String? = nil,
+        nativeConversation: NativeConversation? = nil,
+        codexUri: String? = nil,
+        observationFreshness: String? = nil,
+        observationLivenessReason: String? = nil,
+        observationLivenessValidUntil: Double? = nil,
+        executionMode: String? = nil,
+        tmuxSession: String? = nil,
+        attachCommand: String? = nil,
+        attachNewCommand: String? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.taskRef = taskRef
+        self.executionRef = executionRef
+        self.project = project
+        self.title = title
+        self.host = host
+        self.state = state
+        self.stage = stage
+        self.executionState = executionState
+        self.executionStage = executionStage
+        self.model = model
+        self.reasoning = reasoning
+        self.currentActivity = currentActivity
+        self.blocker = blocker
+        self.timestamps = timestamps
+        self.elapsedSeconds = elapsedSeconds
+        self.codexRunning = codexRunning
+        self.retryRequired = retryRequired
+        self.mutationBoundary = mutationBoundary
+        self.routing = routing
+        self.phases = phases
+        self.progressPercent = progressPercent
+        self.progressBasis = progressBasis
+        self.recentEvents = recentEvents
+        self.hostOperations = hostOperations
+        self.hostOperationsHasMore = hostOperationsHasMore
+        self.finalResult = finalResult
+        self.artifacts = artifacts
+        self.artifactsStatus = artifactsStatus
+        self.menuState = menuState
+        self.observationId = observationId
+        self.nativeConversation = nativeConversation
+        self.codexUri = codexUri
+        self.observationFreshness = observationFreshness
+        self.observationLivenessReason = observationLivenessReason
+        self.observationLivenessValidUntil = observationLivenessValidUntil
+        self.executionMode = executionMode
+        self.tmuxSession = tmuxSession
+        self.attachCommand = attachCommand
+        self.attachNewCommand = attachNewCommand
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, taskRef, executionRef, project, title, host, state, stage
+        case executionState, executionStage, model, reasoning, currentActivity, blocker
+        case timestamps, elapsedSeconds, codexRunning, retryRequired, mutationBoundary
+        case routing, phases, progressPercent, progressBasis, recentEvents
+        case hostOperations, hostOperationsHasMore, finalResult, artifacts, artifactsStatus
+        case menuState, observationId, nativeConversation, codexUri, observationFreshness
+        case observationLivenessReason, observationLivenessValidUntil
+        case executionMode, tmuxSession, attachCommand, attachNewCommand
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(String.self, forKey: .schemaVersion)
+        taskRef = try c.decode(String.self, forKey: .taskRef)
+        executionRef = try c.decodeIfPresent(String.self, forKey: .executionRef)
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+        state = try c.decode(String.self, forKey: .state)
+        stage = try c.decode(String.self, forKey: .stage)
+        executionState = try c.decode(String.self, forKey: .executionState)
+        executionStage = try c.decode(String.self, forKey: .executionStage)
+        model = try c.decode(ModelIdentity.self, forKey: .model)
+        if let str = try? c.decodeIfPresent(String.self, forKey: .reasoning) {
+            reasoning = str
+        } else if let obj = try? c.decodeIfPresent(ReasoningEffortEnvelope.self, forKey: .reasoning) {
+            reasoning = obj.effort
+        } else {
+            reasoning = nil
+        }
+        currentActivity = try c.decode(CurrentActivity.self, forKey: .currentActivity)
+        blocker = try c.decodeIfPresent(Blocker.self, forKey: .blocker)
+        timestamps = try c.decode(TaskTimestamps.self, forKey: .timestamps)
+        elapsedSeconds = try c.decodeIfPresent(Int.self, forKey: .elapsedSeconds)
+        codexRunning = try c.decode(Bool.self, forKey: .codexRunning)
+        retryRequired = try c.decode(Bool.self, forKey: .retryRequired)
+        mutationBoundary = try c.decode(MutationBoundary.self, forKey: .mutationBoundary)
+        routing = try c.decode(Routing.self, forKey: .routing)
+        phases = try c.decode([Phase].self, forKey: .phases)
+        progressPercent = try c.decodeIfPresent(Double.self, forKey: .progressPercent)
+        progressBasis = try c.decode(String.self, forKey: .progressBasis)
+        recentEvents = try c.decode(EventPage.self, forKey: .recentEvents)
+        hostOperations = try c.decode([HostOperation].self, forKey: .hostOperations)
+        hostOperationsHasMore = try c.decode(Bool.self, forKey: .hostOperationsHasMore)
+        finalResult = try c.decodeIfPresent(FinalResult.self, forKey: .finalResult)
+        artifacts = try c.decode([ArtifactMetadata].self, forKey: .artifacts)
+        artifactsStatus = try c.decode(String.self, forKey: .artifactsStatus)
+        menuState = try c.decode(String.self, forKey: .menuState)
+        observationId = try c.decodeIfPresent(String.self, forKey: .observationId)
+        nativeConversation = try c.decodeIfPresent(NativeConversation.self, forKey: .nativeConversation)
+        codexUri = try c.decodeIfPresent(String.self, forKey: .codexUri)
+        observationFreshness = try c.decodeIfPresent(String.self, forKey: .observationFreshness)
+        observationLivenessReason = try c.decodeIfPresent(String.self, forKey: .observationLivenessReason)
+        observationLivenessValidUntil = try c.decodeIfPresent(Double.self, forKey: .observationLivenessValidUntil)
+        executionMode = try c.decodeIfPresent(String.self, forKey: .executionMode)
+        tmuxSession = try c.decodeIfPresent(String.self, forKey: .tmuxSession)
+        attachCommand = try c.decodeIfPresent(String.self, forKey: .attachCommand)
+        attachNewCommand = try c.decodeIfPresent(String.self, forKey: .attachNewCommand)
+    }
 }
 
 public struct NativeConversation: Codable, Sendable {
@@ -161,7 +310,7 @@ public struct HostOperation: Codable, Identifiable, Sendable, Equatable {
     public let timedOut: Bool
 }
 public struct FinalResult: Codable, Sendable, Equatable {
-    public let executionRef: String
+    public let executionRef: String?
     public let status: String
     public let summary: String?
     public let validation: String?
@@ -171,6 +320,30 @@ public struct FinalResult: Codable, Sendable, Equatable {
     public let changedFiles: [String]? // v1 server always null; raw paths omitted
     public let textTruncated: Bool
     public let redaction: String
+
+    public init(
+        executionRef: String?,
+        status: String,
+        summary: String?,
+        validation: String?,
+        blockers: String?,
+        nextState: String?,
+        receivedAt: String?,
+        changedFiles: [String]?,
+        textTruncated: Bool,
+        redaction: String
+    ) {
+        self.executionRef = executionRef
+        self.status = status
+        self.summary = summary
+        self.validation = validation
+        self.blockers = blockers
+        self.nextState = nextState
+        self.receivedAt = receivedAt
+        self.changedFiles = changedFiles
+        self.textTruncated = textTruncated
+        self.redaction = redaction
+    }
 }
 public struct ArtifactMetadata: Codable, Identifiable, Sendable {
     public var id: String { artifactRef }

@@ -14,39 +14,28 @@ struct WorkspaceTabStrip: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        ViewThatFits(in: .horizontal) {
+            tabRow
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(workspace.tabs) { tab in
-                        WorkspaceTabChip(
-                            title: workspace.tabTitle(tab, store: store),
-                            isActive: tab.id == workspace.activeTabID,
-                            hasSplit: tab.hasSplit,
-                            onSelect: { workspace.selectTab(tab.id) },
-                            onClose: { workspace.closeTab(tab.id) }
-                        )
-                    }
-                }
-                .padding(.vertical, 4)
+                tabRow
             }
-            .frame(maxWidth: 520)
-
-            Button {
-                workspace.newTab()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .keyboardShortcut("t", modifiers: .command)
-            .help("新建标签页  ⌘T")
-            .accessibilityLabel("新建标签页")
         }
         .captureGeometry("list")
+    }
+
+    private var tabRow: some View {
+        HStack(spacing: 5) {
+            ForEach(workspace.tabs) { tab in
+                WorkspaceTabChip(
+                    title: workspace.tabTitle(tab, store: store),
+                    isActive: tab.id == workspace.activeTabID,
+                    hasSplit: tab.hasSplit,
+                    canClose: workspace.tabs.count > 1 || !tab.left.target.isNewChat || tab.hasSplit,
+                    onSelect: { workspace.selectTabAndSyncSettings(tab.id) },
+                    onClose: { workspace.closeTab(tab.id) }
+                )
+            }
+        }
     }
 }
 
@@ -54,47 +43,61 @@ private struct WorkspaceTabChip: View {
     let title: String
     let isActive: Bool
     let hasSplit: Bool
+    let canClose: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
 
     @State private var hovering = false
+    @State private var closeHovering = false
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             if hasSplit {
                 Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 9))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(DS.Palette.textTertiary)
             }
             Text(title)
-                .interfaceFont(size: 12, weight: isActive ? .medium : .regular)
-                .foregroundStyle(isActive ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                .interfaceFont(size: 12.5, weight: isActive ? .medium : .regular)
+                .foregroundStyle(isActive ? DS.Palette.textPrimary : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 160, alignment: .leading)
-            if hovering {
+                .frame(maxWidth: 188, alignment: .leading)
+            if hovering && canClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(DS.Palette.textTertiary)
-                        .frame(width: 14, height: 14)
-                        .contentShape(Rectangle())
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(closeHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .frame(width: 15, height: 15)
+                        .background(
+                            Circle()
+                                .fill(closeHovering ? Color.primary.opacity(0.08) : Color.clear)
+                        )
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
+                .onHover { closeHovering = $0 }
                 .help("关闭标签页")
             }
         }
-        .padding(.horizontal, 9)
-        .frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 7)
-            .fill(isActive ? DS.Palette.surface
-                           : DS.Palette.surface.opacity(hovering ? 0.5 : 0.22)))
-        .overlay(RoundedRectangle(cornerRadius: 7)
-            .strokeBorder(isActive ? DS.Palette.border : Color.clear, lineWidth: 1))
+        .padding(.horizontal, 11)
+        .frame(height: 31)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isActive ? DS.Palette.surface
+                               : Color.primary.opacity(hovering ? 0.055 : 0.02))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isActive ? DS.Palette.border : (hovering ? DS.Palette.border.opacity(0.6) : Color.clear), lineWidth: 1)
+        )
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            hovering = inside
+            if !inside { closeHovering = false }
+        }
         .help(title)
     }
 }
@@ -118,32 +121,45 @@ struct WorkspaceCanvasView: View {
     var body: some View {
         GeometryReader { proxy in
             let widths = paneWidths(total: proxy.size.width)
-            HStack(spacing: 0) {
-                WorkspacePaneView(store: store,
-                                  workspace: workspace,
-                                  side: .left,
-                                  pane: tab.left,
-                                  isFocused: tab.focusedSide == .left,
-                                  isSplit: tab.hasSplit)
-                    .frame(width: widths.left)
-                    .id(tab.left.id)
-
-                if let right = tab.right {
-                    SplitHandleView(fraction: $workspace.splitFraction,
-                                    totalWidth: max(1, proxy.size.width - DS.Metric.splitHandleHitWidth))
-                        .frame(width: DS.Metric.splitHandleHitWidth)
-
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
                     WorkspacePaneView(store: store,
                                       workspace: workspace,
-                                      side: .right,
-                                      pane: right,
-                                      isFocused: tab.focusedSide == .right,
-                                      isSplit: true)
-                        .frame(width: widths.right)
-                        .id(right.id)
+                                      side: .left,
+                                      pane: tab.left,
+                                      isFocused: tab.focusedSide == .left,
+                                      isSplit: tab.hasSplit)
+                        .frame(width: widths.left)
+                        .clipped()
+                        .id(tab.left.id)
+
+                    if let right = tab.right {
+                        Rectangle()
+                            .fill(DS.Palette.border)
+                            .frame(width: 1)
+
+                        WorkspacePaneView(store: store,
+                                          workspace: workspace,
+                                          side: .right,
+                                          pane: right,
+                                          isFocused: tab.focusedSide == .right,
+                                          isSplit: true)
+                            .frame(width: widths.right)
+                            .clipped()
+                            .id(right.id)
+                    }
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+
+                if tab.right != nil {
+                    SplitHandleView(
+                        fraction: $workspace.splitFraction,
+                        totalWidth: max(1, proxy.size.width - 1)
+                    )
+                    .frame(width: DS.Metric.splitHandleHitWidth, height: proxy.size.height)
+                    .offset(x: widths.left + 0.5 - DS.Metric.splitHandleHitWidth / 2)
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
         }
         .background(DS.Palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: DS.Metric.workspaceCanvasRadius, style: .continuous))
@@ -156,15 +172,15 @@ struct WorkspaceCanvasView: View {
 
     private func paneWidths(total: CGFloat) -> (left: CGFloat, right: CGFloat) {
         guard tab.right != nil else { return (max(0, total), 0) }
-        let available = max(0, total - DS.Metric.splitHandleHitWidth)
+        let available = max(0, total - 1)
         let fraction = min(DS.Metric.splitFractionMax,
                            max(DS.Metric.splitFractionMin, workspace.splitFraction))
-        let left = available * fraction
+        let left = round(available * fraction)
         return (left, max(0, available - left))
     }
 }
 
-// MARK: - Split handle
+// MARK: - Split handle (zero-width layout impact, centered overlay hit zone)
 
 struct SplitHandleView: View {
     @Binding var fraction: CGFloat
@@ -176,8 +192,8 @@ struct SplitHandleView: View {
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(hovering ? DS.Palette.accent.opacity(0.45) : DS.Palette.divider)
-                .frame(width: 1)
+                .fill((hovering || dragStart != nil) ? DS.Palette.accent.opacity(0.75) : Color.clear)
+                .frame(width: 1.5)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -234,173 +250,133 @@ struct WorkspacePaneView: View {
         self.isSplit = isSplit
     }
 
+    @State private var geminiHovering = false
+
+    private var isDimmed: Bool {
+        isSplit && !isFocused
+    }
+
+    private var paneSurface: Color {
+        isDimmed ? DS.Palette.inactivePaneSurface : DS.Palette.surface
+    }
+
     private var resolvedTask: ObservedTask? {
         workspace.resolve(target: pane.target, store: store)
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                header
-                Rectangle().fill(DS.Palette.divider).frame(height: 1)
-                content
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .environment(\.isWorkspacePaneDimmed, isDimmed)
+                .environment(\.activateWorkspacePane, { focusWithoutAnimation() })
 
-            if isFocused && isSplit {
-                Rectangle()
-                    .fill(DS.Palette.accent.opacity(0.6))
-                    .frame(height: 2)
-                    .allowsHitTesting(false)
+            if let latest = resolvedTask {
+                floatingTopControls(latest: latest)
+                    .opacity(isDimmed ? 0.78 : 1.0)
+            } else if isSplit {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    GlassEffectContainer(spacing: 8) {
+                        frostedControlPill {
+                            splitControlButtons
+                        }
+                    }
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+                .opacity(isDimmed ? 0.78 : 1.0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.Palette.surface)
+        .background(paneSurface)
+        .clipped()
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { _ in workspace.focus(side) })
+        .simultaneousGesture(TapGesture().onEnded { _ in focusWithoutAnimation() })
     }
 
-    // MARK: Header
-
-    @ViewBuilder
-    private var header: some View {
-        if let latest = resolvedTask {
-            taskHeader(latest)
-        } else if pane.target.isNewChat {
-            newChatHeader
-        } else {
-            pendingHeader
+    private func focusWithoutAnimation() {
+        guard !isFocused else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        tx.animation = nil
+        withTransaction(tx) {
+            workspace.focus(side)
         }
     }
 
-    private func taskHeader(_ latest: ObservedTask) -> some View {
+    // MARK: Floating top-right unified frosted controls (Codex Desktop style)
+
+    private func frostedControlPill<Buttons: View>(@ViewBuilder buttons: () -> Buttons) -> some View {
+        HStack(spacing: 2) {
+            buttons()
+        }
+        .padding(3)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    private func floatingTopControls(latest: ObservedTask) -> some View {
         let turns = store.conversationTurns(for: latest)
         let root = turns.first ?? latest
         let threadID = store.threadIdentity(for: latest)
 
         return HStack(spacing: 8) {
-            StatusIcon(status: latest.monitorStatus, size: 10)
+            Spacer(minLength: 0)
 
-            Text(root.titleText)
-                .interfaceFont(size: 12.5, weight: .semibold)
-                .foregroundStyle(DS.Palette.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(1)
-                .help(root.titleText)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if let originTitle = turnMetaStore.geminiOrigin(for: threadID) {
+                        geminiButton(latest: latest, root: root, threadID: threadID,
+                                     turnCount: turns.count, originTitle: originTitle)
+                    }
 
-            Text("\(latest.hostText) · \(latest.workspaceName) · \(latest.providerDisplayName)")
-                .font(DS.Font.mono(9.5))
-                .foregroundStyle(DS.Palette.textTertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help("\(latest.hostText) · \(latest.projectText) · \(latest.providerDisplayName)")
+                    frostedControlPill {
+                        PaneFloatingIconButton(
+                            systemName: "list.bullet",
+                            iconSize: 12,
+                            active: infoOpen,
+                            help: "摘要 · Git 与 Worktree"
+                        ) {
+                            focusWithoutAnimation()
+                            originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
+                            infoOpen.toggle()
+                        }
+                        .nativeFloatingPopover(isPresented: $infoOpen, preferredEdge: .minY) {
+                            TaskSummaryPopoverView(
+                                latest: latest,
+                                threadID: threadID,
+                                originDraft: $originDraft,
+                                onSaveOrigin: { turnMetaStore.setGeminiOrigin($0, for: threadID) },
+                                onCopy: { copyToPasteboard($0) }
+                            )
+                        }
 
-            if turns.count > 1 {
-                Text("\(turns.count)轮")
-                    .font(DS.Font.micro)
-                    .foregroundStyle(DS.Palette.textTertiary)
-                    .padding(.horizontal, 4)
-                    .frame(height: 16)
-                    .background(RoundedRectangle(cornerRadius: 3).fill(DS.Palette.surfaceSecondary))
-                    .fixedSize()
-            }
-
-            Spacer(minLength: 6)
-
-            if let originTitle = turnMetaStore.geminiOrigin(for: threadID) {
-                geminiButton(latest: latest, root: root, threadID: threadID,
-                             turnCount: turns.count, originTitle: originTitle)
-            }
-
-            if let attach = latest.tmuxAttachCommand {
-                ToolbarIconButton(system: "doc.on.doc", size: 11, help: "复制 tmux 命令") {
-                    copyToPasteboard(attach)
-                }
-                ToolbarIconButton(system: "terminal", size: 11, help: "在终端打开 tmux") {
-                    TmuxSessionAccess.open(latest)
+                        splitControlButtons
+                    }
                 }
             }
-
-            ToolbarIconButton(system: "info.circle", size: 11, help: "任务详情", active: infoOpen) {
-                originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
-                infoOpen.toggle()
-            }
-            .popover(isPresented: $infoOpen, arrowEdge: .bottom) {
-                paneInfoPopover(latest: latest, threadID: threadID)
-            }
-
-            splitControls
         }
-        .padding(.horizontal, 12)
-        .frame(height: DS.Metric.paneHeaderHeight)
-    }
-
-    private var newChatHeader: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "square.and.pencil")
-                .font(.system(size: 10.5))
-                .foregroundStyle(DS.Palette.textSecondary)
-            Text("New chat")
-                .interfaceFont(size: 12.5, weight: .semibold)
-                .foregroundStyle(DS.Palette.textPrimary)
-            Text("选择项目并描述任务")
-                .font(DS.Font.mono(9.5))
-                .foregroundStyle(DS.Palette.textTertiary)
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            splitControls
-        }
-        .padding(.horizontal, 12)
-        .frame(height: DS.Metric.paneHeaderHeight)
-    }
-
-    private var pendingHeader: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.7)
-                .frame(width: 14, height: 14)
-            Text("加载中…")
-                .interfaceFont(size: 12.5, weight: .semibold)
-                .foregroundStyle(DS.Palette.textPrimary)
-            Spacer(minLength: 6)
-            splitControls
-        }
-        .padding(.horizontal, 12)
-        .frame(height: DS.Metric.paneHeaderHeight)
+        .padding(.top, 10)
+        .padding(.trailing, 14)
     }
 
     @ViewBuilder
-    private var splitControls: some View {
+    private var splitControlButtons: some View {
         if isSplit {
-            ToolbarIconButton(system: "arrow.left.arrow.right", size: 11, help: "交换左右分屏") {
+            PaneFloatingIconButton(
+                systemName: "arrow.left.arrow.right",
+                iconSize: 11.5,
+                help: "切换左右分屏"
+            ) {
                 workspace.swapPanes()
             }
-            ToolbarIconButton(system: "xmark", size: 10, help: "关闭此分屏") {
+            PaneFloatingIconButton(
+                systemName: "xmark",
+                iconSize: 11,
+                help: "关闭此分屏"
+            ) {
                 workspace.closeSplit(side: side)
             }
-        } else {
-            Button {
-                workspace.openSplit()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 9.5))
-                    Text("分屏")
-                        .font(DS.Font.micro)
-                }
-                .foregroundStyle(DS.Palette.textSecondary)
-                .padding(.horizontal, 6)
-                .frame(height: 20)
-                .background(RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(DS.Palette.border, lineWidth: 1))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .help("左右分屏  ⌘D")
-            .accessibilityLabel("左右分屏")
         }
     }
 
@@ -421,18 +397,23 @@ struct WorkspacePaneView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: handoffFlash ? "checkmark" : "sparkles")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 10, weight: .regular))
                 Text(handoffFlash ? "已复制" : "回 Gemini")
                     .font(DS.Font.micro)
             }
-            .foregroundStyle(handoffFlash ? DS.Palette.success : DS.Palette.textPrimary)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border, lineWidth: 1))
+            .foregroundStyle(handoffFlash ? DS.Palette.success : (geminiHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(
+                Capsule().fill(Color.primary.opacity(geminiHovering ? 0.07 : 0))
+            )
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .focusable(false)
         .fixedSize()
+        .onHover { geminiHovering = $0 }
         .help("回 Gemini · 源头：\(originTitle)")
         .accessibilityLabel("回 Gemini")
     }
@@ -452,10 +433,21 @@ struct WorkspacePaneView: View {
                     workspace.open(task: thread.task, store: store, placement: .currentPane)
                 }
             )
+            .saturation(isDimmed ? 0.35 : 1.0)
+            .opacity(isDimmed ? 0.50 : 1.0)
+        } else if pane.target.isArchives {
+            ArchivedPaneView(store: store)
+                .saturation(isDimmed ? 0.35 : 1.0)
+                .opacity(isDimmed ? 0.50 : 1.0)
+        } else if let section = pane.target.settingsSection {
+            InlineSettingsPaneView(store: store, workspace: workspace, section: section)
+                .saturation(isDimmed ? 0.35 : 1.0)
+                .opacity(isDimmed ? 0.50 : 1.0)
         } else if let latest = resolvedTask {
             conversation(latest)
         } else {
             pendingContent
+                .opacity(isDimmed ? 0.50 : 1.0)
         }
     }
 
@@ -469,6 +461,8 @@ struct WorkspacePaneView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
                     .padding(.bottom, 4)
+                    .saturation(isDimmed ? 0.35 : 1.0)
+                    .opacity(isDimmed ? 0.50 : 1.0)
             }
 
             if let id = latest.observationId {
@@ -511,86 +505,7 @@ struct WorkspacePaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: Info popover
 
-    private func paneInfoPopover(latest: ObservedTask, threadID: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                SectionLabel(title: "OVERVIEW")
-                Spacer(minLength: 8)
-                if let attach = latest.tmuxAttachCommand {
-                    CopyButton(text: attach, label: "Copy tmux")
-                    OpenTmuxButton(task: latest)
-                }
-            }
-            MetadataGrid(rows: latest.overviewRows)
-
-            Divider().overlay(DS.Palette.divider)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    SectionLabel(title: "GEMINI 源头对话")
-                    Spacer(minLength: 8)
-                    if turnMetaStore.geminiOrigin(for: threadID) != nil {
-                        CopyButton(text: originDraft, label: "复制名称")
-                    }
-                }
-                HStack(spacing: 8) {
-                    TextField("输入源头 Gemini Desktop 对话名称…", text: $originDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(DS.Font.meta)
-                        .onSubmit {
-                            turnMetaStore.setGeminiOrigin(originDraft, for: threadID)
-                        }
-                    Button("保存") {
-                        turnMetaStore.setGeminiOrigin(originDraft, for: threadID)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-
-            Divider().overlay(DS.Palette.divider)
-
-            VStack(alignment: .leading, spacing: 6) {
-                SectionLabel(title: "EVENTS", trailing: "\(latest.recentEvents.items.count)")
-                if latest.recentEvents.items.isEmpty {
-                    Text("暂无事件")
-                        .font(DS.Font.meta)
-                        .foregroundStyle(DS.Palette.textTertiary)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(latest.recentEvents.items) { event in
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(RelativeTime.clock(TimestampParser.date(from: event.occurredAt)))
-                                        .font(DS.Font.mono(9.5))
-                                        .monospacedDigit()
-                                        .foregroundStyle(DS.Palette.textTertiary)
-                                        .frame(width: 56, alignment: .leading)
-                                    Text(EventPresentation.title(for: event.kind))
-                                        .font(DS.Font.meta)
-                                        .foregroundStyle(DS.Palette.textPrimary)
-                                    Spacer(minLength: 4)
-                                    Text(event.eventRef)
-                                        .font(DS.Font.mono(8.5))
-                                        .foregroundStyle(DS.Palette.textTertiary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 150)
-                }
-            }
-        }
-        .padding(16)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(DS.Palette.surface)
-    }
 
     private func copyToPasteboard(_ value: String) {
         let pasteboard = NSPasteboard.general
@@ -608,17 +523,17 @@ private struct NewPaneChatView: View {
     let onOpen: (WorkspaceSidebarThread) -> Void
 
     var body: some View {
-        let recent = Array(WorkspaceStore.sortedByActivity(workspace.sidebarThreads(store: store)).prefix(8))
+        let recent = Array(WorkspaceStore.sortedByActivity(workspace.sidebarThreads(store: store)).prefix(5))
 
-        return VStack(spacing: 16) {
+        return VStack(spacing: 36) {
             Spacer(minLength: 24)
 
-            VStack(spacing: 12) {
-                VStack(spacing: 5) {
-                    Text("New chat")
+            VStack(spacing: 24) {
+                VStack(spacing: 6) {
+                    Text("Loop")
                         .interfaceFont(size: 20, weight: .semibold)
                         .foregroundStyle(DS.Palette.textPrimary)
-                    Text("选择主机、项目与 CLI，然后描述任务")
+                    Text("Round and round.")
                         .font(DS.Font.meta)
                         .foregroundStyle(DS.Palette.textSecondary)
                 }
@@ -650,6 +565,146 @@ private struct NewPaneChatView: View {
     }
 }
 
+// MARK: - Archived conversations pane
+
+private struct ArchivedPaneView: View {
+    @ObservedObject var store: MonitorStore
+
+    var body: some View {
+        let archives = Array(store.currentArchives.reversed())
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(DS.Palette.textSecondary)
+                Text("Archived")
+                    .interfaceFont(size: 16, weight: .semibold)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Text("\(archives.count)")
+                    .font(DS.Font.meta)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 22)
+            .padding(.bottom, 12)
+
+            if archives.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                    Text("暂无已归档会话")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(archives) { entry in
+                            ArchivedListRow(
+                                entry: entry,
+                                restore: { store.restoreLocalArchive(entry.id) },
+                                delete: { store.deleteLocalArchive(entry.id) }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 24)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct ArchivedListRow: View {
+    let entry: LocalArchiveEntry
+    let restore: () -> Void
+    let delete: () -> Void
+    @State private var hovering = false
+    @State private var restoreHovering = false
+    @State private var deleteHovering = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(entry.title)
+                .interfaceFont(size: 13)
+                .foregroundStyle(DS.Palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 4) {
+                Button(action: restore) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .interfaceFont(size: 12)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .foregroundStyle(restoreHovering ? DS.Palette.accent : DS.Palette.textSecondary)
+                .onHover { restoreHovering = $0 }
+                .help("恢复到会话列表")
+                .accessibilityLabel("恢复 \(entry.title)")
+
+                Button(action: delete) {
+                    Image(systemName: "trash")
+                        .interfaceFont(size: 12)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .foregroundStyle(deleteHovering ? DS.Palette.error : DS.Palette.textTertiary)
+                .onHover { deleteHovering = $0 }
+                .help("删除归档记录")
+                .accessibilityLabel("删除 \(entry.title)")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(hovering ? DS.Palette.hover : Color.clear))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(entry.title)
+    }
+}
+
+private struct PaneFloatingIconButton: View {
+    let systemName: String
+    var iconSize: CGFloat = 12
+    var active: Bool = false
+    let help: String
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .regular))
+                .foregroundStyle(active || hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(active ? 0.12 : (hovering ? 0.08 : 0)))
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
 private struct NewChatRecentRow: View {
     let thread: WorkspaceSidebarThread
     let action: () -> Void
@@ -663,19 +718,21 @@ private struct NewChatRecentRow: View {
                     .fill(thread.status.color)
                     .frame(width: 6, height: 6)
                 Text(thread.title)
-                    .interfaceFont(size: 12)
+                    .interfaceFont(size: 12, weight: hovering ? .medium : .regular)
                     .foregroundStyle(DS.Palette.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(WorkspaceRelativeTime.short(since: thread.lastActivity))
                     .font(DS.Font.mono(9.5))
                     .monospacedDigit()
-                    .foregroundStyle(DS.Palette.textTertiary)
+                    .foregroundStyle(hovering ? DS.Palette.textSecondary : DS.Palette.textTertiary)
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 6)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(hovering ? DS.Palette.hover : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(hovering ? DS.Palette.border.opacity(0.65) : Color.clear, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

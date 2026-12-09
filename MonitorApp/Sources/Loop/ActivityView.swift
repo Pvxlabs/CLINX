@@ -225,8 +225,14 @@ private struct ActivityContentView: View {
     private func refreshSectionsIfNeeded() {
         let key = sectionsBuildKey
         guard key != cachedBuildKey else { return }
-        cachedBuildKey = key
-        cachedSections = computeSections()
+        let built = computeSections()
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        tx.animation = nil
+        withTransaction(tx) {
+            cachedBuildKey = key
+            cachedSections = built
+        }
     }
 
     private func liveSignature(for sections: [RenderedTurnSection]) -> String {
@@ -255,7 +261,13 @@ private struct ActivityContentView: View {
 
         GeometryReader { viewport in
             let detailMaxHeight = max(130, min(250, floor(viewport.size.height * 0.25)))
-            scrollRegion(sections: sections, signature: signature, detailMaxHeight: detailMaxHeight)
+            let paneWidth = max(220, viewport.size.width)
+            scrollRegion(
+                sections: sections,
+                signature: signature,
+                detailMaxHeight: detailMaxHeight,
+                paneWidth: paneWidth
+            )
         }
         .onAppear {
             coordinator.sync(turns: turns, service: service)
@@ -278,13 +290,15 @@ private struct ActivityContentView: View {
     private func scrollRegion(
         sections: [RenderedTurnSection],
         signature: String,
-        detailMaxHeight: CGFloat
+        detailMaxHeight: CGFloat,
+        paneWidth: CGFloat
     ) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 transcriptStack(
                     sections: sections,
                     detailMaxHeight: detailMaxHeight,
+                    paneWidth: paneWidth,
                     proxy: proxy
                 )
             }
@@ -297,7 +311,7 @@ private struct ActivityContentView: View {
                     }
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottom) {
                 jumpToBottomOverlay
             }
             .onChange(of: signature) { _ in
@@ -317,34 +331,44 @@ private struct ActivityContentView: View {
     private func transcriptStack(
         sections: [RenderedTurnSection],
         detailMaxHeight: CGFloat,
+        paneWidth: CGFloat,
         proxy: ScrollViewProxy
     ) -> some View {
-        LazyVStack(alignment: .leading, spacing: 22) {
-            ForEach(sections) { section in
-                turnSectionView(section: section, detailMaxHeight: detailMaxHeight, proxy: proxy)
-            }
+        let totalEntries = sections.reduce(0) { $0 + $1.transcript.entries.count }
+        let useEagerStack = sections.count <= 12 && totalEntries <= 40
+        let horizontalPadding: CGFloat = paneWidth < 640 ? 20 : 32
+        let contentWidth = max(
+            160,
+            min(ActivityMarkdownView.readingWidth, floor(paneWidth - horizontalPadding * 2))
+        )
 
-            if let pending = activePendingFollowUp {
-                VStack(alignment: .leading, spacing: 12) {
-                    UserMessageBubbleView(text: pending.prompt, date: pending.sentAt)
-                    HStack(spacing: 8) {
-                        BrailleSpinnerView()
-                        Text("正在发送追问并同步会话上下文…")
-                            .font(DS.Font.meta)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    .padding(.leading, 4)
+        return Group {
+            if useEagerStack {
+                VStack(alignment: .leading, spacing: 22) {
+                    transcriptStackChildren(
+                        sections: sections,
+                        detailMaxHeight: detailMaxHeight,
+                        contentWidth: contentWidth,
+                        proxy: proxy
+                    )
                 }
-                .id("pending:\(pending.id)")
+            } else {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    transcriptStackChildren(
+                        sections: sections,
+                        detailMaxHeight: detailMaxHeight,
+                        contentWidth: contentWidth,
+                        proxy: proxy
+                    )
+                }
             }
-
-            Color.clear.frame(height: 1).id("thread-bottom-anchor")
         }
-        .frame(maxWidth: ActivityMarkdownView.readingWidth, alignment: .leading)
-        .padding(.horizontal, 32)
-        .padding(.top, 20)
+        .frame(width: contentWidth, alignment: .leading)
+        .padding(.horizontal, horizontalPadding)
+        .padding(.top, 44)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity)
+        .transaction { $0.animation = nil }
         .background(ActivityScrollObserver(bottomSignal: bottomScrollSignal) { atBottom in
             if following != atBottom { following = atBottom }
             if atBottom { newActivity = false }
@@ -352,9 +376,47 @@ private struct ActivityContentView: View {
     }
 
     @ViewBuilder
+    private func transcriptStackChildren(
+        sections: [RenderedTurnSection],
+        detailMaxHeight: CGFloat,
+        contentWidth: CGFloat,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        ForEach(sections) { section in
+            turnSectionView(
+                section: section,
+                detailMaxHeight: detailMaxHeight,
+                contentWidth: contentWidth,
+                proxy: proxy
+            )
+        }
+
+        if let pending = activePendingFollowUp {
+            VStack(alignment: .leading, spacing: 12) {
+                UserMessageBubbleView(
+                    text: pending.prompt,
+                    date: pending.sentAt,
+                    maxContainerWidth: contentWidth
+                )
+                HStack(spacing: 8) {
+                    BrailleSpinnerView()
+                    Text("正在发送追问并同步会话上下文…")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                }
+                .padding(.leading, 4)
+            }
+            .id("pending:\(pending.id)")
+        }
+
+        Color.clear.frame(height: 1).id("thread-bottom-anchor")
+    }
+
+    @ViewBuilder
     private func turnSectionView(
         section: RenderedTurnSection,
         detailMaxHeight: CGFloat,
+        contentWidth: CGFloat,
         proxy: ScrollViewProxy
     ) -> some View {
         let entries = section.transcript.entries
@@ -387,7 +449,8 @@ private struct ActivityContentView: View {
                     section: section,
                     isLastInTurn: entry.id == lastEntryID,
                     isLastExecutionGroup: entry.id == lastGroupID,
-                    detailMaxHeight: detailMaxHeight
+                    detailMaxHeight: detailMaxHeight,
+                    contentWidth: contentWidth
                 )
                 .id(scopedID)
             }
@@ -402,6 +465,7 @@ private struct ActivityContentView: View {
                     .foregroundStyle(DS.Palette.textTertiary)
             }
         }
+        .frame(width: contentWidth, alignment: .leading)
     }
 
     private func loadEarlierButton(
@@ -430,12 +494,13 @@ private struct ActivityContentView: View {
         section: RenderedTurnSection,
         isLastInTurn: Bool,
         isLastExecutionGroup: Bool,
-        detailMaxHeight: CGFloat
+        detailMaxHeight: CGFloat,
+        contentWidth: CGFloat
     ) -> some View {
         let turn = section.turn
         switch entry {
         case .user(_, let text, let date):
-            UserMessageBubbleView(text: text, date: date)
+            UserMessageBubbleView(text: text, date: date, maxContainerWidth: contentWidth)
         case .executionGroup(let group):
             let expansionKey = "\(section.id)::\(group.id)"
             let completedTurnPlan: TaskPlanSnapshot? = {
@@ -472,7 +537,6 @@ private struct ActivityContentView: View {
                     )
                 }
             )
-            .equatable()
         }
     }
 
@@ -527,7 +591,10 @@ private struct ActivityContentView: View {
             if case .assistant = $0 { return true }
             return false
         }
+        let hasExecutionFeed = (section.turn.executionRef?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) && service != nil
+        let awaitingInitialFeed = hasExecutionFeed && (section.feed == nil || section.feed?.hasCompletedInitialLoad == false)
         if !hasAssistant,
+           !awaitingInitialFeed,
            let result = section.turn.exactResult,
            let summary = result.summary,
            !summary.isEmpty {
@@ -547,23 +614,18 @@ private struct ActivityContentView: View {
                     )
                 }
             )
-            .equatable()
         }
     }
 
     @ViewBuilder
     private var jumpToBottomOverlay: some View {
         if !following {
-            Button {
+            JumpToBottomCircleButton(hasNewActivity: newActivity) {
                 following = true
                 newActivity = false
                 requestBottomScroll(force: true)
-            } label: {
-                Label(newActivity ? "新消息" : "回到底部", systemImage: "arrow.down")
-                    .font(DS.Font.meta)
             }
-            .buttonStyle(.bordered)
-            .padding(16)
+            .padding(.bottom, 14)
         }
     }
 
@@ -643,6 +705,7 @@ private struct BrailleSpinnerView: View {
 private struct LivePlanProgressView: View {
     let plan: TaskPlanSnapshot?
     let statusText: String
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -677,6 +740,8 @@ private struct LivePlanProgressView: View {
                     .padding(.leading, 8)
             }
         }
+        .saturation(isPaneDimmed ? 0.30 : 1.0)
+        .opacity(isPaneDimmed ? 0.48 : 1.0)
     }
 }
 
@@ -735,20 +800,58 @@ private struct PlanChecklistTreeView: View {
     }
 }
 
+/// Centered Codex Desktop-style translucent scroll-to-bottom circular button using official macOS Liquid Glass.
+private struct JumpToBottomCircleButton: View {
+    let hasNewActivity: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(
+                    hasNewActivity
+                        ? DS.Palette.accent
+                        : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                )
+                .frame(width: 34, height: 34)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(hovering ? 0.07 : 0))
+                )
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help(hasNewActivity ? "有新消息 · 回到底部" : "回到底部")
+        .accessibilityLabel(hasNewActivity ? "有新消息，回到底部" : "回到底部")
+    }
+}
+
 /// Gemini-Desktop-inspired left-aligned user prompt bubble.
 /// Supports multi-line text drag selection, quick copy, and clean folding only for huge multi-page task specs.
 private struct UserMessageBubbleView: View {
     let text: String
     let date: Date?
+    let maxContainerWidth: CGFloat
     @State private var isExpanded = false
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
     private var preferences = TypographyPreferences()
 
     private static let foldLineLimit = 18
     private static let foldCharLimit = 1200
 
-    init(text: String, date: Date?) {
+    init(
+        text: String,
+        date: Date?,
+        maxContainerWidth: CGFloat = ActivityMarkdownView.readingWidth
+    ) {
         self.text = text
         self.date = date
+        self.maxContainerWidth = maxContainerWidth
     }
 
     private var allLines: [String] {
@@ -773,7 +876,9 @@ private struct UserMessageBubbleView: View {
         let widestLine = displayedText.components(separatedBy: .newlines)
             .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
             .max() ?? 40
-        return min(600, max(44, widestLine + 8))
+        let trailingReserve: CGFloat = maxContainerWidth < 560 ? 14 : 44
+        let maxAllowedInnerWidth = max(110, min(600, floor(maxContainerWidth - 28 - trailingReserve)))
+        return min(maxAllowedInnerWidth, max(44, widestLine + 8))
     }
 
     var body: some View {
@@ -781,7 +886,7 @@ private struct UserMessageBubbleView: View {
             HStack(spacing: 6) {
                 Text("你")
                     .font(DS.Font.metaEmphasis)
-                    .foregroundStyle(DS.Palette.accent)
+                    .foregroundStyle(isPaneDimmed ? DS.Palette.textSecondary : DS.Palette.accent)
                 if let date {
                     Text(RelativeTime.clock(date))
                         .font(DS.Font.mono(10))
@@ -789,6 +894,7 @@ private struct UserMessageBubbleView: View {
                 }
                 Spacer(minLength: 8)
             }
+            .opacity(isPaneDimmed ? 0.50 : 1.0)
 
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -812,17 +918,28 @@ private struct UserMessageBubbleView: View {
                             CopyButton(text: text, label: "复制提问")
                         }
                         .padding(.top, 2)
+                        .saturation(isPaneDimmed ? 0.30 : 1.0)
+                        .opacity(isPaneDimmed ? 0.48 : 1.0)
                     }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 14)
-                        .fill(DS.Palette.accent.opacity(0.12))
+                        .fill(
+                            isPaneDimmed
+                                ? DS.Palette.textTertiary.opacity(0.08)
+                                : DS.Palette.accent.opacity(0.12)
+                        )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(DS.Palette.accent.opacity(0.30), lineWidth: 1)
+                        .strokeBorder(
+                            isPaneDimmed
+                                ? DS.Palette.border.opacity(0.85)
+                                : DS.Palette.accent.opacity(0.30),
+                            lineWidth: 1
+                        )
                 )
                 .contextMenu {
                     Button("复制提问") {
@@ -831,7 +948,7 @@ private struct UserMessageBubbleView: View {
                     }
                 }
 
-                Spacer(minLength: 48)
+                Spacer(minLength: 0)
             }
         }
     }
@@ -853,6 +970,7 @@ private struct ExecutionSummaryCardView: View {
     @Binding var isPlanExpanded: Bool
     @Binding var expandedThoughtIDs: Set<String>
     let thoughtKeyPrefix: String
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
     private var preferences = TypographyPreferences()
 
     init(
@@ -885,36 +1003,40 @@ private struct ExecutionSummaryCardView: View {
         if !folded.allRows.isEmpty || completedPlan != nil || isExpanded {
             VStack(alignment: .leading, spacing: 5) {
                 if !folded.allRows.isEmpty {
-                    ForEach(visibleRows) { row in
-                        feedRowView(
-                            row,
-                            isActiveTail: active && row.id == lastRowID,
-                            showTrailingToggle: row.id == lastRowID && (isUnfolded || folded.hiddenSummary == nil)
-                        )
-                    }
-
-                    if !isUnfolded, let hiddenSummary = folded.hiddenSummary {
-                        Button {
-                            isUnfolded = true
-                        } label: {
-                            Text(hiddenSummary)
-                                .font(DS.Font.mono(11))
-                                .foregroundStyle(DS.Palette.textTertiary)
-                                .padding(.leading, 18)
-                                .padding(.vertical, 1)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("点击展开折叠的中间执行步骤")
-
-                        ForEach(folded.tailRows) { row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(visibleRows) { row in
                             feedRowView(
                                 row,
                                 isActiveTail: active && row.id == lastRowID,
-                                showTrailingToggle: row.id == lastRowID
+                                showTrailingToggle: row.id == lastRowID && (isUnfolded || folded.hiddenSummary == nil)
                             )
                         }
+
+                        if !isUnfolded, let hiddenSummary = folded.hiddenSummary {
+                            Button {
+                                isUnfolded = true
+                            } label: {
+                                Text(hiddenSummary)
+                                    .font(DS.Font.mono(11))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                    .padding(.leading, 18)
+                                    .padding(.vertical, 1)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("点击展开折叠的中间执行步骤")
+
+                            ForEach(folded.tailRows) { row in
+                                feedRowView(
+                                    row,
+                                    isActiveTail: active && row.id == lastRowID,
+                                    showTrailingToggle: row.id == lastRowID
+                                )
+                            }
+                        }
                     }
+                    .saturation(isPaneDimmed ? 0.25 : 1.0)
+                    .opacity(isPaneDimmed ? 0.46 : 1.0)
                 }
 
                 if let completedPlan, !completedPlan.steps.isEmpty {
@@ -952,6 +1074,8 @@ private struct ExecutionSummaryCardView: View {
                         }
                     }
                     .padding(.top, folded.allRows.isEmpty ? 0 : 2)
+                    .saturation(isPaneDimmed ? 0.25 : 1.0)
+                    .opacity(isPaneDimmed ? 0.46 : 1.0)
                 }
 
                 if isExpanded {
@@ -983,6 +1107,8 @@ private struct ExecutionSummaryCardView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(DS.Palette.surface.opacity(0.5))
+                        .saturation(isPaneDimmed ? 0.25 : 1.0)
+                        .opacity(isPaneDimmed ? 0.48 : 1.0)
 
                         SelectableScrollTextView(
                             text: logText,
@@ -991,8 +1117,8 @@ private struct ExecutionSummaryCardView: View {
                             maxHeight: maxDetailHeight
                         )
                     }
-                    .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.75)))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(isPaneDimmed ? 0.40 : 0.75)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border.opacity(isPaneDimmed ? 0.55 : 1.0), lineWidth: 1))
                     .padding(.top, 4)
                 }
             }
@@ -1108,6 +1234,7 @@ private struct ExecutionSummaryCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .layoutPriority(1)
     }
 
     private func dotColor(for category: ExecutionActionCategory, isActiveTail: Bool) -> Color {
@@ -1149,15 +1276,16 @@ private struct ExecutionSummaryCardView: View {
     }
 }
 
-private struct AssistantMessageView: View, Equatable {
+private struct AssistantMessageView: View {
     let text: String
     let prepared: MarkdownContent?
     let providerName: String
     let date: Date?
     let truncated: Bool
     let onSendToGemini: (() -> Void)?
+    @State private var copiedFlash = false
     @State private var sentFlash = false
-    private var preferences = TypographyPreferences()
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
 
     init(
         text: String,
@@ -1175,14 +1303,8 @@ private struct AssistantMessageView: View, Equatable {
         self.onSendToGemini = onSendToGemini
     }
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.providerName == rhs.providerName &&
-        lhs.date == rhs.date && lhs.truncated == rhs.truncated &&
-        lhs.preferences.style == rhs.preferences.style
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(providerName)
                     .font(DS.Font.metaEmphasis)
@@ -1194,42 +1316,84 @@ private struct AssistantMessageView: View, Equatable {
                 }
                 Spacer(minLength: 8)
             }
+            .opacity(isPaneDimmed ? 0.48 : 1.0)
             if let prepared {
                 ActivityMarkdownView(text: text, prepared: prepared).equatable()
             } else {
                 DeferredActivityMarkdownView(text: text, monospaced: false)
             }
             if truncated {
-                Text("消息已截断至 16 KB").font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
+                Text("消息已截断至 16 KB")
+                    .font(DS.Font.micro)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .opacity(isPaneDimmed ? 0.48 : 1.0)
             }
-            HStack(spacing: 12) {
-                CopyButton(text: text, label: "复制回复")
+            HStack(spacing: 4) {
+                AssistantIconActionButton(
+                    systemImage: copiedFlash ? "checkmark" : "doc.on.doc",
+                    active: copiedFlash,
+                    help: "复制回复"
+                ) {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(text, forType: .string)
+                    copiedFlash = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        copiedFlash = false
+                    }
+                }
+
                 if let onSendToGemini {
-                    Button {
+                    AssistantIconActionButton(
+                        systemImage: sentFlash ? "checkmark" : "sparkles",
+                        active: sentFlash,
+                        help: "发给 Gemini"
+                    ) {
                         onSendToGemini()
                         sentFlash = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                             sentFlash = false
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: sentFlash ? "checkmark" : "sparkles")
-                                .font(.system(size: 10.5))
-                            Text(sentFlash ? "已复制到剪贴板" : "发给 Gemini")
-                                .font(DS.Font.micro)
-                        }
-                        .foregroundStyle(sentFlash ? DS.Palette.success : DS.Palette.textTertiary)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help("复制此条回复与会话上下文，并唤起 Gemini Desktop")
                 }
                 Spacer(minLength: 0)
             }
             .padding(.top, 2)
+            .opacity(isPaneDimmed ? 0.42 : 1.0)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AssistantIconActionButton: View {
+    let systemImage: String
+    let active: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(
+                    active
+                        ? DS.Palette.success
+                        : (hovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                )
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hovering ? DS.Palette.hover : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -1302,26 +1466,29 @@ private struct ActivityScrollObserver: NSViewRepresentable {
                     let bottom = document.bounds.maxY - scroll.contentView.bounds.maxY < 40
                     if let value = self.transition.update(bottom) { self.changed?(value) }
                 }
-            if lastBottomSignal != nil { scrollToBottom(attempts: 3) }
+            if lastBottomSignal != nil { scrollToBottomImmediate() }
         }
 
         func applyBottomSignal(_ signal: Int) {
             guard lastBottomSignal != signal else { return }
             lastBottomSignal = signal
-            DispatchQueue.main.async { [weak self] in self?.scrollToBottom(attempts: 3) }
+            DispatchQueue.main.async { [weak self] in self?.scrollToBottomImmediate() }
         }
 
-        private func scrollToBottom(attempts: Int) {
+        private func scrollToBottomImmediate() {
             guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 0
+            NSAnimationContext.current.allowsImplicitAnimation = false
+            document.layoutSubtreeIfNeeded()
             let clip = scroll.contentView
             let target = document.isFlipped
                 ? max(0, document.bounds.maxY - clip.bounds.height) : 0
-            clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: target))
-            scroll.reflectScrolledClipView(clip)
-            guard attempts > 1 else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.scrollToBottom(attempts: attempts - 1)
+            if abs(clip.bounds.origin.y - target) > 0.5 {
+                clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: target))
+                scroll.reflectScrolledClipView(clip)
             }
+            NSAnimationContext.endGrouping()
         }
 
         func disconnect() {

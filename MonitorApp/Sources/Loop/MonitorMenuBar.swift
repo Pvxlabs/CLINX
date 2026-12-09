@@ -58,7 +58,7 @@ final class MonitorMenuBar: NSObject, NSMenuDelegate {
             item.title = "\(view.label) · \(counts[view, default: 0])"
         }
         refreshItem.isEnabled = !store.isRefreshing
-        settingsItem.isEnabled = appSettingsItem?.action != nil
+        settingsItem.isEnabled = true
     }
 
     // Finish native tracking before activating a window or dispatching an app command.
@@ -92,10 +92,8 @@ final class MonitorMenuBar: NSObject, NSMenuDelegate {
 
     @objc private func openSettings() {
         afterClosing {
-            NSApp.activate(ignoringOtherApps: true)
-            if let item = self.appSettingsItem, let action = item.action {
-                NSApp.sendAction(action, to: item.target, from: item)
-            }
+            self.showMonitor()
+            SettingsOpener.open()
         }
     }
 

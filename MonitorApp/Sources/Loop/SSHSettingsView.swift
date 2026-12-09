@@ -3,6 +3,7 @@ import SwiftUI
 struct SSHSettingsView: View {
     @EnvironmentObject var dispatch: DispatchStore
 
+    @State private var formExpanded = false
     @State private var editingID: String?
     @State private var alias = ""
     @State private var hostname = ""
@@ -16,213 +17,208 @@ struct SSHSettingsView: View {
     @State private var lastProbe: HostProbeResult?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("配置 SSH 远程主机（如 P620），写入 ~/.ssh/config 并自动探测可用 CLI 与项目目录。")
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("刷新 ~/.ssh/config") {
-                        dispatch.mergeDiscoveredSSHConfig()
-                        feedbackIsError = false
-                        feedback = "已重新扫描 ~/.ssh/config。"
-                    }
-                    .controlSize(.small)
+        LinearSettingsPage(title: "SSH 主机") {
+            HStack(spacing: 8) {
+                LinearPillButton(title: "同步配置", systemImage: "arrow.clockwise") {
+                    dispatch.mergeDiscoveredSSHConfig()
+                    feedbackIsError = false
+                    feedback = "已同步 ~/.ssh/config"
                 }
-
-                // Configured hosts
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("已配置的 SSH 主机")
-                        .font(DS.Font.bodyEmphasis)
-                        .foregroundStyle(DS.Palette.textSecondary)
-
-                    if dispatch.hosts.isEmpty {
-                        Text("尚未发现 SSH 主机，可在下方快速填入 P620 模板或手动新增。")
-                            .font(DS.Font.meta)
-                            .foregroundStyle(DS.Palette.textTertiary)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary))
-                    } else {
-                        VStack(spacing: 6) {
-                            ForEach(dispatch.hosts) { host in
-                                hostRow(host)
-                            }
-                        }
+                if !formExpanded {
+                    LinearPillButton(title: "新增主机", systemImage: "plus", style: .primary) {
+                        resetForm()
+                        formExpanded = true
                     }
-                }
-
-                Rectangle().fill(DS.Palette.divider).frame(height: 1)
-
-                // Add / Edit form
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(editingID == nil ? "新增 SSH 主机" : "编辑 SSH 主机：\(alias)")
-                            .font(DS.Font.bodyEmphasis)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                        Spacer()
-                        if editingID != nil {
-                            Button("取消编辑") { resetForm() }
-                                .controlSize(.small)
-                        } else {
-                            Button("填入 P620 模板") { fillP620Template() }
-                                .controlSize(.small)
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        labeledField("主机别名", placeholder: "p620", text: $alias, mono: true)
-                            .frame(width: 140)
-                        labeledField("地址（Tailscale / IP）", placeholder: "workstation-p620.tail691100.ts.net", text: $hostname, mono: true)
-                    }
-
-                    HStack(spacing: 8) {
-                        labeledField("用户名", placeholder: "留空使用默认用户", text: $user, mono: true)
-                        labeledField("端口", placeholder: "22", text: $portText, mono: true)
-                            .frame(width: 80)
-                        labeledField("私钥路径", placeholder: "~/.ssh/id_ed25519", text: $identityFile, mono: true)
-                    }
-
-                    labeledField("远端项目根目录", placeholder: "/work/dev", text: $workspaceRoot, mono: true)
-
-                    HStack {
-                        Toggle("保存时同步写入 ~/.ssh/config", isOn: $writeToSSHConfig)
-                            .font(DS.Font.meta)
-                        Spacer()
-                        Button("保存") { saveOnly() }
-                            .disabled(alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("保存并测试连接") { saveAndProbe() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || dispatch.probingHostID != nil)
-                    }
-                }
-
-                if let probe = lastProbe {
-                    probeSummaryCard(probe)
-                }
-
-                if let feedback {
-                    Text(feedback)
-                        .font(DS.Font.meta)
-                        .foregroundStyle(feedbackIsError ? DS.Palette.error : DS.Palette.success)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+        } content: {
+            if let feedback {
+                Text(feedback)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(feedbackIsError ? DS.Palette.error : DS.Palette.success)
+            }
+
+            if formExpanded || dispatch.hosts.isEmpty {
+                hostFormCard
+            }
+
+            LinearSettingsSection("已配置") {
+                if dispatch.hosts.isEmpty {
+                    Text("暂无 SSH 主机")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                } else {
+                    ForEach(Array(dispatch.hosts.enumerated()), id: \.element.id) { idx, host in
+                        if idx > 0 { LinearSettingsDivider(inset: 16) }
+                        hostRow(host)
+                    }
+                }
+            }
+
+            if let probe = lastProbe {
+                LinearSettingsSection("最近检测") {
+                    HStack(spacing: 14) {
+                        probeBadge("SSH", ok: probe.sshReachable)
+                        probeBadge("Engine", ok: probe.mcpReady && probe.engineReady)
+                        probeBadge("tmux", ok: probe.tmuxReady)
+                        probeBadge(
+                            probe.availableCLIs.isEmpty
+                                ? "CLI"
+                                : probe.availableCLIs.map(CLIProviderOption.displayName(for:)).joined(separator: " / "),
+                            ok: !probe.availableCLIs.isEmpty
+                        )
+                        Spacer(minLength: 0)
+                        if !probe.projects.isEmpty {
+                            Text("\(probe.projects.count) 个仓库")
+                                .font(DS.Font.mono(10.5))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                }
+            }
+        }
+    }
+
+    private var hostFormCard: some View {
+        LinearSettingsSection(editingID == nil ? "新增主机" : "编辑主机 · \(alias)") {
+            if editingID == nil {
+                LinearPillButton(title: "P620 模板") { fillP620Template() }
+            }
+        } content: {
+            LinearSettingsRow(title: "别名") {
+                LinearInlineField(placeholder: "p620", text: $alias, mono: true, width: 200)
+            }
+            LinearSettingsDivider(inset: 16)
+            LinearSettingsRow(title: "主机地址") {
+                LinearInlineField(placeholder: "workstation-p620.tail691100.ts.net", text: $hostname, mono: true, width: 280)
+            }
+            LinearSettingsDivider(inset: 16)
+            LinearSettingsRow(title: "用户名与端口") {
+                HStack(spacing: 8) {
+                    LinearInlineField(placeholder: "默认用户", text: $user, mono: true, width: 150)
+                    LinearInlineField(placeholder: "22", text: $portText, mono: true, width: 72)
+                }
+            }
+            LinearSettingsDivider(inset: 16)
+            LinearSettingsRow(title: "私钥路径") {
+                LinearInlineField(placeholder: "~/.ssh/id_ed25519", text: $identityFile, mono: true, width: 260)
+            }
+            LinearSettingsDivider(inset: 16)
+            LinearSettingsRow(title: "项目根目录") {
+                LinearInlineField(placeholder: "/work/dev", text: $workspaceRoot, mono: true, width: 260)
+            }
+            LinearSettingsDivider(inset: 16)
+            LinearSettingsRow(title: "写入 ~/.ssh/config") {
+                Toggle("写入 ~/.ssh/config", isOn: $writeToSSHConfig)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(DS.Palette.accent)
+            }
+            LinearSettingsDivider()
+            HStack(spacing: 8) {
+                Spacer()
+                if !dispatch.hosts.isEmpty || editingID != nil {
+                    LinearPillButton(title: "取消") {
+                        resetForm()
+                        formExpanded = false
+                    }
+                }
+                LinearPillButton(
+                    title: "保存",
+                    disabled: alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    saveOnly()
+                }
+                LinearPillButton(
+                    title: "保存并检测",
+                    style: .primary,
+                    disabled: alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || dispatch.probingHostID != nil
+                ) {
+                    saveAndProbe()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
     }
 
     private func hostRow(_ host: SSHHostProfile) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusColor(for: host))
-                    .frame(width: 7, height: 7)
-                Text(host.alias)
-                    .font(DS.Font.bodyEmphasis)
-                    .foregroundStyle(DS.Palette.textPrimary)
+        HStack(spacing: 10) {
+            Circle()
+                .fill(statusColor(for: host))
+                .frame(width: 7, height: 7)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(host.alias)
+                        .interfaceFont(size: 13, weight: .medium)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    ForEach(host.availableCLIs, id: \.self) { cli in
+                        Text(CLIProviderOption.displayName(for: cli))
+                            .font(DS.Font.mono(9.5))
+                            .foregroundStyle(DS.Palette.textSecondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surface))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 1))
+                    }
+                }
                 Text(host.endpointSummary)
                     .font(DS.Font.mono(10.5))
                     .foregroundStyle(DS.Palette.textTertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer(minLength: 6)
+            }
 
-                ForEach(host.availableCLIs, id: \.self) { cli in
-                    Text(CLIProviderOption.displayName(for: cli))
-                        .font(DS.Font.micro)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 1))
-                }
+            Spacer(minLength: 10)
 
-                if dispatch.probingHostID == host.id {
-                    ProgressView().controlSize(.small).scaleEffect(0.65)
-                } else {
-                    Button("测试") {
-                        Task {
-                            let res = await dispatch.probeHost(host)
-                            lastProbe = res
-                            feedbackIsError = !res.sshReachable
-                            feedback = res.sshReachable ? "主机 \(host.alias) 自检完成。" : res.detail
-                        }
+            if dispatch.probingHostID == host.id {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+                    .frame(width: 48)
+            } else {
+                LinearPillButton(title: "检测") {
+                    Task {
+                        let res = await dispatch.probeHost(host)
+                        lastProbe = res
+                        feedbackIsError = !res.sshReachable
+                        feedback = res.sshReachable ? "\(host.alias) 连通正常" : res.detail
                     }
-                    .controlSize(.small)
                 }
-
-                Button("编辑") { loadIntoForm(host) }
-                    .controlSize(.small)
-
-                Button(role: .destructive) {
-                    dispatch.removeHost(id: host.id)
-                    if editingID == host.id { resetForm() }
-                } label: {
-                    Image(systemName: "trash").font(.system(size: 11))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(DS.Palette.textTertiary)
-                .help("移除主机配置")
             }
 
-            if let msg = host.lastCheckMessage, !msg.isEmpty {
-                Text(msg)
-                    .font(DS.Font.micro)
-                    .foregroundStyle(host.isReachable == false ? DS.Palette.error : DS.Palette.textTertiary)
-                    .lineLimit(2)
+            LinearPillButton(title: "编辑") {
+                loadIntoForm(host)
+                formExpanded = true
+            }
+
+            LinearIconButton(systemImage: "trash", destructive: true, help: "移除主机") {
+                dispatch.removeHost(id: host.id)
+                if editingID == host.id {
+                    resetForm()
+                    formExpanded = false
+                }
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(minHeight: 50)
     }
 
-    private func probeSummaryCard(_ probe: HostProbeResult) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("环境自检结果")
-                .font(DS.Font.bodyEmphasis)
-                .foregroundStyle(DS.Palette.textPrimary)
-            checkLine("SSH 免密连通", ok: probe.sshReachable)
-            checkLine("远端 Loop 引擎与 MCP（loop-engine / loop-mcp）", ok: probe.mcpReady && probe.engineReady)
-            checkLine("tmux 交互会话支持", ok: probe.tmuxReady)
-            checkLine(
-                probe.availableCLIs.isEmpty
-                    ? "远端可用 CLI：未检测到 claude / agy"
-                    : "远端可用 CLI：\(probe.availableCLIs.map(CLIProviderOption.displayName(for:)).joined(separator: "、"))",
-                ok: !probe.availableCLIs.isEmpty
-            )
-            checkLine(
-                probe.projects.isEmpty
-                    ? "项目目录扫描：未在根目录找到子目录"
-                    : "项目目录扫描：已发现 \(probe.projects.count) 个项目",
-                ok: !probe.projects.isEmpty
-            )
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary))
-    }
-
-    private func checkLine(_ text: String, ok: Bool) -> some View {
-        HStack(spacing: 6) {
+    private func probeBadge(_ title: String, ok: Bool) -> some View {
+        HStack(spacing: 5) {
             Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(ok ? DS.Palette.success : DS.Palette.error)
-            Text(text)
-                .font(DS.Font.meta)
-                .foregroundStyle(DS.Palette.textSecondary)
-        }
-    }
-
-    private func labeledField(_ title: String, placeholder: String, text: Binding<String>, mono: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(mono ? DS.Font.mono(11.5) : DS.Font.body)
+            Text(title)
+                .interfaceFont(size: 12, weight: .medium)
+                .foregroundStyle(DS.Palette.textPrimary)
         }
     }
 
@@ -279,8 +275,9 @@ struct SSHSettingsView: View {
         do {
             try dispatch.saveHost(profile, writeToSSHConfig: writeToSSHConfig)
             feedbackIsError = false
-            feedback = writeToSSHConfig ? "已保存 \(profile.alias) 并写入 ~/.ssh/config。" : "已保存 \(profile.alias)。"
+            feedback = "已保存 \(profile.alias)"
             resetForm()
+            formExpanded = false
         } catch {
             feedbackIsError = true
             feedback = error.localizedDescription
@@ -293,12 +290,14 @@ struct SSHSettingsView: View {
             try dispatch.saveHost(profile, writeToSSHConfig: writeToSSHConfig)
             dispatch.selectedTarget = .ssh(alias: profile.alias)
             feedbackIsError = false
-            feedback = "已保存 \(profile.alias)，正在检测连接与远端 CLI…"
+            feedback = "正在检测 \(profile.alias)…"
+            resetForm()
+            formExpanded = false
             Task {
                 let res = await dispatch.probeHost(profile)
                 lastProbe = res
                 feedbackIsError = !res.sshReachable
-                feedback = res.sshReachable ? "连接成功，已更新可用 CLI 与项目列表。" : res.detail
+                feedback = res.sshReachable ? "\(profile.alias) 连通正常" : res.detail
             }
         } catch {
             feedbackIsError = true
@@ -306,3 +305,4 @@ struct SSHSettingsView: View {
         }
     }
 }
+

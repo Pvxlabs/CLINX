@@ -138,13 +138,20 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var archiveSyncActive = false
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
+    /// Distilled concise titles (~10 CJK chars) extracted from P620 task transcripts.
+    @Published private(set) var derivedTitles: [String: String] = [:]
+    /// Permanently dismissed archived entries (hidden from both Archived list and sidebar).
+    @Published private(set) var dismissedArchiveKeys: Set<String> = []
 
     private let now: () -> Date
     private let lowPowerMode: () -> Bool
     private let defaults: UserDefaults
     private static let archiveKey = "monitor.localArchives.v1"
+    private static let dismissedArchivesKey = "monitor.dismissedArchives.v1"
     private static let archiveMigrationKey = "monitor.archives.migrated.v1."
     private static let additionalNodesKey = "monitor.additionalNodes.v1"
+    private static let derivedTitlesKey = "monitor.derivedTitles.v1"
+    private static let maxDerivedTitles = 300
 
     var activityService: (any ActivityServing)? { service as? any ActivityServing }
     var observationService: (any NetworkObservationServing)? { networkService }
@@ -157,6 +164,9 @@ final class MonitorStore: ObservableObject {
     private var networkObservations: [NetworkObservation] = []
     private var observationRows: [ObservedTask] = []
     private var pollTask: Task<Void, Never>?
+    private var titleExtractionTask: Task<Void, Never>?
+    private var titleExtractionInFlight: Set<String> = []
+    private var titleExtractionAttempts: [String: Date] = [:]
     private var turnMetaCancellable: AnyCancellable?
     private var eventCursor: String?
     private var selectionToken = 0
@@ -175,11 +185,29 @@ final class MonitorStore: ObservableObject {
         self.defaults = defaults
         localArchives = defaults.data(forKey: Self.archiveKey)
             .flatMap { try? JSONDecoder().decode([LocalArchiveEntry].self, from: $0) } ?? []
-        additionalNodes = defaults.data(forKey: Self.additionalNodesKey)
+        let decodedNodes = defaults.data(forKey: Self.additionalNodesKey)
             .flatMap { try? JSONDecoder().decode([ManualObserverNode].self, from: $0) } ?? []
+        additionalNodes = decodedNodes
+        derivedTitles = defaults.data(forKey: Self.derivedTitlesKey)
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        dismissedArchiveKeys = Set(defaults.stringArray(forKey: Self.dismissedArchivesKey) ?? [])
         self.service = service
         self.networkService = networkService ?? (service as? any NetworkObservationServing)
-        endpointText = defaults.string(forKey: "monitor.endpoint") ?? ""
+        var loadedEndpoint = defaults.string(forKey: "monitor.endpoint") ?? ""
+        if service == nil,
+           loadedEndpoint.contains(".tail"),
+           !loadedEndpoint.contains(".ts.net"),
+           let prefixRange = loadedEndpoint.range(of: ".tail") {
+            let hostPrefix = String(loadedEndpoint[..<prefixRange.lowerBound])
+            let tailnetSuffix: String = decodedNodes.compactMap { URL(string: $0.endpoint)?.host }
+                .first(where: { $0.contains(".tail") && $0.hasSuffix(".ts.net") })
+                .flatMap { h in h.range(of: ".tail").map { String(h[$0.lowerBound...]) } }
+                ?? ".tail691100.ts.net"
+            loadedEndpoint = "\(hostPrefix)\(tailnetSuffix):18789"
+            defaults.set(loadedEndpoint, forKey: "monitor.endpoint")
+            defaults.set(loadedEndpoint, forKey: "monitor.manualEndpoint")
+        }
+        endpointText = loadedEndpoint
         linkedDeviceID = defaults.string(forKey: "monitor.deviceID")
         linkedDeviceName = defaults.string(forKey: "monitor.deviceName")
         if service == nil {
@@ -209,12 +237,24 @@ final class MonitorStore: ObservableObject {
         syntheticScenario.map { "synthetic:\($0.rawValue)" } ?? endpointText
     }
 
-    var currentArchives: [LocalArchiveEntry] { localArchives.filter { $0.source == archiveSource } }
+    private static func dismissedKey(source: String, taskRef: String) -> String {
+        "\(source)\u{0}\(taskRef)"
+    }
+
+    var currentArchives: [LocalArchiveEntry] {
+        localArchives.filter {
+            $0.source == archiveSource
+                && !dismissedArchiveKeys.contains(Self.dismissedKey(source: $0.source, taskRef: $0.taskRef))
+        }
+    }
 
     func isLocallyArchived(_ task: ObservedTask) -> Bool {
         // A live execution must never disappear into the archive: a remote
         // archive recorded while the task was idle stops applying once it runs.
         if status(of: task) == .running && task.stage != "IDLE" { return false }
+        if dismissedArchiveKeys.contains(Self.dismissedKey(source: archiveSource, taskRef: task.taskRef)) {
+            return true
+        }
         if localArchives.contains(where: { $0.matches(task, source: archiveSource) }) {
             return true
         }
@@ -223,13 +263,19 @@ final class MonitorStore: ObservableObject {
         }
     }
 
+    func canArchive(_ task: ObservedTask) -> Bool {
+        let s = status(of: task)
+        return s.canArchiveLocally || (s == .running && task.stage == "IDLE")
+    }
+
     func archiveLocally(_ task: ObservedTask) {
         let turns = conversationTurns(for: task)
-        let archivable = turns.filter { status(of: $0).canArchiveLocally && !isLocallyArchived($0) }
+        let archivable = turns.filter { canArchive($0) && !isLocallyArchived($0) }
         guard !archivable.isEmpty else { return }
         let archivedSelection = isSelectedThread(task)
         var created: [LocalArchiveEntry] = []
         for item in archivable {
+            dismissedArchiveKeys.remove(Self.dismissedKey(source: archiveSource, taskRef: item.taskRef))
             let entry = LocalArchiveEntry(
                 id: UUID(),
                 source: archiveSource,
@@ -243,6 +289,7 @@ final class MonitorStore: ObservableObject {
             removeHistory(for: item.taskRef)
         }
         persistArchives()
+        persistDismissedArchives()
         if archivedSelection {
             selectionToken += 1
             clearSelection()
@@ -254,14 +301,30 @@ final class MonitorStore: ObservableObject {
 
     func restoreLocalArchive(_ id: UUID) {
         guard let entry = localArchives.first(where: { $0.id == id }) else { return }
+        dismissedArchiveKeys.remove(Self.dismissedKey(source: entry.source, taskRef: entry.taskRef))
         localArchives.removeAll { $0.id == id }
         persistArchives()
+        persistDismissedArchives()
         uploadRestore(entry)
+    }
+
+    /// Permanently removes an archived conversation from the Archived list while
+    /// keeping it hidden from the active/recent sidebar.
+    func deleteLocalArchive(_ id: UUID) {
+        guard let entry = localArchives.first(where: { $0.id == id }) else { return }
+        dismissedArchiveKeys.insert(Self.dismissedKey(source: entry.source, taskRef: entry.taskRef))
+        localArchives.removeAll { $0.id == id }
+        persistArchives()
+        persistDismissedArchives()
     }
 
     private func persistArchives() {
         guard let data = try? JSONEncoder().encode(localArchives) else { return }
         defaults.set(data, forKey: Self.archiveKey)
+    }
+
+    private func persistDismissedArchives() {
+        defaults.set(Array(dismissedArchiveKeys).sorted(), forKey: Self.dismissedArchivesKey)
     }
 
     // MARK: - Remote archive synchronisation
@@ -291,6 +354,9 @@ final class MonitorStore: ObservableObject {
     private func mergeRemoteArchives(_ items: [RemoteArchiveEntry]) {
         localArchives.removeAll { $0.remote == true }
         for item in items {
+            guard !dismissedArchiveKeys.contains(Self.dismissedKey(source: archiveSource, taskRef: item.taskRef)) else {
+                continue
+            }
             guard !localArchives.contains(where: {
                 $0.source == archiveSource && $0.taskRef == item.taskRef
                     && $0.executionRef == item.executionRef
@@ -545,8 +611,34 @@ final class MonitorStore: ObservableObject {
         return [task]
     }
 
+    private func resolvedTitle(for root: ObservedTask, latest: ObservedTask) -> String {
+        if let derived = derivedTitles[root.taskRef], !derived.isEmpty {
+            return derived
+        }
+        if let prompt = ConversationTurnStore.shared.prompt(for: root.taskRef),
+           let distilled = TaskTitleFormatter.distill(prompt) {
+            return distilled
+        }
+        if !TaskTitleFormatter.isPlaceholder(root.title),
+           let distilled = TaskTitleFormatter.distill(root.title) {
+            return distilled
+        }
+        if let summary = latest.finalResult?.summary,
+           let distilled = TaskTitleFormatter.distill(summary) {
+            return distilled
+        }
+        if TaskTitleFormatter.isMeaningfulActivityLabel(root.currentActivity.label),
+           let distilled = TaskTitleFormatter.distill(root.currentActivity.label) {
+            return distilled
+        }
+        return TaskTitleFormatter.fallbackLabel(for: root)
+    }
+
     func threadTitle(for task: ObservedTask) -> String {
-        conversationTurns(for: task).first?.titleText ?? task.titleText
+        let turns = conversationTurns(for: task)
+        let root = turns.first ?? task
+        let latest = turns.last ?? task
+        return resolvedTitle(for: root, latest: latest)
     }
 
     /// Linear-style sidebar snapshot: one row per unarchived conversation thread.
@@ -555,10 +647,99 @@ final class MonitorStore: ObservableObject {
         threadIndexSnapshot.threads.compactMap { record -> SidebarThreadSnapshot? in
             let representative = record.latestTurn
             guard !isLocallyArchived(representative) else { return nil }
+            let root = record.turns.first ?? representative
             return SidebarThreadSnapshot(id: record.id,
-                                         title: record.turns.first?.titleText ?? representative.titleText,
+                                         title: resolvedTitle(for: root, latest: representative),
                                          task: representative)
         }
+    }
+
+    // MARK: - Background Title Extraction from P620 Activity
+
+    private func scheduleTitleExtractionIfNeeded() {
+        guard syntheticScenario == nil, let activityService else { return }
+        let currentTime = now()
+        let cooldown: TimeInterval = 30
+        let candidates = threadIndexSnapshot.threads.compactMap { record -> (String, String)? in
+            let root = record.rootTurn
+            guard !isLocallyArchived(record.latestTurn) else { return nil }
+            guard derivedTitles[root.taskRef] == nil else { return nil }
+            guard ConversationTurnStore.shared.prompt(for: root.taskRef) == nil else { return nil }
+            guard TaskTitleFormatter.isPlaceholder(root.title) else { return nil }
+            guard let execRef = root.executionRef, !execRef.isEmpty else { return nil }
+            guard !titleExtractionInFlight.contains(root.taskRef) else { return nil }
+            if let lastAttempt = titleExtractionAttempts[root.taskRef],
+               currentTime.timeIntervalSince(lastAttempt) < cooldown {
+                return nil
+            }
+            return (root.taskRef, execRef)
+        }
+        let batch = Array(candidates.prefix(6))
+        guard !batch.isEmpty else { return }
+
+        for (taskRef, _) in batch {
+            titleExtractionInFlight.insert(taskRef)
+            titleExtractionAttempts[taskRef] = currentTime
+        }
+        let token = sourceToken
+        titleExtractionTask = Task { [weak self] in
+            for (taskRef, execRef) in batch {
+                guard !Task.isCancelled else { break }
+                let extracted: String?
+                if let page = try? await activityService.activity(taskRef, execution: execRef, after: nil, before: nil),
+                   !page.items.isEmpty {
+                    extracted = Self.extractTitle(from: page.items)
+                } else {
+                    extracted = nil
+                }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.titleExtractionInFlight.remove(taskRef)
+                    guard token == self.sourceToken else { return }
+                    if let extracted, !extracted.isEmpty {
+                        self.derivedTitles[taskRef] = extracted
+                        self.persistDerivedTitles()
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func extractTitle(from items: [ActivityMessage]) -> String? {
+        let transcript = ChatTranscriptBuilder.build(from: items)
+        for entry in transcript.entries {
+            if case .user(_, let text, _) = entry,
+               let distilled = TaskTitleFormatter.distill(text) {
+                return distilled
+            }
+        }
+        if let activeStep = transcript.latestPlan?.activeStep?.title,
+           let distilled = TaskTitleFormatter.distill(activeStep) {
+            return distilled
+        }
+        if let firstStep = transcript.latestPlan?.steps.first?.title,
+           let distilled = TaskTitleFormatter.distill(firstStep) {
+            return distilled
+        }
+        for entry in transcript.entries {
+            if case .assistant(_, let text, _, _, _, _) = entry,
+               let distilled = TaskTitleFormatter.distill(text) {
+                return distilled
+            }
+        }
+        return nil
+    }
+
+    private func persistDerivedTitles() {
+        if derivedTitles.count > Self.maxDerivedTitles {
+            let keep = Set(allTasks.map(\.taskRef))
+            let pruned = derivedTitles.filter { keep.contains($0.key) }
+            if pruned.count <= Self.maxDerivedTitles {
+                derivedTitles = pruned
+            }
+        }
+        guard let data = try? JSONEncoder().encode(derivedTitles) else { return }
+        defaults.set(data, forKey: Self.derivedTitlesKey)
     }
 
     /// Advances selection to a newly submitted follow-up turn inside the active thread
@@ -724,7 +905,8 @@ final class MonitorStore: ObservableObject {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return true }
         let prompt = ConversationTurnStore.shared.prompt(for: task.taskRef) ?? ""
-        let haystack = [task.titleText, task.taskRef, task.stage, task.projectText, task.hostText, task.tmuxSession ?? "", prompt]
+        let derived = derivedTitles[task.taskRef] ?? ""
+        let haystack = [derived, task.titleText, task.taskRef, task.stage, task.projectText, task.hostText, task.tmuxSession ?? "", prompt]
             .joined(separator: " ")
             .lowercased()
         return haystack.contains(query.lowercased())
@@ -990,10 +1172,21 @@ final class MonitorStore: ObservableObject {
         start()
     }
 
+    func configureHostChannel(_ sshHost: String) {
+        ObserverHostChannel.setSavedSSHHost(sshHost, for: credentialAccount)
+        pollTask?.cancel()
+        syntheticScenario = nil
+        let built = buildLiveService()
+        service = built
+        networkService = built as? any NetworkObservationServing
+        resetForNewSource()
+        start()
+    }
+
     func addAdditionalNode(label: String, endpoint: String, token: String) throws {
         let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAuth = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedLabel.isEmpty, let url = URL(string: trimmedEndpoint) else {
             throw MonitorError.invalidEndpoint
         }
@@ -1004,7 +1197,13 @@ final class MonitorStore: ObservableObject {
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         let nodeID = slug.isEmpty ? UUID().uuidString.lowercased() : slug
         let node = ManualObserverNode(id: nodeID, label: trimmedLabel, endpoint: trimmedEndpoint)
-        try ObserverKeychain.replace(trimmedToken, account: node.credentialAccount)
+        if !trimmedAuth.isEmpty {
+            if ObserverKeychain.isValidFormat(trimmedAuth) {
+                try ObserverKeychain.replace(trimmedAuth, account: node.credentialAccount)
+            } else {
+                ObserverHostChannel.setSavedSSHHost(trimmedAuth, for: node.credentialAccount)
+            }
+        }
         additionalNodes.removeAll { $0.id == node.id }
         additionalNodes.append(node)
         persistAdditionalNodes()
@@ -1018,6 +1217,7 @@ final class MonitorStore: ObservableObject {
     func removeAdditionalNode(id: String) {
         if let node = additionalNodes.first(where: { $0.id == id }) {
             try? ObserverKeychain.revokeLocal(account: node.credentialAccount)
+            ObserverHostChannel.setSavedSSHHost("", for: node.credentialAccount)
         }
         additionalNodes.removeAll { $0.id == id }
         persistAdditionalNodes()
@@ -1095,6 +1295,10 @@ final class MonitorStore: ObservableObject {
         sourceToken += 1
         listRequestGeneration += 1
         selectionToken += 1
+        titleExtractionTask?.cancel()
+        titleExtractionTask = nil
+        titleExtractionInFlight.removeAll()
+        titleExtractionAttempts.removeAll()
         isRefreshing = false
         navigationHistory = []
         navigationIndex = nil
@@ -1205,6 +1409,7 @@ final class MonitorStore: ObservableObject {
                 ConversationTurnStore.shared.clearPendingFollowUpIfAppeared(in: allTasks)
                 ConversationTurnStore.shared.backfillTurnsIfNeeded(allTasks)
             }
+            scheduleTitleExtractionIfNeeded()
             if selectedRef != nil { await reloadSelected(using: service) }
         } catch {
             guard token == sourceToken, requestGeneration == listRequestGeneration else { return }

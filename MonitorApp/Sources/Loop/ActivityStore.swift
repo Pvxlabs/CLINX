@@ -16,6 +16,16 @@ final class ActivityStore: ObservableObject {
     static let maximumRetainedMessages = 1000
     static let maximumRetainedBytes = 16 * 1024 * 1024
 
+    private struct CachedSnapshot {
+        let retained: [ActivityMessage]
+        let cursor: String?
+        let olderCursor: String?
+    }
+
+    private static var snapshotCache: [String: CachedSnapshot] = [:]
+    private static var snapshotCacheOrder: [String] = []
+    private static let maxCachedSnapshots = 64
+
     /// Visible transcript slice. This is what SwiftUI renders, so it is bounded
     /// independently of how much text the store keeps for budget accounting.
     @Published private(set) var messages: [ActivityMessage] = []
@@ -24,10 +34,12 @@ final class ActivityStore: ObservableObject {
     @Published private(set) var olderCursor: String?
     @Published private(set) var loading = false
     @Published private(set) var reachedLimit = false
+    @Published private(set) var hasCompletedInitialLoad = false
     private(set) var cursor: String?
     private let taskRef: String
     private let executionRef: String
     private let service: (any ActivityServing)?
+    private let cacheKey: String?
     private let sleep: @Sendable (UInt64) async throws -> Void
     private var terminal: Bool
     private var terminalPollsRemaining: Int
@@ -48,6 +60,23 @@ final class ActivityStore: ObservableObject {
         self.sleep = sleep
         self.terminal = terminal
         terminalPollsRemaining = terminal ? 3 : 0
+
+        if let serviceObj = service as AnyObject?, !executionRef.isEmpty {
+            let key = "\(ObjectIdentifier(serviceObj))::\(taskRef)::\(executionRef)"
+            self.cacheKey = key
+            if let cached = Self.snapshotCache[key] {
+                self.retained = cached.retained
+                self.messages = Array(cached.retained.suffix(visibleLimit))
+                self.cursor = cached.cursor
+                self.olderCursor = cached.olderCursor
+                self.hasCompletedInitialLoad = true
+            }
+        } else {
+            self.cacheKey = nil
+            if executionRef.isEmpty || service == nil {
+                self.hasCompletedInitialLoad = true
+            }
+        }
     }
 
     func updateTerminal(_ value: Bool) {
@@ -86,11 +115,19 @@ final class ActivityStore: ObservableObject {
     func refresh(older: Bool = false) async {
         guard !requestInFlight else { return }
         guard !older || !reachedLimit else { return }
-        guard !executionRef.isEmpty else { notice = "No exact execution is available for this task."; return }
-        guard let service else { notice = "Execution feedback is unavailable for this source."; return }
+        guard !executionRef.isEmpty else {
+            hasCompletedInitialLoad = true
+            notice = "No exact execution is available for this task."
+            return
+        }
+        guard let service else {
+            hasCompletedInitialLoad = true
+            notice = "Execution feedback is unavailable for this source."
+            return
+        }
         guard !older || olderCursor != nil else { return }
         let token = generation
-        let wasInitial = cursor == nil
+        let wasInitial = cursor == nil && retained.isEmpty
         lastRefreshSucceeded = false
         requestInFlight = true
         // Background delta polls should not invalidate the transcript twice per request.
@@ -99,6 +136,7 @@ final class ActivityStore: ObservableObject {
         defer {
             requestInFlight = false
             if showLoading { loading = false }
+            if !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
         }
         do {
             let page = try await service.activity(taskRef, execution: executionRef,
@@ -127,6 +165,7 @@ final class ActivityStore: ObservableObject {
               page.source == "CODEX_NATIVE_HISTORY" else { throw MonitorError.incompatibleSchema }
         guard page.availability == "AVAILABLE" else {
             resetWindow(); cursor = nil; olderCursor = nil
+            if !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
             notice = Self.unavailableText(page.reason)
             return
         }
@@ -140,6 +179,7 @@ final class ActivityStore: ObservableObject {
             let overByteLimit = byteCount > Self.maximumRetainedBytes
             guard !overMessageLimit, !overByteLimit else {
                 reachedLimit = true
+                if !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
                 notice = overMessageLimit
                     ? "1,000 messages loaded. Earlier feedback is capped; live final results remain available."
                     : "Activity reached its 16 MB display limit. Earlier feedback is capped; live final results remain available."
@@ -164,6 +204,11 @@ final class ActivityStore: ObservableObject {
         }
         if !older { cursor = page.nextCursor }
         if (older || initial) && olderCursor != page.olderCursor { olderCursor = page.olderCursor }
+        // `@Published` notifies on every assignment, even to an equal value. An
+        // empty background delta must leave the transcript untouched, so only
+        // publish the initial-load transition once.
+        if !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
+        persistSnapshotToCache()
         if hasTerminalMessage {
             terminalTailIncomplete = false
             notice = nil
@@ -171,6 +216,22 @@ final class ActivityStore: ObservableObject {
             notice = nil
         }
         syncStatus.lastFetch = TimestampParser.date(from: page.observedAt) ?? Date()
+    }
+
+    private func persistSnapshotToCache() {
+        guard let key = cacheKey, !retained.isEmpty else { return }
+        if Self.snapshotCache[key] == nil {
+            Self.snapshotCacheOrder.append(key)
+            if Self.snapshotCacheOrder.count > Self.maxCachedSnapshots {
+                let evicted = Self.snapshotCacheOrder.removeFirst()
+                Self.snapshotCache.removeValue(forKey: evicted)
+            }
+        }
+        Self.snapshotCache[key] = CachedSnapshot(
+            retained: retained,
+            cursor: cursor,
+            olderCursor: olderCursor
+        )
     }
 
     /// Publishes only the visible tail. Equality is checked against the last
@@ -185,6 +246,10 @@ final class ActivityStore: ObservableObject {
     private func resetWindow() {
         visibleLimit = Self.liveWindowLimit
         replaceRetained([])
+        if let key = cacheKey {
+            Self.snapshotCache.removeValue(forKey: key)
+            Self.snapshotCacheOrder.removeAll { $0 == key }
+        }
     }
 
     private var hasTerminalMessage: Bool {

@@ -1073,25 +1073,45 @@ enum ChatTranscriptBuilder {
                     rawText: msg.text,
                     date: msg.date
                 ))
-            case .assistant(let text, let isFinal):
+            case .assistant(let rawText, let isFinal):
                 expectUserPromptNext = false
                 expectedInjectedBytes = nil
                 stampLastThinkingDuration(until: msg.date)
                 lastWasThinking = false
                 liveActivityLabel = isFinal ? "Completed" : "Generating response..."
+                let text = isFinal ? stripResultBannerHeader(rawText) : rawText
+                guard !text.isEmpty else { continue }
                 let normNext = normalizeForDedup(text)
                 if isFinal {
-                    if let current = pendingAssistant {
+                    if var current = pendingAssistant {
                         let normCurrent = normalizeForDedup(current.text)
                         if normNext == normCurrent || normCurrent.hasSuffix(normNext) || normCurrent.contains(normNext) {
-                            pendingAssistant?.isFinal = true
-                            pendingAssistant?.date = msg.date ?? current.date
+                            current.isFinal = true
+                            current.date = msg.date ?? current.date
+                            pendingAssistant = current
+                            continue
+                        } else if normNext.contains(normCurrent) {
+                            current.text = text
+                            current.prepared = nil
+                            current.isFinal = true
+                            current.date = msg.date ?? current.date
+                            pendingAssistant = current
                             continue
                         }
-                    } else if let lastAssistant = entries.last(where: { if case .assistant = $0 { return true }; return false }),
-                              case .assistant(_, let prevText, _, _, _, _) = lastAssistant {
+                    } else if let lastIdx = entries.lastIndex(where: { if case .assistant = $0 { return true }; return false }),
+                              case .assistant(let prevID, let prevText, _, let prevDate, _, let prevTrunc) = entries[lastIdx] {
                         let normPrev = normalizeForDedup(prevText)
                         if normNext == normPrev || normPrev.hasSuffix(normNext) || normPrev.contains(normNext) {
+                            continue
+                        } else if normNext.contains(normPrev) {
+                            entries[lastIdx] = .assistant(
+                                id: prevID,
+                                text: text,
+                                prepared: nil,
+                                date: msg.date ?? prevDate,
+                                isFinal: true,
+                                truncated: prevTrunc || msg.truncated
+                            )
                             continue
                         }
                     }
@@ -1099,11 +1119,11 @@ enum ChatTranscriptBuilder {
                 flushGroup()
                 if var current = pendingAssistant {
                     let normCurrent = normalizeForDedup(current.text)
-                    if normNext == normCurrent || normCurrent.hasSuffix(normNext) {
+                    if normNext == normCurrent || normCurrent.hasSuffix(normNext) || normCurrent.contains(normNext) {
                         current.isFinal = current.isFinal || isFinal
                         current.date = msg.date ?? current.date
                         pendingAssistant = current
-                    } else if normNext.hasPrefix(normCurrent) {
+                    } else if normNext.hasPrefix(normCurrent) || normNext.contains(normCurrent) {
                         current.text = text
                         current.prepared = msg.formattedText
                         current.date = msg.date ?? current.date
@@ -1153,6 +1173,28 @@ enum ChatTranscriptBuilder {
             latestPlan: latestPlan,
             liveActivityLabel: liveActivityLabel
         )
+    }
+
+    private static func stripResultBannerHeader(_ raw: String) -> String {
+        let lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        guard let firstNonEmpty = lines.firstIndex(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }) else { return "" }
+        let plainFirst = lines[firstNonEmpty]
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        if plainFirst == "result · completed" ||
+            plainFirst == "result · pass" ||
+            plainFirst == "result · failed" ||
+            plainFirst == "result · cancelled" ||
+            plainFirst.hasPrefix("result · completed ") ||
+            plainFirst.hasPrefix("result · pass ") {
+            return lines[(firstNonEmpty + 1)...]
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func normalizeForDedup(_ text: String) -> String {

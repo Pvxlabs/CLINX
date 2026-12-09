@@ -11,15 +11,66 @@ enum PaneSide: String, Hashable, CaseIterable {
     var title: String { self == .left ? "左侧" : "右侧" }
 }
 
+/// Settings sections rendered inline in the main workspace canvas (Linear style).
+enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
+    case instructions = "Instructions"
+    case connection = "Connection"
+    case ssh = "SSH"
+    case devices = "Devices"
+    case appearance = "Appearance"
+    case shortcuts = "Shortcuts"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .instructions: return "AGENTS & CLAUDE"
+        case .connection: return "节点与连接"
+        case .ssh: return "SSH 主机"
+        case .devices: return "配对设备"
+        case .appearance: return "外观与字体"
+        case .shortcuts: return "快捷键"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .instructions: return "doc.text"
+        case .connection: return "bolt.horizontal"
+        case .ssh: return "terminal"
+        case .devices: return "desktopcomputer"
+        case .appearance: return "circle.lefthalf.filled"
+        case .shortcuts: return "keyboard"
+        }
+    }
+}
+
 /// What one workspace pane shows. A conversation is identified by its thread, not by
 /// the single execution that happened to be observed when it was opened.
 enum PaneTarget: Equatable, Hashable {
     case newChat
+    case archives
+    case settings(SettingsSection)
     case thread(taskRef: String, executionRef: String?)
 
     var isNewChat: Bool {
         if case .newChat = self { return true }
         return false
+    }
+
+    var isArchives: Bool {
+        if case .archives = self { return true }
+        return false
+    }
+
+    var isSettings: Bool {
+        if case .settings = self { return true }
+        return false
+    }
+
+    var settingsSection: SettingsSection? {
+        if case .settings(let section) = self { return section }
+        return nil
     }
 
     var taskRef: String? {
@@ -126,6 +177,10 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var workspaceCollapsed = false
     @Published private(set) var recentLimit = 10
     @Published private(set) var expandedProjects: Set<String>
+    /// When true, the left sidebar switches into Linear-style Settings navigation.
+    @Published private(set) var isSettingsMode = false
+    @Published private(set) var activeSettingsSection: SettingsSection = .instructions
+    private var targetBeforeSettings: PaneTarget?
 
     private let defaults: UserDefaults
     private static let expandedProjectsKey = "monitor.workspace.expandedProjects.v1"
@@ -158,6 +213,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var isFocusedPaneNewChat: Bool { focusedTarget.isNewChat }
+    var isFocusedPaneArchives: Bool { focusedTarget.isArchives }
 
     // MARK: Window layout
 
@@ -222,22 +278,71 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func openNewChat(placement: PanePlacement) {
+        isSettingsMode = false
+        openSystemTarget(.newChat, placement: placement)
+    }
+
+    func openArchives(placement: PanePlacement) {
+        isSettingsMode = false
+        openSystemTarget(.archives, placement: placement)
+    }
+
+    func enterSettings(section: SettingsSection? = nil) {
+        let targetSection = section ?? activeSettingsSection
+        activeSettingsSection = targetSection
+        if !isSettingsMode {
+            targetBeforeSettings = focusedTarget.isSettings ? .newChat : focusedTarget
+            isSettingsMode = true
+        }
+        if !sidebarVisible {
+            sidebarVisible = true
+        }
+        updateActiveTab { tab in
+            self.setFocusedPane(&tab, target: .settings(targetSection))
+        }
+        reconcileSidebarForLayout()
+    }
+
+    func exitSettings() {
+        guard isSettingsMode else { return }
+        isSettingsMode = false
+        let restored = targetBeforeSettings ?? .newChat
+        targetBeforeSettings = nil
+        if focusedTarget.isSettings {
+            updateActiveTab { tab in
+                self.setFocusedPane(&tab, target: restored)
+            }
+        }
+        reconcileSidebarForLayout()
+    }
+
+    func selectTabAndSyncSettings(_ id: UUID) {
+        selectTab(id)
+        if let section = focusedTarget.settingsSection {
+            isSettingsMode = true
+            activeSettingsSection = section
+        } else if isSettingsMode {
+            isSettingsMode = false
+        }
+    }
+
+    private func openSystemTarget(_ target: PaneTarget, placement: PanePlacement) {
         switch placement {
         case .currentPane:
             updateActiveTab { tab in
-                self.setFocusedPane(&tab, target: .newChat)
+                self.setFocusedPane(&tab, target: target)
             }
         case .rightSplit:
             updateActiveTab { tab in
                 if tab.right == nil {
-                    tab.right = WorkspacePane(target: .newChat)
+                    tab.right = WorkspacePane(target: target)
                 } else {
-                    tab.right?.target = .newChat
+                    tab.right?.target = target
                 }
                 tab.focusedSide = .right
             }
         case .newTab:
-            let tab = WorkspaceTab(left: WorkspacePane(target: .newChat), focusedSide: .left)
+            let tab = WorkspaceTab(left: WorkspacePane(target: target), focusedSide: .left)
             tabs.append(tab)
             activeTabID = tab.id
         }
@@ -387,10 +492,20 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func threadTitle(for target: PaneTarget, store: MonitorStore) -> String {
-        guard let task = resolve(target: target, store: store) else {
-            return target.isNewChat ? "New chat" : "加载中…"
+        switch target {
+        case .newChat: return "Start a Loop"
+        case .archives: return "Archived"
+        case .settings(let section): return "Settings › \(section.title)"
+        case .thread(let taskRef, _):
+            if let task = resolve(target: target, store: store) {
+                return store.threadTitle(for: task)
+            }
+            if let prompt = ConversationTurnStore.shared.prompt(for: taskRef),
+               let distilled = TaskTitleFormatter.distill(prompt) {
+                return distilled
+            }
+            return "加载中…"
         }
-        return store.threadTitle(for: task)
     }
 
     func tabTitle(_ tab: WorkspaceTab, store: MonitorStore) -> String {
@@ -464,7 +579,7 @@ final class WorkspaceStore: ObservableObject {
     /// first so a selection change never replaces a pane that already shows that thread.
     private func syncFromSelection(_ ref: String?, store: MonitorStore) {
         guard let ref else {
-            if case .newChat = focusedTarget { return }
+            if focusedTarget.isNewChat || focusedTarget.isArchives || focusedTarget.isSettings { return }
             setFocusedTarget(.newChat)
             return
         }

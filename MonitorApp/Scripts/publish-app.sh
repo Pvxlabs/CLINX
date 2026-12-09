@@ -35,9 +35,9 @@ echo "==> 构建 Loop (release) ${VERSION} / build ${BUILD_NUM}"
 cd "$MONITOR_DIR"
 swift build --disable-sandbox -c release
 BIN_DIR="$(swift build --disable-sandbox -c release --show-bin-path)"
-BINARY="$MONITOR_DIR/.build/release/Loop"
+BINARY="$BIN_DIR/Loop"
 if [ ! -x "$BINARY" ]; then
-    BINARY="$BIN_DIR/Loop"
+    BINARY="$MONITOR_DIR/.build/release/Loop"
 fi
 if [ ! -x "$BINARY" ]; then
     echo "未找到 release 二进制：$BIN_DIR/Loop" >&2

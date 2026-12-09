@@ -11,7 +11,6 @@ struct MonitorRootView: View {
     @ObservedObject var store: MonitorStore
     @StateObject private var updateManager: AppUpdateManager
     @StateObject private var workspace: WorkspaceStore
-    @State private var historyOpen = false
     @State private var listPopover: ListPopover?
     @Environment(\.displayScale) private var displayScale
 
@@ -30,6 +29,7 @@ struct MonitorRootView: View {
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
                     topBar
+                        .zIndex(2)
 
                     HStack(spacing: 0) {
                         if workspace.sidebarVisible && !workspace.usesOverlaySidebar {
@@ -58,30 +58,42 @@ struct MonitorRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
-            .overlay(alignment: .topLeading) { historyOverlay(proxy) }
             .overlay(alignment: .topLeading) { popoverOverlay }
-            .overlay(alignment: .bottomTrailing) {
-                RuntimeStatus(state: store.runtimeStatus, environment: store.runtimeEnvironment)
-                    .help([store.connectivityNote, store.connectivityDetail, store.connectivityTail]
-                        .compactMap { $0 }.joined(separator: " · "))
-                    .padding(.bottom, DS.Metric.workspaceCanvasInset + 8)
-                    .padding(.trailing, DS.Metric.workspaceCanvasInset + 10)
-            }
             .onAppear {
+                SettingsOpener.inlineHandler = { section in
+                    var tx = Transaction()
+                    tx.animation = nil
+                    withTransaction(tx) {
+                        if let section {
+                            workspace.enterSettings(section: section)
+                        } else if workspace.isSettingsMode {
+                            workspace.exitSettings()
+                        } else {
+                            workspace.enterSettings()
+                        }
+                    }
+                }
                 workspace.updateWindowWidth(proxy.size.width)
                 updateManager.start()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .loopOpenSSHSettings)) { _ in
+                var tx = Transaction()
+                tx.animation = nil
+                withTransaction(tx) {
+                    workspace.enterSettings(section: .ssh)
+                }
+            }
             .onChange(of: proxy.size.width) { workspace.updateWindowWidth($0) }
             .onChange(of: store.selectedRef) { _ in workspace.followSelection(store: store) }
-            .onChange(of: listPopover) { if $0 != nil { historyOpen = false } }
-            .onChange(of: historyOpen) { if $0 { listPopover = nil } }
         }
         .background(FullSizeContentConfigurator())
         .onExitCommand {
             if listPopover != nil {
                 listPopover = nil
-            } else if historyOpen {
-                historyOpen = false
+            } else if workspace.isSettingsMode {
+                var tx = Transaction()
+                tx.animation = nil
+                withTransaction(tx) { workspace.exitSettings() }
             } else if store.selectedRef != nil {
                 store.clearSelection()
             }
@@ -91,96 +103,108 @@ struct MonitorRootView: View {
     // MARK: - Header
 
     private var topBar: some View {
-        HStack(spacing: 0) {
-            WindowDragRegion().frame(width: 76)
+        let pinnedSidebar = workspace.sidebarVisible && !workspace.usesOverlaySidebar
 
-            HStack(spacing: 4) {
-                ToolbarIconButton(system: "sidebar.left", size: 14,
-                                  help: workspace.sidebarVisible ? "收起侧边栏  ⌘\\" : "展开侧边栏  ⌘\\",
-                                  active: workspace.sidebarVisible) {
-                    workspace.toggleSidebar()
+        return HStack(spacing: 0) {
+            // Sidebar zone: traffic lights + 3 tools (筛选 / 搜索 / 折叠展开), bounded to sidebar width.
+            HStack(spacing: 0) {
+                WindowDragRegion().frame(width: 84)
+                if pinnedSidebar {
+                    WindowDragRegion()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .keyboardShortcut("\\", modifiers: .command)
-                .accessibilityLabel(workspace.sidebarVisible ? "收起侧边栏" : "展开侧边栏")
+                HStack(spacing: 4) {
+                    if !workspace.isSettingsMode {
+                        ToolbarIconButton(system: "line.3.horizontal.decrease", size: 13.5,
+                                          help: "筛选与排序",
+                                          active: listPopover == .options
+                                            || store.projectFilter != nil
+                                            || store.hostFilter != nil
+                                            || store.view != .recent
+                                            || store.timeWindow != .all
+                                            || store.executionOrder != .activity) {
+                            listPopover = listPopover == .options ? nil : .options
+                        }
+                        .accessibilityLabel("筛选与排序")
 
-                ToolbarIconButton(system: "clock", size: 14, help: "Recently viewed", active: historyOpen) {
-                    historyOpen.toggle()
-                }
-                .accessibilityLabel("Recently viewed")
+                        ToolbarIconButton(system: "magnifyingglass", size: 13,
+                                          help: "搜索会话  ⌘F",
+                                          active: workspace.searchVisible) {
+                            toggleSidebarSearch()
+                        }
+                        .keyboardShortcut("f", modifiers: .command)
+                        .accessibilityLabel("搜索会话")
+                    }
 
-                ToolbarIconButton(system: "archivebox", size: 13.5,
-                                  help: store.archiveSyncActive
-                                    ? "已归档对话 · 已同步 (\(store.currentArchives.count))"
-                                    : "已归档对话 (\(store.currentArchives.count))",
-                                  active: listPopover == .archive) {
-                    listPopover = listPopover == .archive ? nil : .archive
+                    ToolbarIconButton(system: "sidebar.left", size: 14,
+                                      help: workspace.sidebarVisible ? "收起侧边栏  ⌘\\" : "展开侧边栏  ⌘\\",
+                                      active: workspace.sidebarVisible) {
+                        workspace.toggleSidebar()
+                    }
+                    .keyboardShortcut("\\", modifiers: .command)
+                    .accessibilityLabel(workspace.sidebarVisible ? "收起侧边栏" : "展开侧边栏")
                 }
-                .accessibilityLabel("Archived conversations")
-
-                ToolbarIconButton(system: "line.3.horizontal.decrease", size: 13.5,
-                                  help: "筛选与排序",
-                                  active: listPopover == .options
-                                    || store.projectFilter != nil
-                                    || store.hostFilter != nil
-                                    || store.view != .recent
-                                    || store.timeWindow != .all
-                                    || store.executionOrder != .activity) {
-                    listPopover = listPopover == .options ? nil : .options
-                }
-                .accessibilityLabel("Filter and sort")
-
-                ToolbarIconButton(system: "chevron.left", help: "Back  ⌘[") {
-                    store.goBack()
-                }
-                .disabled(!store.canGoBack)
-                .opacity(store.canGoBack ? 1 : 0.35)
-                .accessibilityLabel("Back")
-                .keyboardShortcut("[", modifiers: .command)
-
-                ToolbarIconButton(system: "chevron.right", help: "Forward  ⌘]") {
-                    store.goForward()
-                }
-                .disabled(!store.canGoForward)
-                .opacity(store.canGoForward ? 1 : 0.35)
-                .accessibilityLabel("Forward")
-                .keyboardShortcut("]", modifiers: .command)
+                .padding(.trailing, 8)
             }
-            .padding(.trailing, 8)
+            .frame(width: pinnedSidebar ? DS.Metric.workspaceSidebarWidth : nil, alignment: .leading)
 
-            WorkspaceTabStrip(store: store, workspace: workspace)
-                .padding(.leading, 4)
-                .layoutPriority(1)
+            // Main content zone: tabs start strictly at the main canvas left edge.
+            HStack(spacing: 0) {
+                WorkspaceTabStrip(store: store, workspace: workspace)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 3)
 
-            WindowDragRegion()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                WindowDragRegion()
+                    .frame(minWidth: 36, maxWidth: .infinity, maxHeight: .infinity)
 
-            HStack(spacing: 8) {
-                if updateManager.availableRelease != nil || updateManager.phase != .idle {
-                    AppUpdatePill(manager: updateManager)
+                HStack(spacing: 4) {
+                    if updateManager.availableRelease != nil || updateManager.phase != .idle {
+                        AppUpdatePill(manager: updateManager)
+                            .padding(.trailing, 4)
+                    }
+
+                    ToolbarIconButton(system: "plus", size: 13.5,
+                                      help: "新建 Loop  ⌘T") {
+                        workspace.newTab()
+                    }
+                    .keyboardShortcut("t", modifiers: .command)
+                    .accessibilityLabel("新建 Loop")
+
+                    ToolbarIconButton(system: "rectangle.split.2x1", size: 12.5,
+                                      help: workspace.activeTabHasSplit ? "关闭左右分屏  ⌘D" : "左右分屏  ⌘D",
+                                      active: workspace.activeTabHasSplit) {
+                        workspace.toggleSplit()
+                    }
+                    .keyboardShortcut("d", modifiers: .command)
+                    .accessibilityLabel("切换左右分屏")
+
+                    ToolbarIconButton(system: "gearshape",
+                                      help: workspace.isSettingsMode ? "退出设置  ⌘," : "设置  ⌘,",
+                                      active: workspace.isSettingsMode) {
+                        SettingsOpener.open()
+                    }
+                    .captureGeometry("settings")
                 }
-                ToolbarIconButton(system: "rectangle.split.2x1", size: 12.5,
-                                  help: workspace.activeTabHasSplit ? "关闭左右分屏  ⌘D" : "左右分屏  ⌘D",
-                                  active: workspace.activeTabHasSplit) {
-                    workspace.toggleSplit()
-                }
-                .keyboardShortcut("d", modifiers: .command)
-                .accessibilityLabel("切换左右分屏")
-
-                ToolbarIconButton(system: "arrow.clockwise", help: "Refresh  ⌘R") {
-                    Task { await store.refresh() }
-                }
-                .captureGeometry("refresh")
-
-                ToolbarIconButton(system: "gearshape", help: "Settings  ⌘,") {
-                    SettingsOpener.open()
-                }
-                .captureGeometry("settings")
+                .padding(.trailing, 12)
             }
-            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
         .frame(height: DS.Metric.contentHeaderHeight)
         .captureGeometry("header")
         .background(DS.Palette.canvas)
+    }
+
+    private func toggleSidebarSearch() {
+        var transaction = Transaction()
+        transaction.animation = nil
+        withTransaction(transaction) {
+            if !workspace.sidebarVisible {
+                workspace.toggleSidebar()
+                workspace.searchVisible = true
+            } else {
+                workspace.searchVisible.toggle()
+            }
+        }
     }
 
     // MARK: - Overlays
@@ -211,26 +235,6 @@ struct MonitorRootView: View {
     }
 
     @ViewBuilder
-    private func historyOverlay(_ proxy: GeometryProxy) -> some View {
-        if historyOpen {
-            ZStack(alignment: .topLeading) {
-                Color.clear.contentShape(Rectangle())
-                    .onTapGesture { historyOpen = false }
-                NavigationHistoryView(store: store) { historyOpen = false }
-                    .frame(width: min(520, max(280, proxy.size.width - 140)))
-                    .background(DS.Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
-                    .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
-                    .padding(.top, DS.Metric.contentHeaderHeight)
-                    .padding(.leading, 124)
-            }
-            .ignoresSafeArea()
-        }
-    }
-
-    @ViewBuilder
     private var popoverOverlay: some View {
         if let popover = listPopover {
             ZStack(alignment: .topLeading) {
@@ -247,7 +251,7 @@ struct MonitorRootView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
                 .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
-                .padding(.leading, popover == .archive ? 154 : 188)
+                .padding(.leading, popover == .archive ? 12 : 96)
                 .padding(.top, DS.Metric.contentHeaderHeight)
             }
             .ignoresSafeArea()
@@ -436,9 +440,13 @@ struct PanelShape: InsettableShape {
     }
 }
 
-/// Opens the app's Settings scene (no `SettingsLink` on macOS 13).
+/// Switches the main window directly into Linear-style inline Settings mode (no popup window).
+@MainActor
 enum SettingsOpener {
-    static func open() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    static var inlineHandler: ((SettingsSection?) -> Void)?
+
+    static func open(section: SettingsSection? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        inlineHandler?(section)
     }
 }

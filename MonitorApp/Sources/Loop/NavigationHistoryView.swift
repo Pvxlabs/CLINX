@@ -27,7 +27,7 @@ struct NavigationHistoryView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(visits, id: \.element.id) { index, entry in
                             let task = store.allTasks.first { $0.taskRef == entry.taskRef }
-                            HistoryRow(entry: entry, title: task?.titleText ?? entry.title,
+                            HistoryRow(entry: entry, title: task.map { store.threadTitle(for: $0) } ?? entry.title,
                                        status: task.map { store.status(of: $0) } ?? entry.status) {
                                 store.openHistory(at: index)
                                 dismiss()

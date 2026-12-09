@@ -28,8 +28,14 @@ enum DS {
         static let border = dynamic(0xE4E4E7, 0x23252A)
         /// `--divider`
         static let divider = dynamic(0xEFEFF1, 0x1B1C1F)
-        /// `--text-1`
+        /// `--text-1` (headings & primary UI labels)
         static let textPrimary = dynamic(0x1B1B1F, 0xF7F8F8)
+        /// Editorial body prose & list items — lower contrast than headings to eliminate glare
+        static let textBody = dynamic(0x42454E, 0xABB0BA)
+        /// Inline bold emphasis inside body prose — lifted above body without competing with titles
+        static let textBodyStrong = dynamic(0x22242A, 0xD5D9E1)
+        /// Quiet code & log blocks — small muted tone matching Thought / execution metadata
+        static let codeLogText = dynamic(0x6E727D, 0x7E848F)
         /// `--text-2`
         static let textSecondary = dynamic(0x62626B, 0x8A8F98)
         /// `--text-3`
@@ -42,6 +48,8 @@ enum DS {
         static let hover = dynamic(0xF1F1F3, 0x16171A)
         /// `--synthetic`
         static let synthetic = dynamic(0x9B59D0, 0xB07BE3)
+        /// Recessed container surface for the unfocused pane in split-pane mode (structural focus, zero overlay mask)
+        static let inactivePaneSurface = dynamic(0xF1F2F5, 0x090A0C)
 
         // Status colors
         static let running = dynamic(0x5E6AD2, 0x7C84E8)
@@ -87,7 +95,7 @@ enum DS {
         static let runtimeStatusTrailingInset: CGFloat = 12
 
         /// User correction: halve the former 76pt header + connection band to 38pt.
-        static let contentHeaderHeight: CGFloat = 38
+        static let contentHeaderHeight: CGFloat = 44
 
         // MARK: Workspace shell (Linear-style sidebar + tabs + split panes)
 
@@ -160,3 +168,160 @@ private extension NSColor {
                   alpha: 1)
     }
 }
+
+// MARK: - Split-pane structural focus environment
+
+private struct WorkspacePaneDimmedKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+private struct ActivateWorkspacePaneKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+extension EnvironmentValues {
+    var isWorkspacePaneDimmed: Bool {
+        get { self[WorkspacePaneDimmedKey.self] }
+        set { self[WorkspacePaneDimmedKey.self] = newValue }
+    }
+
+    var activateWorkspacePane: () -> Void {
+        get { self[ActivateWorkspacePaneKey.self] }
+        set { self[ActivateWorkspacePaneKey.self] = newValue }
+    }
+}
+
+// MARK: - Official macOS Native Translucent Popover (NSPopover Liquid Glass)
+
+/// Official AppKit `NSPopover` bridge.
+///
+/// Keeping the hosted SwiftUI content completely transparent (without SwiftUI
+/// `.presentationBackground` tint overrides or opaque card fills) lets AppKit's
+/// `NSPopover` own the authentic macOS frosted-glass material, rim, arrow, and shadow.
+struct NativeFloatingPopover<Content: View>: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    var preferredEdge: NSRectEdge = .maxY
+    @ViewBuilder var content: () -> Content
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    private final class PopoverHostingController: NSHostingController<AnyView> {
+        weak var owningPopover: NSPopover?
+
+        override func viewDidLayout() {
+            super.viewDidLayout()
+            guard let popover = owningPopover, popover.isShown else { return }
+            let fitting = view.fittingSize
+            guard fitting.width > 0, fitting.height > 0 else { return }
+            if abs(popover.contentSize.width - fitting.width) > 0.5 ||
+               abs(popover.contentSize.height - fitting.height) > 0.5 {
+                popover.contentSize = fitting
+            }
+        }
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.presentation = $isPresented
+        coordinator.anchor = view
+
+        if isPresented, let hostWindow = view.window {
+            coordinator.popover.appearance = hostWindow.effectiveAppearance
+            let root = AnyView(
+                content()
+                    .onExitCommand { coordinator.popover.performClose(nil) }
+            )
+            if let host = coordinator.popover.contentViewController as? PopoverHostingController {
+                host.rootView = root
+                let fitting = host.view.fittingSize
+                if fitting.width > 0, fitting.height > 0,
+                   (abs(coordinator.popover.contentSize.width - fitting.width) > 0.5 ||
+                    abs(coordinator.popover.contentSize.height - fitting.height) > 0.5) {
+                    coordinator.popover.contentSize = fitting
+                }
+            } else {
+                let host = PopoverHostingController(rootView: root)
+                host.owningPopover = coordinator.popover
+                host.sizingOptions = [.preferredContentSize]
+                host.view.wantsLayer = true
+                host.view.layer?.backgroundColor = NSColor.clear.cgColor
+                coordinator.popover.contentViewController = host
+            }
+            if !coordinator.popover.isShown, let vc = coordinator.popover.contentViewController {
+                let fitting = vc.view.fittingSize
+                if fitting.width > 0, fitting.height > 0 {
+                    coordinator.popover.contentSize = fitting
+                }
+                coordinator.popover.show(relativeTo: view.bounds, of: view, preferredEdge: preferredEdge)
+                vc.view.window?.isOpaque = false
+                vc.view.window?.backgroundColor = .clear
+                vc.view.window?.makeKey()
+            }
+        } else if coordinator.popover.isShown {
+            coordinator.popover.close()
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.presentation = nil
+        coordinator.popover.close()
+        coordinator.popover.contentViewController = nil
+    }
+
+    @MainActor final class Coordinator: NSObject, NSPopoverDelegate {
+        let popover: NSPopover = {
+            let p = NSPopover()
+            p.behavior = .transient
+            p.animates = true
+            return p
+        }()
+        var presentation: Binding<Bool>?
+        weak var anchor: NSView?
+
+        override init() {
+            super.init()
+            popover.delegate = self
+        }
+
+        func popoverShouldClose(_ popover: NSPopover) -> Bool {
+            guard let event = NSApp.currentEvent,
+                  event.type == .leftMouseDown || event.type == .leftMouseUp,
+                  let anchor,
+                  event.window === anchor.window else {
+                return true
+            }
+            return !anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            popover.contentViewController = nil
+            let binding = presentation
+            Task { @MainActor in
+                if !self.popover.isShown {
+                    binding?.wrappedValue = false
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Presents content inside an official macOS `NSPopover` with pure native frosted glass.
+    /// Note: in AppKit unflipped coordinates, `.maxY` opens above the anchor and `.minY` opens below.
+    func nativeFloatingPopover<Content: View>(
+        isPresented: Binding<Bool>,
+        preferredEdge: NSRectEdge = .maxY,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        background {
+            NativeFloatingPopover(
+                isPresented: isPresented,
+                preferredEdge: preferredEdge,
+                content: content
+            )
+            .allowsHitTesting(false)
+        }
+    }
+}
+

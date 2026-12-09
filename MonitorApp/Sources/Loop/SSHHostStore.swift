@@ -4,6 +4,94 @@ import SwiftUI
 
 // MARK: - Models
 
+struct ComposerAttachment: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let url: URL
+    let name: String
+    let isDirectory: Bool
+    let byteSize: Int64?
+
+    init(url: URL) {
+        self.id = UUID()
+        self.url = url
+        self.name = url.lastPathComponent
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+        self.isDirectory = values?.isDirectory == true
+        self.byteSize = values?.fileSize.map(Int64.init)
+    }
+
+    var isImage: Bool {
+        guard !isDirectory else { return false }
+        let ext = url.pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "webp", "gif", "heic", "tiff", "bmp", "svg"].contains(ext)
+    }
+
+    var symbolName: String {
+        if isDirectory { return "folder.fill" }
+        let ext = url.pathExtension.lowercased()
+        if isImage { return "photo" }
+        if ["pdf"].contains(ext) { return "doc.richtext" }
+        if ["swift", "rs", "py", "ts", "tsx", "js", "json", "toml", "yaml", "yml", "sh", "md", "c", "cpp", "h"].contains(ext) {
+            return "doc.text"
+        }
+        if ["zip", "tar", "gz", "tgz", "xz"].contains(ext) { return "doc.zipper" }
+        return "paperclip"
+    }
+
+    var sizeText: String? {
+        if isDirectory { return "文件夹" }
+        guard let byteSize, byteSize > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: byteSize, countStyle: .file)
+    }
+
+    @MainActor
+    static func pickViaOpenPanel() -> [ComposerAttachment] {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.prompt = "添加附件"
+        panel.message = "选择要附加到当前 Loop 对话的文件、图片或目录"
+        guard panel.runModal() == .OK else { return [] }
+        return panel.urls.map(ComposerAttachment.init(url:))
+    }
+
+    static func composeDisplayPrompt(text: String, attachments: [ComposerAttachment]) -> String {
+        guard !attachments.isEmpty else { return text }
+        let names = attachments.map(\.name).joined(separator: " · ")
+        return "\(text)\n\n📎 \(names)"
+    }
+
+    static func composeWirePrompt(text: String, staged: [(name: String, path: String)]) -> String {
+        guard !staged.isEmpty else { return text }
+        let lines = staged.map { "- \($0.name): \($0.path)" }.joined(separator: "\n")
+        return "\(text)\n\n[Attachments]\n\(lines)"
+    }
+
+    nonisolated static func directoryOrFileSize(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            return (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        }
+        guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else {
+            return 0
+        }
+        var sum: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               vals.isRegularFile == true,
+               let sz = vals.fileSize {
+                sum += Int64(sz)
+            }
+        }
+        return sum
+    }
+}
+
 enum ExecutionTarget: Hashable, Codable {
     case local
     case ssh(alias: String)
@@ -43,6 +131,258 @@ struct CLIProviderOption: Identifiable, Equatable {
         return supported.map { id in
             CLIProviderOption(id: id, label: displayName(for: id), available: normalized.contains(id))
         }
+    }
+}
+
+enum ReasoningEffortLevel: String, CaseIterable, Codable, Identifiable {
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+    case xhigh = "xhigh"
+    case max = "max"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        case .xhigh: return "超高"
+        case .max: return "最高"
+        }
+    }
+
+    var rank: Int {
+        switch self {
+        case .low: return 0
+        case .medium: return 1
+        case .high: return 2
+        case .xhigh: return 3
+        case .max: return 4
+        }
+    }
+}
+
+struct CLIModelPreset: Identifiable, Equatable {
+    /// Empty string `""` represents CLI-configured default model (`settings.json`).
+    let id: String
+    let label: String
+    let shortBadge: String
+    let compactBadge: String
+    let supportedEfforts: [ReasoningEffortLevel]
+    let usesAgyEffortSuffix: Bool
+    let group: Int
+
+    var isCLIDefault: Bool { id.isEmpty }
+    var supportsEffort: Bool { !supportedEfforts.isEmpty }
+
+    func clampedEffort(_ desired: ReasoningEffortLevel) -> ReasoningEffortLevel? {
+        guard !supportedEfforts.isEmpty else { return nil }
+        if supportedEfforts.contains(desired) { return desired }
+        return supportedEfforts.min {
+            abs($0.rank - desired.rank) < abs($1.rank - desired.rank)
+        } ?? supportedEfforts.last
+    }
+
+    func resolvedDispatch(desiredEffort: ReasoningEffortLevel) -> (model: String?, effort: String?) {
+        let effort = clampedEffort(desiredEffort)
+        if usesAgyEffortSuffix, let effort {
+            return ("\(id)-\(effort.rawValue)", effort.rawValue)
+        }
+        let wireModel = id.isEmpty ? nil : id
+        let wireEffort = effort?.rawValue
+        return (wireModel, wireEffort)
+    }
+
+    /// Initial / reset model selection for each CLI.
+    /// `agy` defaults directly to verified `Gemini 4 Neon`; `claude` defaults to CLI config.
+    static func initialModelID(for provider: String) -> String {
+        provider.lowercased() == "agy" ? "gemini-4-neon" : ""
+    }
+
+    /// Exact model catalogs verified against `agy models` & `claude --help` on P620.
+    static func allPresets(for provider: String) -> [CLIModelPreset] {
+        switch provider.lowercased() {
+        case "agy":
+            return [
+                CLIModelPreset(
+                    id: "gemini-4-neon",
+                    label: "Gemini 4 Neon",
+                    shortBadge: "Gemini 4 Neon",
+                    compactBadge: "4 Neon",
+                    supportedEfforts: [.low, .medium, .high, .xhigh],
+                    usesAgyEffortSuffix: true,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "gemini-4-carbon",
+                    label: "Gemini 4 Carbon",
+                    shortBadge: "Gemini 4 Carbon",
+                    compactBadge: "4 Carbon",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: true,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "gemini-4-hydrogen",
+                    label: "Gemini 4 Hydrogen",
+                    shortBadge: "Gemini 4 Hydrogen",
+                    compactBadge: "4 Hydrogen",
+                    supportedEfforts: [.low, .medium, .high, .xhigh],
+                    usesAgyEffortSuffix: true,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "claude-opus-5-5",
+                    label: "Claude Opus 5.5",
+                    shortBadge: "Claude Opus 5.5",
+                    compactBadge: "Opus 5.5",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: true,
+                    group: 2
+                ),
+                CLIModelPreset(
+                    id: "claude-sonnet-5-5",
+                    label: "Claude Sonnet 5.5",
+                    shortBadge: "Claude Sonnet 5.5",
+                    compactBadge: "Sonnet 5.5",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: true,
+                    group: 2
+                ),
+                CLIModelPreset(
+                    id: "gemini-pro-orchestrator-neon",
+                    label: "Orchestrator (Neon)",
+                    shortBadge: "Orchestrator (Neon)",
+                    compactBadge: "Orch Neon",
+                    supportedEfforts: [],
+                    usesAgyEffortSuffix: false,
+                    group: 3
+                ),
+                CLIModelPreset(
+                    id: "gemini-pro-orchestrator",
+                    label: "Orchestrator (Carbon)",
+                    shortBadge: "Orchestrator (Carbon)",
+                    compactBadge: "Orch Carbon",
+                    supportedEfforts: [],
+                    usesAgyEffortSuffix: false,
+                    group: 3
+                ),
+                CLIModelPreset(
+                    id: "gemini-pro-orchestrator-argon",
+                    label: "Orchestrator (Argon)",
+                    shortBadge: "Orchestrator (Argon)",
+                    compactBadge: "Orch Argon",
+                    supportedEfforts: [],
+                    usesAgyEffortSuffix: false,
+                    group: 3
+                ),
+                CLIModelPreset(
+                    id: "",
+                    label: "默认（跟随 CLI 配置）",
+                    shortBadge: "AGY",
+                    compactBadge: "AGY",
+                    supportedEfforts: [.low, .medium, .high, .xhigh],
+                    usesAgyEffortSuffix: false,
+                    group: 0
+                ),
+            ]
+        default:
+            return [
+                CLIModelPreset(
+                    id: "",
+                    label: "默认（跟随 CLI 配置）",
+                    shortBadge: "Claude Code",
+                    compactBadge: "Claude",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 0
+                ),
+                CLIModelPreset(
+                    id: "claude-sonnet-5-5",
+                    label: "Claude Sonnet 5.5",
+                    shortBadge: "Claude Sonnet 5.5",
+                    compactBadge: "Sonnet 5.5",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "claude-opus-5-5",
+                    label: "Claude Opus 5.5",
+                    shortBadge: "Claude Opus 5.5",
+                    compactBadge: "Opus 5.5",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "fable",
+                    label: "Claude Fable 5",
+                    shortBadge: "Claude Fable 5",
+                    compactBadge: "Fable 5",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "claude-haiku-5-5",
+                    label: "Claude Haiku 5.5",
+                    shortBadge: "Claude Haiku 5.5",
+                    compactBadge: "Haiku 5.5",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "deepseek-v4.1-flash",
+                    label: "DeepSeek V4.1 Flash",
+                    shortBadge: "DeepSeek V4.1 Flash",
+                    compactBadge: "DS V4.1",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: false,
+                    group: 2
+                ),
+                CLIModelPreset(
+                    id: "deepseek-v4-pro",
+                    label: "DeepSeek V4 Pro",
+                    shortBadge: "DeepSeek V4 Pro",
+                    compactBadge: "DS V4 Pro",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: false,
+                    group: 2
+                ),
+                CLIModelPreset(
+                    id: "deepseek-flash",
+                    label: "DeepSeek Flash",
+                    shortBadge: "DeepSeek Flash",
+                    compactBadge: "DS Flash",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: false,
+                    group: 2
+                ),
+            ]
+        }
+    }
+
+    static func resolvePreset(for provider: String, modelID: String) -> CLIModelPreset {
+        let list = allPresets(for: provider)
+        if let exact = list.first(where: { $0.id == modelID }) {
+            return exact
+        }
+        // Handle full wire IDs like `gemini-4-neon-xhigh` -> `gemini-4-neon`.
+        for effort in ReasoningEffortLevel.allCases {
+            let suffix = "-\(effort.rawValue)"
+            if modelID.hasSuffix(suffix) {
+                let base = String(modelID.dropLast(suffix.count))
+                if let matched = list.first(where: { $0.id == base }) {
+                    return matched
+                }
+            }
+        }
+        let fallbackID = initialModelID(for: provider)
+        return list.first(where: { $0.id == fallbackID }) ?? list[0]
     }
 }
 
@@ -239,14 +579,14 @@ final class ConversationTurnStore: ObservableObject {
 
     func resolveTarget(for task: ObservedTask, configuredHosts: [SSHHostProfile] = []) -> ExecutionTarget {
         let host = task.hostText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidates = configuredHosts.isEmpty ? SSHConfigManager.discoverHosts() : configuredHosts
-        if let matched = candidates.first(where: { $0.alias.caseInsensitiveCompare(host) == .orderedSame }) {
-            return .ssh(alias: matched.alias)
-        }
         let localName = Host.current().localizedName?.lowercased() ?? ""
         if host.isEmpty || host == "—" || host.lowercased().contains("imac") ||
             (!localName.isEmpty && localName.contains(host.lowercased())) {
             return .local
+        }
+        let resolved = TmuxSessionAccess.resolvedSSHHost(for: host)
+        if !resolved.isEmpty {
+            return .ssh(alias: resolved)
         }
         return .ssh(alias: host)
     }
@@ -637,6 +977,77 @@ enum DispatchClient {
         }.value
     }
 
+    struct TaskResumeInfo: Sendable {
+        let attachCommand: String?
+        let workspace: String?
+        let provider: String?
+        let providerHandle: String?
+    }
+
+    static func fetchTaskResumeInfo(
+        target: ExecutionTarget,
+        taskRef: String
+    ) async -> TaskResumeInfo? {
+        let rpc: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": [
+                "name": "loop_get_task",
+                "arguments": ["task_ref": taskRef],
+            ],
+        ]
+        guard var payload = try? JSONSerialization.data(withJSONObject: rpc) else { return nil }
+        payload.append(0x0A)
+
+        return await Task.detached(priority: .userInitiated) {
+            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec loop-mcp --stdio"
+            let output: (status: Int32, stdout: String, stderr: String)
+            switch target {
+            case .local:
+                output = runProcess(executable: "/bin/sh", arguments: ["-lc", cmd], stdinData: payload)
+            case .ssh(let alias):
+                output = runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-T", alias, cmd],
+                    stdinData: payload
+                )
+            }
+            for line in output.stdout.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("{"),
+                      let data = trimmed.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let result = obj["result"] as? [String: Any],
+                      let structured = result["structuredContent"] as? [String: Any] else { continue }
+                let execDict = structured["execution"] as? [String: Any]
+                let attachNew = (structured["attach_new_command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let attachOld = (structured["attach_command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let tmuxSession = (structured["tmux_session"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let attach: String?
+                if let attachNew, !attachNew.isEmpty {
+                    attach = attachNew
+                } else if let attachOld, !attachOld.isEmpty {
+                    attach = attachOld
+                } else if let tmuxSession, !tmuxSession.isEmpty {
+                    attach = "tmux new -As \(tmuxSession)"
+                } else {
+                    attach = nil
+                }
+                let workspace = (structured["workspace"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let provider = ((structured["provider"] as? String) ?? (execDict?["provider"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let handle = (execDict?["provider_handle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return TaskResumeInfo(
+                    attachCommand: attach,
+                    workspace: (workspace?.isEmpty == false) ? workspace : nil,
+                    provider: (provider?.isEmpty == false) ? provider : nil,
+                    providerHandle: (handle?.isEmpty == false) ? handle : nil
+                )
+            }
+            return nil
+        }.value
+    }
+
     static func fetchTaskWorkspace(
         target: ExecutionTarget,
         taskRef: String
@@ -681,10 +1092,101 @@ enum DispatchClient {
         }.value
     }
 
+    /// Stages user-picked local attachments so the target CLI (`claude` / `agy`) can read them:
+    /// - `.local`: references the local filesystem path directly.
+    /// - `.ssh(alias)`: streams the attachments via `tar` over SSH into `~/.cache/loop-attachments/<batch>/`
+    ///   (outside the git worktree so `git status` stays clean) and returns the remote absolute paths.
+    static func stageAttachments(
+        _ attachments: [ComposerAttachment],
+        target: ExecutionTarget
+    ) async throws -> [(name: String, path: String)] {
+        guard !attachments.isEmpty else { return [] }
+
+        for item in attachments {
+            guard FileManager.default.fileExists(atPath: item.url.path) else {
+                throw DispatchError.invalidArgument("找不到附件文件：\(item.name)")
+            }
+        }
+
+        switch target {
+        case .local:
+            return attachments.map { ($0.name, $0.url.path) }
+
+        case .ssh(let alias):
+            return try await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                let batchID = "\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8).lowercased())"
+                let stagingDir = fm.temporaryDirectory.appendingPathComponent("loop-upload-\(batchID)", isDirectory: true)
+                try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                defer { try? fm.removeItem(at: stagingDir) }
+
+                let maxBytes: Int64 = 150 * 1024 * 1024
+                var totalBytes: Int64 = 0
+                var stagedNames: [(original: String, staged: String)] = []
+                var usedNames: Set<String> = []
+
+                for (index, item) in attachments.enumerated() {
+                    var candidate = item.name.replacingOccurrences(of: "/", with: "_")
+                    if candidate.isEmpty || candidate == "." || candidate == ".." {
+                        candidate = "attachment-\(index + 1)"
+                    }
+                    if usedNames.contains(candidate) {
+                        let ext = (candidate as NSString).pathExtension
+                        let base = (candidate as NSString).deletingPathExtension
+                        candidate = ext.isEmpty ? "\(base)-\(index + 1)" : "\(base)-\(index + 1).\(ext)"
+                    }
+                    usedNames.insert(candidate)
+
+                    let destURL = stagingDir.appendingPathComponent(candidate)
+                    try fm.copyItem(at: item.url, to: destURL)
+                    totalBytes += ComposerAttachment.directoryOrFileSize(at: destURL)
+                    if totalBytes > maxBytes {
+                        throw DispatchError.invalidArgument("附件总大小超过 150 MB 上限，请精简后再试")
+                    }
+                    stagedNames.append((item.name, candidate))
+                }
+
+                let tarOut = runProcess(
+                    executable: "/usr/bin/tar",
+                    arguments: ["-cf", "-", "-C", stagingDir.path, "."],
+                    stdinData: nil,
+                    captureRawStdout: true
+                )
+                guard tarOut.status == 0, let archiveData = tarOut.rawStdout else {
+                    let err = tarOut.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw DispatchError.processFailed(err.isEmpty ? "打包附件失败" : err)
+                }
+
+                let remoteCmd = "set -e; dir=\"$HOME/.cache/loop-attachments/\(batchID)\"; mkdir -p \"$dir\"; tar -xf - -C \"$dir\"; printf 'REMOTE_DIR=%s\\n' \"$dir\""
+                let sshOut = runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-T", alias, remoteCmd],
+                    stdinData: archiveData
+                )
+                guard sshOut.status == 0 else {
+                    let err = sshOut.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw DispatchError.processFailed(err.isEmpty ? "上传附件到 \(alias) 失败（exit \(sshOut.status)）" : err)
+                }
+
+                var remoteDir = "~/.cache/loop-attachments/\(batchID)"
+                for line in sshOut.stdout.components(separatedBy: .newlines) {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.hasPrefix("REMOTE_DIR=") {
+                        let parsed = String(trimmed.dropFirst("REMOTE_DIR=".count))
+                        if !parsed.isEmpty { remoteDir = parsed }
+                    }
+                }
+                return stagedNames.map { ($0.original, "\(remoteDir)/\($0.staged)") }
+            }.value
+        }
+    }
+
     static func submitTask(
         target: ExecutionTarget,
         workspace: String,
         provider: String,
+        model: String? = nil,
+        effort: String? = nil,
         prompt: String,
         title: String?,
         project: String?,
@@ -703,6 +1205,12 @@ enum DispatchClient {
             "workspace": resolvedWorkspace,
             "prompt": prompt,
         ]
+        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            arguments["model"] = model
+        }
+        if let effort = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty {
+            arguments["effort"] = effort
+        }
         if let title, !title.isEmpty { arguments["title"] = title }
         if let project, !project.isEmpty { arguments["project"] = project }
         if let parentTaskID, !parentTaskID.isEmpty { arguments["parent_task_id"] = parentTaskID }
@@ -764,7 +1272,17 @@ enum DispatchClient {
         }.value
     }
 
-    private static func runProcess(executable: String, arguments: [String], stdinData: Data?) -> (Int32, String, String) {
+    static func runProcess(executable: String, arguments: [String], stdinData: Data?) -> (status: Int32, stdout: String, stderr: String) {
+        let raw = runProcess(executable: executable, arguments: arguments, stdinData: stdinData, captureRawStdout: false)
+        return (raw.status, raw.stdout, raw.stderr)
+    }
+
+    static func runProcess(
+        executable: String,
+        arguments: [String],
+        stdinData: Data?,
+        captureRawStdout: Bool
+    ) -> (status: Int32, stdout: String, stderr: String, rawStdout: Data?) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -780,7 +1298,7 @@ enum DispatchClient {
         do {
             try process.run()
         } catch {
-            return (-1, "", error.localizedDescription)
+            return (-1, "", error.localizedDescription, nil)
         }
 
         if let stdinData {
@@ -792,9 +1310,9 @@ enum DispatchClient {
         let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
-        let out = String(data: outData, encoding: .utf8) ?? ""
+        let out = captureRawStdout ? "" : (String(data: outData, encoding: .utf8) ?? "")
         let err = String(data: errData, encoding: .utf8) ?? ""
-        return (process.terminationStatus, out, err)
+        return (process.terminationStatus, out, err, captureRawStdout ? outData : nil)
     }
 }
 
@@ -809,6 +1327,8 @@ final class DispatchStore: ObservableObject {
     private static let selectedTargetKey = "monitor.dispatch.selectedTarget.v1"
     private static let selectedProjectKey = "monitor.dispatch.selectedProject.v1"
     private static let selectedCLIKey = "monitor.dispatch.selectedCLI.v1"
+    private static let selectedModelsByCLIKey = "monitor.dispatch.selectedModelsByCLI.v2"
+    private static let selectedEffortsByCLIKey = "monitor.dispatch.selectedEffortsByCLI.v2"
 
     @Published var hosts: [SSHHostProfile] = []
     @Published var localWorkspaceRoot: String
@@ -826,6 +1346,12 @@ final class DispatchStore: ObservableObject {
         didSet { saveSelection() }
     }
     @Published var selectedCLI: String = "claude" {
+        didSet { saveSelection() }
+    }
+    @Published var selectedModelsByCLI: [String: String] = [:] {
+        didSet { saveSelection() }
+    }
+    @Published var selectedEffortsByCLI: [String: String] = [:] {
         didSet { saveSelection() }
     }
 
@@ -856,7 +1382,85 @@ final class DispatchStore: ObservableObject {
         }
         self.selectedProject = defaults.string(forKey: Self.selectedProjectKey) ?? ""
         self.selectedCLI = defaults.string(forKey: Self.selectedCLIKey) ?? "claude"
+        if let modelData = defaults.data(forKey: Self.selectedModelsByCLIKey),
+           let decodedModels = try? JSONDecoder().decode([String: String].self, from: modelData) {
+            self.selectedModelsByCLI = decodedModels
+        }
+        if let effortData = defaults.data(forKey: Self.selectedEffortsByCLIKey),
+           let decodedEfforts = try? JSONDecoder().decode([String: String].self, from: effortData) {
+            self.selectedEffortsByCLI = decodedEfforts
+        }
+        sanitizeModelAndEffortSelections()
         syncProjectAndCLIForSelectedTarget()
+    }
+
+    private func sanitizeModelAndEffortSelections() {
+        for provider in ["claude", "agy"] {
+            let validIDs = Set(CLIModelPreset.allPresets(for: provider).map(\.id))
+            if let saved = selectedModelsByCLI[provider], !validIDs.contains(saved) {
+                selectedModelsByCLI[provider] = CLIModelPreset.initialModelID(for: provider)
+            } else if selectedModelsByCLI[provider] == nil {
+                selectedModelsByCLI[provider] = CLIModelPreset.initialModelID(for: provider)
+            }
+            let preset = activeModelPreset(for: provider)
+            let current = selectedEffort(for: provider)
+            if let clamped = preset.clampedEffort(current), clamped != current {
+                selectedEffortsByCLI[provider] = clamped.rawValue
+            }
+        }
+    }
+
+    func selectedModelID(for provider: String) -> String {
+        let key = provider.lowercased()
+        let valid = CLIModelPreset.allPresets(for: key)
+        if let stored = selectedModelsByCLI[key], valid.contains(where: { $0.id == stored }) {
+            return stored
+        }
+        return CLIModelPreset.initialModelID(for: key)
+    }
+
+    func setSelectedModelID(_ id: String, for provider: String) {
+        let key = provider.lowercased()
+        selectedModelsByCLI[key] = id
+        let preset = CLIModelPreset.resolvePreset(for: key, modelID: id)
+        if let clamped = preset.clampedEffort(selectedEffort(for: key)) {
+            selectedEffortsByCLI[key] = clamped.rawValue
+        }
+    }
+
+    func activeModelPreset(for provider: String) -> CLIModelPreset {
+        CLIModelPreset.resolvePreset(for: provider, modelID: selectedModelID(for: provider))
+    }
+
+    func selectedEffort(for provider: String) -> ReasoningEffortLevel {
+        let key = provider.lowercased()
+        let raw = selectedEffortsByCLI[key].flatMap(ReasoningEffortLevel.init(rawValue:)) ?? .high
+        let preset = activeModelPreset(for: key)
+        return preset.clampedEffort(raw) ?? .high
+    }
+
+    func setSelectedEffort(_ effort: ReasoningEffortLevel, for provider: String) {
+        let key = provider.lowercased()
+        let preset = activeModelPreset(for: key)
+        let resolved = preset.clampedEffort(effort) ?? effort
+        selectedEffortsByCLI[key] = resolved.rawValue
+    }
+
+    func resolvedDispatchConfig(for provider: String) -> (model: String?, effort: String?) {
+        let preset = activeModelPreset(for: provider)
+        return preset.resolvedDispatch(desiredEffort: selectedEffort(for: provider))
+    }
+
+    func hasNonDefaultModelOrEffort(for provider: String) -> Bool {
+        let key = provider.lowercased()
+        let initialID = CLIModelPreset.initialModelID(for: key)
+        return selectedModelID(for: key) != initialID || selectedEffort(for: key) != .high
+    }
+
+    func resetModelAndEffort(for provider: String) {
+        let key = provider.lowercased()
+        selectedModelsByCLI[key] = CLIModelPreset.initialModelID(for: key)
+        selectedEffortsByCLI[key] = ReasoningEffortLevel.high.rawValue
     }
 
     func mergeDiscoveredSSHConfig() {
@@ -1024,15 +1628,23 @@ final class DispatchStore: ObservableObject {
         }
     }
 
-    func submitNewTask(prompt: String, monitor: MonitorStore) async -> Bool {
-        await submitNewTaskReference(prompt: prompt, monitor: monitor) != nil
+    func submitNewTask(
+        prompt: String,
+        attachments: [ComposerAttachment] = [],
+        monitor: MonitorStore
+    ) async -> Bool {
+        await submitNewTaskReference(prompt: prompt, attachments: attachments, monitor: monitor) != nil
     }
 
     /// Same submission path as `submitNewTask`, returning the accepted task reference so
     /// a workspace pane can follow the freshly created turn.
-    func submitNewTaskReference(prompt: String, monitor: MonitorStore) async -> String? {
+    func submitNewTaskReference(
+        prompt: String,
+        attachments: [ComposerAttachment] = [],
+        monitor: MonitorStore
+    ) async -> String? {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPrompt.isEmpty else { return nil }
+        guard !trimmedPrompt.isEmpty || !attachments.isEmpty else { return nil }
         let workspace = selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !workspace.isEmpty else {
             submitError = "请先选择一个项目目录"
@@ -1043,18 +1655,27 @@ final class DispatchStore: ObservableObject {
         submitError = nil
         defer { isSubmitting = false }
 
+        let basePrompt = trimmedPrompt.isEmpty ? "请查看并处理以下附件：" : trimmedPrompt
         let projectName = (workspace as NSString).lastPathComponent
-        let titleLine = trimmedPrompt.components(separatedBy: .newlines).first ?? trimmedPrompt
-        let shortTitle = String(titleLine.prefix(48))
+        let titleSeed = trimmedPrompt.isEmpty
+            ? "附件 · \(attachments.first?.name ?? "文件")"
+            : (trimmedPrompt.components(separatedBy: .newlines).first ?? trimmedPrompt)
+        let shortTitle = String(titleSeed.prefix(48))
         let structuredTitle = "\(projectName)「\(shortTitle)」"
         let nowISO = ISO8601DateFormatter().string(from: Date())
+        let displayPrompt = ComposerAttachment.composeDisplayPrompt(text: basePrompt, attachments: attachments)
 
         do {
+            let staged = try await DispatchClient.stageAttachments(attachments, target: selectedTarget)
+            let wirePrompt = ComposerAttachment.composeWirePrompt(text: basePrompt, staged: staged)
+            let resolved = resolvedDispatchConfig(for: selectedCLI)
             let taskRef = try await DispatchClient.submitTask(
                 target: selectedTarget,
                 workspace: workspace,
                 provider: selectedCLI,
-                prompt: trimmedPrompt,
+                model: resolved.model,
+                effort: resolved.effort,
+                prompt: wirePrompt,
                 title: structuredTitle,
                 project: projectName,
                 parentTaskID: nil,
@@ -1062,7 +1683,7 @@ final class DispatchStore: ObservableObject {
             )
             ConversationTurnStore.shared.record(
                 taskRef: taskRef,
-                prompt: trimmedPrompt,
+                prompt: displayPrompt,
                 parentTaskID: nil,
                 host: selectedTarget.isSSH ? selectedTarget.displayName : "imac",
                 createdAt: nowISO
@@ -1093,12 +1714,14 @@ final class DispatchStore: ObservableObject {
         task: ObservedTask,
         threadIdentity: String? = nil,
         prompt: String,
+        attachments: [ComposerAttachment] = [],
         monitor: MonitorStore
     ) async -> Bool {
         await submitFollowUpReference(
             task: task,
             threadIdentity: threadIdentity,
             prompt: prompt,
+            attachments: attachments,
             monitor: monitor
         ) != nil
     }
@@ -1108,11 +1731,14 @@ final class DispatchStore: ObservableObject {
         task: ObservedTask,
         threadIdentity: String? = nil,
         prompt: String,
+        attachments: [ComposerAttachment] = [],
         monitor: MonitorStore
     ) async -> String? {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPrompt.isEmpty else { return nil }
+        guard !trimmedPrompt.isEmpty || !attachments.isEmpty else { return nil }
 
+        let basePrompt = trimmedPrompt.isEmpty ? "请查看并处理以下附件：" : trimmedPrompt
+        let displayPrompt = ComposerAttachment.composeDisplayPrompt(text: basePrompt, attachments: attachments)
         let resolvedThreadID = threadIdentity ?? monitor.threadIdentity(for: task)
         let target = targetForTask(task)
         let provider = normalizedProvider(for: task)
@@ -1124,7 +1750,7 @@ final class DispatchStore: ObservableObject {
             id: pendingID,
             threadIdentity: resolvedThreadID,
             parentTaskRef: task.taskRef,
-            prompt: trimmedPrompt,
+            prompt: displayPrompt,
             sentAt: sentAt,
             assignedTaskRef: nil
         )
@@ -1134,14 +1760,19 @@ final class DispatchStore: ObservableObject {
         defer { isSubmitting = false }
 
         do {
+            let staged = try await DispatchClient.stageAttachments(attachments, target: target)
+            let wirePrompt = ComposerAttachment.composeWirePrompt(text: basePrompt, staged: staged)
             let rootTitle = monitor.threadTitle(for: task)
+            let resolved = resolvedDispatchConfig(for: provider)
             let taskRef: String
             do {
                 taskRef = try await DispatchClient.submitTask(
                     target: target,
                     workspace: task.projectText,
                     provider: provider,
-                    prompt: trimmedPrompt,
+                    model: resolved.model,
+                    effort: resolved.effort,
+                    prompt: wirePrompt,
                     title: rootTitle,
                     project: task.workspaceName,
                     parentTaskID: task.taskRef,
@@ -1157,7 +1788,9 @@ final class DispatchStore: ObservableObject {
                         target: target,
                         workspace: latest.projectText,
                         provider: provider,
-                        prompt: trimmedPrompt,
+                        model: resolved.model,
+                        effort: resolved.effort,
+                        prompt: wirePrompt,
                         title: rootTitle,
                         project: latest.workspaceName,
                         parentTaskID: latest.taskRef,
@@ -1170,7 +1803,7 @@ final class DispatchStore: ObservableObject {
 
             ConversationTurnStore.shared.record(
                 taskRef: taskRef,
-                prompt: trimmedPrompt,
+                prompt: displayPrompt,
                 parentTaskID: task.taskRef,
                 host: task.hostText,
                 createdAt: ISO8601DateFormatter().string(from: sentAt)
@@ -1246,6 +1879,12 @@ final class DispatchStore: ObservableObject {
         }
         defaults.set(selectedProject, forKey: Self.selectedProjectKey)
         defaults.set(selectedCLI, forKey: Self.selectedCLIKey)
+        if let modelData = try? JSONEncoder().encode(selectedModelsByCLI) {
+            defaults.set(modelData, forKey: Self.selectedModelsByCLIKey)
+        }
+        if let effortData = try? JSONEncoder().encode(selectedEffortsByCLI) {
+            defaults.set(effortData, forKey: Self.selectedEffortsByCLIKey)
+        }
     }
 }
 

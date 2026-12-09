@@ -27,16 +27,16 @@ struct LoopApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
         .commands { commands }
-
-        Settings {
-            MonitorSettingsView(store: store)
-                .environmentObject(dispatch)
-                .font(DS.Font.body)
-        }
-
     }
 
     @CommandsBuilder private var commands: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") {
+                appDelegate.showMonitor()
+                SettingsOpener.open()
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
         CommandGroup(after: .toolbar) {
             Button("Refresh Now") { Task { await store.refresh() } }
                 .keyboardShortcut("r", modifiers: .command)

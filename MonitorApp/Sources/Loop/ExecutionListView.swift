@@ -437,11 +437,13 @@ struct ToolbarIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: system)
-                .font(.system(size: size))
-                .foregroundStyle(active || hovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                .font(.system(size: size, weight: .regular))
+                .foregroundStyle(active || hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
                 .frame(width: 28, height: 26)
-                .background(RoundedRectangle(cornerRadius: 6)
-                    .fill(active ? DS.Palette.hover : (hovering ? DS.Palette.hover : .clear)))
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(active ? 0.10 : (hovering ? 0.065 : 0)))
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

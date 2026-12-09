@@ -28,65 +28,69 @@ struct ObservationActivityView: View {
             }
             .foregroundStyle(DS.Palette.textSecondary)
             .padding(.horizontal, 24).padding(.vertical, 12)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    if let error = feed.error {
-                        Text(error).foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    if let response = feed.renderedHistory.response {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("\(ProviderDisplay.name(for: feed.detail?.item.provider)) · Session response")
-                                .font(DS.Font.metaEmphasis)
-                            ActivityTextBody(text: response.text, prepared: response.markdown)
+            GeometryReader { geo in
+                let horizontalPadding: CGFloat = geo.size.width < 640 ? 20 : 32
+                let contentWidth = max(160, min(ActivityMarkdownView.readingWidth, floor(geo.size.width - horizontalPadding * 2)))
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        if let error = feed.error {
+                            Text(error).foregroundStyle(DS.Palette.textSecondary)
                         }
-                    } else {
-                        Text(feed.selectedID == nil ? "Loading session feedback…" :
-                             "No assistant feedback is available in the received session history.")
-                            .foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    if feed.context?.nextCursor != nil {
-                        Button("Load earlier session response") { Task { await feed.loadContext(older: true) } }
-                            .buttonStyle(.plain).foregroundStyle(DS.Palette.accent)
-                    }
-                    if !feed.renderedHistory.updates.isEmpty || feed.activityCursor != nil {
-                        Rectangle().fill(DS.Palette.border).frame(height: 1)
-                        Button {
-                            updatesExpanded.toggle()
-                        } label: {
-                            Label("Recorded updates · \(feed.renderedHistory.updates.count)",
-                                  systemImage: updatesExpanded ? "chevron.down" : "chevron.right")
-                                .font(DS.Font.metaEmphasis)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(updatesExpanded ? "Expanded" : "Collapsed")
-                        if updatesExpanded {
-                            // Direct lazy children: a nested eager stack would lay out
-                            // every Markdown table even when it is off screen.
-                            ForEach(feed.renderedHistory.updates.suffix(visibleUpdates)) { entry in
-                                RecordedObservationUpdateView(entry: entry).equatable()
+                        if let response = feed.renderedHistory.response {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("\(ProviderDisplay.name(for: feed.detail?.item.provider)) · Session response")
+                                    .font(DS.Font.metaEmphasis)
+                                ActivityTextBody(text: response.text, prepared: response.markdown)
                             }
-                            if feed.renderedHistory.updates.count > visibleUpdates ||
-                                feed.activityCursor != nil {
-                                Button("Load earlier updates") {
-                                    visibleUpdates = min(400, visibleUpdates + 50)
-                                    Task { await feed.loadActivity() }
-                                }
+                        } else {
+                            Text(feed.selectedID == nil ? "Loading session feedback…" :
+                                 "No assistant feedback is available in the received session history.")
+                                .foregroundStyle(DS.Palette.textSecondary)
+                        }
+                        if feed.context?.nextCursor != nil {
+                            Button("Load earlier session response") { Task { await feed.loadContext(older: true) } }
                                 .buttonStyle(.plain).foregroundStyle(DS.Palette.accent)
+                        }
+                        if !feed.renderedHistory.updates.isEmpty || feed.activityCursor != nil {
+                            Rectangle().fill(DS.Palette.border).frame(height: 1)
+                            Button {
+                                updatesExpanded.toggle()
+                            } label: {
+                                Label("Recorded updates · \(feed.renderedHistory.updates.count)",
+                                      systemImage: updatesExpanded ? "chevron.down" : "chevron.right")
+                                    .font(DS.Font.metaEmphasis)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(updatesExpanded ? "Expanded" : "Collapsed")
+                            if updatesExpanded {
+                                // Direct lazy children: a nested eager stack would lay out
+                                // every Markdown table even when it is off screen.
+                                ForEach(feed.renderedHistory.updates.suffix(visibleUpdates)) { entry in
+                                    RecordedObservationUpdateView(entry: entry).equatable()
+                                }
+                                if feed.renderedHistory.updates.count > visibleUpdates ||
+                                    feed.activityCursor != nil {
+                                    Button("Load earlier updates") {
+                                        visibleUpdates = min(400, visibleUpdates + 50)
+                                        Task { await feed.loadActivity() }
+                                    }
+                                    .buttonStyle(.plain).foregroundStyle(DS.Palette.accent)
+                                }
                             }
                         }
+                        if feed.context?.contextStatus == "UNCACHED_CONTENT_UNAVAILABLE" {
+                            Text("Source text is unavailable. Showing received session records.")
+                                .foregroundStyle(DS.Palette.textSecondary)
+                        }
+                        Text("Read-only session history · status is shown above")
+                            .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
                     }
-                    if feed.context?.contextStatus == "UNCACHED_CONTENT_UNAVAILABLE" {
-                        Text("Source text is unavailable. Showing received session records.")
-                            .foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    Text("Read-only session history · status is shown above")
-                        .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .frame(width: contentWidth, alignment: .leading)
+                    .padding(.horizontal, horizontalPadding).padding(.top, 20).padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
                 }
-                .font(DS.Font.meta)
-                .foregroundStyle(DS.Palette.textPrimary)
-                .frame(maxWidth: ActivityMarkdownView.readingWidth, alignment: .leading)
-                .padding(.horizontal, 32).padding(.top, 16).padding(.bottom, 32)
-                .frame(maxWidth: .infinity)
             }
         }
         .task {

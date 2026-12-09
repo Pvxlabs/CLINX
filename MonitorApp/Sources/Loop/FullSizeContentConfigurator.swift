@@ -1,8 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// One full-size content surface. AppKit lays out its titlebar again on resize and
-/// activation, so reconcile native button geometry after each window update.
+/// Configures a native full-size transparent titlebar window on macOS 26/27:
+/// - Does NOT attach an empty `NSToolbar` (an empty `NSToolbar` overlays an AppKit
+///   toolbar view across the top of the window and swallows/covers custom SwiftUI
+///   header buttons on the left side!).
+/// - Vertically centers the native traffic-light buttons cleanly inside our 44pt
+///   header height while preserving macOS 27's modern Liquid Glass button styling
+///   (enabled by linking against SDK 26.5 + `minos 26.0`).
 struct FullSizeContentConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { WindowBackingView() }
 
@@ -16,6 +21,9 @@ struct FullSizeContentConfigurator: NSViewRepresentable {
         }
         if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
         if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+        if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+        // Ensure no empty NSToolbar intercepts hit-testing or hides our left header buttons.
+        if window.toolbar != nil { window.toolbar = nil }
         // The header starts native window dragging explicitly. Background dragging makes AppKit
         // traverse the animated SwiftUI content to rebuild drag regions every frame.
         if window.isMovableByWindowBackground { window.isMovableByWindowBackground = false }
@@ -28,11 +36,7 @@ struct FullSizeContentConfigurator: NSViewRepresentable {
         guard let container = buttons.first?.superview, let parent = container.superview,
               buttons.allSatisfy({ $0.superview === container }) else { return }
 
-        // Enlarge the actual titlebar container, keeping its window-space top fixed.
-        // Moving buttons below a 28pt container alone clips their native hit regions.
         let height = DS.Metric.contentHeaderHeight
-        // The button view and its enclosing titlebar container both clip at the
-        // native 28pt height. Resize outer-to-inner, without touching the theme frame.
         for view in [parent, container] {
             guard let superview = view.superview else { continue }
             if abs(view.frame.height - height) > 0.01 {

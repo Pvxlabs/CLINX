@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Loop",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("26.0")],
     products: [.executable(name: "Loop", targets: ["Loop"])],
     dependencies: [
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", exact: "2.4.1")

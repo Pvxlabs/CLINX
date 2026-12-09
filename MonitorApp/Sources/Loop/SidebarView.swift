@@ -22,6 +22,88 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        Group {
+            if workspace.isSettingsMode {
+                settingsSidebar
+            } else {
+                threadsSidebar
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DS.Palette.canvas)
+        .captureGeometry("sidebar")
+        .onChange(of: workspace.searchVisible) { visible in
+            if visible {
+                DispatchQueue.main.async { searchFocused = true }
+            } else {
+                workspace.searchText = ""
+                searchFocused = false
+            }
+        }
+    }
+
+    // MARK: - Linear-style Settings Mode Sidebar
+
+    private var settingsSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withoutAnimation { workspace.exitSettings() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                    Text("返回应用")
+                        .interfaceFont(size: 13, weight: .medium)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    settingsGroup("执行与指令", items: [.instructions])
+                    settingsGroup("节点与网络", items: [.connection, .ssh, .devices])
+                    settingsGroup("偏好设置", items: [.appearance, .shortcuts])
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+                .padding(.bottom, 16)
+            }
+            .focusEffectDisabledIfAvailable()
+        }
+    }
+
+    private func settingsGroup(_ title: String, items: [SettingsSection]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(DS.Font.sectionLabel)
+                .foregroundStyle(DS.Palette.textTertiary)
+                .padding(.horizontal, 8)
+                .frame(height: 24, alignment: .leading)
+
+            ForEach(items) { item in
+                SidebarNavRow(
+                    system: item.symbol,
+                    title: item.title,
+                    selected: workspace.activeSettingsSection == item
+                ) {
+                    withoutAnimation { workspace.enterSettings(section: item) }
+                }
+            }
+        }
+    }
+
+    // MARK: - Threads Mode Sidebar
+
+    private var threadsSidebar: some View {
         let all = workspace.sidebarThreads(store: store).filter(matchesSearch)
         let running = WorkspaceStore.sortedByActivity(all.filter(\.isRunning))
         let recent = WorkspaceStore.sortedByActivity(all.filter { !$0.isRunning })
@@ -42,8 +124,12 @@ struct SidebarView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    newChatRow
-                        .id("nav::new-chat")
+                    VStack(alignment: .leading, spacing: 2) {
+                        newChatRow
+                            .id("nav::new-chat")
+                        archivedRow
+                            .id("nav::archived")
+                    }
 
                     if !runningRows.isEmpty {
                         groupGap
@@ -71,112 +157,24 @@ struct SidebarView: View {
             }
             .focusEffectDisabledIfAvailable()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.Palette.canvas)
-        .captureGeometry("sidebar")
-        .onChange(of: workspace.searchVisible) { visible in
-            if !visible { searchFocused = false }
-        }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 2) {
-            nodeMenu
-            Spacer(minLength: 4)
-            searchButton
-            newChatButton
+        HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .strokeBorder(DS.Palette.textPrimary, lineWidth: 2.5)
+                .frame(width: 17, height: 17)
+            Text("Loop")
+                .interfaceFont(size: 20, weight: .semibold)
+                .foregroundStyle(DS.Palette.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 8)
-        .frame(height: DS.Metric.sidebarHeaderHeight)
-    }
-
-    private var nodeMenu: some View {
-        Menu {
-            Button {
-                Task { await store.refresh() }
-            } label: {
-                Label("刷新节点状态", systemImage: "arrow.clockwise")
-            }
-            Divider()
-            Button {
-                openSettings(tab: "Devices")
-            } label: {
-                Label("设备与连接设置…", systemImage: "desktopcomputer")
-            }
-            Button {
-                openSettings(tab: "SSH")
-            } label: {
-                Label("SSH 主机设置…", systemImage: "terminal")
-            }
-            if store.linkedDeviceID != nil {
-                Divider()
-                Button("断开已配对设备", role: .destructive) {
-                    store.disconnectPairedDevice()
-                }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(store.runtimeStatus.color)
-                    .frame(width: 7, height: 7)
-                Text(nodeName)
-                    .interfaceFont(size: 12, weight: .semibold)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(DS.Palette.textTertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("节点状态与连接设置")
-    }
-
-    private var nodeName: String {
-        let name = store.linkedDeviceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return "Loop · \(name.isEmpty ? "P620" : name)"
-    }
-
-    private var searchButton: some View {
-        Button(action: toggleSearch) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(workspace.searchVisible ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-                .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6)
-                    .fill(workspace.searchVisible ? DS.Palette.hover : Color.clear))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .keyboardShortcut("f", modifiers: .command)
-        .help("搜索会话  ⌘F")
-        .accessibilityLabel("搜索会话")
-    }
-
-    private var newChatButton: some View {
-        Button {
-            let flags = NSEvent.modifierFlags
-            withoutAnimation {
-                workspace.openNewChat(placement: flags.contains(.option) ? .rightSplit : .currentPane)
-            }
-        } label: {
-            Image(systemName: "square.and.pencil")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(DS.Palette.textSecondary)
-                .frame(width: 24, height: 24)
-                .background(Circle().strokeBorder(DS.Palette.border, lineWidth: 1))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help("新建对话（Option + 点击：在右侧分屏打开）")
-        .accessibilityLabel("新建对话")
+        .padding(.horizontal, 12)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
     }
 
     private var searchBar: some View {
@@ -207,39 +205,31 @@ struct SidebarView: View {
         .padding(.bottom, 6)
     }
 
-    private func toggleSearch() {
-        withoutAnimation {
-            workspace.searchVisible.toggle()
-        }
-        if workspace.searchVisible {
-            DispatchQueue.main.async { searchFocused = true }
-        } else {
-            workspace.searchText = ""
-            searchFocused = false
-        }
-    }
-
-    private func openSettings(tab: String?) {
-        if let tab {
-            UserDefaults.standard.set(tab, forKey: "monitor.settingsTab")
-        }
-        SettingsOpener.open()
-        if tab == "SSH" {
-            NotificationCenter.default.post(name: .loopOpenSSHSettings, object: nil)
-        }
-    }
 
     // MARK: - Quick entry
 
     private var newChatRow: some View {
         SidebarNavRow(
-            system: "square.and.pencil",
-            title: "New chat",
+            system: "plus",
+            title: "Loop",
             selected: workspace.isFocusedPaneNewChat
         ) {
             let flags = NSEvent.modifierFlags
             withoutAnimation {
                 workspace.openNewChat(placement: flags.contains(.option) ? .rightSplit : .currentPane)
+            }
+        }
+    }
+
+    private var archivedRow: some View {
+        SidebarNavRow(
+            system: "archivebox",
+            title: "Archived",
+            selected: workspace.isFocusedPaneArchives
+        ) {
+            let flags = NSEvent.modifierFlags
+            withoutAnimation {
+                workspace.openArchives(placement: flags.contains(.option) ? .rightSplit : .currentPane)
             }
         }
     }
@@ -356,6 +346,7 @@ struct SidebarView: View {
             thread: thread,
             indent: indent,
             selected: focusedIdentity == thread.id,
+            canArchive: store.canArchive(thread.task),
             onOpen: { open(thread) },
             onOpenPane: {
                 withoutAnimation {
@@ -507,6 +498,7 @@ private struct SidebarThreadRow: View {
     let thread: WorkspaceSidebarThread
     let indent: CGFloat
     let selected: Bool
+    let canArchive: Bool
     let onOpen: () -> Void
     let onOpenPane: () -> Void
     let onOpenRight: () -> Void
@@ -514,38 +506,64 @@ private struct SidebarThreadRow: View {
     let onArchive: () -> Void
 
     @State private var hovering = false
+    @State private var archiveHovering = false
 
     var body: some View {
-        Button(action: onOpen) {
-            HStack(spacing: 6) {
-                StatusGlyphView(glyph: thread.status.glyph,
-                                color: thread.status.color,
-                                size: 10)
-                    .frame(width: 16, height: 16)
-                Text(thread.title)
-                    .interfaceFont(size: 12.5)
-                    .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
+        HStack(spacing: 2) {
+            Button(action: onOpen) {
+                HStack(spacing: 6) {
+                    StatusGlyphView(glyph: thread.status.glyph,
+                                    color: thread.status.color,
+                                    size: 10)
+                        .frame(width: 16, height: 16)
+                    Text(thread.title)
+                        .interfaceFont(size: 12.5)
+                        .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, indent)
+                .padding(.trailing, hovering && canArchive ? 2 : 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: DS.Metric.sidebarRowHeight)
+                .contentShape(Rectangle())
             }
-            .padding(.leading, indent)
-            .padding(.trailing, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: DS.Metric.sidebarRowHeight)
-            .background(RoundedRectangle(cornerRadius: 6)
-                .fill(selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : Color.clear)))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .focusable(false)
+
+            if hovering && canArchive {
+                Button(action: onArchive) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(archiveHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .frame(width: 20, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 4)
+                            .fill(archiveHovering ? DS.Palette.surfaceSecondary : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { archiveHovering = $0 }
+                .padding(.trailing, 4)
+                .help("归档会话")
+                .accessibilityLabel("归档会话")
+            }
         }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .onHover { hovering = $0 }
+        .frame(height: DS.Metric.sidebarRowHeight)
+        .background(RoundedRectangle(cornerRadius: 6)
+            .fill(selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : Color.clear)))
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hovering = inside
+            if !inside { archiveHovering = false }
+        }
         .help("\(thread.title)\n\(thread.task.projectText) · \(thread.task.hostText) · \(thread.task.providerDisplayName)")
         .contextMenu {
             Button("在当前窗格打开", action: onOpenPane)
             Button("在右侧分屏打开", action: onOpenRight)
             Button("在新标签页打开", action: onOpenTab)
-            if thread.status.canArchiveLocally {
+            if canArchive {
                 Divider()
                 Button("归档会话", action: onArchive)
             }

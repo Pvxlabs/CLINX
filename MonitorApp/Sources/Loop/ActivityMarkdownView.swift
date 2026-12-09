@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 import MarkdownUI
 
-/// One reading style for native session responses and exact execution feedback.
-/// Uses an AppKit TextKit 1 `NSTextView` (with strongly retained `NSTextStorage`
-/// and `NSLayoutManager`) for prose, lists, code blocks and standard tables
-/// (<= 6 columns) so users can drag-select and copy across multiple lines,
-/// paragraphs, bullets and cells continuously. Ultra-wide tables (7+ columns)
-/// retain horizontal scrolling via `MarkdownUI`.
+/// Editorial reading layout for assistant responses and session transcripts:
+/// - **Prose segments** (headings, subheadings, paragraphs, lists, blockquotes) render via
+///   AppKit TextKit 1 (`SelectableRichMarkdownView`) with clear visual contrast between
+///   bright titles (`DS.Palette.textPrimary`) and softer lower-contrast body prose (`DS.Palette.textBody`).
+/// - **Code & log blocks** render in a quiet rounded container with smaller monospaced font
+///   and muted lighter color (`DS.Palette.codeLogText`), matching the calm `Thought` lines above.
+/// - **Tables** render inside a framed rounded card (`ActivityTableCardView`) with distinct header
+///   shading, crisp borders, and generous vertical spacing isolating the table from surrounding prose.
 struct ActivityMarkdownView: View, Equatable {
     let text: String
     let prepared: MarkdownContent?
@@ -22,29 +24,563 @@ struct ActivityMarkdownView: View, Equatable {
         lhs.text == rhs.text && lhs.preferences.style == rhs.preferences.style
     }
 
-    private var requiresHorizontalTableScroll: Bool {
-        SelectableMarkdownRenderer.containsWideTable(text, maxColumns: 6)
-    }
-
     var body: some View {
-        Group {
-            if requiresHorizontalTableScroll, let prepared {
-                Markdown(prepared)
-                    .markdownTheme(ActivityThemeCache.theme(for: preferences.style))
-                    .markdownImageProvider(ActivityImagePlaceholder())
-                    .markdownInlineImageProvider(ActivityImagePlaceholder())
-                    .lineLimit(nil)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                SelectableRichMarkdownView(text: text, style: preferences.style)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        let blocks = ActivityMarkdownBlockParser.split(
+            ActivityMarkdownBlockParser.stripDuplicateResultTail(text)
+        )
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .prose(let markdown):
+                    SelectableRichMarkdownView(text: markdown, style: preferences.style)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .codeBlock(_, let code):
+                    ActivityCodeLogBlockView(code: code, style: preferences.style)
+                case .table(let headers, let rows):
+                    ActivityTableCardView(headers: headers, rows: rows, style: preferences.style)
+                        .padding(.top, 2)
+                        .padding(.bottom, 4)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
 
     static let readingWidth: CGFloat = 800
+}
+
+// MARK: - Block-Level Editorial Views (Code/Log Box & Framed Table Card)
+
+private struct ActivityCodeLogBlockView: View {
+    let code: String
+    let style: TypographyStyle
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
+
+    var body: some View {
+        SelectableInlineTextView(
+            text: code,
+            style: style,
+            monospaced: true,
+            fontSizeOverride: max(10.5, style.monoSize - 2.0),
+            colorOverride: DS.Palette.codeLogText,
+            lineSpacingOverride: 3.5
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary.opacity(isPaneDimmed ? 0.30 : 0.55))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(DS.Palette.border.opacity(isPaneDimmed ? 0.45 : 0.85), lineWidth: 1)
+        )
+    }
+}
+
+private struct ActivityTableCardView: View {
+    let headers: [String]
+    let rows: [[String]]
+    let style: TypographyStyle
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
+
+    private var columnCount: Int {
+        max(1, max(headers.count, rows.map(\.count).max() ?? 0))
+    }
+
+    private var allRows: [[String]] {
+        var matrix: [[String]] = []
+        matrix.append((0..<columnCount).map { col in col < headers.count ? headers[col] : "" })
+        for row in rows {
+            matrix.append((0..<columnCount).map { col in col < row.count ? row[col] : "" })
+        }
+        return matrix
+    }
+
+    var body: some View {
+        let matrix = allRows
+        let cellSize = max(11.5, style.bodySize - 1.5)
+        let headerSize = max(11.0, style.bodySize - 2.0)
+
+        ActivityAdaptiveTableContainer(columnCount: columnCount) {
+            ActivityTableGridLayout(columnCount: columnCount, rowCount: matrix.count) {
+                ForEach(0..<matrix.count, id: \.self) { rowIdx in
+                    ForEach(0..<columnCount, id: \.self) { colIdx in
+                        ActivityTableCellView(
+                            rawText: matrix[rowIdx][colIdx],
+                            style: style,
+                            fontSize: rowIdx == 0 ? headerSize : cellSize,
+                            isHeader: rowIdx == 0
+                        )
+                    }
+                }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary.opacity(0.32))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1)
+        )
+        .saturation(isPaneDimmed ? 0.35 : 1.0)
+        .opacity(isPaneDimmed ? 0.48 : 1.0)
+    }
+}
+
+/// Wraps ultra-wide tables in a horizontal scroll view while keeping normal 1–5 column tables
+/// directly constrained to the card width so columns always span 100% edge-to-edge.
+private struct ActivityAdaptiveTableContainer<Content: View>: View {
+    let columnCount: Int
+    @ViewBuilder var content: () -> Content
+    @State private var containerWidth: CGFloat = 0
+
+    private var minReadableWidth: CGFloat {
+        CGFloat(columnCount) * 104
+    }
+
+    var body: some View {
+        let requiresScroll = columnCount > 5 || (containerWidth > 0 && minReadableWidth > containerWidth)
+        Group {
+            if requiresScroll {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    content()
+                        .frame(minWidth: max(containerWidth, minReadableWidth))
+                }
+            } else {
+                content()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { containerWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { newWidth in
+                        if abs(containerWidth - newWidth) > 0.5 {
+                            containerWidth = newWidth
+                        }
+                    }
+            }
+        )
+    }
+}
+
+/// Individual table cell backed by deterministic AppKit TextKit 1 measurement (`IntrinsicTextHostView`)
+/// so multi-line cell heights are exact at the final column width and never overlap adjacent rows.
+private struct ActivityTableCellView: View {
+    let rawText: String
+    let style: TypographyStyle
+    let fontSize: CGFloat
+    let isHeader: Bool
+
+    var body: some View {
+        SelectableTableCellTextView(
+            rawText: rawText,
+            style: style,
+            fontSize: fontSize,
+            isHeader: isHeader
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 14)
+        .padding(.vertical, isHeader ? 9 : 9.5)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(isHeader ? DS.Palette.surfaceSecondary.opacity(0.92) : Color.clear)
+        .overlay(alignment: .top) {
+            if !isHeader {
+                Rectangle()
+                    .fill(DS.Palette.border.opacity(0.85))
+                    .frame(height: 1)
+            }
+        }
+    }
+}
+
+private struct SelectableTableCellTextView: NSViewRepresentable {
+    let rawText: String
+    let style: TypographyStyle
+    let fontSize: CGFloat
+    let isHeader: Bool
+
+    func makeNSView(context: Context) -> IntrinsicTextHostView {
+        let host = IntrinsicTextHostView(initialWidth: 180)
+        host.textView.onActivatePane = context.environment.activateWorkspacePane
+        apply(to: host)
+        return host
+    }
+
+    func updateNSView(_ nsView: IntrinsicTextHostView, context: Context) {
+        nsView.textView.onActivatePane = context.environment.activateWorkspacePane
+        apply(to: nsView)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IntrinsicTextHostView, context: Context) -> CGSize? {
+        if proposal.width == nil {
+            let singleLine = MarkdownTableMetrics.estimatedWidth(
+                for: rawText,
+                fontSize: fontSize,
+                isHeader: isHeader
+            )
+            let naturalTextWidth = max(44, singleLine - MarkdownTableMetrics.cellHorizontalPadding)
+            return CGSize(width: naturalTextWidth, height: ceil(fontSize + 6))
+        }
+        return nsView.measure(proposedWidth: proposal.width)
+    }
+
+    private func apply(to host: IntrinsicTextHostView) {
+        let tv = host.textView
+        let sig = "cell|\(isHeader)|\(fontSize)|\(style.rawSignature)|\(rawText)"
+        guard tv.renderSignature != sig else { return }
+        let oldSelection = tv.selectedRange()
+        tv.renderSignature = sig
+
+        let pStyle = NSMutableParagraphStyle()
+        pStyle.lineSpacing = isHeader ? 2.0 : 3.0
+        let attributed = SelectableMarkdownRenderer.formatCellInline(
+            rawText,
+            style: style,
+            fontSize: fontSize,
+            isHeader: isHeader,
+            paragraphStyle: pStyle
+        )
+        tv.backingStorage.setAttributedString(attributed)
+        if oldSelection.length > 0,
+           NSMaxRange(oldSelection) <= (tv.string as NSString).length {
+            tv.setSelectedRange(oldSelection)
+        }
+        host.invalidateMeasureCache()
+        host.needsLayout = true
+        tv.needsDisplay = true
+    }
+}
+
+/// Deterministic two-pass table grid layout:
+/// 1. Resolves column widths that ALWAYS sum to the full proposed container width (zero right-side gap).
+/// 2. Measures every cell's exact TextKit 1 wrapped height at its resolved column width (zero vertical overlap).
+private struct ActivityTableGridLayout: Layout {
+    let columnCount: Int
+    let rowCount: Int
+
+    private struct Metrics {
+        let columnWidths: [CGFloat]
+        let rowHeights: [CGFloat]
+        let totalWidth: CGFloat
+        let totalHeight: CGFloat
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let metrics = computeMetrics(proposal: proposal, subviews: subviews)
+        return CGSize(width: metrics.totalWidth, height: metrics.totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let effectiveProposal = ProposedViewSize(width: bounds.width, height: proposal.height)
+        let metrics = computeMetrics(proposal: effectiveProposal, subviews: subviews)
+        guard subviews.count >= rowCount * columnCount else { return }
+
+        var y = bounds.minY
+        for row in 0..<rowCount {
+            let rowHeight = metrics.rowHeights[row]
+            var x = bounds.minX
+            for col in 0..<columnCount {
+                let colWidth = metrics.columnWidths[col]
+                let index = row * columnCount + col
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: colWidth, height: rowHeight)
+                )
+                x += colWidth
+            }
+            y += rowHeight
+        }
+    }
+
+    private func computeMetrics(proposal: ProposedViewSize, subviews: Subviews) -> Metrics {
+        guard columnCount > 0, rowCount > 0, subviews.count >= rowCount * columnCount else {
+            return Metrics(columnWidths: [], rowHeights: [], totalWidth: 0, totalHeight: 0)
+        }
+
+        // 1. Measure natural single-line width per column (including horizontal cell padding).
+        var naturalWidths = [CGFloat](repeating: 88, count: columnCount)
+        for row in 0..<rowCount {
+            for col in 0..<columnCount {
+                let idx = row * columnCount + col
+                let ideal = subviews[idx].sizeThatFits(.unspecified).width
+                naturalWidths[col] = min(560, max(naturalWidths[col], ceil(ideal)))
+            }
+        }
+
+        let naturalSum = naturalWidths.reduce(0, +)
+        let targetWidth: CGFloat
+        if let proposed = proposal.width, proposed.isFinite, proposed > 120 {
+            targetWidth = floor(proposed)
+        } else {
+            targetWidth = max(320, naturalSum)
+        }
+
+        // 2. Solve column widths so `sum(columnWidths) == targetWidth` (or `>= targetWidth` if ultra-narrow).
+        let minColWidth: CGFloat = min(88, floor(targetWidth / CGFloat(max(1, columnCount))))
+        var columnWidths = naturalWidths
+
+        if abs(naturalSum - targetWidth) <= 1 {
+            columnWidths = naturalWidths
+        } else if naturalSum < targetWidth {
+            // Stretch proportionally so header fill & row dividers reach the right border seamlessly.
+            let extra = targetWidth - naturalSum
+            let weights = naturalWidths.map { max(1, $0) }
+            let weightSum = weights.reduce(0, +)
+            var allocated: CGFloat = 0
+            for col in 0..<columnCount {
+                if col == columnCount - 1 {
+                    columnWidths[col] = max(minColWidth, targetWidth - allocated)
+                } else {
+                    let add = floor(extra * (weights[col] / weightSum))
+                    columnWidths[col] = naturalWidths[col] + add
+                    allocated += columnWidths[col]
+                }
+            }
+        } else {
+            // Compress wide prose columns while protecting compact key/command columns.
+            let fairShare = targetWidth / CGFloat(columnCount)
+            let compactCap = columnCount == 2 ? min(290, targetWidth * 0.44) : fairShare * 0.92
+            var locked = [Bool](repeating: false, count: columnCount)
+            var lockedSum: CGFloat = 0
+            var flexNaturalSum: CGFloat = 0
+
+            for col in 0..<columnCount {
+                if naturalWidths[col] <= compactCap {
+                    locked[col] = true
+                    columnWidths[col] = max(minColWidth, naturalWidths[col])
+                    lockedSum += columnWidths[col]
+                } else {
+                    flexNaturalSum += naturalWidths[col]
+                }
+            }
+
+            let remaining = targetWidth - lockedSum
+            let flexIndices = (0..<columnCount).filter { !locked[$0] }
+            if flexIndices.isEmpty || remaining <= CGFloat(flexIndices.count) * minColWidth {
+                var allocated: CGFloat = 0
+                for col in 0..<columnCount {
+                    if col == columnCount - 1 {
+                        columnWidths[col] = max(minColWidth, targetWidth - allocated)
+                    } else {
+                        let w = max(minColWidth, floor(targetWidth * (naturalWidths[col] / max(1, naturalSum))))
+                        columnWidths[col] = w
+                        allocated += w
+                    }
+                }
+            } else {
+                var allocated = lockedSum
+                for (offset, col) in flexIndices.enumerated() {
+                    if offset == flexIndices.count - 1 {
+                        columnWidths[col] = max(minColWidth, targetWidth - allocated)
+                    } else {
+                        let share = floor(remaining * (naturalWidths[col] / max(1, flexNaturalSum)))
+                        let w = max(minColWidth, share)
+                        columnWidths[col] = w
+                        allocated += w
+                    }
+                }
+            }
+        }
+
+        // 3. Measure exact wrapped height of every cell at its resolved column width.
+        var rowHeights = [CGFloat](repeating: 34, count: rowCount)
+        for row in 0..<rowCount {
+            var tallest: CGFloat = row == 0 ? 34 : 36
+            for col in 0..<columnCount {
+                let idx = row * columnCount + col
+                let measured = subviews[idx].sizeThatFits(
+                    ProposedViewSize(width: columnWidths[col], height: nil)
+                )
+                tallest = max(tallest, ceil(measured.height))
+            }
+            rowHeights[row] = tallest
+        }
+
+        let totalWidth = columnWidths.reduce(0, +)
+        let totalHeight = rowHeights.reduce(0, +)
+        return Metrics(
+            columnWidths: columnWidths,
+            rowHeights: rowHeights,
+            totalWidth: totalWidth,
+            totalHeight: totalHeight
+        )
+    }
+}
+
+// MARK: - Top-Level Markdown Block Splitter
+
+private enum ActivityMarkdownBlock: Equatable {
+    case prose(String)
+    case codeBlock(language: String?, code: String)
+    case table(headers: [String], rows: [[String]])
+}
+
+private enum ActivityMarkdownBlockParser {
+    /// Removes duplicate `Result · COMPLETED` / `Result · PASS` tail sections when an historical
+    /// transcript concatenated both the assistant reply and the identical final result summary.
+    static func stripDuplicateResultTail(_ raw: String) -> String {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        for idx in lines.indices {
+            let plain = lines[idx]
+                .replacingOccurrences(of: "**", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if isResultBannerLine(plain) {
+                let before = lines[..<idx].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                let after = lines[(idx + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if before.isEmpty {
+                    return after
+                }
+                if after.isEmpty {
+                    return before
+                }
+                let normBefore = compact(before)
+                let normAfter = compact(after)
+                if normBefore == normAfter || normBefore.contains(normAfter) || normAfter.contains(normBefore) {
+                    return normAfter.count > normBefore.count ? after : before
+                }
+            }
+        }
+        return raw
+    }
+
+    private static func isResultBannerLine(_ plain: String) -> Bool {
+        let lower = plain.lowercased()
+        return lower == "result · completed" ||
+            lower == "result · pass" ||
+            lower == "result · failed" ||
+            lower == "result · cancelled" ||
+            lower.hasPrefix("result · completed ") ||
+            lower.hasPrefix("result · pass ")
+    }
+
+    private static func compact(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    static func split(_ markdown: String) -> [ActivityMarkdownBlock] {
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var blocks: [ActivityMarkdownBlock] = []
+        var proseBuffer: [String] = []
+        var idx = 0
+
+        func flushProse() {
+            while proseBuffer.first?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                proseBuffer.removeFirst()
+            }
+            while proseBuffer.last?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                proseBuffer.removeLast()
+            }
+            guard !proseBuffer.isEmpty else { return }
+            blocks.append(.prose(proseBuffer.joined(separator: "\n")))
+            proseBuffer.removeAll(keepingCapacity: true)
+        }
+
+        while idx < lines.count {
+            let rawLine = lines[idx]
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+
+            // 1. Fenced code / log block
+            if trimmed.hasPrefix("```") {
+                flushProse()
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                idx += 1
+                var codeLines: [String] = []
+                while idx < lines.count {
+                    let candidate = lines[idx]
+                    if candidate.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                        idx += 1
+                        break
+                    }
+                    codeLines.append(candidate)
+                    idx += 1
+                }
+                while codeLines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+                    codeLines.removeLast()
+                }
+                if !codeLines.isEmpty {
+                    blocks.append(.codeBlock(
+                        language: lang.isEmpty ? nil : lang,
+                        code: codeLines.joined(separator: "\n")
+                    ))
+                }
+                continue
+            }
+
+            // 2. Markdown table
+            if trimmed.hasPrefix("|"),
+               idx + 1 < lines.count,
+               SelectableMarkdownRenderer.isTableSeparatorRow(lines[idx + 1].trimmingCharacters(in: .whitespaces)) {
+                flushProse()
+                let headers = SelectableMarkdownRenderer.splitTableRow(trimmed)
+                idx += 2
+                var dataRows: [[String]] = []
+                while idx < lines.count {
+                    let rowTrimmed = lines[idx].trimmingCharacters(in: .whitespaces)
+                    guard rowTrimmed.hasPrefix("|") else { break }
+                    if !SelectableMarkdownRenderer.isTableSeparatorRow(rowTrimmed) {
+                        dataRows.append(SelectableMarkdownRenderer.splitTableRow(rowTrimmed))
+                    }
+                    idx += 1
+                }
+                blocks.append(.table(headers: headers, rows: dataRows))
+                continue
+            }
+
+            // 3. 4-space indented code/log block (when preceded by blank line or start of doc, not a list continuation)
+            let prevTrimmed = proseBuffer.last?.trimmingCharacters(in: .whitespaces) ?? ""
+            if (rawLine.hasPrefix("    ") || rawLine.hasPrefix("\t")),
+               !trimmed.isEmpty,
+               prevTrimmed.isEmpty,
+               SelectableMarkdownRenderer.parseListItem(rawLine) == nil {
+                flushProse()
+                var indentedLines: [String] = []
+                while idx < lines.count {
+                    let candidate = lines[idx]
+                    let candTrim = candidate.trimmingCharacters(in: .whitespaces)
+                    if candTrim.isEmpty {
+                        // Keep internal blank lines only if more indented lines follow immediately
+                        if idx + 1 < lines.count,
+                           (lines[idx + 1].hasPrefix("    ") || lines[idx + 1].hasPrefix("\t")),
+                           !lines[idx + 1].trimmingCharacters(in: .whitespaces).isEmpty {
+                            indentedLines.append("")
+                            idx += 1
+                            continue
+                        }
+                        break
+                    }
+                    guard candidate.hasPrefix("    ") || candidate.hasPrefix("\t") else { break }
+                    if candidate.hasPrefix("    ") {
+                        indentedLines.append(String(candidate.dropFirst(4)))
+                    } else {
+                        indentedLines.append(String(candidate.dropFirst(1)))
+                    }
+                    idx += 1
+                }
+                if !indentedLines.isEmpty {
+                    blocks.append(.codeBlock(language: nil, code: indentedLines.joined(separator: "\n")))
+                }
+                continue
+            }
+
+            proseBuffer.append(rawLine)
+            idx += 1
+        }
+
+        flushProse()
+        return blocks
+    }
 }
 
 @MainActor
@@ -92,7 +628,9 @@ struct ActivityPlainTextView: View {
             SelectableInlineTextView(
                 text: text,
                 style: preferences.style,
-                monospaced: monospaced
+                monospaced: monospaced,
+                fontSizeOverride: monospaced ? max(10.5, preferences.style.monoSize - 1.5) : nil,
+                colorOverride: monospaced ? DS.Palette.codeLogText : DS.Palette.textBody
             )
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -111,6 +649,12 @@ class RetainedTextKit1TextView: NSTextView {
     let backingLayout: NSLayoutManager
     let backingContainer: NSTextContainer
     var renderSignature: String = ""
+    var onActivatePane: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onActivatePane?()
+        super.mouseDown(with: event)
+    }
 
     init(initialWidth: CGFloat, scrollable: Bool) {
         let width = max(80, initialWidth)
@@ -179,7 +723,7 @@ final class IntrinsicTextHostView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(initialWidth: CGFloat = ActivityMarkdownView.readingWidth) {
+    init(initialWidth: CGFloat = 520) {
         self.textView = PassthroughSelectableTextView(initialWidth: initialWidth)
         super.init(frame: NSRect(x: 0, y: 0, width: initialWidth, height: 22))
         wantsLayer = true
@@ -226,7 +770,9 @@ final class IntrinsicTextHostView: NSView {
     }
 
     func measure(proposedWidth: CGFloat?) -> CGSize {
-        let width = round(max(40, proposedWidth ?? ActivityMarkdownView.readingWidth))
+        let fallbackWidth = bounds.width > 60 ? bounds.width : 520
+        let resolvedProposal = (proposedWidth?.isFinite == true) ? proposedWidth : nil
+        let width = round(max(40, resolvedProposal ?? fallbackWidth))
         let sig = textView.renderSignature
         if sig == cachedMeasureSignature && abs(width - cachedMeasuredWidth) < 0.5 {
             return cachedMeasuredSize
@@ -260,13 +806,14 @@ struct SelectableScrollTextView: NSViewRepresentable {
 
     private var desiredHeight: CGFloat {
         let lineCount = max(1, text.reduce(into: 1) { count, ch in if ch == "\n" { count += 1 } })
-        let lineHeight = (monospaced ? style.monoSize : style.bodySize) + 7
+        let lineHeight = (monospaced ? max(10.5, style.monoSize - 1.5) : style.bodySize) + 7
         let estimated = CGFloat(lineCount) * lineHeight + 18
         return min(maxHeight, max(64, estimated))
     }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
+        scroll.wantsLayer = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
@@ -275,13 +822,20 @@ struct SelectableScrollTextView: NSViewRepresentable {
 
         let tv = RetainedTextKit1TextView(initialWidth: 480, scrollable: true)
         tv.isRichText = false
+        tv.onActivatePane = context.environment.activateWorkspacePane
         scroll.documentView = tv
+        scroll.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
         apply(to: tv)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let targetAlpha: CGFloat = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
+        if abs(scroll.alphaValue - targetAlpha) > 0.01 {
+            scroll.alphaValue = targetAlpha
+        }
         guard let tv = scroll.documentView as? RetainedTextKit1TextView else { return }
+        tv.onActivatePane = context.environment.activateWorkspacePane
         apply(to: tv)
     }
 
@@ -297,13 +851,13 @@ struct SelectableScrollTextView: NSViewRepresentable {
         tv.renderSignature = sig
 
         let font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: style.monoSize, weight: .regular)
+            ? NSFont.monospacedSystemFont(ofSize: max(10.5, style.monoSize - 1.5), weight: .regular)
             : SelectableMarkdownRenderer.baseFont(for: style)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
         let attr = NSAttributedString(string: text, attributes: [
             .font: font,
-            .foregroundColor: NSColor(DS.Palette.textSecondary),
+            .foregroundColor: NSColor(DS.Palette.codeLogText),
             .paragraphStyle: paragraph,
         ])
         tv.backingStorage.setAttributedString(attr)
@@ -319,14 +873,24 @@ struct SelectableInlineTextView: NSViewRepresentable {
     let text: String
     let style: TypographyStyle
     var monospaced: Bool = false
+    var fontSizeOverride: CGFloat? = nil
+    var colorOverride: Color? = nil
+    var lineSpacingOverride: CGFloat? = nil
 
     func makeNSView(context: Context) -> IntrinsicTextHostView {
         let host = IntrinsicTextHostView()
+        host.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
+        host.textView.onActivatePane = context.environment.activateWorkspacePane
         apply(to: host)
         return host
     }
 
     func updateNSView(_ nsView: IntrinsicTextHostView, context: Context) {
+        let targetAlpha: CGFloat = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
+        if abs(nsView.alphaValue - targetAlpha) > 0.01 {
+            nsView.alphaValue = targetAlpha
+        }
+        nsView.textView.onActivatePane = context.environment.activateWorkspacePane
         apply(to: nsView)
     }
 
@@ -336,19 +900,22 @@ struct SelectableInlineTextView: NSViewRepresentable {
 
     private func apply(to host: IntrinsicTextHostView) {
         let tv = host.textView
-        let sig = "plain|\(monospaced)|\(style.rawSignature)|\(text)"
+        let resolvedSize = fontSizeOverride ?? (monospaced ? style.monoSize : style.bodySize)
+        let hasColorOverride = colorOverride != nil
+        let sig = "plain|\(monospaced)|\(resolvedSize)|\(hasColorOverride)|\(style.rawSignature)|\(text)"
         guard tv.renderSignature != sig else { return }
         let oldSelection = tv.selectedRange()
         tv.renderSignature = sig
 
         let font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: style.monoSize, weight: .regular)
-            : SelectableMarkdownRenderer.baseFont(for: style)
+            ? NSFont.monospacedSystemFont(ofSize: resolvedSize, weight: .regular)
+            : SelectableMarkdownRenderer.baseFont(for: style, size: resolvedSize)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = max(2, style.paragraphSpacing * 0.45)
+        paragraph.lineSpacing = lineSpacingOverride ?? max(3, style.paragraphSpacing * 0.65)
+        let targetColor = colorOverride ?? DS.Palette.textPrimary
         let attributed = NSAttributedString(string: text, attributes: [
             .font: font,
-            .foregroundColor: NSColor(DS.Palette.textPrimary),
+            .foregroundColor: NSColor(targetColor),
             .paragraphStyle: paragraph,
         ])
         tv.backingStorage.setAttributedString(attributed)
@@ -357,7 +924,6 @@ struct SelectableInlineTextView: NSViewRepresentable {
             tv.setSelectedRange(oldSelection)
         }
         host.invalidateMeasureCache()
-        host.invalidateIntrinsicContentSize()
         host.needsLayout = true
         tv.needsDisplay = true
     }
@@ -369,11 +935,18 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> IntrinsicTextHostView {
         let host = IntrinsicTextHostView()
+        host.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
+        host.textView.onActivatePane = context.environment.activateWorkspacePane
         apply(to: host)
         return host
     }
 
     func updateNSView(_ nsView: IntrinsicTextHostView, context: Context) {
+        let targetAlpha: CGFloat = context.environment.isWorkspacePaneDimmed ? 0.46 : 1.0
+        if abs(nsView.alphaValue - targetAlpha) > 0.01 {
+            nsView.alphaValue = targetAlpha
+        }
+        nsView.textView.onActivatePane = context.environment.activateWorkspacePane
         apply(to: nsView)
     }
 
@@ -383,7 +956,7 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
 
     private func apply(to host: IntrinsicTextHostView) {
         let tv = host.textView
-        let sig = "md|\(style.rawSignature)|\(text)"
+        let sig = "md3|\(style.rawSignature)|\(text)"
         guard tv.renderSignature != sig else { return }
         let oldSelection = tv.selectedRange()
         tv.renderSignature = sig
@@ -395,7 +968,6 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
             tv.setSelectedRange(oldSelection)
         }
         host.invalidateMeasureCache()
-        host.invalidateIntrinsicContentSize()
         host.needsLayout = true
         tv.needsDisplay = true
     }
@@ -461,11 +1033,33 @@ enum SelectableMarkdownRenderer {
         return false
     }
 
+    static func formatCellInline(
+        _ text: String,
+        style: TypographyStyle,
+        fontSize: CGFloat,
+        isHeader: Bool,
+        paragraphStyle: NSParagraphStyle
+    ) -> NSAttributedString {
+        formatInline(
+            text,
+            style: style,
+            fontSize: fontSize,
+            baseWeight: isHeader ? .semibold : nil,
+            color: NSColor(isHeader ? DS.Palette.textSecondary : DS.Palette.textBody),
+            boldColor: NSColor(isHeader ? DS.Palette.textPrimary : DS.Palette.textBodyStrong),
+            paragraphStyle: paragraphStyle
+        )
+    }
+
     static func render(_ markdown: String, style: TypographyStyle) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var idx = 0
         var needsBlockNewline = false
+
+        let headingColor = NSColor(DS.Palette.textPrimary)
+        let bodyColor = NSColor(DS.Palette.textBody)
+        let bodyBoldColor = NSColor(DS.Palette.textBodyStrong)
 
         func appendBlockSeparator() {
             if needsBlockNewline && result.length > 0 {
@@ -485,7 +1079,7 @@ enum SelectableMarkdownRenderer {
                 continue
             }
 
-            // 1. Fenced code block
+            // 1. Fallback fenced code block (when `render` is called directly)
             if trimmed.hasPrefix("```") {
                 idx += 1
                 var codeLines: [String] = []
@@ -501,145 +1095,135 @@ enum SelectableMarkdownRenderer {
                 appendBlockSeparator()
                 let codeText = codeLines.joined(separator: "\n")
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.lineSpacing = 3
+                pStyle.lineSpacing = 3.5
                 pStyle.firstLineHeadIndent = 10
                 pStyle.headIndent = 10
                 pStyle.tailIndent = -10
-                pStyle.paragraphSpacingBefore = 4
-                pStyle.paragraphSpacing = 8
-                let codeFont = NSFont.monospacedSystemFont(ofSize: style.monoSize, weight: .regular)
+                pStyle.paragraphSpacingBefore = 6
+                pStyle.paragraphSpacing = 10
+                let codeFont = NSFont.monospacedSystemFont(ofSize: max(10.5, style.monoSize - 2.0), weight: .regular)
                 let attr = NSAttributedString(string: codeText, attributes: [
                     .font: codeFont,
-                    .foregroundColor: NSColor(DS.Palette.textPrimary),
-                    .backgroundColor: NSColor(DS.Palette.surfaceSecondary),
+                    .foregroundColor: NSColor(DS.Palette.codeLogText),
                     .paragraphStyle: pStyle,
                 ])
                 result.append(attr)
                 continue
             }
 
-            // 2. Markdown table (<= 6 columns)
-            if trimmed.hasPrefix("|"),
-               idx + 1 < lines.count,
-               isTableSeparatorRow(lines[idx + 1].trimmingCharacters(in: .whitespaces)) {
-                var tableRows: [[String]] = [splitTableRow(trimmed)]
-                idx += 2 // skip header and separator
-                while idx < lines.count {
-                    let rowTrimmed = lines[idx].trimmingCharacters(in: .whitespaces)
-                    guard rowTrimmed.hasPrefix("|") else { break }
-                    if !isTableSeparatorRow(rowTrimmed) {
-                        tableRows.append(splitTableRow(rowTrimmed))
-                    }
-                    idx += 1
-                }
-                let colCount = max(1, tableRows.map(\.count).max() ?? 1)
-                appendBlockSeparator()
-                let table = NSTextTable()
-                table.numberOfColumns = colCount
-                table.collapsesBorders = true
-                table.hidesEmptyCells = false
-                table.layoutAlgorithm = .automaticLayoutAlgorithm
-
-                let borderColor = NSColor(DS.Palette.border)
-                for (rowIndex, cells) in tableRows.enumerated() {
-                    let isHeader = rowIndex == 0
-                    for colIndex in 0..<colCount {
-                        let cellRaw = colIndex < cells.count ? cells[colIndex] : ""
-                        let block = NSTextTableBlock(
-                            table: table,
-                            startingRow: rowIndex,
-                            rowSpan: 1,
-                            startingColumn: colIndex,
-                            columnSpan: 1
-                        )
-                        block.setWidth(1.0, type: .absoluteValueType, for: .border, edge: .maxY)
-                        block.setBorderColor(borderColor, for: .maxY)
-                        block.setWidth(7.0, type: .absoluteValueType, for: .padding, edge: .minY)
-                        block.setWidth(7.0, type: .absoluteValueType, for: .padding, edge: .maxY)
-                        block.setWidth(10.0, type: .absoluteValueType, for: .padding, edge: .minX)
-                        block.setWidth(10.0, type: .absoluteValueType, for: .padding, edge: .maxX)
-                        if isHeader {
-                            block.backgroundColor = NSColor(DS.Palette.surfaceSecondary).withAlphaComponent(0.55)
-                        }
-
-                        let pStyle = NSMutableParagraphStyle()
-                        pStyle.textBlocks = [block]
-                        pStyle.lineSpacing = 2
-
-                        let cellAttr = formatInline(
-                            cellRaw,
-                            style: style,
-                            fontSize: max(11.5, style.bodySize - 0.5),
-                            baseWeight: isHeader ? .semibold : nil,
-                            color: NSColor(DS.Palette.textPrimary),
-                            paragraphStyle: pStyle
-                        )
-                        result.append(cellAttr)
-                        result.append(NSAttributedString(string: "\n", attributes: [
-                            .font: baseFont(for: style, size: max(11.5, style.bodySize - 0.5)),
-                            .paragraphStyle: pStyle,
-                        ]))
-                    }
-                }
-                needsBlockNewline = false
-                continue
-            }
-
-            // 3. Thematic break (`---` or `***`) — omit visual divider clutter
+            // 2. Thematic break (`---` or `***`) — omit visual divider clutter
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                 idx += 1
                 continue
             }
 
-            // 4. Headings (`#` .. `####`)
+            // 3. Headings (`#` .. `####`) — prominent editorial scale & high-contrast `textPrimary`
             if let (level, headingText) = parseHeading(trimmed) {
                 idx += 1
                 appendBlockSeparator()
                 let scale: CGFloat = switch level {
-                case 1: 1.38
-                case 2: 1.22
-                case 3: 1.10
-                default: 1.02
+                case 1: 1.56
+                case 2: 1.40
+                case 3: 1.25
+                default: 1.16
                 }
+                let weight: NSFont.Weight = level <= 2 ? .bold : .semibold
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.lineSpacing = 3
-                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : 10
-                pStyle.paragraphSpacing = 6
+                pStyle.lineSpacing = 4
+                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : (level == 1 ? 24 : (level == 2 ? 22 : 18))
+                pStyle.paragraphSpacing = level <= 2 ? 10 : 8
                 let attr = formatInline(
                     headingText,
                     style: style,
                     fontSize: round(style.bodySize * scale),
-                    baseWeight: .semibold,
-                    color: NSColor(DS.Palette.textPrimary),
+                    baseWeight: weight,
+                    color: headingColor,
+                    boldColor: headingColor,
                     paragraphStyle: pStyle
                 )
                 result.append(attr)
                 continue
             }
 
-            // 5. Bullet or numbered list item
-            if let (indent, marker, itemBody) = parseListItem(rawLine) {
+            // 3b. Top-level numbered bold section heading (`1. **已清理（共回收约 6.1G）**`) followed by sub-bullets or block
+            if let (indent, marker, itemBody) = parseListItem(rawLine),
+               indent == 0,
+               marker != "•",
+               let boldHeading = parseStandaloneBoldHeading(itemBody),
+               isFollowedBySubSectionContent(lines: lines, after: idx) {
                 idx += 1
                 appendBlockSeparator()
-                let baseIndent = CGFloat(min(3, indent / 2)) * 16
-                let hanging: CGFloat = marker.count > 2 ? 22 : 16
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.firstLineHeadIndent = baseIndent + 2
-                pStyle.headIndent = baseIndent + 2 + hanging
-                pStyle.lineSpacing = max(2, style.paragraphSpacing * 0.45)
-                pStyle.paragraphSpacing = 5
+                pStyle.lineSpacing = 4
+                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : 18
+                pStyle.paragraphSpacing = 8
+                let attr = formatInline(
+                    "\(marker) \(boldHeading)",
+                    style: style,
+                    fontSize: round(style.bodySize * 1.20),
+                    baseWeight: .semibold,
+                    color: headingColor,
+                    boldColor: headingColor,
+                    paragraphStyle: pStyle
+                )
+                result.append(attr)
+                continue
+            }
 
-                let prefixAttr = NSAttributedString(string: marker, attributes: [
-                    .font: baseFont(for: style),
-                    .foregroundColor: NSColor(DS.Palette.textSecondary),
+            // 4. Bullet or numbered list item — Codex Desktop exact tab-stop left alignment
+            if let (indent, marker, itemBody) = parseListItem(rawLine) {
+                idx += 1
+                var mergedBody = itemBody
+                // Coalesce hard-wrapped continuation lines belonging to this list item
+                while idx < lines.count {
+                    let nextRaw = lines[idx]
+                    let nextTrim = nextRaw.trimmingCharacters(in: .whitespaces)
+                    if nextTrim.isEmpty ||
+                        nextTrim.hasPrefix("```") ||
+                        nextTrim.hasPrefix("#") ||
+                        nextTrim.hasPrefix(">") ||
+                        nextTrim.hasPrefix("|") ||
+                        nextTrim == "---" || nextTrim == "***" ||
+                        parseStandaloneBoldHeading(nextTrim) != nil ||
+                        parseListItem(nextRaw) != nil {
+                        break
+                    }
+                    let leadingSpaces = nextRaw.prefix(while: { $0 == " " || $0 == "\t" }).count
+                    guard leadingSpaces >= 2 else { break }
+                    mergedBody += " " + nextTrim
+                    idx += 1
+                }
+
+                appendBlockSeparator()
+                let isBullet = (marker == "•")
+                let baseIndent = CGFloat(min(3, indent / 2)) * 18
+                let markerStart = baseIndent + (isBullet ? 8 : 6)
+                let markerFont = baseFont(for: style)
+                let markerWidth = ceil((marker as NSString).size(withAttributes: [.font: markerFont]).width)
+                let gutter: CGFloat = isBullet
+                    ? max(14, round(style.bodySize * 0.95))
+                    : max(18, markerWidth + 6)
+                let textStart = markerStart + gutter
+
+                let pStyle = NSMutableParagraphStyle()
+                pStyle.firstLineHeadIndent = markerStart
+                pStyle.headIndent = textStart
+                pStyle.tabStops = [NSTextTab(textAlignment: .left, location: textStart, options: [:])]
+                pStyle.lineSpacing = max(4.5, style.paragraphSpacing + 0.8)
+                pStyle.paragraphSpacing = 7
+
+                let prefixAttr = NSAttributedString(string: "\(marker)\t", attributes: [
+                    .font: markerFont,
+                    .foregroundColor: NSColor(DS.Palette.textTertiary),
                     .paragraphStyle: pStyle,
                 ])
                 let bodyAttr = formatInline(
-                    itemBody,
+                    mergedBody,
                     style: style,
                     fontSize: style.bodySize,
                     baseWeight: nil,
-                    color: NSColor(DS.Palette.textPrimary),
+                    color: bodyColor,
+                    boldColor: bodyBoldColor,
                     paragraphStyle: pStyle
                 )
                 let combined = NSMutableAttributedString()
@@ -649,7 +1233,7 @@ enum SelectableMarkdownRenderer {
                 continue
             }
 
-            // 6. Blockquote (`> `)
+            // 5. Blockquote (`> `)
             if trimmed.hasPrefix(">") {
                 idx += 1
                 var quoteBody = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
@@ -664,21 +1248,44 @@ enum SelectableMarkdownRenderer {
                 let pStyle = NSMutableParagraphStyle()
                 pStyle.firstLineHeadIndent = 12
                 pStyle.headIndent = 12
-                pStyle.lineSpacing = max(2, style.paragraphSpacing * 0.45)
-                pStyle.paragraphSpacing = 8
+                pStyle.lineSpacing = max(3.5, style.paragraphSpacing)
+                pStyle.paragraphSpacing = 10
                 let attr = formatInline(
                     quoteBody,
                     style: style,
-                    fontSize: style.bodySize,
+                    fontSize: max(12, style.bodySize - 0.5),
                     baseWeight: nil,
                     color: NSColor(DS.Palette.textSecondary),
+                    boldColor: bodyBoldColor,
                     paragraphStyle: pStyle
                 )
                 result.append(attr)
                 continue
             }
 
-            // 7. Regular paragraph (collect contiguous prose lines)
+            // 6. Standalone bold section subheading (e.g. `**根因**`, `**1. 已清理（共回收约 6.1G）**`)
+            if let standaloneTitle = parseStandaloneBoldHeading(trimmed),
+               (idx + 1 >= lines.count || lines[idx + 1].trimmingCharacters(in: .whitespaces).isEmpty || parseListItem(lines[idx + 1]) != nil || lines[idx + 1].trimmingCharacters(in: .whitespaces).hasPrefix("|") || lines[idx + 1].trimmingCharacters(in: .whitespaces).hasPrefix("```")) {
+                idx += 1
+                appendBlockSeparator()
+                let pStyle = NSMutableParagraphStyle()
+                pStyle.lineSpacing = 4
+                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : 18
+                pStyle.paragraphSpacing = 7
+                let attr = formatInline(
+                    standaloneTitle,
+                    style: style,
+                    fontSize: round(style.bodySize * 1.18),
+                    baseWeight: .semibold,
+                    color: headingColor,
+                    boldColor: headingColor,
+                    paragraphStyle: pStyle
+                )
+                result.append(attr)
+                continue
+            }
+
+            // 7. Regular paragraph (collect contiguous prose lines) — softer `textBody`
             var paraLines: [String] = [trimmed]
             idx += 1
             while idx < lines.count {
@@ -690,6 +1297,7 @@ enum SelectableMarkdownRenderer {
                     nextTrim.hasPrefix(">") ||
                     nextTrim.hasPrefix("|") ||
                     nextTrim == "---" || nextTrim == "***" ||
+                    parseStandaloneBoldHeading(nextTrim) != nil ||
                     parseListItem(nextRaw) != nil {
                     break
                 }
@@ -698,20 +1306,32 @@ enum SelectableMarkdownRenderer {
             }
             appendBlockSeparator()
             let pStyle = NSMutableParagraphStyle()
-            pStyle.lineSpacing = max(2.5, style.paragraphSpacing * 0.55)
-            pStyle.paragraphSpacing = 10
+            pStyle.lineSpacing = max(4.5, style.paragraphSpacing + 1.0)
+            pStyle.paragraphSpacing = 11
             let attr = formatInline(
                 paraLines.joined(separator: "\n"),
                 style: style,
                 fontSize: style.bodySize,
                 baseWeight: nil,
-                color: NSColor(DS.Palette.textPrimary),
+                color: bodyColor,
+                boldColor: bodyBoldColor,
                 paragraphStyle: pStyle
             )
             result.append(attr)
         }
 
         return result
+    }
+
+    /// Detects a short single-line section title written as `**根因**` or `**当前状态：已恢复**`.
+    private static func parseStandaloneBoldHeading(_ trimmed: String) -> String? {
+        guard trimmed.count <= 80,
+              trimmed.hasPrefix("**"),
+              trimmed.hasSuffix("**"),
+              trimmed.count > 4 else { return nil }
+        let inner = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        guard !inner.isEmpty, !inner.contains("**") else { return nil }
+        return inner
     }
 
     private static func parseHeading(_ trimmed: String) -> (Int, String)? {
@@ -725,7 +1345,24 @@ enum SelectableMarkdownRenderer {
         return (hashes, rest.trimmingCharacters(in: .whitespaces))
     }
 
-    private static func parseListItem(_ raw: String) -> (indent: Int, marker: String, body: String)? {
+    private static func isFollowedBySubSectionContent(lines: [String], after index: Int) -> Bool {
+        var probe = index + 1
+        while probe < lines.count {
+            let raw = lines[probe]
+            let trim = raw.trimmingCharacters(in: .whitespaces)
+            if trim.isEmpty {
+                probe += 1
+                continue
+            }
+            if let (_, nextMarker, _) = parseListItem(raw) {
+                return nextMarker == "•"
+            }
+            return trim.hasPrefix("```") || trim.hasPrefix("|")
+        }
+        return false
+    }
+
+    static func parseListItem(_ raw: String) -> (indent: Int, marker: String, body: String)? {
         var spaces = 0
         for ch in raw {
             if ch == " " { spaces += 1 }
@@ -735,7 +1372,7 @@ enum SelectableMarkdownRenderer {
         let stripped = raw.trimmingCharacters(in: .whitespaces)
         for bullet in ["- ", "* ", "+ "] {
             if stripped.hasPrefix(bullet) {
-                return (spaces, "•  ", String(stripped.dropFirst(2)))
+                return (spaces, "•", String(stripped.dropFirst(2)).trimmingCharacters(in: .whitespaces))
             }
         }
         var digits = ""
@@ -745,19 +1382,19 @@ enum SelectableMarkdownRenderer {
         if !digits.isEmpty, digits.count <= 3 {
             let afterDigits = stripped.dropFirst(digits.count)
             if afterDigits.hasPrefix(". ") {
-                return (spaces, "\(digits). ", String(afterDigits.dropFirst(2)))
+                return (spaces, "\(digits).", String(afterDigits.dropFirst(2)).trimmingCharacters(in: .whitespaces))
             }
         }
         return nil
     }
 
-    private static func isTableSeparatorRow(_ trimmed: String) -> Bool {
+    static func isTableSeparatorRow(_ trimmed: String) -> Bool {
         guard trimmed.contains("|") && trimmed.contains("-") else { return false }
         let allowed = CharacterSet(charactersIn: "|-: ")
         return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
-    private static func splitTableRow(_ trimmed: String) -> [String] {
+    static func splitTableRow(_ trimmed: String) -> [String] {
         var working = trimmed
         if working.hasPrefix("|") { working.removeFirst() }
         if working.hasSuffix("|") { working.removeLast() }
@@ -818,17 +1455,19 @@ enum SelectableMarkdownRenderer {
         isBold: Bool = false,
         isItalic: Bool = false,
         color: NSColor,
+        boldColor: NSColor? = nil,
         paragraphStyle: NSParagraphStyle
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let effectiveWeight: NSFont.Weight? = isBold ? .semibold : baseWeight
+        let effectiveColor = isBold ? (boldColor ?? color) : color
         var currentFont = baseFont(for: style, size: fontSize, weight: effectiveWeight)
         if isItalic {
             currentFont = NSFontManager.shared.convert(currentFont, toHaveTrait: .italicFontMask)
         }
         var codeFont = NSFont.monospacedSystemFont(
-            ofSize: max(11, min(style.monoSize, fontSize - 0.5)),
-            weight: isBold ? .semibold : .regular
+            ofSize: max(10.5, min(style.monoSize - 0.5, fontSize - 1.0)),
+            weight: isBold ? .medium : .regular
         )
         if isItalic {
             codeFont = NSFontManager.shared.convert(codeFont, toHaveTrait: .italicFontMask)
@@ -836,7 +1475,7 @@ enum SelectableMarkdownRenderer {
 
         let baseAttrs: [NSAttributedString.Key: Any] = [
             .font: currentFont,
-            .foregroundColor: color,
+            .foregroundColor: effectiveColor,
             .paragraphStyle: paragraphStyle,
         ]
 
@@ -858,13 +1497,14 @@ enum SelectableMarkdownRenderer {
                     let codeContent = String(text[next..<close])
                     var attrs = baseAttrs
                     attrs[.font] = codeFont
+                    attrs[.foregroundColor] = boldColor ?? effectiveColor
                     out.append(NSAttributedString(string: codeContent, attributes: attrs))
                     i = text.index(after: close)
                     continue
                 }
             }
 
-            // 2. Bold **...** (recursively formats nested `code`, *italic*, and [links])
+            // 2. Bold **...**
             if text[i...].hasPrefix("**") {
                 let start = text.index(i, offsetBy: 2)
                 if start < text.endIndex,
@@ -879,6 +1519,7 @@ enum SelectableMarkdownRenderer {
                         isBold: true,
                         isItalic: isItalic,
                         color: color,
+                        boldColor: boldColor,
                         paragraphStyle: paragraphStyle
                     ))
                     i = closeRange.upperBound
@@ -907,6 +1548,7 @@ enum SelectableMarkdownRenderer {
                                 isBold: isBold,
                                 isItalic: isItalic,
                                 color: NSColor(DS.Palette.accent),
+                                boldColor: NSColor(DS.Palette.accent),
                                 paragraphStyle: paragraphStyle
                             ))
                             if let url = URL(string: rawURL), linkAttr.length > 0 {
@@ -920,7 +1562,7 @@ enum SelectableMarkdownRenderer {
                 }
             }
 
-            // 4. Italic *...* (skips nested **bold** and `code`, recursively formats children)
+            // 4. Italic *...*
             if text[i] == "*", !text[i...].hasPrefix("**") {
                 let start = text.index(after: i)
                 if start < text.endIndex,
@@ -936,6 +1578,7 @@ enum SelectableMarkdownRenderer {
                         isBold: isBold,
                         isItalic: true,
                         color: color,
+                        boldColor: boldColor,
                         paragraphStyle: paragraphStyle
                     ))
                     i = text.index(after: close)
@@ -1045,7 +1688,9 @@ private struct ActivityLongTextPreview: View {
             SelectableInlineTextView(
                 text: preview,
                 style: preferences.style,
-                monospaced: monospaced
+                monospaced: monospaced,
+                fontSizeOverride: monospaced ? max(10.5, preferences.style.monoSize - 1.5) : nil,
+                colorOverride: monospaced ? DS.Palette.codeLogText : DS.Palette.textBody
             )
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -1058,7 +1703,6 @@ private struct ActivityLongTextPreview: View {
 struct DeferredActivityMarkdownView: View {
     let text: String
     var monospaced: Bool
-    @State private var prepared: MarkdownContent?
 
     init(text: String, monospaced: Bool = false) {
         self.text = text
@@ -1066,19 +1710,10 @@ struct DeferredActivityMarkdownView: View {
     }
 
     var body: some View {
-        Group {
-            if monospaced {
-                ActivityPlainTextView(text: text, monospaced: true)
-            } else {
-                ActivityMarkdownView(text: text, prepared: prepared)
-            }
-        }
-        .task(id: text) {
-            guard !monospaced,
-                  prepared == nil,
-                  SelectableMarkdownRenderer.containsWideTable(text, maxColumns: 6),
-                  text.utf8.count <= ActivityContentPolicy.assistantMarkdownLimit else { return }
-            prepared = await ActivityMarkdownPreparer.shared.prepare(text)
+        if monospaced {
+            ActivityPlainTextView(text: text, monospaced: true)
+        } else {
+            ActivityMarkdownView(text: text, prepared: nil)
         }
     }
 }
@@ -1089,51 +1724,73 @@ private extension Theme {
             FontFamily(.system(style.family.design))
             FontSize(style.bodySize)
             FontWeight(style.weight.fontWeight)
-            ForegroundColor(DS.Palette.textPrimary)
+            ForegroundColor(DS.Palette.textBody)
             BackgroundColor(nil)
         }
         .code {
             FontFamily(.system(.monospaced))
-            FontSize(style.monoSize)
+            FontSize(max(11, style.monoSize - 1))
+            ForegroundColor(DS.Palette.textBodyStrong)
             BackgroundColor(nil)
         }
         .link { ForegroundColor(DS.Palette.accent) }
-        .strong { FontWeight(style.weight == .semibold || style.weight == .bold ? .bold : .semibold) }
+        .strong {
+            FontWeight(style.weight == .semibold || style.weight == .bold ? .bold : .semibold)
+            ForegroundColor(DS.Palette.textBodyStrong)
+        }
         .heading1 { configuration in
             configuration.label
-                .markdownTextStyle { FontSize(style.bodySize * 22 / 15); FontWeight(style.weight.resolve(.semibold)) }
+                .markdownTextStyle {
+                    FontSize(round(style.bodySize * 1.56))
+                    FontWeight(style.weight.resolve(.bold))
+                    ForegroundColor(DS.Palette.textPrimary)
+                }
                 .relativeLineSpacing(.em(0.2))
-                .markdownMargin(top: 24, bottom: 12)
+                .markdownMargin(top: 24, bottom: 10)
         }
         .heading2 { configuration in
             configuration.label
-                .markdownTextStyle { FontSize(style.bodySize * 19 / 15); FontWeight(style.weight.resolve(.semibold)) }
+                .markdownTextStyle {
+                    FontSize(round(style.bodySize * 1.40))
+                    FontWeight(style.weight.resolve(.bold))
+                    ForegroundColor(DS.Palette.textPrimary)
+                }
                 .relativeLineSpacing(.em(0.2))
-                .markdownMargin(top: 22, bottom: 10)
+                .markdownMargin(top: 22, bottom: 9)
         }
         .heading3 { configuration in
             configuration.label
-                .markdownTextStyle { FontSize(style.bodySize * 16 / 15); FontWeight(style.weight.resolve(.semibold)) }
-                .markdownMargin(top: 20, bottom: 8)
+                .markdownTextStyle {
+                    FontSize(round(style.bodySize * 1.25))
+                    FontWeight(style.weight.resolve(.semibold))
+                    ForegroundColor(DS.Palette.textPrimary)
+                }
+                .markdownMargin(top: 18, bottom: 8)
         }
         .paragraph { configuration in
             configuration.label
                 .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(style.paragraphSpacing)
-                .markdownMargin(top: 0, bottom: 16)
+                .lineSpacing(style.paragraphSpacing + 1)
+                .markdownMargin(top: 0, bottom: 14)
         }
         .codeBlock { configuration in
             ScrollView(.horizontal) {
                 configuration.label
-                    .markdownTextStyle { FontFamily(.system(.monospaced)); FontSize(style.monoSize); FontWeight(.regular) }
+                    .markdownTextStyle {
+                        FontFamily(.system(.monospaced))
+                        FontSize(max(10.5, style.monoSize - 2.0))
+                        FontWeight(.regular)
+                        ForegroundColor(DS.Palette.codeLogText)
+                    }
                     .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.25))
-                    .padding(16)
+                    .relativeLineSpacing(.em(0.28))
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
             }
-            .background(DS.Palette.surfaceSecondary)
+            .background(DS.Palette.surfaceSecondary.opacity(0.55))
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border))
-            .markdownMargin(top: 0, bottom: 16)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border.opacity(0.85)))
+            .markdownMargin(top: 2, bottom: 16)
         }
         .blockquote { configuration in
             configuration.label
@@ -1142,7 +1799,7 @@ private extension Theme {
                 .overlay(alignment: .leading) {
                     Rectangle().fill(DS.Palette.border).frame(width: 3)
                 }
-                .markdownMargin(top: 0, bottom: 16)
+                .markdownMargin(top: 0, bottom: 14)
         }
         .table { configuration in
             ScrollView(.horizontal, showsIndicators: true) {
@@ -1151,7 +1808,10 @@ private extension Theme {
                     .markdownTableBackgroundStyle(.clear)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .markdownMargin(top: 0, bottom: 20)
+            .background(DS.Palette.surfaceSecondary.opacity(0.32))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(DS.Palette.border))
+            .markdownMargin(top: 4, bottom: 18)
         }
         .tableCell { configuration in
             let width = MarkdownTableMetrics.estimatedWidth(
@@ -1160,12 +1820,17 @@ private extension Theme {
                 isHeader: configuration.row == 0)
             configuration.label
                 .markdownTextStyle {
-                    if configuration.row == 0 { FontWeight(.semibold) }
+                    if configuration.row == 0 {
+                        FontWeight(.semibold)
+                        ForegroundColor(DS.Palette.textSecondary)
+                    } else {
+                        ForegroundColor(DS.Palette.textBody)
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .lineSpacing(style.paragraphSpacing)
-                .padding(.vertical, 10)
-                .padding(.horizontal, 12)
+                .padding(.vertical, 9.5)
+                .padding(.horizontal, 14)
                 .frame(minWidth: MarkdownTableMetrics.minimumColumnWidth,
                        idealWidth: width,
                        maxWidth: MarkdownTableMetrics.maximumColumnWidth,
@@ -1173,7 +1838,7 @@ private extension Theme {
         }
         .thematicBreak {
             Rectangle().fill(DS.Palette.border).frame(height: 1)
-                .markdownMargin(top: 20, bottom: 20)
+                .markdownMargin(top: 18, bottom: 18)
         }
     }
 }

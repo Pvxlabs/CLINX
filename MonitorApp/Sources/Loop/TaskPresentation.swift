@@ -115,6 +115,301 @@ enum RelativeTime {
     }
 }
 
+/// Distills verbose prompts, summaries, and P620 external session placeholders
+/// (e.g. `pvxlabs「/dev/pts/8 · Claude」`) into concise, readable sidebar titles
+/// (~10 Chinese characters / 20 half-width visual units max).
+enum TaskTitleFormatter {
+    static let maxVisualUnits = 20
+
+    private static let leadingFillerPrefixes: [String] = [
+        "请帮我", "请你帮我", "帮我", "请帮", "麻烦帮我", "麻烦你", "麻烦",
+        "请你", "请问", "我想让你", "我想", "我需要", "我们需要", "需要你", "需要",
+        "接下来我们", "接下来", "现在我们", "现在", "继续", "好的，", "好的,", "好了，", "好了,",
+        "please help me ", "help me ", "can you ", "could you ", "please ", "let's ", "lets ", "i want to ", "we need to "
+    ]
+
+    private static let genericActivityLabels: Set<String> = [
+        "working", "running", "waiting", "idle", "queued", "started", "completed",
+        "failed", "cancelled", "blocked", "external", "external session", "unknown",
+        "thinking", "thinking...", "starting session...", "waiting for response..."
+    ]
+
+    /// Returns true when a raw task title is a machine-generated placeholder
+    /// (such as `pvxlabs「/dev/pts/8 · Claude」`, `tsk_...`, or blank) rather than
+    /// a human-meaningful topic.
+    static func isPlaceholder(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return true }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("tsk_") || lower.hasPrefix("ext_") || lower.hasPrefix("obs_")
+            || lower.hasPrefix("exe_") || lower.hasPrefix("clx-") || lower.hasPrefix("loop-") {
+            return true
+        }
+        if ["claude", "agy", "codex", "untitled", "new chat", "start a loop", "external"].contains(lower) {
+            return true
+        }
+        // External CLI format from kernel/src/engine/external/record.rs: "{project}「{label} · {provider}」"
+        if trimmed.contains("「") && trimmed.contains("」") {
+            if lower.contains("/dev/pts/") || lower.contains("pts/") || lower.contains("tty")
+                || lower.contains("· claude") || lower.contains("· agy") || lower.contains("· codex")
+                || lower.contains("clx-") || lower.contains("loop-") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Extracts a concise ~10-Chinese-char core topic from a user prompt,
+    /// assistant reply, plan step, or summary.
+    static func distill(_ raw: String?, maxUnits: Int = maxVisualUnits) -> String? {
+        guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return nil }
+
+        // Strip trailing `[Attachments]` or `📎` metadata block before distilling the topic
+        if let attRange = text.range(of: "\n[Attachments]") ?? text.range(of: "[Attachments]") {
+            let head = String(text[..<attRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty { text = head }
+        }
+        if let clipRange = text.range(of: "\n\n📎 ") {
+            let head = String(text[..<clipRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty { text = head }
+        }
+
+        // 1. Unwrap <USER_REQUEST>...</USER_REQUEST> if present
+        if let open = text.range(of: "<USER_REQUEST>") {
+            text = String(text[open.upperBound...])
+            if let close = text.range(of: "</USER_REQUEST>") {
+                text = String(text[..<close.lowerBound])
+            } else {
+                for stopTag in ["<ADDITIONAL_METADATA>", "<USER_SETTINGS_CHANGE>"] {
+                    if let r = text.range(of: stopTag) {
+                        text = String(text[..<r.lowerBound])
+                        break
+                    }
+                }
+            }
+        }
+
+        // 2. Skip upstream context wrapper header if present
+        if text.hasPrefix("[Upstream Task Context]") {
+            if let sep = text.range(of: "\n\n", options: .backwards) {
+                let tail = String(text[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tail.isEmpty { text = tail }
+            }
+        }
+
+        // 3. Strip fenced code blocks and XML-like tags
+        text = stripFencedCodeBlocks(text)
+        text = text.replacingOccurrences(of: #"<[^>]{1,80}>"#, with: " ", options: .regularExpression)
+
+        // 4. Pick first meaningful line
+        let lines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { cleanLine($0) }
+            .filter { !$0.isEmpty && !isNoiseLine($0) }
+
+        guard var candidate = lines.first else { return nil }
+
+        // 5. Strip URLs and collapse whitespace
+        candidate = candidate.replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+        candidate = candidate.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 6. Strip leading polite/filler prefixes iteratively
+        candidate = stripLeadingFillers(candidate)
+
+        // 7. Prefer the first clause if it already carries enough meaning
+        candidate = extractCoreClause(candidate, maxUnits: maxUnits)
+
+        // 8. Trim boundary punctuation and clamp to visual width (~10 CJK chars)
+        candidate = trimEdgePunctuation(candidate)
+        guard !candidate.isEmpty, !isPlaceholder(candidate) else { return nil }
+
+        let clipped = clipToVisualUnits(candidate, maxUnits: maxUnits)
+        let final = trimEdgePunctuation(clipped)
+        guard visualUnits(of: final) >= 2 else { return nil }
+        return final
+    }
+
+    /// Clean, compact fallback when no transcript or prompt is available yet.
+    static func fallbackLabel(for task: ObservedTask) -> String {
+        let provider = task.providerDisplayName
+        let rawTitle = task.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        // Extract tty or session name from `project「/dev/pts/8 · Claude」`
+        if let open = rawTitle.firstIndex(of: "「"),
+           let close = rawTitle.lastIndex(of: "」"),
+           open < close {
+            let inner = String(rawTitle[rawTitle.index(after: open)..<close])
+            let firstPart = inner.components(separatedBy: "·").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let shortTTY = shortenTTYOrSession(firstPart) {
+                return "\(provider) · \(shortTTY)"
+            }
+        }
+
+        if let session = task.tmuxSession?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !session.isEmpty,
+           let shortSession = shortenTTYOrSession(session) {
+            return "\(provider) · \(shortSession)"
+        }
+
+        let workspace = task.workspaceName
+        if !workspace.isEmpty && workspace != "UNASSIGNED" {
+            return clipToVisualUnits("\(provider) · \(workspace)", maxUnits: maxVisualUnits)
+        }
+        return provider
+    }
+
+    static func isMeaningfulActivityLabel(_ label: String?) -> Bool {
+        guard let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return false }
+        return !genericActivityLabels.contains(trimmed.lowercased())
+    }
+
+    // MARK: - Helpers
+
+    private static func stripFencedCodeBlocks(_ text: String) -> String {
+        var out: [String] = []
+        var inFence = false
+        for line in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                inFence.toggle()
+                continue
+            }
+            if !inFence { out.append(line) }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    private static func cleanLine(_ raw: String) -> String {
+        var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip leading markdown headings, blockquotes, bullets, list numbers
+        line = line.replacingOccurrences(of: #"^(?:[#>*-]+|\d+[.)、])\s*"#, with: "", options: .regularExpression)
+        line = line.replacingOccurrences(of: "**", with: "")
+        line = line.replacingOccurrences(of: "__", with: "")
+        line = line.replacingOccurrences(of: "`", with: "")
+        return line.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isNoiseLine(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        if lower.hasPrefix("---") || lower.hasPrefix("===") || lower.hasPrefix("```") { return true }
+        if lower.hasPrefix("tool ·") || lower.hasPrefix("tool:") || lower.hasPrefix("tool result")
+            || lower.hasPrefix("thinking") { return true }
+        let trivial = ["hi", "hello", "hey", "ok", "okay", "你好", "您好", "在吗", "继续", "执行", "好的"]
+        return trivial.contains(lower.trimmingCharacters(in: CharacterSet(charactersIn: " !！。.,，?？")))
+    }
+
+    private static func stripLeadingFillers(_ text: String) -> String {
+        var current = text
+        var changed = true
+        while changed {
+            changed = false
+            let lower = current.lowercased()
+            for prefix in leadingFillerPrefixes {
+                if lower.hasPrefix(prefix) {
+                    let dropped = String(current.dropFirst(prefix.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " ：:，,。"))
+                    if visualUnits(of: dropped) >= 4 {
+                        current = dropped
+                        changed = true
+                        break
+                    }
+                }
+            }
+        }
+        return current
+    }
+
+    private static func extractCoreClause(_ text: String, maxUnits: Int) -> String {
+        if visualUnits(of: text) <= maxUnits { return text }
+        let sentenceSeps = CharacterSet(charactersIn: "。！？!?;；")
+        if let firstSentence = text.components(separatedBy: sentenceSeps)
+            .map({ $0.trimmingCharacters(in: .whitespaces) })
+            .first(where: { visualUnits(of: $0) >= 6 }) {
+            if visualUnits(of: firstSentence) <= maxUnits {
+                return firstSentence
+            }
+            // Try first comma clause inside a long sentence
+            let clauseSeps = CharacterSet(charactersIn: "，,：:")
+            if let firstClause = firstSentence.components(separatedBy: clauseSeps)
+                .map({ $0.trimmingCharacters(in: .whitespaces) })
+                .first(where: { visualUnits(of: $0) >= 8 && visualUnits(of: $0) <= maxUnits }) {
+                return firstClause
+            }
+            return firstSentence
+        }
+        return text
+    }
+
+    private static func trimEdgePunctuation(_ text: String) -> String {
+        let punct = CharacterSet(charactersIn: " \t\n\r，,。.;；:：!！?？、-—·\"'“”‘’()（）[]【】")
+        return text.trimmingCharacters(in: punct)
+    }
+
+    private static func shortenTTYOrSession(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("/dev/") {
+            return String(trimmed.dropFirst(5))
+        }
+        if trimmed.hasPrefix("clx-") || trimmed.hasPrefix("loop-") {
+            let suffix = trimmed.components(separatedBy: "-").dropFirst().joined(separator: "-")
+            if suffix.count > 10 { return String(suffix.prefix(8)) }
+            return suffix.isEmpty ? nil : suffix
+        }
+        return clipToVisualUnits(trimmed, maxUnits: 12)
+    }
+
+    static func visualUnits(of text: String) -> Int {
+        var units = 0
+        for scalar in text.unicodeScalars {
+            units += isWideScalar(scalar) ? 2 : 1
+        }
+        return units
+    }
+
+    private static func clipToVisualUnits(_ text: String, maxUnits: Int) -> String {
+        guard visualUnits(of: text) > maxUnits else { return text }
+        var units = 0
+        var result = ""
+        for ch in text {
+            let chUnits = ch.unicodeScalars.reduce(0) { $0 + (isWideScalar($1) ? 2 : 1) }
+            if units + chUnits > maxUnits { break }
+            result.append(ch)
+            units += chUnits
+        }
+        // Avoid leaving a broken trailing ASCII word fragment if we have a space nearby
+        if let lastScalar = result.unicodeScalars.last, lastScalar.isASCII,
+           let nextIdx = text.index(text.startIndex, offsetBy: result.count, limitedBy: text.endIndex),
+           nextIdx < text.endIndex,
+           let nextScalar = text[nextIdx].unicodeScalars.first,
+           CharacterSet.alphanumerics.contains(nextScalar),
+           let spaceIdx = result.lastIndex(of: " "),
+           visualUnits(of: String(result[..<spaceIdx])) >= maxUnits / 2 {
+            result = String(result[..<spaceIdx])
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x2E80...0x9FFF,   // CJK Radicals, Ideographs
+             0xAC00...0xD7AF,   // Hangul
+             0xF900...0xFAFF,   // CJK Compatibility
+             0xFE10...0xFE6F,   // Vertical / Small Forms
+             0xFF00...0xFF60,   // Fullwidth Forms
+             0xFFE0...0xFFE6,
+             0x20000...0x2FA1F: // CJK Extensions
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 extension ObservedTask {
     var startedDate: Date? { TimestampParser.date(from: timestamps.startedAt ?? timestamps.createdAt) }
     var lastProgressDate: Date? { TimestampParser.date(from: timestamps.lastProgressAt) }

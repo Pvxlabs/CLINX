@@ -1,193 +1,1044 @@
 import AppKit
 import SwiftUI
 
-/// Read-only Monitor preferences, presented in the native macOS Settings scene.
-struct MonitorSettingsView: View {
+/// Linear-style inline settings surface rendered directly inside `WorkspaceCanvasView`.
+/// No popup window, no bottom status band, and no redundant explanatory paragraphs.
+struct InlineSettingsPaneView: View {
     @ObservedObject var store: MonitorStore
-    @SceneStorage("monitor.settingsTab") private var selectedTab = SettingsTab.devices.rawValue
+    @ObservedObject var workspace: WorkspaceStore
+    let section: SettingsSection
 
-    private enum SettingsTab: String, CaseIterable {
-        case devices = "Devices", connection = "Connection", ssh = "SSH", appearance = "Appearance", shortcuts = "Shortcuts"
-
-        var symbol: String {
-            switch self {
-            case .devices: return "desktopcomputer"
-            case .connection: return "bolt.horizontal"
-            case .ssh: return "terminal"
-            case .appearance: return "circle.lefthalf.filled"
-            case .shortcuts: return "keyboard"
+    var body: some View {
+        Group {
+            switch section {
+            case .instructions:
+                AgentInstructionsSettingsView()
+            case .connection:
+                ConnectionSettingsView(store: store)
+            case .ssh:
+                SSHSettingsView()
+            case .devices:
+                DevicesSettingsView(monitor: store)
+            case .appearance:
+                AppearanceSettingsView(store: store)
+            case .shortcuts:
+                ShortcutSettingsView()
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DS.Palette.surface)
+    }
+}
+
+// MARK: - Linear / Codex Desktop Settings UI Kit
+
+struct LinearSettingsPage<HeaderTrailing: View, Content: View>: View {
+    let title: String
+    @ViewBuilder let headerTrailing: () -> HeaderTrailing
+    @ViewBuilder let content: () -> Content
+
+    init(title: String,
+         @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.headerTrailing = headerTrailing
+        self.content = content
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(alignment: .center, spacing: 12) {
+                    Text(title)
+                        .interfaceFont(size: 21, weight: .semibold)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    Spacer(minLength: 12)
+                    headerTrailing()
+                }
+                content()
+            }
+            .padding(.horizontal, 40)
+            .padding(.top, 36)
+            .padding(.bottom, 40)
+            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+    }
+}
+
+extension LinearSettingsPage where HeaderTrailing == EmptyView {
+    init(title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, headerTrailing: { EmptyView() }, content: content)
+    }
+}
+
+struct LinearSettingsSection<HeaderTrailing: View, Content: View>: View {
+    let title: String?
+    @ViewBuilder let headerTrailing: () -> HeaderTrailing
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String? = nil,
+         @ViewBuilder headerTrailing: @escaping () -> HeaderTrailing,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.headerTrailing = headerTrailing
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if title != nil || HeaderTrailing.self != EmptyView.self {
+                HStack(alignment: .center, spacing: 8) {
+                    if let title, !title.isEmpty {
+                        Text(title)
+                            .interfaceFont(size: 13, weight: .semibold)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                    }
+                    Spacer(minLength: 8)
+                    headerTrailing()
+                }
+                .padding(.horizontal, 2)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1))
+        }
+    }
+}
+
+extension LinearSettingsSection where HeaderTrailing == EmptyView {
+    init(_ title: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title, headerTrailing: { EmptyView() }, content: content)
+    }
+}
+
+struct LinearSettingsDivider: View {
+    var inset: CGFloat = 0
+
+    var body: some View {
+        Rectangle()
+            .fill(DS.Palette.divider)
+            .frame(height: 1)
+            .padding(.leading, inset)
+    }
+}
+
+struct LinearSettingsRow<Trailing: View>: View {
+    let title: String
+    var meta: String? = nil
+    var monoMeta: Bool = false
+    var badge: String? = nil
+    var badgeColor: Color = DS.Palette.textTertiary
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .interfaceFont(size: 13, weight: .medium)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .lineLimit(1)
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(DS.Font.mono(10))
+                            .foregroundStyle(badgeColor)
+                    }
+                }
+                if let meta, !meta.isEmpty {
+                    Text(meta)
+                        .font(monoMeta ? DS.Font.mono(10.5) : DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(minHeight: 46)
+    }
+}
+
+struct LinearPillButton: View {
+    enum Style { case secondary, primary, destructive }
+
+    let title: String
+    var systemImage: String? = nil
+    var style: Style = .secondary
+    var minWidth: CGFloat? = nil
+    var disabled: Bool = false
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    private var foreground: Color {
+        switch style {
+        case .primary: return .white
+        case .secondary: return DS.Palette.textPrimary
+        case .destructive: return DS.Palette.error
+        }
+    }
+
+    private var background: Color {
+        switch style {
+        case .primary:
+            return hovering ? DS.Palette.accent.opacity(0.9) : DS.Palette.accent
+        case .secondary:
+            return hovering ? DS.Palette.hover : DS.Palette.surface
+        case .destructive:
+            return hovering ? DS.Palette.error.opacity(0.14) : DS.Palette.surface
+        }
+    }
+
+    private var border: Color {
+        switch style {
+        case .primary: return DS.Palette.accent.opacity(0.4)
+        case .secondary: return DS.Palette.border
+        case .destructive: return hovering ? DS.Palette.error.opacity(0.35) : DS.Palette.border
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(SettingsTab.allCases, id: \.self) { tab in
-                    Button { selectedTab = tab.rawValue } label: {
-                        VStack(spacing: 6) {
-                            Image(systemName: tab.symbol).font(.system(size: 23))
-                                .frame(height: 26)
-                            Text(tab.rawValue).font(DS.Font.body)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                Text(title)
+                    .interfaceFont(size: 12, weight: .medium)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 12)
+            .frame(minWidth: minWidth, minHeight: 28, maxHeight: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(background))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(disabled)
+        .opacity(disabled ? 0.42 : 1)
+        .onHover { hovering = $0 }
+    }
+}
+
+struct LinearIconButton: View {
+    let systemImage: String
+    var destructive: Bool = false
+    var disabled: Bool = false
+    var help: String = ""
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(destructive
+                                 ? (hovering ? DS.Palette.error : DS.Palette.textTertiary)
+                                 : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hovering ? (destructive ? DS.Palette.error.opacity(0.12) : DS.Palette.hover) : DS.Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(DS.Palette.border, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .disabled(disabled)
+        .opacity(disabled ? 0.42 : 1)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+struct LinearMenuLabel: View {
+    let title: String
+    var systemImage: String? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(DS.Palette.textSecondary)
+            }
+            Text(title)
+                .interfaceFont(size: 12, weight: .medium)
+                .foregroundStyle(DS.Palette.textPrimary)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(DS.Palette.textTertiary)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+}
+
+struct LinearInlineField: View {
+    let placeholder: String
+    @Binding var text: String
+    var mono: Bool = false
+    var width: CGFloat? = 240
+    var onSubmit: (() -> Void)? = nil
+
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(mono ? DS.Font.mono(11.5) : InterfaceFont(size: 12.5))
+            .foregroundStyle(DS.Palette.textPrimary)
+            .focused($focused)
+            .onSubmit { onSubmit?() }
+            .padding(.horizontal, 10)
+            .frame(width: width, height: 28)
+            .frame(maxWidth: width == nil ? .infinity : nil)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(focused ? DS.Palette.accent.opacity(0.75) : DS.Palette.border, lineWidth: 1))
+    }
+}
+
+/// AppKit-backed single-line secure field that avoids SwiftUI's macOS `SecureField`
+/// field-editor coordinate bug inside `ScrollView` (where bullets paint over the row above).
+private struct NativeSecureTextField: NSViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    var onSubmit: (() -> Void)?
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSSecureTextField {
+        let field = NSSecureTextField()
+        field.delegate = context.coordinator
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.maximumNumberOfLines = 1
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        field.textColor = NSColor.labelColor
+        field.placeholderString = placeholder
+        field.stringValue = text
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSecureTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NativeSecureTextField
+
+        init(_ parent: NativeSecureTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if !parent.isFocused {
+                DispatchQueue.main.async { self.parent.isFocused = true }
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            if parent.isFocused {
+                DispatchQueue.main.async { self.parent.isFocused = false }
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let value = field.stringValue
+            if parent.text != value {
+                parent.text = value
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                parent.onSubmit?()
+                return true
+            }
+            return false
+        }
+    }
+}
+
+struct LinearInlineSecureField: View {
+    let placeholder: String
+    @Binding var text: String
+    var width: CGFloat? = 220
+    var onSubmit: (() -> Void)? = nil
+
+    @State private var focused = false
+
+    var body: some View {
+        NativeSecureTextField(
+            placeholder: placeholder,
+            text: $text,
+            isFocused: $focused,
+            onSubmit: onSubmit
+        )
+        .frame(height: 17)
+        .padding(.horizontal, 10)
+        .frame(width: width, height: 28)
+        .frame(maxWidth: width == nil ? .infinity : nil)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(focused ? DS.Palette.accent.opacity(0.75) : DS.Palette.border, lineWidth: 1))
+        .clipped()
+    }
+}
+
+struct LinearStepperControl: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+    var unit: String = "pt"
+
+    var body: some View {
+        HStack(spacing: 0) {
+            stepButton(symbol: "minus", enabled: value - step >= range.lowerBound) {
+                value = max(range.lowerBound, value - step)
+            }
+            Rectangle()
+                .fill(DS.Palette.border)
+                .frame(width: 1, height: 16)
+            Text("\(Int(value.rounded())) \(unit)")
+                .font(DS.Font.mono(11.5))
+                .monospacedDigit()
+                .foregroundStyle(DS.Palette.textPrimary)
+                .frame(width: 54)
+            Rectangle()
+                .fill(DS.Palette.border)
+                .frame(width: 1, height: 16)
+            stepButton(symbol: "plus", enabled: value + step <= range.upperBound) {
+                value = min(range.upperBound, value + step)
+            }
+        }
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private func stepButton(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(enabled ? DS.Palette.textSecondary : DS.Palette.textTertiary.opacity(0.45))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .disabled(!enabled)
+    }
+}
+
+// MARK: - 1. AGENTS.md & CLAUDE.md Manager
+
+private struct AgentInstructionsSettingsView: View {
+    @EnvironmentObject var dispatch: DispatchStore
+
+    @State private var selectedTarget: ExecutionTarget = .local
+    @State private var docs: [AgentInstructionDoc] = []
+    @State private var isLoading = false
+    @State private var loadError: String?
+
+    @State private var editingDoc: AgentInstructionDoc?
+    @State private var editorContent = ""
+    @State private var originalContent = ""
+    @State private var isLoadingFile = false
+    @State private var isSaving = false
+    @State private var editorNotice: String?
+    @State private var editorNoticeIsError = false
+
+    @State private var newDocOpen = false
+    @State private var newDocPath = ""
+
+    private var availableTargets: [ExecutionTarget] {
+        var list: [ExecutionTarget] = []
+        for host in dispatch.hosts {
+            let t = ExecutionTarget.ssh(alias: host.alias)
+            if !list.contains(t) { list.append(t) }
+        }
+        list.append(.local)
+        return list
+    }
+
+    private var globalDocs: [AgentInstructionDoc] {
+        docs.filter { $0.scope == .global }
+    }
+
+    private var projectDocs: [AgentInstructionDoc] {
+        docs.filter {
+            if case .project = $0.scope { return true }
+            return false
+        }
+    }
+
+    private var workspaceRootForTarget: String {
+        switch selectedTarget {
+        case .local:
+            return dispatch.localWorkspaceRoot
+        case .ssh(let alias):
+            return dispatch.hosts.first(where: { $0.alias.caseInsensitiveCompare(alias) == .orderedSame })?.workspaceRoot
+                ?? "/work/dev"
+        }
+    }
+
+    private var recentProjectsForTarget: [String] {
+        switch selectedTarget {
+        case .local:
+            return dispatch.localProjects
+        case .ssh(let alias):
+            return dispatch.hosts.first(where: { $0.alias.caseInsensitiveCompare(alias) == .orderedSame })?.recentProjects
+                ?? []
+        }
+    }
+
+    var body: some View {
+        if let doc = editingDoc {
+            editorView(doc: doc)
+        } else {
+            listView
+        }
+    }
+
+    private var listView: some View {
+        LinearSettingsPage(title: "AGENTS & CLAUDE") {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(availableTargets, id: \.self) { target in
+                        Button {
+                            selectedTarget = target
+                            Task { await loadDocs() }
+                        } label: {
+                            Label(target.displayName,
+                                  systemImage: target.isSSH ? "network" : "laptopcomputer")
                         }
-                        .frame(width: 108, height: 64)
-                        .foregroundStyle(selectedTab == tab.rawValue ? DS.Palette.accent : DS.Palette.textSecondary)
-                        .background(RoundedRectangle(cornerRadius: 9)
-                            .fill(selectedTab == tab.rawValue ? Color.primary.opacity(0.07) : Color.clear))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selectedTab == tab.rawValue ? .isSelected : [])
+                } label: {
+                    LinearMenuLabel(
+                        title: selectedTarget.displayName,
+                        systemImage: selectedTarget.isSSH ? "network" : "laptopcomputer"
+                    )
                 }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
 
-            Group {
-                switch SettingsTab(rawValue: selectedTab) ?? .devices {
-                case .devices: DevicesSettingsView(monitor: store)
-                case .connection: ConnectionSettingsView(store: store)
-                case .ssh: SSHSettingsView()
-                case .appearance: AppearanceSettingsView(store: store)
-                case .shortcuts: ShortcutSettingsView()
+                LinearPillButton(title: "打开路径", systemImage: "plus") {
+                    newDocPath = workspaceRootForTarget.isEmpty
+                        ? "~/AGENTS.md"
+                        : "\(workspaceRootForTarget)/AGENTS.md"
+                    newDocOpen.toggle()
+                }
+
+                LinearIconButton(systemImage: "arrow.clockwise", disabled: isLoading, help: "刷新") {
+                    Task { await loadDocs() }
                 }
             }
-            .frame(height: selectedTab == SettingsTab.connection.rawValue
-                   || selectedTab == SettingsTab.ssh.rawValue
-                   || selectedTab == SettingsTab.appearance.rawValue ? 600 : 440)
+        } content: {
+            if newDocOpen {
+                LinearSettingsSection {
+                    HStack(spacing: 8) {
+                        LinearInlineField(
+                            placeholder: "~/AGENTS.md 或 /work/dev/repo/CLAUDE.md",
+                            text: $newDocPath,
+                            mono: true,
+                            width: nil,
+                            onSubmit: { openCustomPath() }
+                        )
+                        LinearPillButton(title: "取消") { newDocOpen = false }
+                        LinearPillButton(
+                            title: "打开",
+                            style: .primary,
+                            disabled: newDocPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ) {
+                            openCustomPath()
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+
+            if let loadError {
+                Text(loadError)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.error)
+            }
+
+            if isLoading && docs.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).scaleEffect(0.75)
+                    Text("正在扫描 \(selectedTarget.displayName)…")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                .padding(.vertical, 8)
+            } else {
+                if !globalDocs.isEmpty {
+                    LinearSettingsSection("全局") {
+                        ForEach(Array(globalDocs.enumerated()), id: \.element.id) { idx, doc in
+                            if idx > 0 { LinearSettingsDivider(inset: 16) }
+                            LinearSettingsRow(
+                                title: doc.name,
+                                meta: doc.path,
+                                monoMeta: true,
+                                badge: doc.sizeLabel,
+                                badgeColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale
+                            ) {
+                                LinearPillButton(title: doc.exists ? "编辑" : "创建") {
+                                    openEditor(for: doc)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LinearSettingsSection("工作区仓库") {
+                    if projectDocs.isEmpty {
+                        Text("暂无仓库指令文档")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                    } else {
+                        ForEach(Array(projectDocs.enumerated()), id: \.element.id) { idx, doc in
+                            if idx > 0 { LinearSettingsDivider(inset: 16) }
+                            LinearSettingsRow(
+                                title: "\(doc.subtitle) · \(doc.name)",
+                                meta: doc.path,
+                                monoMeta: true,
+                                badge: doc.sizeLabel,
+                                badgeColor: doc.exists ? DS.Palette.textTertiary : DS.Palette.stale
+                            ) {
+                                LinearPillButton(title: doc.exists ? "编辑" : "创建") {
+                                    openEditor(for: doc)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        .frame(width: 640)
-        .background(SettingsWindowChrome())
-        .onReceive(NotificationCenter.default.publisher(for: .loopOpenSSHSettings)) { _ in
-            selectedTab = SettingsTab.ssh.rawValue
+        .task {
+            if let firstSSH = dispatch.hosts.first(where: { $0.isReachable == true }) ?? dispatch.hosts.first {
+                selectedTarget = .ssh(alias: firstSSH.alias)
+            } else {
+                selectedTarget = .local
+            }
+            await loadDocs()
+        }
+    }
+
+    // MARK: - Full-bleed Markdown Editor (no bottom bar)
+
+    private func editorView(doc: AgentInstructionDoc) -> some View {
+        let isDirty = editorContent != originalContent
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Button {
+                    editingDoc = nil
+                    editorNotice = nil
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("返回")
+                            .interfaceFont(size: 12.5, weight: .medium)
+                    }
+                    .foregroundStyle(DS.Palette.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+
+                Rectangle()
+                    .fill(DS.Palette.divider)
+                    .frame(width: 1, height: 14)
+
+                HStack(spacing: 8) {
+                    Text(doc.scope == .global ? doc.name : "\(doc.subtitle) / \(doc.name)")
+                        .interfaceFont(size: 13.5, weight: .semibold)
+                        .foregroundStyle(DS.Palette.textPrimary)
+
+                    Text(selectedTarget.displayName)
+                        .font(DS.Font.mono(10))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                    Text(doc.path)
+                        .font(DS.Font.mono(10.5))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if isDirty {
+                        Circle()
+                            .fill(DS.Palette.accent)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+
+                Spacer(minLength: 12)
+
+                if let editorNotice {
+                    Text(editorNotice)
+                        .font(DS.Font.micro)
+                        .foregroundStyle(editorNoticeIsError ? DS.Palette.error : DS.Palette.success)
+                }
+
+                LinearPillButton(title: "重载", disabled: isLoadingFile || isSaving) {
+                    Task { await reloadEditingDoc(doc) }
+                }
+
+                LinearPillButton(
+                    title: isSaving ? "保存中…" : "保存",
+                    style: .primary,
+                    disabled: isLoadingFile || isSaving || !isDirty
+                ) {
+                    Task { await saveEditingDoc(doc) }
+                }
+                .keyboardShortcut("s", modifiers: .command)
+            }
+            .padding(.horizontal, 24)
+            .frame(height: 50)
+
+            LinearSettingsDivider()
+
+            if isLoadingFile {
+                VStack {
+                    Spacer()
+                    ProgressView().controlSize(.small)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                TextEditor(text: $editorContent)
+                    .font(DS.Font.mono(12.5))
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 18)
+                    .background(DS.Palette.surface)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func loadDocs() async {
+        isLoading = true
+        loadError = nil
+        let target = selectedTarget
+        let result = await AgentInstructionsService.discover(
+            target: target,
+            workspaceRoot: workspaceRootForTarget,
+            recentProjects: recentProjectsForTarget
+        )
+        isLoading = false
+        switch result {
+        case .success(let items):
+            docs = items
+        case .failure(let err):
+            docs = []
+            loadError = err.localizedDescription
+        }
+    }
+
+    private func openCustomPath() {
+        let path = newDocPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return }
+        let name = (path as NSString).lastPathComponent
+        let customDoc = AgentInstructionDoc(
+            name: name.isEmpty ? "AGENTS.md" : name,
+            subtitle: "自定义",
+            path: path,
+            scope: .global,
+            exists: true,
+            byteCount: 0,
+            modifiedAt: nil
+        )
+        newDocOpen = false
+        openEditor(for: customDoc)
+    }
+
+    private func openEditor(for doc: AgentInstructionDoc) {
+        editingDoc = doc
+        editorContent = ""
+        originalContent = ""
+        editorNotice = nil
+        Task { await reloadEditingDoc(doc) }
+    }
+
+    private func reloadEditingDoc(_ doc: AgentInstructionDoc) async {
+        isLoadingFile = true
+        editorNotice = nil
+        let result = await AgentInstructionsService.read(target: selectedTarget, path: doc.path)
+        isLoadingFile = false
+        switch result {
+        case .success(let content):
+            editorContent = content
+            originalContent = content
+        case .failure(let err):
+            editorNoticeIsError = true
+            editorNotice = err.localizedDescription
+        }
+    }
+
+    private func saveEditingDoc(_ doc: AgentInstructionDoc) async {
+        isSaving = true
+        editorNotice = nil
+        let result = await AgentInstructionsService.write(target: selectedTarget, path: doc.path, content: editorContent)
+        isSaving = false
+        switch result {
+        case .success:
+            originalContent = editorContent
+            editorNoticeIsError = false
+            editorNotice = "已保存"
+            Task { await loadDocs() }
+        case .failure(let err):
+            editorNoticeIsError = true
+            editorNotice = err.localizedDescription
         }
     }
 }
 
-private struct SettingsWindowChrome: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { WindowView() }
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    private final class WindowView: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            window?.titleVisibility = .hidden
-        }
-    }
-}
+// MARK: - 2. Connection & Nodes
 
 private struct ConnectionSettingsView: View {
     @ObservedObject var store: MonitorStore
 
     @AppStorage(TmuxSessionAccess.templateKey) private var tmuxTemplate = TmuxSessionAccess.defaultTemplate
     @State private var endpoint = ""
-    @State private var replacement = ""
+    @State private var sshHost = ""
     @State private var status: String?
     @State private var statusIsError = false
-    @State private var credentialStored = false
-    @State private var checkingCredential = true
+
+    @State private var addingNode = false
+    @State private var nodeLabel = ""
+    @State private var nodeEndpoint = ""
+    @State private var nodeSSHHost = ""
+
+    private let alignedFieldWidth: CGFloat = 264
+    private let confirmButtonWidth: CGFloat = 56
+
+    private var activeInferredHost: String {
+        ObserverHostChannel.inferredSSHHost(
+            for: endpoint.isEmpty ? store.manualEndpoint : endpoint,
+            account: store.credentialAccount
+        )
+    }
 
     var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Configure a manual Observer connection.")
-                .font(DS.Font.body).foregroundStyle(DS.Palette.textSecondary)
-                .frame(height: 24, alignment: .topLeading)
-
-            HStack(spacing: 12) {
-                Image(systemName: "bolt.horizontal")
-                    .font(.system(size: 22)).foregroundStyle(DS.Palette.textSecondary)
-                    .frame(width: 34)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(store.linkedDeviceName ?? "Manual connection").font(DS.Font.bodyEmphasis)
-                    HStack(spacing: 6) {
-                        StatusGlyphView(glyph: statusGlyph, color: statusColor, size: 10)
-                        Text(statusText).font(DS.Font.meta).foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    if let authority = store.health?.authority {
-                        Text("Authority: \(authority)")
-                            .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-                    }
-                }
-                Spacer()
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 10).fill(DS.Palette.surfaceSecondary))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Observer endpoint").font(DS.Font.bodyEmphasis).foregroundStyle(DS.Palette.textSecondary)
-                HStack(spacing: 8) {
-                    TextField("https://observer.example.ts.net", text: $endpoint)
-                        .textFieldStyle(.roundedBorder).font(DS.Font.mono(11.5))
-                        .accessibilityLabel("Observer endpoint")
-                    Button { saveEndpoint() } label: { Text("Save").frame(width: 64) }
-                        .disabled(endpoint == store.manualEndpoint)
-                }
-                Text("Private HTTPS address for the read-only Observer.")
-                    .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Credential").font(DS.Font.bodyEmphasis).foregroundStyle(DS.Palette.textSecondary)
-                    Spacer()
-                    Text(checkingCredential ? "Checking Keychain…" : (credentialStored ? "Saved in Keychain" : "Not saved"))
-                        .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-                    Menu {
-                        Button("Remove local credential", role: .destructive) { removeCredential() }
-                            .disabled(!credentialStored)
-                    } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 18)
-                    .accessibilityLabel("Credential options")
-                }
-                HStack(spacing: 8) {
-                    SecureField("Enter a new read-only token…", text: $replacement)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("New Observer credential")
-                        .onSubmit { replaceCredential() }
-                    Button { replaceCredential() } label: { Text("Replace").frame(width: 64) }
-                        .disabled(replacement.isEmpty)
-                }
-                Text("Stored securely on this Mac. Leave blank to keep the saved credential.")
-                    .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-            }
-
-            AdditionalNodesSection(store: store)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Tmux attach command").font(DS.Font.bodyEmphasis)
-                    .foregroundStyle(DS.Palette.textSecondary)
-                TextField(TmuxSessionAccess.defaultTemplate, text: $tmuxTemplate)
-                    .textFieldStyle(.roundedBorder)
-                    .font(DS.Font.mono(11.5))
-                    .accessibilityLabel("Tmux attach command")
-                Text("Used by Open tmux. {host} and {command} are replaced with shell-quoted values; leave blank to use the default.")
-                    .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-            }
-
+        LinearSettingsPage(title: "节点与连接") {
             if let status {
-                Text(status).font(DS.Font.meta)
+                Text(status)
+                    .font(DS.Font.meta)
                     .foregroundStyle(statusIsError ? DS.Palette.error : DS.Palette.success)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 6) {
-                Image(systemName: "lock.shield")
-                Text("Monitor access is read-only. Credentials stay in this Mac’s Keychain.")
+        } content: {
+            LinearSettingsSection("主节点") {
+                HStack(spacing: 10) {
+                    StatusGlyphView(glyph: statusGlyph, color: statusColor, size: 11)
+                    Text(store.linkedDeviceName ?? "Observer")
+                        .interfaceFont(size: 13, weight: .medium)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    Text(statusText)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    Spacer(minLength: 8)
+                    if let authority = store.health?.authority {
+                        Text(authority)
+                            .font(DS.Font.mono(10.5))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 46)
+
+                LinearSettingsDivider(inset: 16)
+
+                LinearSettingsRow(title: "服务地址") {
+                    HStack(spacing: 8) {
+                        LinearInlineField(
+                            placeholder: "https://observer.example.ts.net",
+                            text: $endpoint,
+                            mono: true,
+                            width: alignedFieldWidth,
+                            onSubmit: { saveEndpoint() }
+                        )
+                        LinearPillButton(
+                            title: "确认",
+                            style: endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != store.manualEndpoint ? .primary : .secondary,
+                            minWidth: confirmButtonWidth,
+                            disabled: endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ) {
+                            saveEndpoint()
+                        }
+                    }
+                }
+
+                LinearSettingsDivider(inset: 16)
+
+                HStack(alignment: .center, spacing: 14) {
+                    HStack(spacing: 6) {
+                        Text("主机通道")
+                            .interfaceFont(size: 13, weight: .medium)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .lineLimit(1)
+                        Text(activeInferredHost == "local" ? "本机直连" : "SSH 免 Token")
+                            .font(DS.Font.mono(10))
+                            .foregroundStyle(DS.Palette.success)
+                    }
+                    Spacer(minLength: 12)
+                    HStack(spacing: 8) {
+                        let trimmedHost = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let savedHost = ObserverHostChannel.savedSSHHost(for: store.credentialAccount)
+                        LinearInlineField(
+                            placeholder: activeInferredHost.isEmpty ? "p620（SSH 主机别名）" : activeInferredHost,
+                            text: $sshHost,
+                            mono: true,
+                            width: alignedFieldWidth,
+                            onSubmit: { saveHostChannel() }
+                        )
+                        LinearPillButton(
+                            title: "确认",
+                            style: trimmedHost != savedHost ? .primary : .secondary,
+                            minWidth: confirmButtonWidth
+                        ) {
+                            saveHostChannel()
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .frame(minHeight: 46)
             }
-            .font(DS.Font.micro).foregroundStyle(DS.Palette.textTertiary)
-            .padding(.top, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+
+            LinearSettingsSection("附加节点") {
+                if !addingNode {
+                    LinearPillButton(title: "添加节点", systemImage: "plus") {
+                        addingNode = true
+                    }
+                }
+            } content: {
+                if store.additionalNodes.isEmpty && !addingNode {
+                    Text("暂无附加节点")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                } else {
+                    ForEach(Array(store.additionalNodes.enumerated()), id: \.element.id) { idx, node in
+                        if idx > 0 { LinearSettingsDivider(inset: 16) }
+                        LinearSettingsRow(title: node.label, meta: node.endpoint, monoMeta: true) {
+                            LinearIconButton(systemImage: "trash", destructive: true, help: "移除节点") {
+                                store.removeAdditionalNode(id: node.id)
+                                statusIsError = false
+                                status = "已移除 \(node.label)"
+                            }
+                        }
+                    }
+
+                    if addingNode {
+                        if !store.additionalNodes.isEmpty {
+                            LinearSettingsDivider()
+                        }
+                        LinearSettingsRow(title: "节点名称") {
+                            LinearInlineField(placeholder: "imac", text: $nodeLabel, mono: true, width: 220)
+                        }
+                        LinearSettingsDivider(inset: 16)
+                        LinearSettingsRow(title: "服务地址") {
+                            LinearInlineField(placeholder: "https://node.example.ts.net", text: $nodeEndpoint, mono: true, width: 260)
+                        }
+                        LinearSettingsDivider(inset: 16)
+                        LinearSettingsRow(title: "主机通道") {
+                            LinearInlineField(placeholder: "imac（留空自动匹配）", text: $nodeSSHHost, mono: true, width: alignedFieldWidth, onSubmit: { addAdditionalNode() })
+                        }
+                        LinearSettingsDivider()
+                        HStack(spacing: 8) {
+                            Spacer()
+                            LinearPillButton(title: "取消") {
+                                addingNode = false
+                                nodeLabel = ""
+                                nodeEndpoint = ""
+                                nodeSSHHost = ""
+                            }
+                            LinearPillButton(
+                                title: "添加",
+                                style: .primary,
+                                disabled: nodeLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    || nodeEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ) {
+                                addAdditionalNode()
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+
+            LinearSettingsSection("终端") {
+                LinearSettingsRow(title: "tmux 启动命令") {
+                    HStack(spacing: 8) {
+                        let modified = tmuxTemplate != TmuxSessionAccess.defaultTemplate
+                        LinearInlineField(
+                            placeholder: TmuxSessionAccess.defaultTemplate,
+                            text: $tmuxTemplate,
+                            mono: true,
+                            width: modified ? alignedFieldWidth : alignedFieldWidth + 8 + confirmButtonWidth
+                        )
+                        if modified {
+                            LinearPillButton(title: "重置", minWidth: confirmButtonWidth) {
+                                tmuxTemplate = TmuxSessionAccess.defaultTemplate
+                            }
+                        }
+                    }
+                }
+            }
         }
         .task {
             endpoint = store.manualEndpoint
-            checkingCredential = true
-            credentialStored = await Task.detached { ObserverKeychain.contains() }.value
-            checkingCredential = false
+            let saved = ObserverHostChannel.savedSSHHost(for: store.credentialAccount)
+            sshHost = saved.isEmpty
+                ? ObserverHostChannel.inferredSSHHost(for: store.manualEndpoint, account: store.credentialAccount)
+                : saved
         }
     }
 
@@ -209,9 +1060,9 @@ private struct ConnectionSettingsView: View {
 
     private var statusText: String {
         switch store.connection7 {
-        case .connected: return "Connected · synced \(store.syncText)"
-        case .degraded: return "Degraded · \(store.syncText)"
-        case .offline: return store.connectivityNote ?? "Offline"
+        case .connected: return "已连接 · \(store.syncText)"
+        case .degraded: return "降级 · \(store.syncText)"
+        case .offline: return store.connectivityNote ?? "离线"
         }
     }
 
@@ -219,133 +1070,129 @@ private struct ConnectionSettingsView: View {
         do {
             try store.configure(endpoint: endpoint)
             statusIsError = false
-            status = "Endpoint saved. Polling restarted."
+            status = "已保存"
         } catch {
             statusIsError = true
-            status = "The endpoint must be a private HTTPS URL without credentials, path or query."
+            status = "HTTPS 地址无效"
         }
     }
 
-    private func replaceCredential() {
+    private func saveHostChannel() {
+        let trimmed = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.configureHostChannel(trimmed)
+        if trimmed.isEmpty {
+            sshHost = ObserverHostChannel.inferredSSHHost(for: endpoint, account: store.credentialAccount)
+        }
+        statusIsError = false
+        status = "主机通道已应用"
+    }
+
+    private func addAdditionalNode() {
         do {
-            try ObserverKeychain.replace(replacement)
-            replacement = ""
-            credentialStored = true
-            store.credentialsChanged()
+            try store.addAdditionalNode(label: nodeLabel, endpoint: nodeEndpoint, token: nodeSSHHost)
+            nodeLabel = ""
+            nodeEndpoint = ""
+            nodeSSHHost = ""
+            addingNode = false
             statusIsError = false
-            status = "Credential replaced in the Keychain."
-        } catch {
-            replacement = ""
+            status = "节点已添加"
+        } catch MonitorError.credentialUnavailable {
             statusIsError = true
-            status = "The credential was rejected (32–256 characters, A–Z a–z 0–9 _ -)."
-        }
-    }
-
-    private func removeCredential() {
-        do {
-            try ObserverKeychain.revokeLocal()
-            credentialStored = false
-            store.credentialsChanged()
-            statusIsError = false
-            status = "Local credential removed."
+            status = "主机通道配置失败"
         } catch {
             statusIsError = true
-            status = "Could not remove the local credential."
+            status = "HTTPS 地址无效"
         }
     }
-
 }
+
+// MARK: - 3. Appearance & Typography
 
 private struct AppearanceSettingsView: View {
     @ObservedObject var store: MonitorStore
+    var preferences = TypographyPreferences()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Appearance automatically follows your Mac’s Light or Dark setting.")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        LinearSettingsPage(title: "外观与字体") {
+            LinearPillButton(title: "恢复默认") {
+                preferences.reset()
+            }
+        } content: {
+            TextSettingsView()
 
-                Rectangle().fill(DS.Palette.divider).frame(height: 1)
-
-                TextSettingsView()
-
-                Rectangle().fill(DS.Palette.divider).frame(height: 1)
-
-                HStack {
-                    Text("Use synthetic acceptance data").font(DS.Font.body)
-                    Spacer()
-                    Toggle("Use synthetic acceptance data", isOn: Binding(
-                    get: { store.syntheticScenario != nil },
-                    set: { enabled in
-                        if enabled {
-                            store.useSynthetic(store.syntheticScenario ?? .running)
-                        } else {
-                            store.useLiveObserver()
-                        }
-                    }))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                }
-
-                if store.syntheticScenario != nil {
-                    HStack(spacing: 8) {
-                        Text("Scenario")
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                        Picker("Scenario", selection: Binding(
-                            get: { store.syntheticScenario ?? .running },
-                            set: { store.useSynthetic($0) })) {
-                            ForEach(SyntheticScenario.allCases) { scenario in
-                                Text(scenario.label).tag(scenario)
+            LinearSettingsSection("调试") {
+                LinearSettingsRow(title: "模拟数据") {
+                    Toggle("模拟数据", isOn: Binding(
+                        get: { store.syntheticScenario != nil },
+                        set: { enabled in
+                            if enabled {
+                                store.useSynthetic(store.syntheticScenario ?? .running)
+                            } else {
+                                store.useLiveObserver()
                             }
                         }
-                        .labelsHidden()
-                        .frame(width: 200)
-                    }
-                    Text("Synthetic data is served through the same read-only Observer contract and is always badged SYNTHETIC DATA.")
-                        .font(DS.Font.micro)
-                        .foregroundStyle(DS.Palette.textTertiary)
-                } else {
-                    Text("Live mode reads the selected Observer with this Mac’s stored credential.")
-                        .font(DS.Font.micro)
-                        .foregroundStyle(DS.Palette.textTertiary)
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(DS.Palette.accent)
                 }
 
+                if let activeScenario = store.syntheticScenario {
+                    LinearSettingsDivider(inset: 16)
+                    LinearSettingsRow(title: "模拟场景") {
+                        Menu {
+                            ForEach(SyntheticScenario.allCases) { scenario in
+                                Button(scenario.label) {
+                                    store.useSynthetic(scenario)
+                                }
+                            }
+                        } label: {
+                            LinearMenuLabel(title: activeScenario.label)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    }
+                }
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 }
+
+// MARK: - 4. Shortcuts
 
 private struct ShortcutSettingsView: View {
     private let rows: [(String, String)] = [
-        ("Refresh", "⌘R"), ("Settings", "⌘,"),
-        ("Active", "⌘1"), ("Blocked", "⌘2"), ("Failed", "⌘3"), ("Recent", "⌘4"), ("Completed", "⌘5"),
-        ("Move selection", "↑ ↓"), ("Dismiss", "Esc"), ("Copy (row)", "right-click"),
+        ("新建标签页", "⌘T"),
+        ("左右分屏", "⌘D"),
+        ("收起 / 展开侧边栏", "⌘\\"),
+        ("搜索会话", "⌘F"),
+        ("刷新", "⌘R"),
+        ("设置 / 返回应用", "⌘,"),
+        ("切换会话", "↑ ↓"),
+        ("退出当前模式", "Esc"),
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(spacing: 0) {
+        LinearSettingsPage(title: "快捷键") {
+            LinearSettingsSection {
                 ForEach(rows.indices, id: \.self) { index in
+                    if index > 0 {
+                        LinearSettingsDivider(inset: 16)
+                    }
                     HStack {
                         Text(rows[index].0)
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Palette.textSecondary)
+                            .interfaceFont(size: 13, weight: .medium)
+                            .foregroundStyle(DS.Palette.textPrimary)
                         Spacer()
                         Kbd(text: rows[index].1)
                     }
-                    .padding(.horizontal, 4)
-                    .frame(height: 36)
-                    .overlay(alignment: .bottom) { Rectangle().fill(DS.Palette.divider).frame(height: 1) }
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
                 }
             }
-            Spacer()
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
+

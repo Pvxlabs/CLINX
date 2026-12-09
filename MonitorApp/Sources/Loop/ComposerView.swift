@@ -100,10 +100,14 @@ struct TaskComposerCard: View {
     }
 
     @State private var text = ""
+    @State private var attachments: [ComposerAttachment] = []
     @State private var editorHeight: CGFloat = 28
     @State private var isEditorFocused = false
     @State private var customPathOpen = false
     @State private var customPathInput = ""
+    @State private var hostMenuHovering = false
+    @State private var projectMenuHovering = false
+    @State private var sendButtonHovering = false
 
     private var isFollowUpTurnBusy: Bool {
         guard case .followUp(let task, _) = mode else { return false }
@@ -128,8 +132,12 @@ struct TaskComposerCard: View {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var hasContentToSend: Bool {
+        hasNonEmptyText || !attachments.isEmpty
+    }
+
     private var canSend: Bool {
-        hasNonEmptyText &&
+        hasContentToSend &&
         !dispatch.isSubmitting &&
         !isFollowUpTurnBusy
     }
@@ -137,7 +145,7 @@ struct TaskComposerCard: View {
     /// Circular send button lights up with theme accent color as soon as the
     /// user clicks into the conversation box or types any text.
     private var isSendHighlighted: Bool {
-        canSend || isEditorFocused || hasNonEmptyText
+        canSend || isEditorFocused || hasContentToSend
     }
 
     var body: some View {
@@ -154,9 +162,11 @@ struct TaskComposerCard: View {
                 dispatch.submitError = nil
             }
         }
-        .popover(isPresented: $customPathOpen, arrowEdge: .top) {
+        .nativeFloatingPopover(isPresented: $customPathOpen, preferredEdge: .maxY) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("输入远端项目路径").font(DS.Font.bodyEmphasis)
+                Text("输入远端项目路径")
+                    .interfaceFont(size: 12.5, weight: .regular)
+                    .foregroundStyle(DS.Palette.textPrimary)
                 TextField("/work/dev/loop", text: $customPathInput)
                     .textFieldStyle(.roundedBorder)
                     .font(DS.Font.mono(11.5))
@@ -188,23 +198,43 @@ struct TaskComposerCard: View {
                     .padding(.horizontal, 12)
             }
 
-            HStack(alignment: isMultiline ? .bottom : .center, spacing: 10) {
-                EnterToSendTextEditor(
-                    text: $text,
-                    dynamicHeight: $editorHeight,
-                    isFocused: $isEditorFocused,
-                    placeholder: "回复 \(task.providerDisplayName)…",
-                    minHeight: 28,
-                    maxHeight: 168,
-                    verticalInset: 5,
-                    onSubmit: { triggerSubmit() }
-                )
-                .frame(height: editorHeight)
+            VStack(alignment: .leading, spacing: 6) {
+                if !attachments.isEmpty {
+                    ComposerAttachmentStrip(attachments: $attachments)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 2)
+                }
 
-                sendButton
-                    .padding(.bottom, isMultiline ? 1 : 0)
+                HStack(alignment: isMultiline ? .bottom : .center, spacing: 8) {
+                    ComposerAttachButton(compact: true) {
+                        appendPickedAttachments()
+                    }
+                    .padding(.bottom, isMultiline ? 2 : 0)
+
+                    EnterToSendTextEditor(
+                        text: $text,
+                        dynamicHeight: $editorHeight,
+                        isFocused: $isEditorFocused,
+                        placeholder: "回复 \(task.providerDisplayName)…",
+                        minHeight: 28,
+                        maxHeight: 168,
+                        verticalInset: 5,
+                        onSubmit: { triggerSubmit() }
+                    )
+                    .frame(height: editorHeight)
+
+                    ModelEffortSelectorButton(
+                        dispatch: dispatch,
+                        fixedProvider: normalizedProviderID(for: task),
+                        compact: true
+                    )
+                    .padding(.bottom, isMultiline ? 2 : 0)
+
+                    sendButton
+                        .padding(.bottom, isMultiline ? 1 : 0)
+                }
             }
-            .padding(.leading, 14)
+            .padding(.leading, 8)
             .padding(.trailing, 8)
             .padding(.vertical, 6)
             .background(
@@ -224,9 +254,9 @@ struct TaskComposerCard: View {
     private var newTaskCard: some View {
         VStack(spacing: 0) {
             contextStrip
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 16)
                 .background(
                     PanelShape(radius: 14, corners: [.topLeft, .topRight])
                         .fill(DS.Palette.surfaceSecondary)
@@ -240,11 +270,15 @@ struct TaskComposerCard: View {
                 .zIndex(0)
 
             VStack(alignment: .leading, spacing: 8) {
+                if !attachments.isEmpty {
+                    ComposerAttachmentStrip(attachments: $attachments)
+                }
+
                 EnterToSendTextEditor(
                     text: $text,
                     dynamicHeight: $editorHeight,
                     isFocused: $isEditorFocused,
-                    placeholder: "随心输入",
+                    placeholder: "Start a Loop",
                     minHeight: 38,
                     maxHeight: 160,
                     verticalInset: 6,
@@ -252,17 +286,17 @@ struct TaskComposerCard: View {
                 )
                 .frame(height: editorHeight)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    ComposerAttachButton(compact: false) {
+                        appendPickedAttachments()
+                    }
+
                     if let error = dispatch.submitError {
                         Text(error)
                             .font(DS.Font.micro)
                             .foregroundStyle(DS.Palette.error)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("Enter 发送 · Shift+Enter 换行")
-                            .font(DS.Font.micro)
-                            .foregroundStyle(DS.Palette.textTertiary)
                     }
 
                     Spacer(minLength: 8)
@@ -286,8 +320,18 @@ struct TaskComposerCard: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(isSendHighlighted ? DS.Palette.accent.opacity(canSend ? 1.0 : 0.88) : DS.Palette.surfaceSecondary)
+                    .fill(
+                        isSendHighlighted
+                            ? DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.85)
+                            : (sendButtonHovering ? DS.Palette.hover : DS.Palette.surfaceSecondary)
+                    )
                     .frame(width: 28, height: 28)
+                    .overlay(
+                        Circle().strokeBorder(
+                            !isSendHighlighted && sendButtonHovering ? DS.Palette.border : Color.clear,
+                            lineWidth: 1
+                        )
+                    )
                 if dispatch.isSubmitting {
                     ProgressView()
                         .controlSize(.small)
@@ -295,7 +339,11 @@ struct TaskComposerCard: View {
                 } else {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isSendHighlighted ? Color.white : DS.Palette.textTertiary)
+                        .foregroundStyle(
+                            isSendHighlighted
+                                ? Color.white
+                                : (sendButtonHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        )
                 }
             }
             .animation(.easeOut(duration: 0.14), value: isSendHighlighted)
@@ -303,12 +351,13 @@ struct TaskComposerCard: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
+        .onHover { sendButtonHovering = $0 }
         .disabled(!canSend)
         .help(isFollowUpTurnBusy ? "等待当前轮次回复完成后发送" : "发送（Enter · Shift+Enter 换行）")
     }
 
     private var contextStrip: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 6) {
             Menu {
                 Button {
                     dispatch.selectedTarget = .local
@@ -349,23 +398,37 @@ struct TaskComposerCard: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: dispatch.selectedTarget.isSSH ? "network" : "laptopcomputer")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(hostMenuHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
                     Text(dispatch.selectedTarget.displayName)
                         .interfaceFont(size: 12.5, weight: .medium)
+                        .foregroundStyle(DS.Palette.textPrimary)
                     if let host = dispatch.currentHostProfile, let reachable = host.isReachable {
                         Circle()
                             .fill(reachable ? DS.Palette.success : DS.Palette.error)
                             .frame(width: 6, height: 6)
                     }
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(DS.Palette.textTertiary)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(hostMenuHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
                 }
-                .foregroundStyle(DS.Palette.textPrimary)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
                 .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hostMenuHovering ? DS.Palette.hover : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(hostMenuHovering ? DS.Palette.border.opacity(0.8) : Color.clear, lineWidth: 1)
+            )
+            .onHover { hostMenuHovering = $0 }
+            .help("选择目标运行主机")
 
             Menu {
                 if dispatch.currentProjectOptions.isEmpty {
@@ -412,20 +475,37 @@ struct TaskComposerCard: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "folder")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
                     Text(dispatch.selectedProjectDisplayName)
-                        .interfaceFont(size: 12.5)
+                        .interfaceFont(size: 12.5, weight: projectMenuHovering ? .medium : .regular)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .foregroundStyle(
+                            dispatch.selectedProject.isEmpty
+                                ? (projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                                : DS.Palette.textPrimary
+                        )
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(DS.Palette.textTertiary)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
                 }
-                .foregroundStyle(dispatch.selectedProject.isEmpty ? DS.Palette.textSecondary : DS.Palette.textPrimary)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
                 .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(projectMenuHovering ? DS.Palette.hover : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(projectMenuHovering ? DS.Palette.border.opacity(0.8) : Color.clear, lineWidth: 1)
+            )
+            .onHover { projectMenuHovering = $0 }
             .help(dispatch.selectedProject.isEmpty ? "选择工作项目目录" : dispatch.selectedProject)
 
             Spacer(minLength: 0)
@@ -434,74 +514,62 @@ struct TaskComposerCard: View {
                 ProgressView()
                     .controlSize(.small)
                     .scaleEffect(0.65)
+                    .padding(.trailing, 4)
             }
         }
-        .padding(.bottom, 6)
     }
 
     private var cliSelector: some View {
-        Menu {
-            ForEach(dispatch.currentCLIOptions) { option in
-                Button {
-                    dispatch.selectedCLI = option.id
-                } label: {
-                    let suffix = option.available ? "" : "（未检测到）"
-                    Label("\(option.label)\(suffix)",
-                          systemImage: dispatch.selectedCLI == option.id ? "checkmark" : "terminal")
-                }
-            }
-            Divider()
-            Button {
-                Task {
-                    if let host = dispatch.currentHostProfile {
-                        _ = await dispatch.probeHost(host)
-                    } else {
-                        await dispatch.probeLocal()
-                    }
-                }
-            } label: {
-                Label("重新检测目标主机 CLI", systemImage: "arrow.clockwise")
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(CLIProviderOption.displayName(for: dispatch.selectedCLI))
-                    .interfaceFont(size: 12, weight: .medium)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(DS.Palette.textTertiary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.hover.opacity(0.6)))
+        ModelEffortSelectorButton(
+            dispatch: dispatch,
+            fixedProvider: nil,
+            compact: false
+        )
+    }
+
+    private func normalizedProviderID(for task: ObservedTask) -> String {
+        let raw = task.providerText.lowercased()
+        return (raw.contains("agy") || raw.contains("gemini")) ? "agy" : "claude"
+    }
+
+    private func appendPickedAttachments() {
+        let picked = ComposerAttachment.pickViaOpenPanel()
+        guard !picked.isEmpty else { return }
+        for item in picked where !attachments.contains(where: { $0.url == item.url }) {
+            attachments.append(item)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("选择目标主机执行的 CLI")
     }
 
     private func triggerSubmit() {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty, !dispatch.isSubmitting, !isFollowUpTurnBusy else { return }
-        let draft = text
+        guard (!content.isEmpty || !attachments.isEmpty), !dispatch.isSubmitting, !isFollowUpTurnBusy else { return }
+        let draftText = text
+        let draftAttachments = attachments
         text = ""
+        attachments = []
         Task {
             let created: String?
             switch mode {
             case .newTask:
-                created = await dispatch.submitNewTaskReference(prompt: content, monitor: store)
+                created = await dispatch.submitNewTaskReference(
+                    prompt: content,
+                    attachments: draftAttachments,
+                    monitor: store
+                )
             case .followUp(let task, let threadID):
                 created = await dispatch.submitFollowUpReference(
                     task: task,
                     threadIdentity: threadID,
                     prompt: content,
+                    attachments: draftAttachments,
                     monitor: store
                 )
             }
             if let created {
                 onTaskCreated?(created)
             } else {
-                text = draft
+                text = draftText
+                attachments = draftAttachments
             }
         }
     }
@@ -515,9 +583,7 @@ struct TaskComposerCard: View {
     }
 
     private func openSSHManagement() {
-        UserDefaults.standard.set("SSH", forKey: "monitor.settingsTab")
-        SettingsOpener.open()
-        NotificationCenter.default.post(name: .loopOpenSSHSettings, object: nil)
+        SettingsOpener.open(section: .ssh)
     }
 }
 
@@ -531,12 +597,14 @@ struct TaskComposerCard: View {
 struct PaneComposerView: View {
     @ObservedObject var store: MonitorStore
     @EnvironmentObject var dispatch: DispatchStore
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
 
     let targetTask: ObservedTask?
     var onTaskCreated: (String) -> Void = { _ in }
     var onFocus: () -> Void = {}
 
     @State private var text = ""
+    @State private var attachments: [ComposerAttachment] = []
     @State private var editorHeight: CGFloat = 28
     @State private var isEditorFocused = false
 
@@ -571,12 +639,16 @@ struct PaneComposerView: View {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var hasContentToSend: Bool {
+        hasNonEmptyText || !attachments.isEmpty
+    }
+
     private var canSend: Bool {
-        hasNonEmptyText && !dispatch.isSubmitting && !isFollowUpTurnBusy
+        hasContentToSend && !dispatch.isSubmitting && !isFollowUpTurnBusy
     }
 
     private var isSendHighlighted: Bool {
-        canSend || isEditorFocused || hasNonEmptyText
+        canSend || isEditorFocused || hasContentToSend
     }
 
     var body: some View {
@@ -591,36 +663,77 @@ struct PaneComposerView: View {
 
             if let task = targetTask, task.isExternalSession {
                 externalNote(task)
+                    .saturation(isPaneDimmed ? 0.35 : 1.0)
+                    .opacity(isPaneDimmed ? 0.50 : 1.0)
             } else {
                 composerRow
+                    .saturation(isPaneDimmed ? 0.35 : 1.0)
+                    .opacity(isPaneDimmed ? 0.58 : 1.0)
             }
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 8)
-        .background(DS.Palette.surface)
+        .background(Color.clear)
         .onChange(of: isEditorFocused) { focused in
             if focused { onFocus() }
         }
     }
 
-    private var composerRow: some View {
-        HStack(alignment: .center, spacing: 8) {
-            EnterToSendTextEditor(
-                text: $text,
-                dynamicHeight: $editorHeight,
-                isFocused: $isEditorFocused,
-                placeholder: placeholder,
-                minHeight: 28,
-                maxHeight: 140,
-                verticalInset: 5,
-                onSubmit: { submit() }
-            )
-            .frame(height: editorHeight)
+    private var followUpProviderID: String? {
+        guard let task = targetTask else { return nil }
+        let raw = task.providerText.lowercased()
+        return (raw.contains("agy") || raw.contains("gemini")) ? "agy" : "claude"
+    }
 
-            sendButton
+    private func appendPickedAttachments() {
+        onFocus()
+        let picked = ComposerAttachment.pickViaOpenPanel()
+        guard !picked.isEmpty else { return }
+        for item in picked where !attachments.contains(where: { $0.url == item.url }) {
+            attachments.append(item)
         }
-        .padding(.leading, 12)
+    }
+
+    private var composerRow: some View {
+        let isMultiline = editorHeight > 36
+        return VStack(alignment: .leading, spacing: 6) {
+            if !attachments.isEmpty {
+                ComposerAttachmentStrip(attachments: $attachments)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 2)
+            }
+
+            HStack(alignment: isMultiline ? .bottom : .center, spacing: 7) {
+                ComposerAttachButton(compact: true) {
+                    appendPickedAttachments()
+                }
+                .padding(.bottom, isMultiline ? 1 : 0)
+
+                EnterToSendTextEditor(
+                    text: $text,
+                    dynamicHeight: $editorHeight,
+                    isFocused: $isEditorFocused,
+                    placeholder: placeholder,
+                    minHeight: 28,
+                    maxHeight: 140,
+                    verticalInset: 5,
+                    onSubmit: { submit() }
+                )
+                .frame(height: editorHeight)
+
+                ModelEffortSelectorButton(
+                    dispatch: dispatch,
+                    fixedProvider: followUpProviderID,
+                    compact: true
+                )
+                .padding(.bottom, isMultiline ? 1 : 0)
+
+                sendButton
+                    .padding(.bottom, isMultiline ? 0.5 : 0)
+            }
+        }
+        .padding(.leading, 8)
         .padding(.trailing, 7)
         .padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -630,20 +743,42 @@ struct PaneComposerView: View {
     }
 
     private func externalNote(_ task: ObservedTask) -> some View {
-        HStack(spacing: 8) {
+        let hasLaunchCommand = TmuxSessionAccess.command(for: task) != nil
+        let linkLabel = "打开 CMUX 进入 tmux 交互"
+
+        return HStack(spacing: 6) {
+            Spacer(minLength: 0)
             Image(systemName: "eye")
-                .font(.system(size: 10))
+                .font(.system(size: 10.5))
                 .foregroundStyle(DS.Palette.textTertiary)
-            Text("外部终端会话（只读）— 请在终端或 tmux 中继续交互")
+            Text("外部终端会话（只读）—")
                 .font(DS.Font.meta)
                 .foregroundStyle(DS.Palette.textSecondary)
                 .lineLimit(1)
-            Spacer(minLength: 6)
-            if task.tmuxAttachCommand != nil {
-                OpenTmuxButton(task: task)
+            if hasLaunchCommand {
+                Button {
+                    TmuxSessionAccess.open(task)
+                } label: {
+                    Text(linkLabel)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.accent)
+                        .underline()
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { inside in
+                    if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                }
+                .help(TmuxSessionAccess.command(for: task) ?? linkLabel)
+            } else {
+                Text("请在终端或 tmux 中继续交互")
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .lineLimit(1)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .frame(height: 34)
         .background(RoundedRectangle(cornerRadius: 17).fill(DS.Palette.surfaceSecondary))
         .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(DS.Palette.border, lineWidth: 1))
@@ -680,10 +815,12 @@ struct PaneComposerView: View {
 
     private func submit() {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty, canSend else { return }
-        let draft = text
+        guard (!content.isEmpty || !attachments.isEmpty), canSend else { return }
+        let draftText = text
+        let draftAttachments = attachments
         let task = targetTask
         text = ""
+        attachments = []
         Task {
             let created: String?
             if let task {
@@ -691,15 +828,21 @@ struct PaneComposerView: View {
                     task: task,
                     threadIdentity: store.threadIdentity(for: task),
                     prompt: content,
+                    attachments: draftAttachments,
                     monitor: store
                 )
             } else {
-                created = await dispatch.submitNewTaskReference(prompt: content, monitor: store)
+                created = await dispatch.submitNewTaskReference(
+                    prompt: content,
+                    attachments: draftAttachments,
+                    monitor: store
+                )
             }
             if let created {
                 onTaskCreated(created)
             } else {
-                text = draft
+                text = draftText
+                attachments = draftAttachments
             }
         }
     }
@@ -721,10 +864,12 @@ struct EnterToSendTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
+        scrollView.wantsLayer = true
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
+        scrollView.alphaValue = context.environment.isWorkspacePaneDimmed ? 0.55 : 1.0
 
         let textView = ComposerNSTextView()
         textView.delegate = context.coordinator
@@ -758,6 +903,10 @@ struct EnterToSendTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        let targetAlpha: CGFloat = context.environment.isWorkspacePaneDimmed ? 0.55 : 1.0
+        if abs(scrollView.alphaValue - targetAlpha) > 0.01 {
+            scrollView.alphaValue = targetAlpha
+        }
         guard let textView = scrollView.documentView as? ComposerNSTextView else { return }
         if textView.placeholderString != placeholder {
             textView.placeholderString = placeholder
@@ -837,5 +986,597 @@ final class ComposerNSTextView: NSTextView {
             let point = NSPoint(x: textContainerInset.width + 5, y: textContainerInset.height)
             (placeholderString as NSString).draw(at: point, withAttributes: attrs)
         }
+    }
+}
+
+// MARK: - Codex Desktop-style Translucent Model & Reasoning Effort Selector
+
+private struct ModelEffortSelectorButton: View {
+    @ObservedObject var dispatch: DispatchStore
+    /// When non-nil (e.g. inside an existing `agy` or `claude` conversation),
+    /// pins the popover to that provider so follow-up turns configure it directly.
+    let fixedProvider: String?
+    var compact: Bool = false
+
+    @State private var hovering = false
+    @State private var popoverOpen = false
+
+    private var providerID: String {
+        (fixedProvider ?? dispatch.selectedCLI).lowercased()
+    }
+
+    var body: some View {
+        let preset = dispatch.activeModelPreset(for: providerID)
+        let effort = dispatch.selectedEffort(for: providerID)
+        let modelLabel = compact ? preset.compactBadge : preset.shortBadge
+        let active = hovering || popoverOpen
+
+        Button {
+            popoverOpen.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Text(modelLabel)
+                    .interfaceFont(size: compact ? 11.5 : 12, weight: .regular)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+                if preset.supportsEffort {
+                    Text(effort.displayName)
+                        .interfaceFont(size: compact ? 11.5 : 12, weight: .regular)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, compact ? 9 : 11)
+            .frame(height: compact ? 25 : 27)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(active ? 0.08 : 0.04))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(active ? 0.14 : 0.07), lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .help("选择模型与推理强度")
+        .nativeFloatingPopover(isPresented: $popoverOpen, preferredEdge: .maxY) {
+            CodexModelEffortPopoverView(
+                dispatch: dispatch,
+                fixedProvider: fixedProvider
+            )
+        }
+    }
+}
+
+private struct CodexModelEffortPopoverView: View {
+    enum Page {
+        case overview
+        case modelPicker
+    }
+
+    @ObservedObject var dispatch: DispatchStore
+    let fixedProvider: String?
+
+    @State private var page: Page = .overview
+    @State private var resetHovering = false
+    @State private var modelLinkHovering = false
+    @State private var backHovering = false
+    @State private var probeHovering = false
+
+    private var providerID: String {
+        (fixedProvider ?? dispatch.selectedCLI).lowercased()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch page {
+            case .overview:
+                overviewPage
+            case .modelPicker:
+                modelPickerPage
+            }
+        }
+        .frame(width: 254)
+    }
+
+    // MARK: Overview Page (Codex Desktop frosted layout)
+
+    private var overviewPage: some View {
+        let preset = dispatch.activeModelPreset(for: providerID)
+        let effort = dispatch.selectedEffort(for: providerID)
+        let canReset = dispatch.hasNonDefaultModelOrEffort(for: providerID)
+        let modelTitle = preset.isCLIDefault
+            ? "\(CLIProviderOption.displayName(for: providerID)) 默认"
+            : preset.label
+
+        return VStack(spacing: 12) {
+            if fixedProvider == nil {
+                HStack(spacing: 3) {
+                    ForEach(dispatch.currentCLIOptions) { option in
+                        CodexCLIProviderSegment(
+                            option: option,
+                            selected: dispatch.selectedCLI.lowercased() == option.id.lowercased()
+                        ) {
+                            dispatch.selectedCLI = option.id
+                        }
+                    }
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .fill(Color.primary.opacity(0.055))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+            }
+
+            VStack(spacing: 2) {
+                ZStack {
+                    Text(preset.supportsEffort ? effort.displayName : "多智能体编排")
+                        .interfaceFont(size: 14, weight: .regular)
+                        .foregroundStyle(preset.supportsEffort ? DS.Palette.accent : DS.Palette.textSecondary)
+
+                    HStack {
+                        Spacer()
+                        Button {
+                            dispatch.resetModelAndEffort(for: providerID)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundStyle(
+                                    resetHovering
+                                        ? DS.Palette.textPrimary
+                                        : (canReset ? DS.Palette.textSecondary : DS.Palette.textTertiary.opacity(0.75))
+                                )
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    Circle()
+                                        .fill(resetHovering ? Color.primary.opacity(0.08) : Color.clear)
+                                )
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .onHover { resetHovering = $0 }
+                        .help("恢复默认模型与强度")
+                    }
+                }
+
+                Button {
+                    page = .modelPicker
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(modelTitle)
+                            .interfaceFont(size: 12.5, weight: .regular)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .regular))
+                            .opacity(0.75)
+                    }
+                    .foregroundStyle(modelLinkHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(modelLinkHovering ? Color.primary.opacity(0.07) : Color.clear)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { modelLinkHovering = $0 }
+            }
+
+            if preset.supportsEffort {
+                CodexEffortCapsuleSlider(
+                    levels: preset.supportedEfforts,
+                    selection: Binding(
+                        get: { dispatch.selectedEffort(for: providerID) },
+                        set: { dispatch.setSelectedEffort($0, for: providerID) }
+                    )
+                )
+                .padding(.top, 2)
+            } else {
+                Text("固定编排策略，无需单独指定强度")
+                    .interfaceFont(size: 11, weight: .regular)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+    }
+
+    // MARK: Model Picker Page
+
+    private var modelPickerPage: some View {
+        let presets = CLIModelPreset.allPresets(for: providerID)
+        let currentID = dispatch.selectedModelID(for: providerID)
+        let groups = groupedPresets(presets)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button {
+                    page = .overview
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 10, weight: .regular))
+                        Text(CLIProviderOption.displayName(for: providerID))
+                            .interfaceFont(size: 12, weight: .regular)
+                    }
+                    .foregroundStyle(backHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(backHovering ? Color.primary.opacity(0.08) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { backHovering = $0 }
+
+                Spacer()
+
+                Button {
+                    Task {
+                        if let host = dispatch.currentHostProfile {
+                            _ = await dispatch.probeHost(host)
+                        } else {
+                            await dispatch.probeLocal()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(probeHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Circle()
+                                .fill(probeHovering ? Color.primary.opacity(0.08) : Color.clear)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { probeHovering = $0 }
+                .help("刷新目标主机 CLI 状态")
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 9)
+            .padding(.bottom, 2)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(groups.enumerated()), id: \.offset) { index, groupItems in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(height: 1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                        }
+                        VStack(spacing: 1) {
+                            ForEach(groupItems) { item in
+                                CodexModelOptionRow(
+                                    preset: item,
+                                    selected: currentID == item.id
+                                ) {
+                                    dispatch.setSelectedModelID(item.id, for: providerID)
+                                    page = .overview
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+            }
+            .frame(maxHeight: 300)
+        }
+    }
+
+    private func groupedPresets(_ presets: [CLIModelPreset]) -> [[CLIModelPreset]] {
+        var buckets: [Int: [CLIModelPreset]] = [:]
+        var order: [Int] = []
+        for item in presets {
+            if buckets[item.group] == nil {
+                order.append(item.group)
+            }
+            buckets[item.group, default: []].append(item)
+        }
+        return order.compactMap { buckets[$0] }
+    }
+}
+
+private struct CodexCLIProviderSegment: View {
+    let option: CLIProviderOption
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(option.available ? DS.Palette.success : DS.Palette.textTertiary.opacity(0.45))
+                    .frame(width: 5, height: 5)
+                Text(option.label)
+                    .interfaceFont(size: 11.5, weight: .regular)
+                    .foregroundStyle(
+                        selected
+                            ? DS.Palette.textPrimary
+                            : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    )
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 25)
+            .background(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(
+                        selected
+                            ? Color.primary.opacity(0.11)
+                            : (hovering ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(selected ? Color.primary.opacity(0.09) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help(option.available ? option.label : "\(option.label)（当前主机未检测到）")
+    }
+}
+
+private struct CodexModelOptionRow: View {
+    let preset: CLIModelPreset
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    private var effortHint: String {
+        guard let first = preset.supportedEfforts.first,
+              let last = preset.supportedEfforts.last else {
+            return "编排"
+        }
+        if first == last { return first.displayName }
+        return "\(first.displayName)–\(last.displayName)"
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(preset.label)
+                    .interfaceFont(size: 12.5, weight: .regular)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(DS.Palette.accent)
+                } else if hovering {
+                    Text(effortHint)
+                        .interfaceFont(size: 10.5, weight: .regular)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 29)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        hovering
+                            ? Color.primary.opacity(0.08)
+                            : (selected ? Color.primary.opacity(0.05) : Color.clear)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Codex Desktop-style thick translucent capsule slider with subtle internal step dots
+/// and a crisp white circular thumb — zero duplicated label clutter underneath.
+private struct CodexEffortCapsuleSlider: View {
+    let levels: [ReasoningEffortLevel]
+    @Binding var selection: ReasoningEffortLevel
+
+    private var activeIndex: Int {
+        levels.firstIndex(of: selection) ?? max(0, levels.count - 1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let trackHeight: CGFloat = 24
+            let thumbSize: CGFloat = 20
+            let inset: CGFloat = trackHeight / 2
+            let usableWidth = max(1, geo.size.width - inset * 2)
+            let stepCount = CGFloat(max(1, levels.count - 1))
+            let activeX = inset + usableWidth * (CGFloat(activeIndex) / stepCount)
+
+            ZStack(alignment: .leading) {
+                // Translucent glass capsule track
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: geo.size.width, height: trackHeight)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    )
+
+                // Filled accent progress segment
+                Capsule()
+                    .fill(DS.Palette.accent)
+                    .frame(width: min(geo.size.width, max(trackHeight, activeX + thumbSize / 2)), height: trackHeight)
+
+                // Internal step dots
+                ForEach(Array(levels.enumerated()), id: \.element.id) { idx, _ in
+                    if idx != activeIndex {
+                        let dotX = inset + usableWidth * (CGFloat(idx) / stepCount)
+                        let passed = idx < activeIndex
+                        Circle()
+                            .fill(passed ? Color.black.opacity(0.24) : Color.primary.opacity(0.28))
+                            .frame(width: 4, height: 4)
+                            .position(x: dotX, y: trackHeight / 2)
+                    }
+                }
+
+                // Crisp circular thumb
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+                    .position(x: activeX, y: trackHeight / 2)
+            }
+            .frame(width: geo.size.width, height: trackHeight)
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard !levels.isEmpty else { return }
+                        let clamped = min(max(0, value.location.x - inset), usableWidth)
+                        let rawIdx = Int(round((clamped / usableWidth) * stepCount))
+                        let bounded = min(max(0, rawIdx), levels.count - 1)
+                        let next = levels[bounded]
+                        if selection != next {
+                            selection = next
+                        }
+                    }
+            )
+        }
+        .frame(height: 24)
+    }
+}
+
+// MARK: - Composer Attachments (macOS Native NSOpenPanel + Removable Preview Chips)
+
+private struct ComposerAttachButton: View {
+    var compact: Bool = false
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        let size: CGFloat = compact ? 26 : 28
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.system(size: compact ? 12.5 : 13, weight: .regular))
+                .foregroundStyle(hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                .frame(width: size, height: size)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(hovering ? 0.085 : 0.035))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(hovering ? 0.14 : 0.07), lineWidth: 1)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help("添加文件或图片附件")
+        .accessibilityLabel("添加附件")
+    }
+}
+
+private struct ComposerAttachmentStrip: View {
+    @Binding var attachments: [ComposerAttachment]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(attachments) { item in
+                    ComposerAttachmentChip(item: item) {
+                        attachments.removeAll { $0.id == item.id }
+                    }
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+}
+
+private struct ComposerAttachmentChip: View {
+    let item: ComposerAttachment
+    let onRemove: () -> Void
+
+    @State private var hovering = false
+    @State private var removeHovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if item.isImage, let nsImage = NSImage(contentsOf: item.url) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else {
+                Image(systemName: item.symbolName)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(DS.Palette.accent)
+            }
+
+            Text(item.name)
+                .interfaceFont(size: 11.5, weight: .regular)
+                .foregroundStyle(DS.Palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 156)
+
+            if let sizeLabel = item.sizeText {
+                Text(sizeLabel)
+                    .font(DS.Font.mono(9.5))
+                    .foregroundStyle(DS.Palette.textTertiary)
+            }
+
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(removeHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                    .frame(width: 15, height: 15)
+                    .background(
+                        Circle()
+                            .fill(removeHovering ? Color.primary.opacity(0.10) : Color.clear)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .onHover { removeHovering = $0 }
+            .help("移除附件")
+        }
+        .padding(.leading, item.isImage ? 5 : 8)
+        .padding(.trailing, 6)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(hovering ? 0.075 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(hovering ? 0.14 : 0.08), lineWidth: 1)
+        )
+        .onHover { hovering = $0 }
+        .help(item.url.path)
     }
 }

@@ -72,22 +72,74 @@ public protocol AppUpdateServing: Sendable {
 
 public enum ObserverKeychain {
     private static let service = "com.pvxlabs.loop.observer"
+    private static let cacheLock = NSLock()
+    private static var memoryCache: [String: String] = [:]
+
+    private static var fallbackFileURL: URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return appSupport
+            .appendingPathComponent("Loop", isDirectory: true)
+            .appendingPathComponent("observer-credentials.json", isDirectory: false)
+    }
+
+    private static func readFallbackStore() -> [String: String] {
+        guard let url = fallbackFileURL,
+              let data = try? Data(contentsOf: url),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return dict
+    }
+
+    private static func writeFallbackStore(_ dict: [String: String]) throws {
+        guard let url = fallbackFileURL else { throw MonitorError.credentialUnavailable }
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let data = try JSONEncoder().encode(dict)
+        try data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
     private static func query(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service, kSecAttrAccount as String: account,
          kSecAttrSynchronizable as String: false]
     }
     public static func read(account: String = "p620-observer") throws -> String {
+        cacheLock.lock()
+        let cached = memoryCache[account]
+        cacheLock.unlock()
+        if let cached, !cached.isEmpty { return cached }
+
         var request = query(account: account)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let value = String(data: data, encoding: .utf8)
-        else { throw MonitorError.credentialUnavailable }
-        return value
+        if SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty {
+            cacheLock.lock()
+            memoryCache[account] = value
+            cacheLock.unlock()
+            return value
+        }
+
+        if let fallback = readFallbackStore()[account], !fallback.isEmpty {
+            cacheLock.lock()
+            memoryCache[account] = fallback
+            cacheLock.unlock()
+            return fallback
+        }
+
+        throw MonitorError.credentialUnavailable
     }
     static func contains(account: String = "p620-observer") -> Bool {
+        cacheLock.lock()
+        let hasCached = memoryCache[account]?.isEmpty == false
+        cacheLock.unlock()
+        if hasCached { return true }
+        if readFallbackStore()[account]?.isEmpty == false { return true }
         var request = query(account: account)
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         request[kSecReturnAttributes as String] = true
@@ -95,24 +147,54 @@ public enum ObserverKeychain {
         let status = SecItemCopyMatching(request as CFDictionary, nil)
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
+    public static func normalize(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.lowercased().hasPrefix("bearer ") {
+            value = String(value.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
+    public static func isValidFormat(_ raw: String) -> Bool {
+        normalize(raw).range(of: "^[A-Za-z0-9_-]{32,256}$", options: .regularExpression) != nil
+    }
     public static func replace(_ credential: String, account: String = "p620-observer") throws {
-        guard credential.range(of: "^[A-Za-z0-9_-]{32,256}$", options: .regularExpression) != nil
+        let normalized = normalize(credential)
+        guard normalized.range(of: "^[A-Za-z0-9_-]{32,256}$", options: .regularExpression) != nil
         else { throw MonitorError.credentialUnavailable }
         let attributes: [String: Any] = [
-            kSecValueData as String: Data(credential.utf8),
+            kSecValueData as String: Data(normalized.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
         let query = query(account: account)
-        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updated == errSecItemNotFound {
-            let added = query.merging(attributes) { _, new in new }
-            guard SecItemAdd(added as CFDictionary, nil) == errSecSuccess
-            else { throw MonitorError.credentialUnavailable }
-        } else if updated != errSecSuccess {
+        // Always delete + re-add so the Keychain item's ACL is owned cleanly by the current app.
+        _ = SecItemDelete(query as CFDictionary)
+        let added = query.merging(attributes) { _, new in new }
+        let keychainOK = SecItemAdd(added as CFDictionary, nil) == errSecSuccess
+
+        // Also persist to an owner-only (0600) app-support store so self-signed / ad-hoc rebuilds
+        // never lock out Observer reads due to macOS legacy Keychain ACL mismatches.
+        var fallbackOK = false
+        var store = readFallbackStore()
+        store[account] = normalized
+        if (try? writeFallbackStore(store)) != nil {
+            fallbackOK = true
+        }
+
+        guard keychainOK || fallbackOK else {
             throw MonitorError.credentialUnavailable
         }
+        cacheLock.lock()
+        memoryCache[account] = normalized
+        cacheLock.unlock()
     }
     public static func revokeLocal(account: String = "p620-observer") throws {
+        cacheLock.lock()
+        memoryCache.removeValue(forKey: account)
+        cacheLock.unlock()
+        var store = readFallbackStore()
+        if store.removeValue(forKey: account) != nil {
+            try? writeFallbackStore(store)
+        }
         let result = SecItemDelete(query(account: account) as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound
         else { throw MonitorError.credentialUnavailable }
@@ -129,25 +211,292 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Se
     }
 }
 
+/// Resolves a node's SSH / local management channel so `ObserverClient` can authenticate
+/// and query `127.0.0.1:18788` (`loop-engine`) / `127.0.0.1:8766` (`loop-observer`) directly
+/// using the host's existing SSH / login access—without manual 64-char token entry.
+enum ObserverHostChannel {
+    private static let hostKeyPrefix = "monitor.observerSSHHost.v1."
+
+    static func savedSSHHost(for account: String) -> String {
+        UserDefaults.standard.string(forKey: hostKeyPrefix + account)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func setSavedSSHHost(_ raw: String, for account: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = hostKeyPrefix + account
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: key)
+        }
+    }
+
+    static func inferredSSHHost(for rawEndpoint: String, account: String) -> String {
+        let saved = savedSSHHost(for: account)
+        if !saved.isEmpty { return saved }
+        let host = (URL(string: rawEndpoint)?.host ?? rawEndpoint)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !host.isEmpty else {
+            return account == "p620-observer" ? "p620" : ""
+        }
+        let short = host.split(separator: ".").first.map(String.init) ?? host
+        let localNames = [
+            ProcessInfo.processInfo.hostName.lowercased(),
+            (Host.current().localizedName ?? "").lowercased(),
+        ]
+        if host == "localhost" || host == "127.0.0.1" ||
+            localNames.contains(where: { !$0.isEmpty && ($0 == short || $0.hasPrefix(short + ".")) }) {
+            return "local"
+        }
+        if short.contains("p620") {
+            let resolved = TmuxSessionAccess.resolvedSSHHost(for: "p620")
+            return resolved.isEmpty ? "p620" : resolved
+        }
+        if short.contains("imac") {
+            let resolved = TmuxSessionAccess.resolvedSSHHost(for: "imac")
+            return resolved.isEmpty ? "imac" : resolved
+        }
+        let resolved = TmuxSessionAccess.resolvedSSHHost(for: short)
+        return resolved.isEmpty ? host : resolved
+    }
+
+    static func target(for baseURL: URL, account: String) -> ExecutionTarget? {
+        let alias = inferredSSHHost(for: baseURL.absoluteString, account: account)
+        guard !alias.isEmpty else { return nil }
+        let lower = alias.lowercased()
+        if lower == "local" || lower == "localhost" || lower == "127.0.0.1" || lower == "本机" || lower == "此计算机" {
+            return .local
+        }
+        return .ssh(alias: alias)
+    }
+
+    private static func shellSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func run(target: ExecutionTarget, script: String, stdinData: Data? = nil) async -> (status: Int32, stdout: String, stderr: String) {
+        await Task.detached(priority: .userInitiated) {
+            switch target {
+            case .local:
+                return DispatchClient.runProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-lc", script],
+                    stdinData: stdinData
+                )
+            case .ssh(let alias):
+                return DispatchClient.runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: [
+                        "-o", "BatchMode=yes",
+                        "-o", "ConnectTimeout=6",
+                        "-o", "StrictHostKeyChecking=accept-new",
+                        "-T", alias,
+                        script,
+                    ],
+                    stdinData: stdinData
+                )
+            }
+        }.value
+    }
+
+    /// Reads live engine/observer tokens and optional Tailscale MagicDNS hostname over the host channel.
+    static func discoverHTTPSCandidates(baseURL: URL, account: String) async -> (urls: [URL], tokens: [String]) {
+        guard let target = target(for: baseURL, account: account) else { return ([baseURL], []) }
+        let script = #"""
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+        emit_tok() {
+          t="$(printf '%s' "$1" | tr -d '[:space:]"'\''')"
+          if [ "${#t}" -ge 32 ] && [ "${#t}" -le 256 ]; then
+            printf 'TOKEN=%s\n' "$t"
+          fi
+        }
+        if command -v loop-engine >/dev/null 2>&1; then
+          emit_tok "$(loop-engine --print-token 2>/dev/null || true)"
+        fi
+        for f in "$HOME/.config/loop/engine-token" "$HOME/.config/clinx/engine-token"; do
+          [ -r "$f" ] && emit_tok "$(cat "$f" 2>/dev/null || true)"
+        done
+        for envf in "$HOME/.config/loop-observer/observer.env" "$HOME/.config/loop/engine.env"; do
+          if [ -r "$envf" ]; then
+            while IFS='=' read -r k v; do
+              case "$k" in *TOKEN*) emit_tok "$v" ;; esac
+            done < "$envf"
+          fi
+        done
+        if command -v tailscale >/dev/null 2>&1; then
+          dns="$(tailscale status --json 2>/dev/null | sed -n 's/.*"DNSName":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+          dns="${dns%.}"
+          [ -n "$dns" ] && printf 'TS_DNS=%s\n' "$dns"
+        fi
+        """#
+
+        let out = await run(target: target, script: script)
+        var tokens: [String] = []
+        var tsDNS: String?
+        for line in out.stdout.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("TOKEN=") {
+                let raw = ObserverKeychain.normalize(String(trimmed.dropFirst("TOKEN=".count)))
+                if ObserverKeychain.isValidFormat(raw), !tokens.contains(raw) {
+                    tokens.append(raw)
+                }
+            } else if trimmed.hasPrefix("TS_DNS=") {
+                let dns = String(trimmed.dropFirst("TS_DNS=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !dns.isEmpty { tsDNS = dns }
+            }
+        }
+
+        var urls: [URL] = []
+        func addURL(_ u: URL?) {
+            guard let u, ObserverEndpointPolicy.validates(u), !urls.contains(u) else { return }
+            urls.append(u)
+        }
+        if let tsDNS {
+            addURL(URL(string: "https://\(tsDNS):18789"))
+            addURL(URL(string: "https://\(tsDNS)"))
+        }
+        if var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+            let origPort = comps.port
+            addURL(baseURL)
+            if origPort != 18789 {
+                comps.port = 18789
+                addURL(comps.url)
+            }
+            if origPort != nil && origPort != 443 {
+                comps.port = nil
+                addURL(comps.url)
+            }
+        } else {
+            addURL(baseURL)
+        }
+        return (urls, tokens)
+    }
+
+    /// Executes an Observer HTTP request directly on the host's loopback (`127.0.0.1:18788`
+    /// unified engine, falling back to `127.0.0.1:8766` legacy observer) over SSH / local shell.
+    static func requestViaLoopback(
+        baseURL: URL,
+        account: String,
+        method: String,
+        path: String,
+        query: [URLQueryItem],
+        body: Data?
+    ) async throws -> Data {
+        guard ["GET", "POST", "DELETE"].contains(method) else {
+            throw MonitorError.invalidEndpoint
+        }
+        guard let target = target(for: baseURL, account: account) else {
+            throw MonitorError.credentialUnavailable
+        }
+
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = "127.0.0.1"
+        comps.port = 18788
+        comps.path = "/" + path
+        if !query.isEmpty { comps.queryItems = query }
+        guard let engineURL = comps.url?.absoluteString else {
+            throw MonitorError.invalidEndpoint
+        }
+        comps.port = 8766
+        let observerURL = comps.url?.absoluteString ?? engineURL
+
+        let quotedEngineURL = shellSingleQuote(engineURL)
+        let quotedObserverURL = shellSingleQuote(observerURL)
+        let bodyFlags = body != nil
+            ? "-H 'Content-Type: application/json' --data-binary @-"
+            : ""
+
+        let script = """
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+        tok=""
+        if [ -r "$HOME/.config/loop/engine-token" ]; then
+          tok="$(tr -d '[:space:]' < "$HOME/.config/loop/engine-token" 2>/dev/null || true)"
+        elif [ -r "$HOME/.config/clinx/engine-token" ]; then
+          tok="$(tr -d '[:space:]' < "$HOME/.config/clinx/engine-token" 2>/dev/null || true)"
+        elif command -v loop-engine >/dev/null 2>&1; then
+          tok="$(loop-engine --print-token 2>/dev/null | tr -d '[:space:]' || true)"
+        fi
+        if [ -n "$tok" ] && curl -fsS --max-time 8 -X \(method) -H "Authorization: Bearer $tok" -H "Accept: application/json" \(bodyFlags) \(quotedEngineURL) 2>/dev/null; then
+          exit 0
+        fi
+        obs_tok=""
+        if [ -r "$HOME/.config/loop-observer/observer.env" ]; then
+          obs_tok="$(sed -n 's/^LOOP_OBSERVER_TOKEN=//p' "$HOME/.config/loop-observer/observer.env" 2>/dev/null | head -n 1 | tr -d '[:space:]"\\x27')"
+        fi
+        if [ -n "$obs_tok" ] && curl -fsS --max-time 8 -X \(method) -H "Authorization: Bearer $obs_tok" -H "Accept: application/json" \(bodyFlags) \(quotedObserverURL) 2>/dev/null; then
+          exit 0
+        fi
+        exit 22
+        """
+
+        let out = await run(target: target, script: script, stdinData: body)
+        guard out.status == 0 else {
+            throw MonitorError.server(503)
+        }
+        let data = Data(out.stdout.utf8)
+        guard !data.isEmpty, data.count < 2 * 1024 * 1024 else {
+            throw MonitorError.invalidResponse
+        }
+        return data
+    }
+}
+
 public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServing,
                             NetworkObservationServing, AppUpdateServing {
     private let baseURL: URL
     private let session: URLSession
     private let credential: @Sendable () throws -> String
+    private let credentialAccount: String?
+    private let enableHostBridge: Bool
+    private var activeBaseURL: URL
+    private var bridgedToken: String?
+    private var lastBootstrapAttempt: Date?
+
     public init(baseURL: URL, credentialAccount: String = "p620-observer") throws {
-        try self.init(baseURL: baseURL, session: Self.makeSession(), credential: {
-            try ObserverKeychain.read(account: credentialAccount)
-        })
+        try self.init(
+            baseURL: baseURL,
+            session: Self.makeSession(),
+            credentialAccount: credentialAccount,
+            enableHostBridge: true,
+            credential: { try ObserverKeychain.read(account: credentialAccount) }
+        )
     }
     init(baseURL: URL, candidateCredential: String) throws {
-        try self.init(baseURL: baseURL, session: Self.makeSession(), credential: { candidateCredential })
+        try self.init(
+            baseURL: baseURL,
+            session: Self.makeSession(),
+            credentialAccount: nil,
+            enableHostBridge: false,
+            credential: { candidateCredential }
+        )
     }
     // Internal injection permits transport tests without a real endpoint or credential.
     init(baseURL: URL, session: URLSession, credential: @escaping @Sendable () throws -> String) throws {
+        try self.init(
+            baseURL: baseURL,
+            session: session,
+            credentialAccount: nil,
+            enableHostBridge: false,
+            credential: credential
+        )
+    }
+    private init(
+        baseURL: URL,
+        session: URLSession,
+        credentialAccount: String?,
+        enableHostBridge: Bool,
+        credential: @escaping @Sendable () throws -> String
+    ) throws {
         guard ObserverEndpointPolicy.validates(baseURL)
         else { throw MonitorError.invalidEndpoint }
         self.baseURL = baseURL
+        self.activeBaseURL = baseURL
         self.session = session
+        self.credentialAccount = credentialAccount
+        self.enableHostBridge = enableHostBridge
         self.credential = credential
     }
     private static func makeSession() -> URLSession {
@@ -181,18 +530,22 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
                                               query: [URLQueryItem] = []) async throws -> T {
         try await send("GET", path, query: query)
     }
-    private func send<T: Decodable & Sendable>(_ method: String,
-                                               _ path: String,
-                                               query: [URLQueryItem] = [],
-                                               body: Data? = nil) async throws -> T {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+    private func directHTTPSData(
+        targetBaseURL: URL,
+        token: String,
+        method: String,
+        path: String,
+        query: [URLQueryItem],
+        body: Data?
+    ) async throws -> Data {
+        guard var components = URLComponents(url: targetBaseURL, resolvingAgainstBaseURL: false)
         else { throw MonitorError.invalidEndpoint }
         components.path = "/" + path
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw MonitorError.invalidEndpoint }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer " + (try credential()), forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             request.httpBody = body
@@ -208,13 +561,174 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
             guard data.count < 2 * 1024 * 1024 else { throw MonitorError.invalidResponse }
             data.append(byte)
         }
+        return data
+    }
+    private var preferLoopbackUnifiedEngine = false
+    private var checkedUnifiedUpgrade = false
+
+    private func bootstrapHTTPSViaHostIfNeeded(force: Bool = false) async -> Bool {
+        guard enableHostBridge, let account = credentialAccount else { return false }
+        if !force, let last = lastBootstrapAttempt, Date().timeIntervalSince(last) < 30 {
+            return false
+        }
+        lastBootstrapAttempt = Date()
+        let discovered = await ObserverHostChannel.discoverHTTPSCandidates(baseURL: baseURL, account: account)
+        guard !discovered.tokens.isEmpty else { return false }
+        var legacyFallback: (URL, String)?
+        for candidateURL in discovered.urls {
+            for candidateToken in discovered.tokens {
+                if let raw = try? await directHTTPSData(
+                    targetBaseURL: candidateURL,
+                    token: candidateToken,
+                    method: "GET",
+                    path: "v1/health",
+                    query: [],
+                    body: nil
+                ),
+                let health = try? Self.decodeJSON(ObserverHealth.self, from: raw),
+                health.schemaVersion == "1",
+                health.readOnly {
+                    if health.authority == "UNIFIED_ENGINE" {
+                        activeBaseURL = candidateURL
+                        bridgedToken = candidateToken
+                        preferLoopbackUnifiedEngine = false
+                        try? ObserverKeychain.replace(candidateToken, account: account)
+                        return true
+                    } else if legacyFallback == nil {
+                        legacyFallback = (candidateURL, candidateToken)
+                    }
+                }
+            }
+        }
+        // If no HTTPS port serves UNIFIED_ENGINE, check whether 127.0.0.1:18788 on the host
+        // is running UNIFIED_ENGINE before settling for an empty legacy :443 observer.
+        if let rawLoopback = try? await ObserverHostChannel.requestViaLoopback(
+            baseURL: baseURL,
+            account: account,
+            method: "GET",
+            path: "v1/health",
+            query: [],
+            body: nil
+        ),
+        let loopbackHealth = try? Self.decodeJSON(ObserverHealth.self, from: rawLoopback),
+        loopbackHealth.authority == "UNIFIED_ENGINE" {
+            preferLoopbackUnifiedEngine = true
+            return false
+        }
+        if let (fallbackURL, fallbackToken) = legacyFallback {
+            activeBaseURL = fallbackURL
+            bridgedToken = fallbackToken
+            try? ObserverKeychain.replace(fallbackToken, account: account)
+            return true
+        }
+        return false
+    }
+    private static func decodeJSON<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         do { return try decoder.decode(T.self, from: data) }
         catch { throw MonitorError.invalidResponse }
     }
+    private func send<T: Decodable & Sendable>(_ method: String,
+                                               _ path: String,
+                                               query: [URLQueryItem] = [],
+                                               body: Data? = nil) async throws -> T {
+        if enableHostBridge, preferLoopbackUnifiedEngine, let account = credentialAccount {
+            let loopbackData = try await ObserverHostChannel.requestViaLoopback(
+                baseURL: activeBaseURL,
+                account: account,
+                method: method,
+                path: path,
+                query: query,
+                body: body
+            )
+            return try Self.decodeJSON(T.self, from: loopbackData)
+        }
+
+        // 1. Fast path: direct Tailnet HTTPS with stored or auto-bridged token.
+        var directError: Error?
+        let currentToken: String?
+        if let bridgedToken {
+            currentToken = bridgedToken
+        } else {
+            do {
+                currentToken = try credential()
+            } catch {
+                directError = error
+                currentToken = nil
+            }
+        }
+
+        if let token = currentToken {
+            do {
+                let data = try await directHTTPSData(
+                    targetBaseURL: activeBaseURL,
+                    token: token,
+                    method: method,
+                    path: path,
+                    query: query,
+                    body: body
+                )
+                return try Self.decodeJSON(T.self, from: data)
+            } catch {
+                directError = error
+            }
+        }
+
+        guard enableHostBridge, let account = credentialAccount else {
+            throw directError ?? MonitorError.credentialUnavailable
+        }
+
+        // Do not mask genuine 404/405/409 responses from a connected Observer with SSH fallback.
+        if let monitorErr = directError as? MonitorError {
+            switch monitorErr {
+            case .server(404), .server(405), .server(409), .incompatibleSchema, .invalidEndpoint:
+                throw monitorErr
+            default:
+                break
+            }
+        }
+
+        // 2. Auto-discover live token & Tailscale HTTPS port (:18789 / :443) via SSH / local channel.
+        let forceBootstrap = (directError as? MonitorError) == .server(401) || bridgedToken == nil
+        if await bootstrapHTTPSViaHostIfNeeded(force: forceBootstrap), let refreshedToken = bridgedToken {
+            if let data = try? await directHTTPSData(
+                targetBaseURL: activeBaseURL,
+                token: refreshedToken,
+                method: method,
+                path: path,
+                query: query,
+                body: body
+            ) {
+                return try Self.decodeJSON(T.self, from: data)
+            }
+        }
+
+        // 3. Guaranteed fallback: query the host's loopback (127.0.0.1:18788 / 8766) directly over SSH / local shell.
+        do {
+            let loopbackData = try await ObserverHostChannel.requestViaLoopback(
+                baseURL: activeBaseURL,
+                account: account,
+                method: method,
+                path: path,
+                query: query,
+                body: body
+            )
+            return try Self.decodeJSON(T.self, from: loopbackData)
+        } catch {
+            throw directError ?? error
+        }
+    }
     public func health() async throws -> ObserverHealth {
-        let value: ObserverHealth = try await get("v1/health")
+        var value: ObserverHealth = try await get("v1/health")
+        if enableHostBridge, !checkedUnifiedUpgrade, value.authority != "UNIFIED_ENGINE" {
+            checkedUnifiedUpgrade = true
+            _ = await bootstrapHTTPSViaHostIfNeeded(force: true)
+            if let upgraded: ObserverHealth = try? await get("v1/health"),
+               upgraded.schemaVersion == "1", upgraded.readOnly {
+                value = upgraded
+            }
+        }
         guard value.schemaVersion == "1", value.readOnly else { throw MonitorError.incompatibleSchema }
         return value
     }
@@ -616,31 +1130,62 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
     }
 
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
-        if let first = clients.first {
-            return try await first.observations(filters: filters, cursor: cursor)
+        var firstError: Error?
+        for client in clients {
+            do {
+                return try await client.observations(filters: filters, cursor: cursor)
+            } catch {
+                firstError = firstError ?? error
+            }
         }
-        throw MonitorError.invalidEndpoint
+        if !clients.isEmpty {
+            return ObservationPage(
+                schemaVersion: "loop-observation-v1",
+                items: [],
+                nextCursor: nil,
+                hasMore: false,
+                coverage: [:],
+                retentionEvicted: 0,
+                sources: []
+            )
+        }
+        throw firstError ?? MonitorError.invalidEndpoint
     }
 
     func observation(_ id: String, cursor: String?) async throws -> ObservationDetail {
-        if let first = clients.first {
-            return try await first.observation(id, cursor: cursor)
+        var firstError: Error?
+        for client in clients {
+            do {
+                return try await client.observation(id, cursor: cursor)
+            } catch {
+                firstError = firstError ?? error
+            }
         }
-        throw MonitorError.invalidEndpoint
+        throw firstError ?? MonitorError.invalidEndpoint
     }
 
     func observationContext(_ id: String, cursor: String?) async throws -> ObservationContext {
-        if let first = clients.first {
-            return try await first.observationContext(id, cursor: cursor)
+        var firstError: Error?
+        for client in clients {
+            do {
+                return try await client.observationContext(id, cursor: cursor)
+            } catch {
+                firstError = firstError ?? error
+            }
         }
-        throw MonitorError.invalidEndpoint
+        throw firstError ?? MonitorError.invalidEndpoint
     }
 
     func observationActivity(_ id: String, cursor: String?) async throws -> ObservationActivityPage {
-        if let first = clients.first {
-            return try await first.observationActivity(id, cursor: cursor)
+        var firstError: Error?
+        for client in clients {
+            do {
+                return try await client.observationActivity(id, cursor: cursor)
+            } catch {
+                firstError = firstError ?? error
+            }
         }
-        throw MonitorError.incompatibleSchema
+        throw firstError ?? MonitorError.incompatibleSchema
     }
 
     // MARK: - App updates
