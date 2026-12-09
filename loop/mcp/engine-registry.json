@@ -24,6 +24,11 @@
           },
           "project": { "type": "string", "maxLength": 120 },
           "model": { "type": "string", "maxLength": 120 },
+          "effort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"],
+            "description": "Optional reasoning effort level for the CLI session (--effort)."
+          },
           "parent_task_id": {
             "type": "string",
             "pattern": "^tsk_[a-f0-9]{24}$",

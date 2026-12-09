@@ -44,6 +44,7 @@ pub fn run(
         return tmux_runner::run(store, config, task, execution_ref, &effective);
     }
     let workspace = PathBuf::from(&task.workspace);
+    let (clean_model, _) = model::split_model_effort(task.model.as_deref());
     let mut adapter = providers::build(
         &task.provider,
         config,
@@ -52,7 +53,7 @@ pub fn run(
         &task.task_ref,
     )?;
     adapter.handshake()?;
-    let session = adapter.create_session(&task.task_ref, &task.workspace, task.model.as_deref())?;
+    let session = adapter.create_session(&task.task_ref, &task.workspace, clean_model)?;
     store.mark_execution_running(
         &task.task_ref,
         execution_ref,

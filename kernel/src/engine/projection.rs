@@ -6,7 +6,7 @@
 
 use crate::engine::{
     Result, Store,
-    model::{EventRow, ExecutionRow, TaskRow, seconds_between, terminal},
+    model::{EventRow, ExecutionRow, TaskRow, seconds_between, split_model_effort, terminal},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -161,6 +161,7 @@ pub fn task_json(
     };
     let final_result = finished.then(|| final_result_json(task, execution_ref.as_deref()));
     let recent = event_page(&task.task_ref, events, false, observed_at, false);
+    let (clean_model, clean_effort) = split_model_effort(task.model.as_deref());
     json!({
         "schema_version": "1",
         "task_ref": task.task_ref,
@@ -182,9 +183,9 @@ pub fn task_json(
         "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
         "model": {
             "logical": task.provider,
-            "resolved": task.model.clone().unwrap_or_else(|| task.provider.clone()),
+            "resolved": clean_model.unwrap_or(task.provider.as_str()),
         },
-        "reasoning": Value::Null,
+        "reasoning": clean_effort.map(|e| json!({"effort": e})).unwrap_or(Value::Null),
         "current_activity": {
             "kind": "ENGINE_STAGE",
             "label": activity,

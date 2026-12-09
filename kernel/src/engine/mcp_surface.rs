@@ -113,18 +113,23 @@ impl Surface {
         let execution_mode = optional_str(arguments, "execution_mode")?;
         let tmux_tag = optional_str(arguments, "tmux_tag")?;
         let continue_session = optional_bool(arguments, "continue_session")?.unwrap_or(false);
+        let raw_model = optional_str(arguments, "model")?;
+        let raw_effort = optional_str(arguments, "effort")?;
+        let encoded_model =
+            model::encode_model_effort(raw_model.as_deref(), raw_effort.as_deref())?;
         let task = self.store.submit(SubmitRequest {
             provider: provider.to_owned(),
             workspace: workspace.to_owned(),
             prompt: prompt.to_owned(),
             title: optional_str(arguments, "title")?,
             project: optional_str(arguments, "project")?,
-            model: optional_str(arguments, "model")?,
+            model: encoded_model,
             parent_task_id,
             execution_mode,
             tmux_tag,
             continue_session,
         })?;
+        let (clean_model, clean_effort) = model::split_model_effort(task.model.as_deref());
         let parent = match task.parent_task_id.as_deref() {
             Some(reference) => self.store.get_task(reference)?,
             None => None,
@@ -208,6 +213,8 @@ impl Surface {
             "workspace": task.workspace,
             "project": task.project,
             "title": task.title,
+            "model": clean_model,
+            "effort": clean_effort,
             "state": task.state,
             "queue_reason": task.queue_reason,
             "created_at": task.created_at,
@@ -368,6 +375,7 @@ impl Surface {
                 "text": task.result_text,
             })
         });
+        let (clean_model, clean_effort) = model::split_model_effort(task.model.as_deref());
         let tmux = task
             .tmux_session
             .as_deref()
@@ -376,7 +384,8 @@ impl Surface {
             "task_ref": task.task_ref,
             "parent_task_id": task.parent_task_id,
             "provider": task.provider,
-            "model": task.model,
+            "model": clean_model,
+            "effort": clean_effort,
             "workspace": task.workspace,
             "project": task.project,
             "title": task.title,

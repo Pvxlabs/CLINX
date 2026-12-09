@@ -275,6 +275,43 @@ pub fn provider_supported(provider: &str) -> bool {
     matches!(provider, "claude" | "agy")
 }
 
+pub fn effort_supported(effort: &str) -> bool {
+    matches!(effort, "low" | "medium" | "high" | "xhigh" | "max")
+}
+
+pub fn encode_model_effort(model: Option<&str>, effort: Option<&str>) -> Result<Option<String>> {
+    let clean_model = model.map(str::trim).filter(|v| !v.is_empty());
+    let (base_model, embedded_effort) = split_model_effort(clean_model);
+    let clean_effort = match effort.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => {
+            if !effort_supported(raw) {
+                return Err("EFFORT_INVALID".into());
+            }
+            Some(raw)
+        }
+        None => embedded_effort,
+    };
+    Ok(match (base_model, clean_effort) {
+        (None, None) => None,
+        (Some(m), None) => Some(m.to_owned()),
+        (None, Some(e)) => Some(format!("@{e}")),
+        (Some(m), Some(e)) => Some(format!("{m}@{e}")),
+    })
+}
+
+pub fn split_model_effort(stored: Option<&str>) -> (Option<&str>, Option<&str>) {
+    let Some(raw) = stored.map(str::trim).filter(|v| !v.is_empty()) else {
+        return (None, None);
+    };
+    if let Some((left, right)) = raw.rsplit_once('@')
+        && effort_supported(right)
+    {
+        let model = (!left.trim().is_empty()).then_some(left.trim());
+        return (model, Some(right));
+    }
+    (Some(raw), None)
+}
+
 pub const MODE_STDIO: &str = "stdio";
 pub const MODE_TMUX: &str = "tmux";
 /// Externally discovered CLI sessions. These rows never participate in the

@@ -7,7 +7,7 @@
 //! its own login state. The engine never injects credentials.
 
 use crate::{
-    engine::{EngineConfig, Result},
+    engine::{EngineConfig, Result, model},
     provider_adapter::{
         PermissionPolicy, ProviderAdapter,
         claude_stream::{ClaudeStreamAdapter, ClaudeStreamProfile},
@@ -24,26 +24,44 @@ pub fn build(
     task_ref: &str,
 ) -> Result<Box<dyn ProviderAdapter>> {
     match provider {
-        "claude" => Ok(Box::new(ClaudeStreamAdapter::new(ClaudeStreamProfile {
-            bin: config.claude_bin.clone(),
-            cwd: workspace.to_path_buf(),
+        "claude" => {
+            let (clean_model, clean_effort) = model::split_model_effort(model);
             // Empty for wrappers (they inject their own flags); a native
             // `claude` needs the permission mode or headless tool use stalls
             // on approval prompts.
-            extra_args: config.claude_bare_args(),
-            env: with_managed_env(&config.claude_env, &config.child_path(), task_ref),
-            model: model.map(str::to_owned),
-            permission_policy: PermissionPolicy::Allow,
-        }))),
-        "agy" => Ok(Box::new(GeminiCliAdapter::new(GeminiCliProfile {
-            provider_id: "agy".into(),
-            bin: config.agy_bin.clone(),
-            extra_args: Vec::new(),
-            env: with_managed_env(&config.agy_env, &config.child_path(), task_ref),
-            cwd: workspace.to_path_buf(),
-            resume_arg: Some("--conversation".into()),
-            model_arg: Some("--model".into()),
-        }))),
+            let mut extra_args = config.claude_bare_args();
+            if let Some(effort) = clean_effort {
+                extra_args.push("--effort".into());
+                extra_args.push(effort.to_owned());
+            }
+            Ok(Box::new(ClaudeStreamAdapter::new(ClaudeStreamProfile {
+                bin: config.claude_bin.clone(),
+                cwd: workspace.to_path_buf(),
+                extra_args,
+                env: with_managed_env(&config.claude_env, &config.child_path(), task_ref),
+                model: clean_model.map(str::to_owned),
+                permission_policy: PermissionPolicy::Allow,
+            })))
+        }
+        "agy" => {
+            let (clean_model, clean_effort) = model::split_model_effort(model);
+            let mut extra_args = Vec::new();
+            if let Some(effort) = clean_effort
+                && !clean_model.is_some_and(|model| model.contains("orchestrator"))
+            {
+                extra_args.push("--effort".into());
+                extra_args.push(effort.to_owned());
+            }
+            Ok(Box::new(GeminiCliAdapter::new(GeminiCliProfile {
+                provider_id: "agy".into(),
+                bin: config.agy_bin.clone(),
+                extra_args,
+                env: with_managed_env(&config.agy_env, &config.child_path(), task_ref),
+                cwd: workspace.to_path_buf(),
+                resume_arg: Some("--conversation".into()),
+                model_arg: Some("--model".into()),
+            })))
+        }
         other => Err(format!("PROVIDER_UNSUPPORTED:{other}")),
     }
 }

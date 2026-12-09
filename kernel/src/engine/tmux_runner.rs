@@ -94,9 +94,14 @@ pub fn build_argv(config: &EngineConfig, model: Option<&str>, session_id: &str) 
     argv.extend(config.claude_bare_args());
     argv.push("--session-id".into());
     argv.push(session_id.to_owned());
-    if let Some(model) = model.filter(|value| !value.is_empty()) {
+    let (clean_model, clean_effort) = model::split_model_effort(model);
+    if let Some(model) = clean_model {
         argv.push("--model".into());
         argv.push(model.to_owned());
+    }
+    if let Some(effort) = clean_effort {
+        argv.push("--effort".into());
+        argv.push(effort.to_owned());
     }
     argv
 }
@@ -115,9 +120,16 @@ pub fn build_agy_argv(config: &EngineConfig, model: Option<&str>, workspace: &Pa
     argv.push("--settings".into());
     argv.push(settings.to_string());
     argv.push("--dangerously-skip-permissions".into());
-    if let Some(model) = model.filter(|value| !value.is_empty()) {
+    let (clean_model, clean_effort) = model::split_model_effort(model);
+    if let Some(model) = clean_model {
         argv.push("--model".into());
         argv.push(model.to_owned());
+    }
+    if let Some(effort) = clean_effort
+        && !clean_model.is_some_and(|model| model.contains("orchestrator"))
+    {
+        argv.push("--effort".into());
+        argv.push(effort.to_owned());
     }
     argv
 }
@@ -133,9 +145,14 @@ pub fn build_resume_argv(
     argv.extend(config.claude_bare_args());
     argv.push("--resume".into());
     argv.push(session_id.to_owned());
-    if let Some(model) = model.filter(|value| !value.is_empty()) {
+    let (clean_model, clean_effort) = model::split_model_effort(model);
+    if let Some(model) = clean_model {
         argv.push("--model".into());
         argv.push(model.to_owned());
+    }
+    if let Some(effort) = clean_effort {
+        argv.push("--effort".into());
+        argv.push(effort.to_owned());
     }
     argv
 }
@@ -280,7 +297,14 @@ fn run_claude(
             .as_ref()
             .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
-    let live_parent = same_parent_session && pane_alive(&config.tmux_bin, session);
+    // A follow-up that switches model or reasoning effort cannot reuse the
+    // live pane: the running TUI keeps its old flags, so respawn it with
+    // `--resume` plus the new `--model`/`--effort`.
+    let model_switched = task.continue_session
+        && task.model.is_some()
+        && task.model != parent.as_ref().and_then(|parent| parent.model.clone());
+    let live_parent =
+        same_parent_session && pane_alive(&config.tmux_bin, session) && !model_switched;
     let mode = if !task.continue_session {
         ClaudeMode::Fresh
     } else if let Some(session_id) = parent_session.clone() {
@@ -739,7 +763,14 @@ fn run_agy(
             .as_ref()
             .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
-    let live_parent = same_parent_session && pane_alive(&config.tmux_bin, session);
+    // A follow-up that switches model or reasoning effort must respawn the
+    // provider so the new `--model`/`--effort` take effect; a live pane keeps
+    // its original flags.
+    let model_switched = task.continue_session
+        && task.model.is_some()
+        && task.model != parent.as_ref().and_then(|parent| parent.model.clone());
+    let live_parent =
+        same_parent_session && pane_alive(&config.tmux_bin, session) && !model_switched;
     let mode = if !task.continue_session {
         AgyMode::Fresh { fallback: None }
     } else if live_parent {
@@ -1545,6 +1576,72 @@ mod tests {
                 .any(|arg| arg == "--dangerously-skip-permissions")
         );
         assert!(argv.windows(2).any(|pair| pair == ["--model", "m2"]));
+    }
+
+    #[test]
+    fn model_and_effort_roundtrip_into_agy_and_claude_argv() {
+        let mut config = config("/home/u/.local/bin/claude");
+        config.agy_bin = "/home/u/.local/bin/agy".into();
+        let stored = crate::engine::model::encode_model_effort(
+            Some("  gemini-4-neon-high "),
+            Some("high"),
+        )
+        .unwrap()
+        .expect("encoded selection");
+        assert_eq!(stored, "gemini-4-neon-high@high");
+        assert_eq!(
+            crate::engine::model::split_model_effort(Some(&stored)),
+            (Some("gemini-4-neon-high"), Some("high"))
+        );
+
+        let claude = build_argv(&config, Some(&stored), "sid-3");
+        assert!(
+            claude
+                .windows(2)
+                .any(|pair| pair == ["--model", "gemini-4-neon-high"])
+        );
+        assert!(claude.windows(2).any(|pair| pair == ["--effort", "high"]));
+
+        let claude_resume = build_resume_argv(&config, Some(&stored), "sid-3");
+        assert!(
+            claude_resume
+                .windows(2)
+                .any(|pair| pair == ["--resume", "sid-3"])
+        );
+        assert!(
+            claude_resume
+                .windows(2)
+                .any(|pair| pair == ["--effort", "high"])
+        );
+
+        let agy = build_agy_argv(&config, Some(&stored), Path::new("/work/dev/demo"));
+        assert!(
+            agy.windows(2)
+                .any(|pair| pair == ["--model", "gemini-4-neon-high"])
+        );
+        assert!(agy.windows(2).any(|pair| pair == ["--effort", "high"]));
+
+        // The orchestrator model rejects `--effort`; the model still passes.
+        let orchestrator = build_agy_argv(
+            &config,
+            Some("gemini-4-neon-orchestrator@max"),
+            Path::new("/work/dev/demo"),
+        );
+        assert!(
+            orchestrator
+                .windows(2)
+                .any(|pair| pair == ["--model", "gemini-4-neon-orchestrator"])
+        );
+        assert!(!orchestrator.iter().any(|arg| arg == "--effort"));
+
+        let effort_only = build_argv(&config, Some("@max"), "sid-4");
+        assert!(effort_only.windows(2).any(|pair| pair == ["--effort", "max"]));
+        assert!(!effort_only.iter().any(|arg| arg == "--model"));
+
+        assert_eq!(
+            crate::engine::model::encode_model_effort(Some("m"), Some("extreme")).unwrap_err(),
+            "EFFORT_INVALID"
+        );
     }
 
     #[test]
