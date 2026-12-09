@@ -5,8 +5,8 @@
 //! Everything here is presentation only: no state is written.
 
 use crate::engine::{
-    Result, Store,
-    model::{EventRow, ExecutionRow, TaskRow, seconds_between, split_model_effort, terminal},
+    Result, Store, jobs,
+    model::{self, EventRow, ExecutionRow, TaskRow, seconds_between, split_model_effort, terminal},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -42,6 +42,10 @@ static SK_SECRET: LazyLock<Regex> =
 static ASSIGNED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(api[_-]?key|authorization|access[_-]?token|token|secret|password)\s*([=:])\s*[^\s"',;]+"#)
         .expect("assigned secret pattern")
+});
+static PASTED_CONTENT_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<pasted_content(?:\s+[^>]*)?>\s*([\s\S]*?)\s*</pasted_content(?:\s+[^>]*)?>")
+        .expect("pasted_content pattern")
 });
 
 pub fn cursor_for(task_ref: &str, seq: i64) -> String {
@@ -127,7 +131,15 @@ pub fn task_page(
 pub fn task_detail(store: &Store, task: &TaskRow, observed_at: &str) -> Result<Value> {
     let execution = store.latest_execution(&task.task_ref)?;
     let events = store.recent_events(&task.task_ref, 20)?;
-    Ok(task_json(task, execution.as_ref(), &events, observed_at))
+    let mut value = task_json(task, execution.as_ref(), &events, observed_at);
+    let jobs = store.list_jobs_for_task(&task.task_ref)?;
+    if task.stage == model::STAGE_WAITING_JOBS
+        && let Some(label) = jobs::activity_label(&jobs)
+    {
+        value["current_activity"]["label"] = json!(label);
+    }
+    value["jobs"] = jobs::jobs_json(&jobs, observed_at);
+    Ok(value)
 }
 
 pub fn task_json(
@@ -242,6 +254,10 @@ fn activity_label(task: &TaskRow, events: &[EventRow]) -> String {
     // human label translates the IDLE stage.
     if task.stage == "WAITING_INPUT" {
         return "Waiting for input".into();
+    }
+    if task.stage == model::STAGE_WAITING_JOBS {
+        // Task detail replaces this with the running job's name and progress.
+        return "Waiting for jobs".into();
     }
     if task.stage == "IDLE" {
         return "Idle".into();
@@ -651,19 +667,41 @@ fn assistant_text(payload: &Value, workspace: Option<&str>) -> String {
 }
 
 fn user_text(payload: &Value) -> String {
-    if let Some(content) = payload
+    let raw = if let Some(content) = payload
         .pointer("/message/content")
         .or_else(|| payload.get("content"))
     {
         let rendered = render_blocks(content, None);
         if !rendered.trim().is_empty() {
-            return rendered;
+            rendered
+        } else {
+            payload
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
         }
+    } else {
+        payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    unwrap_pasted_content(&raw)
+}
+
+/// Claude CLI wraps bracketed-paste multi-line prompts in
+/// `<pasted_content id="...">...</pasted_content id="...">`. Strip that
+/// transport envelope so Activity projects clean user text and deduplicates
+/// against the submitted prompt.
+fn unwrap_pasted_content(text: &str) -> String {
+    if !text.contains("<pasted_content") {
+        return text.to_owned();
     }
-    payload
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
+    PASTED_CONTENT_TAG
+        .replace_all(text, "$1")
+        .trim()
         .to_owned()
 }
 
@@ -1868,5 +1906,18 @@ mod tests {
             Some("/work/dev/orion-mkt-recorder"),
         );
         assert_eq!(agy_search, "**Searched** `fn stage` in `src/dataset.rs`");
+    }
+
+    #[test]
+    fn user_text_unwraps_claude_pasted_content_tags() {
+        let payload = json!({
+            "message": {
+                "content": "<pasted_content id=\"8bcb\">\n第一行任务\n第二行任务\n</pasted_content id=\"8bcb\">"
+            }
+        });
+        assert_eq!(user_text(&payload), "第一行任务\n第二行任务");
+
+        let plain = json!({ "text": "normal prompt" });
+        assert_eq!(user_text(&plain), "normal prompt");
     }
 }

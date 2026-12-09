@@ -77,6 +77,9 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     public var parentTaskId: String? = nil
     /// Structured interactive question emitted when `stage == "WAITING_INPUT"` (e.g. `AskUserQuestion`).
     public var pendingQuestion: PendingQuestion? = nil
+    /// Managed long-running child jobs. Only `GET /v1/tasks/{ref}` projects
+    /// `jobs`; list pages and older servers omit the key, which decodes as `[]`.
+    public let jobs: [ManagedJob]
 
     public init(
         schemaVersion: String,
@@ -120,7 +123,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         attachCommand: String? = nil,
         attachNewCommand: String? = nil,
         parentTaskId: String? = nil,
-        pendingQuestion: PendingQuestion? = nil
+        pendingQuestion: PendingQuestion? = nil,
+        jobs: [ManagedJob] = []
     ) {
         self.schemaVersion = schemaVersion
         self.taskRef = taskRef
@@ -164,6 +168,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         self.attachNewCommand = attachNewCommand
         self.parentTaskId = parentTaskId
         self.pendingQuestion = pendingQuestion
+        self.jobs = jobs
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -175,7 +180,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         case menuState, observationId, nativeConversation, codexUri, observationFreshness
         case observationLivenessReason, observationLivenessValidUntil
         case executionMode, tmuxSession, attachCommand, attachNewCommand
-        case parentTaskId, pendingQuestion
+        case parentTaskId, pendingQuestion, jobs
     }
 
     public init(from decoder: Decoder) throws {
@@ -228,6 +233,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         attachNewCommand = try c.decodeIfPresent(String.self, forKey: .attachNewCommand)
         parentTaskId = try? c.decodeIfPresent(String.self, forKey: .parentTaskId)
         pendingQuestion = try? c.decodeIfPresent(PendingQuestion.self, forKey: .pendingQuestion)
+        jobs = try c.decodeIfPresent([ManagedJob].self, forKey: .jobs) ?? []
     }
 }
 
@@ -515,5 +521,734 @@ public struct AppReleaseInfo: Codable, Sendable, Equatable {
         self.sizeBytes = sizeBytes
         self.publishedAt = publishedAt
         self.notes = notes
+    }
+}
+
+// MARK: - Managed long-running jobs (stage == "WAITING_JOBS")
+
+/// Arbitrary JSON carried by `jobs[].params|progress|metrics`. The server projects
+/// whatever the agent wrote; nothing here is interpreted as canonical task state.
+public enum JSONValue: Codable, Sendable, Equatable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null; return }
+        if let value = try? container.decode(Bool.self) { self = .bool(value); return }
+        if let value = try? container.decode(Double.self) { self = .number(value); return }
+        if let value = try? container.decode(String.self) { self = .string(value); return }
+        if let value = try? container.decode([JSONValue].self) { self = .array(value); return }
+        if let value = try? container.decode([String: JSONValue].self) { self = .object(value); return }
+        throw DecodingError.dataCorruptedError(in: container,
+                                               debugDescription: "Unsupported JSON value")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+}
+
+extension JSONValue {
+    /// One-line display text for grids and badges. Collections render as compact JSON.
+    public var displayText: String {
+        switch self {
+        case .null: return "—"
+        case .bool(let value): return value ? "true" : "false"
+        case .number(let value):
+            if value.isFinite, value.rounded() == value, abs(value) < 1e15 {
+                return String(Int64(value))
+            }
+            return String(value)
+        case .string(let value): return value
+        case .array, .object:
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard let data = try? encoder.encode(self),
+                  let text = String(data: data, encoding: .utf8) else { return "…" }
+            return text
+        }
+    }
+
+    public var doubleValue: Double? {
+        if case .number(let value) = self { return value }
+        return nil
+    }
+
+    public var intValue: Int? {
+        guard let value = doubleValue, value.isFinite, abs(value) < 1e15 else { return nil }
+        return Int(value.rounded())
+    }
+
+    public var stringValue: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+}
+
+/// `jobs[].state` — STARTING/RUNNING are active, the rest are terminal.
+public enum ManagedJobStatus: String, Sendable, Equatable {
+    case starting = "STARTING"
+    case running = "RUNNING"
+    case completed = "COMPLETED"
+    case failed = "FAILED"
+    case cancelled = "CANCELLED"
+    case unknown = "UNKNOWN"
+
+    public init(rawState: String?) {
+        switch rawState?.uppercased() {
+        case "STARTING": self = .starting
+        case "RUNNING": self = .running
+        case "COMPLETED": self = .completed
+        case "FAILED": self = .failed
+        case "CANCELLED": self = .cancelled
+        default: self = .unknown
+        }
+    }
+
+    public var isActive: Bool { self == .starting || self == .running }
+    public var isTerminal: Bool { self == .completed || self == .failed || self == .cancelled }
+    public var label: String { rawValue }
+}
+
+/// One sorted key/value row from `jobs[].params` or `jobs[].metrics`.
+public struct ManagedJobDisplayRow: Sendable, Equatable, Identifiable {
+    public var id: String { key }
+    public let key: String
+    public let value: String
+
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
+    }
+}
+
+/// One verified entry of `expected_artifacts`.
+public struct ManagedJobArtifact: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { path }
+    public let path: String
+    public let exists: Bool
+    public let bytes: Int64?
+    public let ok: Bool
+
+    public init(path: String, exists: Bool, bytes: Int64?, ok: Bool) {
+        self.path = path
+        self.exists = exists
+        self.bytes = bytes
+        self.ok = ok
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        exists = try container.decodeIfPresent(Bool.self, forKey: .exists) ?? false
+        bytes = try container.decodeIfPresent(Int64.self, forKey: .bytes)
+        // `ok` is server-derived (exists && bytes > 0); recompute for older payloads.
+        ok = try container.decodeIfPresent(Bool.self, forKey: .ok)
+            ?? (exists && (bytes ?? 0) > 0)
+    }
+
+    public var displayName: String {
+        let last = (path as NSString).lastPathComponent
+        return last.isEmpty ? path : last
+    }
+
+    public var bytesText: String? { bytes.map(ManagedJob.formatBytes) }
+}
+
+/// Normalized state of one parallel lane (worker core, symbol, or plan arm)
+/// reported inside `jobs[].progress.lanes`.
+public enum ManagedJobLaneState: String, Sendable, Equatable {
+    case running, queued, done, failed, cancelled, idle
+
+    public init(raw: String?) {
+        switch raw?.lowercased() {
+        case "running", "active", "working", "starting": self = .running
+        case "queued", "pending", "waiting": self = .queued
+        case "done", "completed", "ok", "pass", "passed": self = .done
+        case "failed", "error": self = .failed
+        case "cancelled", "canceled": self = .cancelled
+        default: self = .idle
+        }
+    }
+
+    public var label: String { rawValue.uppercased() }
+    public var isRunning: Bool { self == .running }
+    public var isQueued: Bool { self == .queued }
+    public var isDone: Bool { self == .done }
+}
+
+/// One parallel execution lane inside `progress.lanes` (e.g. a rayon worker
+/// core, a symbol, or a backtest plan arm).
+public struct ManagedJobLane: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let group: String
+    public let label: String
+    public let state: ManagedJobLaneState
+    public let current: String?
+    public let done: Int?
+    public let total: Int?
+    public let fraction: Double?
+    public let elapsedSeconds: Double?
+    public let metrics: [ManagedJobDisplayRow]
+
+    public var progressText: String? {
+        var parts: [String] = []
+        if let done, let total, total > 0 {
+            parts.append("\(done)/\(total)")
+        }
+        if let fraction {
+            parts.append("\(Int((fraction * 100).rounded()))%")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public var elapsedText: String? {
+        guard let elapsedSeconds, elapsedSeconds.isFinite, elapsedSeconds >= 0 else { return nil }
+        if elapsedSeconds < 10 { return String(format: "%.1fs", elapsedSeconds) }
+        return ManagedJob.formatElapsed(Int(elapsedSeconds.rounded()))
+    }
+}
+
+/// A managed child job projected by `GET /v1/tasks/{ref}`.
+public struct ManagedJob: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { jobRef }
+    public let jobRef: String
+    public let name: String
+    public let command: String?
+    public let cwd: String?
+    public let state: String
+    public let pid: Int?
+    public let pgid: Int?
+    public let exitCode: Int?
+    public let cpuPct: Double?
+    public let rssBytes: Int64?
+    public let elapsedSeconds: Int?
+    public let etaSeconds: Int?
+    public let params: JSONValue?
+    public let progress: JSONValue?
+    public let metrics: JSONValue?
+    public let expectedArtifacts: [ManagedJobArtifact]
+    public let logPath: String?
+    public let logTail: String
+    public let startedAt: String?
+    public let updatedAt: String?
+    public let completedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case jobRef, name, command, cwd, state, pid, pgid, exitCode
+        case cpuPct, rssBytes, elapsedSeconds, etaSeconds, params, progress, metrics
+        case expectedArtifacts, logPath, logTail, startedAt, updatedAt, completedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        jobRef = try container.decodeIfPresent(String.self, forKey: .jobRef) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "job"
+        command = try container.decodeIfPresent(String.self, forKey: .command)
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
+        state = try container.decodeIfPresent(String.self, forKey: .state) ?? "UNKNOWN"
+        pid = try container.decodeIfPresent(Int.self, forKey: .pid)
+        pgid = try container.decodeIfPresent(Int.self, forKey: .pgid)
+        exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
+        cpuPct = try container.decodeIfPresent(Double.self, forKey: .cpuPct)
+        rssBytes = try container.decodeIfPresent(Int64.self, forKey: .rssBytes)
+        elapsedSeconds = try container.decodeIfPresent(Int.self, forKey: .elapsedSeconds)
+        etaSeconds = try container.decodeIfPresent(Int.self, forKey: .etaSeconds)
+        params = try container.decodeIfPresent(JSONValue.self, forKey: .params)
+        progress = try container.decodeIfPresent(JSONValue.self, forKey: .progress)
+        metrics = try container.decodeIfPresent(JSONValue.self, forKey: .metrics)
+        expectedArtifacts = try container.decodeIfPresent([ManagedJobArtifact].self,
+                                                          forKey: .expectedArtifacts) ?? []
+        logPath = try container.decodeIfPresent(String.self, forKey: .logPath)
+        logTail = try container.decodeIfPresent(String.self, forKey: .logTail) ?? ""
+        startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+        completedAt = try container.decodeIfPresent(String.self, forKey: .completedAt)
+    }
+}
+
+extension ManagedJob {
+    public var status: ManagedJobStatus { ManagedJobStatus(rawState: state) }
+    public var isActive: Bool { status.isActive }
+    public var isTerminal: Bool { status.isTerminal }
+
+    private var progressObject: [String: JSONValue]? {
+        if case .object(let object)? = progress { return object }
+        return nil
+    }
+
+    private func firstInt(_ keys: [String]) -> Int? {
+        for key in keys {
+            if let value = progressObject?[key]?.intValue { return value }
+        }
+        return nil
+    }
+
+    private func firstDouble(_ keys: [String]) -> Double? {
+        for key in keys {
+            if let value = progressObject?[key]?.doubleValue, value.isFinite { return value }
+        }
+        return nil
+    }
+
+    private func firstString(_ keys: [String]) -> String? {
+        for key in keys {
+            if let value = progressObject?[key]?.stringValue,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return value }
+        }
+        return nil
+    }
+
+    /// Counter keys mirror `jobs::progress_counters` on the server.
+    public var progressDone: Int? { firstInt(["done", "current", "completed", "step"]) }
+    public var progressTotal: Int? { firstInt(["total", "steps"]) }
+
+    /// `done/total` first, then `fraction` (0…1), then `pct`/`percent` (0…100).
+    public var progressFraction: Double? {
+        if let done = progressDone, let total = progressTotal, total > 0 {
+            return min(1, max(0, Double(done) / Double(total)))
+        }
+        if let fraction = firstDouble(["fraction"]) {
+            return min(1, max(0, fraction))
+        }
+        if let percent = firstDouble(["pct", "percent"]) {
+            return min(1, max(0, percent / 100))
+        }
+        return nil
+    }
+
+    public var progressLabel: String? {
+        firstString(["current", "label", "stage", "phase", "detail", "message"])
+    }
+
+    /// `1/3 · segA · 33%` when the job reported structured progress.
+    public var progressText: String? {
+        var parts: [String] = []
+        if let done = progressDone, let total = progressTotal {
+            parts.append("\(done)/\(total)")
+        }
+        if let label = progressLabel, label != name { parts.append(label) }
+        if let fraction = progressFraction {
+            parts.append("\(Int((fraction * 100).rounded()))%")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Effective ETA in seconds: server `eta_seconds` > `progress.eta_seconds` > rate estimate.
+    public var effectiveEtaSeconds: Int? {
+        guard isActive else { return nil }
+        if let etaSeconds, etaSeconds >= 0 { return etaSeconds }
+        if let explicit = firstDouble(["eta_seconds", "etaSeconds"]), explicit >= 0 {
+            return Int(explicit.rounded())
+        }
+        if let elapsedSeconds, elapsedSeconds >= 2,
+           let fraction = progressFraction, fraction > 0.001, fraction < 0.999 {
+            let remaining = Double(elapsedSeconds) * (1.0 - fraction) / fraction
+            if remaining.isFinite && remaining >= 0 {
+                return Int(remaining.rounded())
+            }
+        }
+        return nil
+    }
+
+    public var etaText: String? {
+        effectiveEtaSeconds.map { "ETA \(Self.formatElapsed($0))" }
+    }
+
+    public var rateText: String? {
+        guard let rate = firstDouble(["rate_per_sec", "ratePerSec"]), rate > 0 else { return nil }
+        let unit = firstString(["unit"]) ?? "it"
+        if rate >= 1 {
+            return String(format: "%.1f %@/s", rate, unit)
+        }
+        return String(format: "%.1f %@/m", rate * 60, unit)
+    }
+
+    public var activeWorkers: Int? { firstInt(["active_workers", "activeWorkers"]) }
+    public var maxWorkers: Int? { firstInt(["max_workers", "maxWorkers", "threads"]) }
+
+    public var workersText: String? {
+        if let active = activeWorkers, let max = maxWorkers, max > 0 {
+            return "\(active)/\(max) thr"
+        }
+        if let max = maxWorkers, max > 0 {
+            return "\(max) thr"
+        }
+        return nil
+    }
+
+    /// Parsed parallel execution lanes from `progress.lanes`.
+    public var progressLanes: [ManagedJobLane] {
+        guard case .array(let items)? = progressObject?["lanes"] else { return [] }
+        return items.enumerated().compactMap { index, item -> ManagedJobLane? in
+            guard case .object(let obj) = item else { return nil }
+            let id = obj["id"]?.stringValue ?? "lane-\(index)"
+            let group = (obj["group"]?.stringValue ?? "plan").lowercased()
+            let label = obj["label"]?.stringValue ?? id
+            let state = ManagedJobLaneState(raw: obj["state"]?.stringValue)
+            let current = obj["current"]?.stringValue
+            let done = obj["done"]?.intValue
+            let total = obj["total"]?.intValue
+            let fraction: Double?
+            if let done, let total, total > 0 {
+                fraction = min(1, max(0, Double(done) / Double(total)))
+            } else if let pct = obj["pct"]?.doubleValue ?? obj["percent"]?.doubleValue, pct.isFinite {
+                fraction = min(1, max(0, pct / 100.0))
+            } else {
+                fraction = nil
+            }
+            let elapsed = obj["elapsed_s"]?.doubleValue ?? obj["elapsedSeconds"]?.doubleValue
+            let laneMetrics = Self.rows(from: obj["metrics"])
+            return ManagedJobLane(
+                id: id,
+                group: group,
+                label: label,
+                state: state,
+                current: current,
+                done: done,
+                total: total,
+                fraction: fraction,
+                elapsedSeconds: elapsed,
+                metrics: laneMetrics
+            )
+        }
+    }
+
+    /// Ordered distinct lane groups present in `progressLanes` (`worker`, `symbol`, `arm`, ...).
+    public var laneGroups: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        let preferred = ["worker", "symbol", "arm", "plan", "stage"]
+        let present = Set(progressLanes.map(\.group))
+        for key in preferred where present.contains(key) {
+            seen.insert(key)
+            ordered.append(key)
+        }
+        for lane in progressLanes where seen.insert(lane.group).inserted {
+            ordered.append(lane.group)
+        }
+        return ordered
+    }
+
+    public var cpuText: String? {
+        guard let cpuPct, cpuPct.isFinite else { return nil }
+        if cpuPct >= 100 {
+            return String(format: "%.1fc", cpuPct / 100.0)
+        }
+        return String(format: "%.0f%%", cpuPct)
+    }
+
+    public var rssText: String? { rssBytes.map(ManagedJob.formatBytes) }
+    public var elapsedText: String? { elapsedSeconds.map(ManagedJob.formatElapsed) }
+
+    /// Stable, sorted display rows for the Parameters/Metrics grids.
+    public var paramRows: [ManagedJobDisplayRow] { Self.rows(from: params) }
+    public var metricRows: [ManagedJobDisplayRow] { Self.rows(from: metrics) }
+
+    private static func rows(from value: JSONValue?) -> [ManagedJobDisplayRow] {
+        guard case .object(let object)? = value else { return [] }
+        return object.keys.sorted().map { key in
+            ManagedJobDisplayRow(key: key, value: object[key]?.displayText ?? "—")
+        }
+    }
+
+    public static func formatBytes(_ bytes: Int64) -> String {
+        let value = Double(bytes)
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1_048_576 { return String(format: "%.1f KB", value / 1024) }
+        if bytes < 1_073_741_824 { return String(format: "%.1f MB", value / 1_048_576) }
+        return String(format: "%.2f GB", value / 1_073_741_824)
+    }
+
+    public static func formatElapsed(_ seconds: Int) -> String {
+        let total = max(0, seconds)
+        if total < 60 { return "\(total)s" }
+        let minutes = total / 60
+        if minutes < 60 { return String(format: "%dm %02ds", minutes, total % 60) }
+        return String(format: "%dh %02dm", minutes / 60, minutes % 60)
+    }
+
+    // MARK: - Strategy Research Telemetry (Passive & Zero-Config)
+
+    /// Ordered numeric equity / cumulative PnL series for sparkline rendering.
+    /// Reads `metrics.equity_curve`, `metrics.pnl_curve`, `progress.equity_curve`,
+    /// or `progress.sparkline` (supports `[Double]` or `[{y|value|pnl}]`).
+    public var equityCurve: [Double] {
+        let candidates: [JSONValue?] = [
+            metricsObject?["equity_curve"],
+            metricsObject?["pnl_curve"],
+            progressObject?["equity_curve"],
+            progressObject?["pnl_curve"],
+            progressObject?["sparkline"],
+        ]
+        for candidate in candidates {
+            guard case .array(let items)? = candidate else { continue }
+            var values: [Double] = []
+            for item in items {
+                if let d = item.doubleValue, d.isFinite {
+                    values.append(d)
+                } else if case .object(let obj) = item,
+                          let d = (obj["y"] ?? obj["value"] ?? obj["pnl"] ?? obj["equity"])?.doubleValue,
+                          d.isFinite {
+                    values.append(d)
+                }
+            }
+            if values.count >= 2 { return values }
+        }
+        return []
+    }
+
+    /// Process anomalies / risk warnings surfaced during or after a run
+    /// (prevents "mean-hides-tail-risk" blind spots).
+    public var anomalies: [ManagedJobAnomaly] {
+        var out: [ManagedJobAnomaly] = []
+        let sources: [JSONValue?] = [
+            progressObject?["anomalies"],
+            metricsObject?["anomalies"],
+            progressObject?["warnings"],
+            metricsObject?["warnings"],
+        ]
+        for source in sources {
+            guard case .array(let items)? = source else { continue }
+            for (idx, item) in items.enumerated() {
+                switch item {
+                case .string(let text):
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        out.append(ManagedJobAnomaly(
+                            id: "anom-\(out.count)-\(idx)",
+                            label: trimmed,
+                            detail: nil,
+                            severity: "warn",
+                            pointIndex: nil
+                        ))
+                    }
+                case .object(let obj):
+                    let label = obj["label"]?.stringValue
+                        ?? obj["title"]?.stringValue
+                        ?? obj["message"]?.stringValue
+                        ?? obj["code"]?.stringValue
+                        ?? "Anomaly"
+                    let detail = obj["detail"]?.stringValue ?? obj["at"]?.stringValue
+                    let severity = obj["severity"]?.stringValue ?? "warn"
+                    let pointIndex = obj["index"]?.intValue ?? obj["step"]?.intValue
+                    out.append(ManagedJobAnomaly(
+                        id: "anom-\(out.count)-\(idx)",
+                        label: label,
+                        detail: detail,
+                        severity: severity,
+                        pointIndex: pointIndex
+                    ))
+                default:
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    /// Experiment provenance fingerprint (git SHA, branch, dirty flag, tag, hypothesis).
+    public var fingerprint: ManagedJobFingerprint? {
+        func lookupString(_ keys: [String]) -> String? {
+            for dict in [paramsObject, metricsObject, progressObject].compactMap({ $0 }) {
+                for key in keys {
+                    if let s = dict[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !s.isEmpty {
+                        return s
+                    }
+                }
+            }
+            return nil
+        }
+        let gitSha = lookupString(["git_sha", "gitSha", "commit", "sha"])
+        let branch = lookupString(["git_branch", "gitBranch", "branch"])
+        let tag = lookupString(["strategy_tag", "strategyTag", "tag"])
+        let hypothesis = lookupString(["hypothesis"])
+        let dirty: Bool? = [paramsObject, metricsObject, progressObject].compactMap { $0 }.lazy.compactMap { dict -> Bool? in
+            if case .bool(let b)? = dict["git_dirty"] ?? dict["dirty"] { return b }
+            return nil
+        }.first
+
+        guard gitSha != nil || tag != nil || hypothesis != nil else { return nil }
+        return ManagedJobFingerprint(
+            gitSha: gitSha,
+            branch: branch,
+            dirty: dirty ?? false,
+            tag: tag,
+            hypothesis: hypothesis
+        )
+    }
+
+    /// Metric deltas against Champion / Baseline when reported in `metrics.vs_champion`,
+    /// `metrics.vs_baseline`, or `metrics.baseline_delta`.
+    public var baselineDeltas: [ManagedJobBaselineDelta] {
+        let container = metricsObject?["vs_champion"]
+            ?? metricsObject?["vs_baseline"]
+            ?? metricsObject?["baseline_delta"]
+        guard case .object(let obj)? = container else { return [] }
+        if case .array(let deltas)? = obj["deltas"] {
+            return deltas.compactMap { item -> ManagedJobBaselineDelta? in
+                guard case .object(let d) = item,
+                      let metric = d["metric"]?.stringValue,
+                      let delta = d["delta"]?.doubleValue else { return nil }
+                return ManagedJobBaselineDelta(
+                    metric: metric,
+                    delta: delta,
+                    championName: obj["champion_name"]?.stringValue ?? obj["champion_exp_ref"]?.stringValue
+                )
+            }
+        }
+        return obj.keys.sorted().compactMap { key -> ManagedJobBaselineDelta? in
+            guard let delta = obj[key]?.doubleValue else { return nil }
+            return ManagedJobBaselineDelta(metric: key, delta: delta, championName: nil)
+        }
+    }
+
+    /// Advisory gate badge derived either from explicit `metrics.gates` / `metrics.verdict`
+    /// or passively from standard HFT metrics (`boot_p05`, `inflight_pct`, `fills`, `net_bp`).
+    public var advisoryGate: ManagedJobAdvisoryGate? {
+        if case .object(let gateObj)? = metricsObject?["gates"],
+           let status = gateObj["status"]?.stringValue {
+            let passed = gateObj["passed"]?.intValue
+            let failed = gateObj["failed"]?.intValue
+            let summary: String
+            if let passed, let failed {
+                summary = "\(status.uppercased()) (\(passed)/\(passed + failed))"
+            } else {
+                summary = status.uppercased()
+            }
+            return ManagedJobAdvisoryGate(status: status.uppercased(), summary: summary)
+        }
+        return ManagedJobAdvisoryGate.evaluate(from: metricRows)
+    }
+
+    private var metricsObject: [String: JSONValue]? {
+        if case .object(let object)? = metrics { return object }
+        return nil
+    }
+
+    private var paramsObject: [String: JSONValue]? {
+        if case .object(let object)? = params { return object }
+        return nil
+    }
+}
+
+public struct ManagedJobAnomaly: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let detail: String?
+    public let severity: String
+    public let pointIndex: Int?
+}
+
+public struct ManagedJobFingerprint: Sendable, Equatable {
+    public let gitSha: String?
+    public let branch: String?
+    public let dirty: Bool
+    public let tag: String?
+    public let hypothesis: String?
+
+    public var shortSha: String? {
+        guard let gitSha else { return nil }
+        let short = String(gitSha.prefix(7))
+        return dirty ? "\(short)*" : short
+    }
+}
+
+public struct ManagedJobBaselineDelta: Sendable, Equatable, Identifiable {
+    public var id: String { metric }
+    public let metric: String
+    public let delta: Double
+    public let championName: String?
+
+    public var formattedDelta: String {
+        let lower = metric.lowercased()
+        if lower.contains("bp") { return String(format: "%+.2f bp", delta) }
+        if lower.contains("pct") || lower.contains("rate") { return String(format: "%+.1f%%", delta) }
+        if lower.contains("usd") || lower.contains("pnl") {
+            return delta >= 0 ? String(format: "+$%.2f", delta) : String(format: "-$%.2f", abs(delta))
+        }
+        if abs(delta.truncatingRemainder(dividingBy: 1)) < 1e-9 && abs(delta) < 1e12 {
+            return String(format: "%+lld", Int64(delta.rounded()))
+        }
+        return String(format: "%+.3f", delta)
+    }
+
+    /// Lower-is-better metrics invert semantic coloring.
+    public var isImprovement: Bool {
+        let lower = metric.lowercased()
+        if lower.contains("inflight") || lower.contains("dd") || lower.contains("drawdown") || lower.contains("loss") {
+            return delta < 0
+        }
+        return delta > 0
+    }
+}
+
+public struct ManagedJobAdvisoryGate: Sendable, Equatable {
+    public let status: String // PASS | MARGINAL | FAIL | NO_GO
+    public let summary: String
+
+    public static func evaluate(from rows: [ManagedJobDisplayRow]) -> ManagedJobAdvisoryGate? {
+        guard !rows.isEmpty else { return nil }
+        let lookup = Dictionary(uniqueKeysWithValues: rows.map { ($0.key.lowercased(), $0.value) })
+        if let explicit = lookup["verdict"] ?? lookup["gate"] {
+            let up = explicit.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if ["PASS", "MARGINAL", "NO_GO", "FAIL"].contains(up) {
+                return ManagedJobAdvisoryGate(status: up, summary: up)
+            }
+        }
+        func num(_ keys: [String]) -> Double? {
+            for k in keys {
+                if let raw = lookup[k] {
+                    let cleaned = raw.replacingOccurrences(of: "%", with: "")
+                        .replacingOccurrences(of: "bp", with: "")
+                        .replacingOccurrences(of: "$", with: "")
+                        .trimmingCharacters(in: .whitespaces)
+                    if let v = Double(cleaned), v.isFinite { return v }
+                }
+            }
+            return nil
+        }
+        let bootP05 = num(["boot_p05", "boot_p5", "2.5ms.boot_p05", "1.2ms.boot_p05"])
+        let inflight = num(["inflight_pct", "2.5ms.inflight_pct"])
+        let fills = num(["fills"])
+        let netBp = num(["net_bp", "2.5ms.net_bp", "1.2ms.net_bp"])
+
+        guard bootP05 != nil || inflight != nil || netBp != nil else { return nil }
+
+        var fails = 0
+        var warns = 0
+        if let b = bootP05, b <= 0 { fails += 1 }
+        if let inf = inflight, inf >= 10.0 { fails += 1 }
+        if let nb = netBp, nb < 0 { fails += 1 }
+        if let f = fills, f < 30 { warns += 1 }
+
+        if fails > 0 {
+            return ManagedJobAdvisoryGate(status: "FAIL", summary: "GATE FAIL")
+        }
+        if warns > 0 {
+            return ManagedJobAdvisoryGate(status: "MARGINAL", summary: "MARGINAL")
+        }
+        return ManagedJobAdvisoryGate(status: "PASS", summary: "GATE PASS")
+    }
+}
+
+extension ManagedJobLane {
+    /// Passive advisory gate badge per lane (arm / symbol) in the multi-arm table.
+    public var advisoryGate: ManagedJobAdvisoryGate? {
+        ManagedJobAdvisoryGate.evaluate(from: metrics)
     }
 }

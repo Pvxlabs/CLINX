@@ -8,15 +8,20 @@
 //! reachable from this engine (M0 keeps them for rollback).
 
 pub mod agy_hooks;
+pub mod campaigns;
 pub mod config;
+pub mod experiments;
 pub mod external;
 pub mod http;
+pub mod job_watcher;
+pub mod jobs;
 pub mod mcp_surface;
 pub mod model;
 pub mod projection;
 pub mod providers;
 pub mod runner;
 pub mod scheduler;
+pub mod shell_exec;
 pub mod store;
 pub mod tmux;
 pub mod tmux_runner;

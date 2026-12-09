@@ -1321,11 +1321,11 @@ enum ChatTranscriptBuilder {
         }
 
         if lowerKind == "user" || lowerKind == "prompt" {
-            let clean = unwrapAgyUserRequest(trimmed) ?? trimmed
+            let clean = unwrapUserEnvelope(trimmed) ?? trimmed
             return .user(knownPrompt ?? clean)
         }
 
-        if lowerKind != "result", let unwrapped = unwrapAgyUserRequest(trimmed) {
+        if lowerKind != "result", let unwrapped = unwrapUserEnvelope(trimmed) {
             if let knownPrompt, !knownPrompt.isEmpty,
                let normalizedKnownPrompt, !normalizedKnownPrompt.isEmpty {
                 let normUnwrapped = normalizeForDedup(unwrapped)
@@ -1388,9 +1388,30 @@ enum ChatTranscriptBuilder {
         return .assistant(trimmed, isFinal: lowerKind == "result")
     }
 
-    /// Unwraps `agy` CLI's `USER_INPUT` envelope (`<USER_REQUEST>...</USER_REQUEST>`
-    /// plus trailing `<ADDITIONAL_METADATA>` / `<USER_SETTINGS_CHANGE>` blocks)
-    /// so user prompts are never misclassified as assistant replies.
+    /// Unwraps `agy` CLI's `<USER_REQUEST>` envelope or Claude CLI's
+    /// bracketed-paste `<pasted_content id="...">...</pasted_content...>` wrapper
+    /// so pasted user prompts are never misclassified as assistant replies.
+    private static func unwrapUserEnvelope(_ text: String) -> String? {
+        if let agy = unwrapAgyUserRequest(text) {
+            return agy
+        }
+        return unwrapPastedContent(text)
+    }
+
+    private static func unwrapPastedContent(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<pasted_content"),
+              let openEnd = trimmed.firstIndex(of: ">") else {
+            return nil
+        }
+        var body = String(trimmed[trimmed.index(after: openEnd)...])
+        if let closeRange = body.range(of: "</pasted_content", options: .backwards) {
+            body = String(body[..<closeRange.lowerBound])
+        }
+        let cleaned = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     private static func unwrapAgyUserRequest(_ text: String) -> String? {
         let openTag = "<USER_REQUEST>"
         guard text.hasPrefix(openTag) else { return nil }

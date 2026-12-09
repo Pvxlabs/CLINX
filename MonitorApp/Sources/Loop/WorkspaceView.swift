@@ -225,6 +225,7 @@ struct SplitHandleView: View {
 struct WorkspacePaneView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
+    @EnvironmentObject private var dispatch: DispatchStore
     @ObservedObject private var turnMetaStore = ConversationTurnStore.shared
 
     let side: PaneSide
@@ -470,6 +471,20 @@ struct WorkspacePaneView: View {
                     .padding(.bottom, 4)
                     .saturation(isDimmed ? 0.35 : 1.0)
                     .opacity(isDimmed ? 0.50 : 1.0)
+            }
+
+            if !latest.jobs.isEmpty {
+                ManagedJobsPanelView(jobs: latest.jobs, onCancel: { job in
+                    let target = dispatch.targetForTask(latest)
+                    let message = await ManagedJobCancellation.cancel(job, on: target)
+                    await store.refresh()
+                    return message
+                })
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+                .saturation(isDimmed ? 0.35 : 1.0)
+                .opacity(isDimmed ? 0.50 : 1.0)
             }
 
             if let id = latest.observationId {

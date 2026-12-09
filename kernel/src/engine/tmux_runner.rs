@@ -479,9 +479,19 @@ fn inherited_agy_sink(store: &Store, root: &Path, task: &TaskRow) -> Result<Opti
     Ok(None)
 }
 
-fn pane_env(config: &EngineConfig, task: &TaskRow, session: &str) -> Vec<(String, String)> {
+fn pane_env(
+    config: &EngineConfig,
+    task: &TaskRow,
+    session: &str,
+    execution_ref: &str,
+) -> Vec<(String, String)> {
     let mut env = config.tmux_env_for(&task.provider);
     env.push(("LOOP_TASK_REF".into(), task.task_ref.clone()));
+    env.push(("LOOP_EXECUTION_REF".into(), execution_ref.to_owned()));
+    env.push((
+        "LOOP_ENGINE_DB".into(),
+        config.db_path.to_string_lossy().into_owned(),
+    ));
     env.push(("LOOP_TMUX_SESSION".into(), session.to_owned()));
     env
 }
@@ -524,7 +534,7 @@ fn run_claude(
     effective_prompt: &str,
     session: &str,
 ) -> Result<()> {
-    let env = pane_env(config, task, session);
+    let env = pane_env(config, task, session, execution_ref);
     let parent = if task.continue_session {
         parent_task(store, task)?
     } else {
@@ -986,6 +996,10 @@ fn run_claude(
             error_message: Some(runner::bounded_text(&message)),
         },
     };
+    if finish.state == model::TASK_COMPLETED && store.has_active_jobs(&task.task_ref)? {
+        store.set_waiting_jobs(&task.task_ref, execution_ref)?;
+        return Ok(());
+    }
     store.finish(&task.task_ref, execution_ref, finish)
 }
 
@@ -1071,7 +1085,7 @@ fn run_agy(
         AgyMode::FastPath { sink, .. } => sink.clone(),
         _ => agy_hooks::sink_path(&config.agy_hook_root, &task.task_ref)?,
     };
-    let mut env = pane_env(config, task, session);
+    let mut env = pane_env(config, task, session, execution_ref);
     env.push(("LOOP_HOOK_SINK".into(), sink.to_string_lossy().into_owned()));
     let argv = match &mode {
         AgyMode::FastPath { .. } => Vec::new(),
@@ -1619,6 +1633,10 @@ fn finish_terminal(
             error_message: Some(runner::bounded_text(&message)),
         },
     };
+    if finish.state == model::TASK_COMPLETED && store.has_active_jobs(&task.task_ref)? {
+        store.set_waiting_jobs(&task.task_ref, execution_ref)?;
+        return Ok(());
+    }
     store.finish(&task.task_ref, execution_ref, finish)
 }
 

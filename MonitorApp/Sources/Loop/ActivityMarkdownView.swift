@@ -32,10 +32,16 @@ struct ActivityMarkdownView: View, Equatable {
                 case .prose(let markdown):
                     SelectableRichMarkdownView(text: markdown, style: preferences.style)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                case .codeBlock(_, let code):
-                    ActivityCodeLogBlockView(code: code, style: preferences.style)
+                case .codeBlock(let language, let code):
+                    if language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "loop-viz" {
+                        LoopVizBlockView(rawJSON: code, style: preferences.style)
+                            .padding(.top, 2)
+                            .padding(.bottom, 4)
+                    } else {
+                        ActivityCodeLogBlockView(code: code, style: preferences.style)
+                    }
                 case .table(let headers, let rows):
-                    ActivityTableCardView(headers: headers, rows: rows, style: preferences.style)
+                    InteractiveMarkdownTableView(headers: headers, rows: rows, style: preferences.style)
                         .padding(.top, 2)
                         .padding(.bottom, 4)
                 }
@@ -158,7 +164,7 @@ private struct ActivityTableCardView: View {
 
 /// Wraps ultra-wide tables in a horizontal scroll view while keeping normal 1–5 column tables
 /// directly constrained to the card width with zero `GeometryReader` `@State` layout bounce.
-private struct ActivityAdaptiveTableContainer<Content: View>: View {
+struct ActivityAdaptiveTableContainer<Content: View>: View {
     let columnCount: Int
     @ViewBuilder var content: () -> Content
 
@@ -215,10 +221,58 @@ private struct ActivityTableCellView: View {
     }
 }
 
+struct SelectableTableCellTextView: NSViewRepresentable {
+    let rawText: String
+    let style: TypographyStyle
+    let fontSize: CGFloat
+    let isHeader: Bool
+
+    func makeNSView(context: Context) -> IntrinsicTextHostView {
+        let host = IntrinsicTextHostView(initialWidth: 180)
+        host.onActivatePane = context.environment.activateWorkspacePane.action
+        apply(to: host)
+        return host
+    }
+
+    func updateNSView(_ nsView: IntrinsicTextHostView, context: Context) {
+        nsView.onActivatePane = context.environment.activateWorkspacePane.action
+        apply(to: nsView)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IntrinsicTextHostView, context: Context) -> CGSize? {
+        if proposal.width == nil {
+            let singleLine = MarkdownTableMetrics.estimatedWidth(
+                for: rawText,
+                fontSize: fontSize,
+                isHeader: isHeader
+            )
+            let naturalTextWidth = max(44, singleLine - MarkdownTableMetrics.cellHorizontalPadding)
+            return CGSize(width: naturalTextWidth, height: ceil(fontSize + 6))
+        }
+        return nsView.measure(proposedWidth: proposal.width)
+    }
+
+    private func apply(to host: IntrinsicTextHostView) {
+        let sig = "cell|\(isHeader)|\(fontSize)|\(style.rawSignature)|\(rawText)"
+        guard host.renderSignature != sig else { return }
+
+        let pStyle = NSMutableParagraphStyle()
+        pStyle.lineSpacing = isHeader ? 2.0 : 3.0
+        let attributed = SelectableMarkdownRenderer.formatCellInline(
+            rawText,
+            style: style,
+            fontSize: fontSize,
+            isHeader: isHeader,
+            paragraphStyle: pStyle
+        )
+        host.setAttributedText(attributed, signature: sig)
+    }
+}
+
 /// Deterministic two-pass table grid layout with Layout cache:
 /// 1. Resolves column widths that ALWAYS sum to the full proposed container width (zero right-side gap).
 /// 2. Caches resolved column widths and row heights across `sizeThatFits` and `placeSubviews`.
-private struct ActivityTableGridLayout: Layout {
+struct ActivityTableGridLayout: Layout {
     let columnCount: Int
     let rowCount: Int
 

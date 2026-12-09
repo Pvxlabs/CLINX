@@ -23,8 +23,80 @@ pub const TASK_CANCELLED: &str = "CANCELLED";
 /// alive, the turn has not ended, but only operator input can move it forward.
 pub const STAGE_WAITING_INPUT: &str = "WAITING_INPUT";
 
+/// Stage for a managed task whose agent turn ended while one or more
+/// long-running child jobs (`task_jobs`) are still alive. `state` stays
+/// `RUNNING` so admission, workspace exclusion, `?state=active` and every
+/// existing `CHECK` constraint keep working unchanged.
+pub const STAGE_WAITING_JOBS: &str = "WAITING_JOBS";
+
 pub const EXEC_STARTING: &str = "STARTING";
 pub const EXEC_RUNNING: &str = "RUNNING";
+
+pub const JOB_STARTING: &str = "STARTING";
+pub const JOB_RUNNING: &str = "RUNNING";
+pub const JOB_COMPLETED: &str = "COMPLETED";
+pub const JOB_FAILED: &str = "FAILED";
+pub const JOB_CANCELLED: &str = "CANCELLED";
+
+pub const JOB_COLUMNS: &str = "job_ref, task_ref, execution_ref, name, command, cwd, pid, pgid, \
+     state, exit_code, log_path, params_json, progress_file, metrics_file, progress_json, \
+     metrics_json, expected_artifacts_json, on_complete_prompt, cpu_pct, rss_bytes, started_at, \
+     updated_at, completed_at";
+
+pub fn job_terminal(state: &str) -> bool {
+    matches!(state, JOB_COMPLETED | JOB_FAILED | JOB_CANCELLED)
+}
+
+pub fn job_active(state: &str) -> bool {
+    matches!(state, JOB_STARTING | JOB_RUNNING)
+}
+
+pub const EXP_VERDICT_EXPLORE: &str = "EXPLORE";
+pub const EXP_VERDICT_PASS: &str = "PASS";
+pub const EXP_VERDICT_MARGINAL: &str = "MARGINAL";
+pub const EXP_VERDICT_NO_GO: &str = "NO_GO";
+
+pub const EXPERIMENT_COLUMNS: &str = "exp_ref, job_ref, task_ref, workspace, project, name, \
+     strategy_tag, hypothesis, command, cwd, git_sha, git_branch, git_dirty, state, exit_code, \
+     duration_seconds, params_json, metrics_json, artifacts_json, verdict, verdict_note, \
+     created_at, updated_at, completed_at";
+
+pub fn normalize_experiment_verdict(raw: &str) -> Result<&'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "EXPLORE" => Ok(EXP_VERDICT_EXPLORE),
+        "PASS" | "GO" => Ok(EXP_VERDICT_PASS),
+        "MARGINAL" | "WARN" => Ok(EXP_VERDICT_MARGINAL),
+        "NO_GO" | "NO-GO" | "NOGO" | "FAIL" | "REJECT" => Ok(EXP_VERDICT_NO_GO),
+        _ => Err("EXPERIMENT_VERDICT_INVALID".into()),
+    }
+}
+
+pub const CAMPAIGN_RUNNING: &str = "RUNNING";
+pub const CAMPAIGN_WAITING_CRITIC: &str = "WAITING_CRITIC";
+pub const CAMPAIGN_WAITING_APPROVAL: &str = "WAITING_APPROVAL";
+pub const CAMPAIGN_PROMOTED: &str = "PROMOTED";
+pub const CAMPAIGN_STOPPED_NOGO: &str = "STOPPED_NOGO";
+pub const CAMPAIGN_CANCELLED: &str = "CANCELLED";
+pub const CAMPAIGN_FAILED: &str = "FAILED";
+
+pub const CAMPAIGN_ROLE_RESEARCHER: &str = "RESEARCHER";
+pub const CAMPAIGN_ROLE_CRITIC: &str = "CRITIC";
+
+pub fn campaign_terminal(state: &str) -> bool {
+    matches!(
+        state,
+        CAMPAIGN_PROMOTED | CAMPAIGN_STOPPED_NOGO | CAMPAIGN_CANCELLED | CAMPAIGN_FAILED
+    )
+}
+
+pub const CAMPAIGN_COLUMNS: &str = "campaign_ref, workspace, project, title, goal, strategy_tag, \
+     provider, model, critic_provider, critic_model, execution_mode, state, current_round, \
+     current_stage, max_rounds, max_wall_time_s, max_no_improve_streak, no_improve_streak, \
+     funnel_stages_json, primary_metric, best_metric, best_exp_ref, active_task_ref, \
+     critic_task_ref, last_decision_json, stop_reason, created_at, updated_at, completed_at";
+
+pub const CAMPAIGN_ROUND_COLUMNS: &str = "id, campaign_ref, round_num, stage, role, task_ref, \
+     worktree_path, git_branch, decision_action, decision_json, metric_value, created_at, completed_at";
 
 pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provider, model, prompt, \
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
@@ -99,6 +171,117 @@ pub struct ExecutionRow {
     pub tmux_pane: Option<String>,
 }
 
+/// One long-running child job registered by `loop-job` through the shared
+/// store. Jobs are the only rows the agent-side CLI writes; the engine's
+/// `JobWatcher` samples and finalizes them.
+#[derive(Clone, Debug)]
+pub struct JobRow {
+    pub job_ref: String,
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub cwd: String,
+    pub pid: Option<i64>,
+    pub pgid: Option<i64>,
+    pub state: String,
+    pub exit_code: Option<i64>,
+    pub log_path: Option<String>,
+    pub params_json: Option<String>,
+    pub progress_file: Option<String>,
+    pub metrics_file: Option<String>,
+    pub progress_json: Option<String>,
+    pub metrics_json: Option<String>,
+    pub expected_artifacts_json: Option<String>,
+    pub on_complete_prompt: Option<String>,
+    pub cpu_pct: Option<f64>,
+    pub rss_bytes: Option<i64>,
+    pub started_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+/// Passive experiment ledger row linked 1:1 with a managed `task_jobs` run.
+/// Populated automatically with git provenance, parameters and metrics without
+/// blocking or constraining exploratory agent workflows.
+#[derive(Clone, Debug)]
+pub struct ExperimentRow {
+    pub exp_ref: String,
+    pub job_ref: String,
+    pub task_ref: String,
+    pub workspace: String,
+    pub project: String,
+    pub name: String,
+    pub strategy_tag: Option<String>,
+    pub hypothesis: Option<String>,
+    pub command: String,
+    pub cwd: String,
+    pub git_sha: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_dirty: Option<bool>,
+    pub state: String,
+    pub exit_code: Option<i64>,
+    pub duration_seconds: Option<i64>,
+    pub params_json: Option<String>,
+    pub metrics_json: Option<String>,
+    pub artifacts_json: Option<String>,
+    pub verdict: String,
+    pub verdict_note: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CampaignRow {
+    pub campaign_ref: String,
+    pub workspace: String,
+    pub project: String,
+    pub title: String,
+    pub goal: String,
+    pub strategy_tag: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub critic_provider: Option<String>,
+    pub critic_model: Option<String>,
+    pub execution_mode: String,
+    pub state: String,
+    pub current_round: i64,
+    pub current_stage: i64,
+    pub max_rounds: i64,
+    pub max_wall_time_s: i64,
+    pub max_no_improve_streak: i64,
+    pub no_improve_streak: i64,
+    pub funnel_stages_json: Option<String>,
+    pub primary_metric: Option<String>,
+    pub best_metric: Option<f64>,
+    pub best_exp_ref: Option<String>,
+    pub active_task_ref: Option<String>,
+    pub critic_task_ref: Option<String>,
+    pub last_decision_json: Option<String>,
+    pub stop_reason: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CampaignRoundRow {
+    pub id: i64,
+    pub campaign_ref: String,
+    pub round_num: i64,
+    pub stage: i64,
+    pub role: String,
+    pub task_ref: String,
+    pub worktree_path: Option<String>,
+    pub git_branch: Option<String>,
+    pub decision_action: Option<String>,
+    pub decision_json: Option<String>,
+    pub metric_value: Option<f64>,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct EventRow {
     pub seq: i64,
@@ -169,6 +352,115 @@ pub fn execution_from_row(row: &Row<'_>) -> rusqlite::Result<ExecutionRow> {
     })
 }
 
+pub fn job_from_row(row: &Row<'_>) -> rusqlite::Result<JobRow> {
+    Ok(JobRow {
+        job_ref: row.get(0)?,
+        task_ref: row.get(1)?,
+        execution_ref: row.get(2)?,
+        name: row.get(3)?,
+        command: row.get(4)?,
+        cwd: row.get(5)?,
+        pid: row.get(6)?,
+        pgid: row.get(7)?,
+        state: row.get(8)?,
+        exit_code: row.get(9)?,
+        log_path: row.get(10)?,
+        params_json: row.get(11)?,
+        progress_file: row.get(12)?,
+        metrics_file: row.get(13)?,
+        progress_json: row.get(14)?,
+        metrics_json: row.get(15)?,
+        expected_artifacts_json: row.get(16)?,
+        on_complete_prompt: row.get(17)?,
+        cpu_pct: row.get(18)?,
+        rss_bytes: row.get(19)?,
+        started_at: row.get(20)?,
+        updated_at: row.get(21)?,
+        completed_at: row.get(22)?,
+    })
+}
+
+pub fn experiment_from_row(row: &Row<'_>) -> rusqlite::Result<ExperimentRow> {
+    Ok(ExperimentRow {
+        exp_ref: row.get(0)?,
+        job_ref: row.get(1)?,
+        task_ref: row.get(2)?,
+        workspace: row.get(3)?,
+        project: row.get(4)?,
+        name: row.get(5)?,
+        strategy_tag: row.get(6)?,
+        hypothesis: row.get(7)?,
+        command: row.get(8)?,
+        cwd: row.get(9)?,
+        git_sha: row.get(10)?,
+        git_branch: row.get(11)?,
+        git_dirty: row.get::<_, Option<i64>>(12)?.map(|v| v != 0),
+        state: row.get(13)?,
+        exit_code: row.get(14)?,
+        duration_seconds: row.get(15)?,
+        params_json: row.get(16)?,
+        metrics_json: row.get(17)?,
+        artifacts_json: row.get(18)?,
+        verdict: row.get(19)?,
+        verdict_note: row.get(20)?,
+        created_at: row.get(21)?,
+        updated_at: row.get(22)?,
+        completed_at: row.get(23)?,
+    })
+}
+
+pub fn campaign_from_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
+    Ok(CampaignRow {
+        campaign_ref: row.get(0)?,
+        workspace: row.get(1)?,
+        project: row.get(2)?,
+        title: row.get(3)?,
+        goal: row.get(4)?,
+        strategy_tag: row.get(5)?,
+        provider: row.get(6)?,
+        model: row.get(7)?,
+        critic_provider: row.get(8)?,
+        critic_model: row.get(9)?,
+        execution_mode: row.get(10)?,
+        state: row.get(11)?,
+        current_round: row.get(12)?,
+        current_stage: row.get(13)?,
+        max_rounds: row.get(14)?,
+        max_wall_time_s: row.get(15)?,
+        max_no_improve_streak: row.get(16)?,
+        no_improve_streak: row.get(17)?,
+        funnel_stages_json: row.get(18)?,
+        primary_metric: row.get(19)?,
+        best_metric: row.get(20)?,
+        best_exp_ref: row.get(21)?,
+        active_task_ref: row.get(22)?,
+        critic_task_ref: row.get(23)?,
+        last_decision_json: row.get(24)?,
+        stop_reason: row.get(25)?,
+        created_at: row.get(26)?,
+        updated_at: row.get(27)?,
+        completed_at: row.get(28)?,
+    })
+}
+
+pub fn campaign_round_from_row(row: &Row<'_>) -> rusqlite::Result<CampaignRoundRow> {
+    Ok(CampaignRoundRow {
+        id: row.get(0)?,
+        campaign_ref: row.get(1)?,
+        round_num: row.get(2)?,
+        stage: row.get(3)?,
+        role: row.get(4)?,
+        task_ref: row.get(5)?,
+        worktree_path: row.get(6)?,
+        git_branch: row.get(7)?,
+        decision_action: row.get(8)?,
+        decision_json: row.get(9)?,
+        metric_value: row.get(10)?,
+        created_at: row.get(11)?,
+        completed_at: row.get(12)?,
+    })
+}
+
 pub fn event_from_row(row: &Row<'_>) -> rusqlite::Result<EventRow> {
     Ok(EventRow {
         seq: row.get(0)?,
@@ -236,6 +528,18 @@ pub fn new_task_ref() -> Result<String> {
 
 pub fn new_execution_ref() -> Result<String> {
     Ok(format!("exe_{}", random_hex(24)?))
+}
+
+pub fn new_job_ref() -> Result<String> {
+    Ok(format!("job_{}", random_hex(24)?))
+}
+
+pub fn new_exp_ref() -> Result<String> {
+    Ok(format!("exp_{}", random_hex(24)?))
+}
+
+pub fn new_campaign_ref() -> Result<String> {
+    Ok(format!("cmp_{}", random_hex(24)?))
 }
 
 pub fn normalize_workspace(value: &str) -> Result<PathBuf> {

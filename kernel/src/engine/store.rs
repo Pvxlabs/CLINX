@@ -109,6 +109,36 @@ CREATE TABLE IF NOT EXISTS archived_tasks (
 
 CREATE INDEX IF NOT EXISTS archived_tasks_archived_at
   ON archived_tasks(archived_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_jobs (
+  job_ref      TEXT PRIMARY KEY,
+  task_ref     TEXT NOT NULL REFERENCES tasks(task_ref),
+  execution_ref TEXT,
+  name         TEXT NOT NULL,
+  command      TEXT NOT NULL,
+  cwd          TEXT NOT NULL,
+  pid          INTEGER,
+  pgid         INTEGER,
+  state        TEXT NOT NULL CHECK (state IN
+                 ('STARTING','RUNNING','COMPLETED','FAILED','CANCELLED')),
+  exit_code    INTEGER,
+  log_path     TEXT,
+  params_json  TEXT,
+  progress_file TEXT,
+  metrics_file TEXT,
+  progress_json TEXT,
+  metrics_json TEXT,
+  expected_artifacts_json TEXT,
+  on_complete_prompt TEXT,
+  cpu_pct      REAL,
+  rss_bytes    INTEGER,
+  started_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  completed_at TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS task_jobs_task_state
+  ON task_jobs(task_ref, state);
 "#;
 
 /// Read-only observation tables for externally discovered CLI sessions.
@@ -189,6 +219,109 @@ CREATE INDEX IF NOT EXISTS external_events_recorded
   ON external_events(recorded_at);
 "#;
 
+/// Passive experiment ledger linked 1:1 with `task_jobs`.
+///
+/// Every managed job passively syncs into `experiments` on start/completion
+/// without requiring any mandatory flags or blocking exploratory runs.
+const EXPERIMENT_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS experiments (
+  exp_ref          TEXT PRIMARY KEY,
+  job_ref          TEXT NOT NULL UNIQUE,
+  task_ref         TEXT NOT NULL,
+  workspace        TEXT NOT NULL,
+  project          TEXT NOT NULL,
+  name             TEXT NOT NULL,
+  strategy_tag     TEXT,
+  hypothesis       TEXT,
+  command          TEXT NOT NULL,
+  cwd              TEXT NOT NULL,
+  git_sha          TEXT,
+  git_branch       TEXT,
+  git_dirty        INTEGER,
+  state            TEXT NOT NULL,
+  exit_code        INTEGER,
+  duration_seconds INTEGER,
+  params_json      TEXT,
+  metrics_json     TEXT,
+  artifacts_json   TEXT,
+  verdict          TEXT NOT NULL DEFAULT 'EXPLORE' CHECK (verdict IN ('EXPLORE','PASS','MARGINAL','NO_GO')),
+  verdict_note     TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  completed_at     TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS experiments_workspace_created
+  ON experiments(workspace, created_at DESC);
+CREATE INDEX IF NOT EXISTS experiments_project_created
+  ON experiments(project, created_at DESC);
+CREATE INDEX IF NOT EXISTS experiments_tag_created
+  ON experiments(strategy_tag, created_at DESC);
+CREATE INDEX IF NOT EXISTS experiments_verdict_created
+  ON experiments(verdict, created_at DESC);
+"#;
+
+/// Opt-in multi-round autonomous research campaigns, staged funnels,
+/// isolated worktrees and independent Critic audit tracking.
+const CAMPAIGN_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS campaigns (
+  campaign_ref          TEXT PRIMARY KEY,
+  workspace             TEXT NOT NULL,
+  project               TEXT NOT NULL,
+  title                 TEXT NOT NULL,
+  goal                  TEXT NOT NULL,
+  strategy_tag          TEXT,
+  provider              TEXT NOT NULL CHECK (provider IN ('claude','agy')),
+  model                 TEXT,
+  critic_provider       TEXT CHECK (critic_provider IS NULL OR critic_provider IN ('claude','agy')),
+  critic_model          TEXT,
+  execution_mode        TEXT NOT NULL DEFAULT 'tmux',
+  state                 TEXT NOT NULL CHECK (state IN
+                          ('RUNNING','WAITING_CRITIC','WAITING_APPROVAL',
+                           'PROMOTED','STOPPED_NOGO','CANCELLED','FAILED')),
+  current_round         INTEGER NOT NULL DEFAULT 1,
+  current_stage         INTEGER NOT NULL DEFAULT 1,
+  max_rounds            INTEGER NOT NULL DEFAULT 6,
+  max_wall_time_s       INTEGER NOT NULL DEFAULT 14400,
+  max_no_improve_streak INTEGER NOT NULL DEFAULT 3,
+  no_improve_streak     INTEGER NOT NULL DEFAULT 0,
+  funnel_stages_json    TEXT,
+  primary_metric        TEXT,
+  best_metric           REAL,
+  best_exp_ref          TEXT,
+  active_task_ref       TEXT,
+  critic_task_ref       TEXT,
+  last_decision_json    TEXT,
+  stop_reason           TEXT,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL,
+  completed_at          TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS campaign_rounds (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_ref    TEXT NOT NULL REFERENCES campaigns(campaign_ref) ON DELETE CASCADE,
+  round_num       INTEGER NOT NULL,
+  stage           INTEGER NOT NULL,
+  role            TEXT NOT NULL CHECK (role IN ('RESEARCHER','CRITIC')),
+  task_ref        TEXT NOT NULL UNIQUE,
+  worktree_path   TEXT,
+  git_branch      TEXT,
+  decision_action TEXT,
+  decision_json   TEXT,
+  metric_value    REAL,
+  created_at      TEXT NOT NULL,
+  completed_at    TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS campaigns_state_updated
+  ON campaigns(state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS campaigns_workspace_created
+  ON campaigns(workspace, created_at DESC);
+CREATE INDEX IF NOT EXISTS campaign_rounds_campaign
+  ON campaign_rounds(campaign_ref, round_num ASC, id ASC);
+"#;
+
 /// External event retention: keep seven days and at most this many rows per
 /// session. Both bounds are applied transactionally after every append.
 pub const EXTERNAL_EVENT_RETENTION_DAYS: i64 = 7;
@@ -210,7 +343,7 @@ const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'exe
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
-const ADDED_COLUMNS: [(&str, &str, &str); 9] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 10] = [
     ("tasks", "tmux_session", "TEXT"),
     ("tasks", "tmux_tag", "TEXT"),
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
@@ -224,6 +357,10 @@ const ADDED_COLUMNS: [(&str, &str, &str); 9] = [
     ("executions", "tmux_session", "TEXT"),
     ("executions", "tmux_pane", "TEXT"),
     ("tasks", "pending_question", "TEXT"),
+    // Set once a WAITING_JOBS task is re-queued from the job summary. The
+    // runner must then keep the appended summary instead of recomputing the
+    // upstream parent context.
+    ("tasks", "jobs_resume", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// A follow-up task may share the parent's live tmux session, so the session
@@ -290,6 +427,8 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         db(transaction.execute_batch(TMUX_INDEX))?;
     }
     db(transaction.execute_batch(EXTERNAL_MIGRATION))?;
+    db(transaction.execute_batch(EXPERIMENT_MIGRATION))?;
+    db(transaction.execute_batch(CAMPAIGN_MIGRATION))?;
     db(transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -348,6 +487,104 @@ pub struct Finish {
     pub result_text: Option<String>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+}
+
+/// Idempotent `task_jobs` upsert written by `loop-job`. Re-registering the same
+/// `job_ref` (supervisor restart) updates the launch facts without losing the
+/// terminal state a concurrent completion already wrote.
+#[derive(Clone, Debug)]
+pub struct JobRegistration {
+    pub job_ref: String,
+    pub task_ref: String,
+    pub execution_ref: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub cwd: String,
+    pub pid: Option<i64>,
+    pub pgid: Option<i64>,
+    pub state: String,
+    pub log_path: Option<String>,
+    pub params_json: Option<String>,
+    pub progress_file: Option<String>,
+    pub metrics_file: Option<String>,
+    pub expected_artifacts_json: Option<String>,
+    pub on_complete_prompt: Option<String>,
+    pub started_at: String,
+}
+
+/// Idempotent passive ledger write for one experiment run.
+#[derive(Clone, Debug)]
+pub struct ExperimentWrite {
+    pub job_ref: String,
+    pub task_ref: String,
+    pub workspace: String,
+    pub project: String,
+    pub name: String,
+    pub strategy_tag: Option<String>,
+    pub hypothesis: Option<String>,
+    pub command: String,
+    pub cwd: String,
+    pub git_sha: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_dirty: Option<bool>,
+    pub state: String,
+    pub exit_code: Option<i64>,
+    pub duration_seconds: Option<i64>,
+    pub params_json: Option<String>,
+    pub metrics_json: Option<String>,
+    pub artifacts_json: Option<String>,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+}
+
+/// Query filter for `Store::list_experiments`.
+#[derive(Clone, Debug, Default)]
+pub struct ExperimentFilter {
+    pub workspace: Option<String>,
+    pub strategy_tag: Option<String>,
+    pub verdict: Option<String>,
+    pub task_ref: Option<String>,
+    pub sort_metric: Option<String>,
+    pub limit: usize,
+}
+
+/// Creation request for an opt-in multi-round research Campaign.
+#[derive(Clone, Debug)]
+pub struct CampaignCreate {
+    pub workspace: String,
+    pub title: Option<String>,
+    pub goal: String,
+    pub strategy_tag: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub critic_provider: Option<String>,
+    pub critic_model: Option<String>,
+    pub execution_mode: Option<String>,
+    pub max_rounds: i64,
+    pub max_wall_time_s: i64,
+    pub max_no_improve_streak: i64,
+    pub funnel_stages_json: Option<String>,
+    pub primary_metric: Option<String>,
+}
+
+/// Registration record linking one task to a Campaign round/stage/role.
+#[derive(Clone, Debug)]
+pub struct CampaignRoundCreate {
+    pub campaign_ref: String,
+    pub round_num: i64,
+    pub stage: i64,
+    pub role: String,
+    pub task_ref: String,
+    pub worktree_path: Option<String>,
+    pub git_branch: Option<String>,
+}
+
+/// Query filter for `Store::list_campaigns`.
+#[derive(Clone, Debug, Default)]
+pub struct CampaignFilter {
+    pub state: Option<String>,
+    pub workspace: Option<String>,
+    pub limit: usize,
 }
 
 /// One server-side archived task. `archived_at` is an ISO-8601 UTC timestamp;
@@ -1491,7 +1728,9 @@ impl Store {
         db(transaction.execute(
             "INSERT INTO executions (execution_ref, task_ref, attempt, provider, \
              connection_generation, state, started_at, execution_mode, tmux_session) \
-             SELECT ?1, task_ref, 1, provider, 1, 'STARTING', ?2, execution_mode, tmux_session \
+             SELECT ?1, task_ref, \
+               COALESCE((SELECT MAX(attempt) FROM executions WHERE task_ref = ?3), 0) + 1, \
+               provider, 1, 'STARTING', ?2, execution_mode, tmux_session \
              FROM tasks WHERE task_ref = ?3",
             params![execution_ref, now, task_ref],
         ))?;
@@ -1909,6 +2148,8 @@ impl Store {
         let _ = prune_managed_events_tx(&transaction, Some(task_ref), &managed_event_cutoff())?;
         db(transaction.commit())?;
         let _ = connection.execute_batch("PRAGMA incremental_vacuum(64);");
+        drop(connection);
+        let _ = crate::engine::campaigns::on_task_finished(self, task_ref);
         Ok(())
     }
 
@@ -2048,14 +2289,14 @@ impl Store {
         let now = model::now();
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        let state: Option<String> = db(transaction
+        let row: Option<(String, String)> = db(transaction
             .query_row(
-                "SELECT state FROM tasks WHERE task_ref = ?1",
+                "SELECT state, stage FROM tasks WHERE task_ref = ?1",
                 params![task_ref],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional())?;
-        let Some(state) = state else {
+        let Some((state, stage)) = row else {
             db(transaction.rollback())?;
             return Err("TASK_NOT_FOUND".into());
         };
@@ -2080,6 +2321,55 @@ impl Store {
                 &json!({"reason": "CANCELLED_WHILE_QUEUED"}),
             )?;
             db(transaction.commit())?;
+            return Ok(CancelOutcome::Cancelled);
+        }
+        // A task parked on managed jobs has no runner thread to observe the
+        // cancel flag, so terminate the job process groups here and finish the
+        // task immediately.
+        if stage == model::STAGE_WAITING_JOBS {
+            let mut statement = db(transaction.prepare(
+                "SELECT job_ref, pgid FROM task_jobs WHERE task_ref = ?1 \
+                 AND state IN ('STARTING','RUNNING')",
+            ))?;
+            let rows = db(statement.query_map(params![task_ref], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+            }))?;
+            let active = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            drop(statement);
+            for (job_ref, _) in &active {
+                db(transaction.execute(
+                    "UPDATE task_jobs SET state = 'CANCELLED', \
+                     exit_code = COALESCE(exit_code, -15), \
+                     completed_at = COALESCE(completed_at, ?1), updated_at = ?1 \
+                     WHERE job_ref = ?2",
+                    params![now, job_ref],
+                ))?;
+            }
+            db(transaction.execute(
+                "UPDATE tasks SET state = 'CANCELLED', stage = 'CANCELLED', \
+                 completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
+                 result_status = 'CANCELLED', queue_reason = NULL WHERE task_ref = ?2",
+                params![now, task_ref],
+            ))?;
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.cancelled",
+                "exact",
+                Some(&now),
+                &json!({
+                    "reason": "CANCELLED_WHILE_WAITING_JOBS",
+                    "job_refs": active.iter().map(|(job_ref, _)| job_ref.clone()).collect::<Vec<_>>(),
+                }),
+            )?;
+            db(transaction.commit())?;
+            drop(connection);
+            for (_, pgid) in &active {
+                crate::engine::jobs::terminate_group(*pgid);
+            }
             return Ok(CancelOutcome::Cancelled);
         }
         db(transaction.execute(
@@ -2151,6 +2441,22 @@ impl Store {
         if task.continue_session {
             return Ok(task.effective_prompt);
         }
+        // A task resumed after its managed jobs finished already carries the
+        // `[Managed Jobs Summary]` block in `effective_prompt`; recomposing
+        // from the parent would silently drop it.
+        let jobs_resume: Option<i64> = {
+            let connection = self.lock()?;
+            db(connection
+                .query_row(
+                    "SELECT jobs_resume FROM tasks WHERE task_ref = ?1",
+                    params![task_ref],
+                    |row| row.get(0),
+                )
+                .optional())?
+        };
+        if jobs_resume.unwrap_or(0) != 0 {
+            return Ok(task.effective_prompt);
+        }
         let Some(parent_ref) = task.parent_task_id.as_deref() else {
             return Ok(task.effective_prompt);
         };
@@ -2164,11 +2470,1103 @@ impl Store {
         Ok(effective)
     }
 
+    // ------------------------------------------------------------------
+    // Managed long-running jobs (`task_jobs`).
+    // ------------------------------------------------------------------
+
+    /// Idempotent registration of one child job. A re-registration keeps any
+    /// terminal state already written by a supervisor; only launch facts and
+    /// still-active rows are refreshed.
+    pub fn register_job(&self, job: &JobRegistration) -> Result<model::JobRow> {
+        if !model::job_active(&job.state) && !model::job_terminal(&job.state) {
+            return Err("JOB_STATE_INVALID".into());
+        }
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "INSERT INTO task_jobs (job_ref, task_ref, execution_ref, name, command, cwd, pid, \
+             pgid, state, log_path, params_json, progress_file, metrics_file, \
+             expected_artifacts_json, on_complete_prompt, started_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) \
+             ON CONFLICT(job_ref) DO UPDATE SET \
+             pid = COALESCE(excluded.pid, task_jobs.pid), \
+             pgid = COALESCE(excluded.pgid, task_jobs.pgid), \
+             log_path = COALESCE(excluded.log_path, task_jobs.log_path), \
+             state = CASE WHEN task_jobs.state IN ('COMPLETED','FAILED','CANCELLED') \
+               THEN task_jobs.state ELSE excluded.state END, \
+             updated_at = excluded.updated_at",
+            params![
+                job.job_ref,
+                job.task_ref,
+                job.execution_ref,
+                job.name,
+                job.command,
+                job.cwd,
+                job.pid,
+                job.pgid,
+                job.state,
+                job.log_path,
+                job.params_json,
+                job.progress_file,
+                job.metrics_file,
+                job.expected_artifacts_json,
+                job.on_complete_prompt,
+                job.started_at,
+                now,
+            ],
+        ))?;
+        let row = db(transaction.query_row(
+            &format!(
+                "SELECT {} FROM task_jobs WHERE job_ref = ?1",
+                model::JOB_COLUMNS
+            ),
+            params![job.job_ref],
+            model::job_from_row,
+        ))?;
+        db(transaction.commit())?;
+        Ok(row)
+    }
+
+    pub fn get_job(&self, job_ref: &str) -> Result<Option<model::JobRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM task_jobs WHERE job_ref = ?1",
+                    model::JOB_COLUMNS
+                ),
+                params![job_ref],
+                model::job_from_row,
+            )
+            .optional())
+    }
+
+    pub fn list_jobs_for_task(&self, task_ref: &str) -> Result<Vec<model::JobRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM task_jobs WHERE task_ref = ?1 \
+             ORDER BY started_at ASC, rowid ASC",
+            model::JOB_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![task_ref], model::job_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Jobs a live supervisor still owns, across every task.
+    pub fn list_active_jobs(&self) -> Result<Vec<model::JobRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM task_jobs WHERE state IN ('STARTING','RUNNING') \
+             ORDER BY started_at ASC, rowid ASC",
+            model::JOB_COLUMNS
+        )))?;
+        let rows = db(statement.query_map([], model::job_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Tasks parked on managed jobs. The watcher is the only caller.
+    pub fn list_waiting_jobs_tasks(&self) -> Result<Vec<TaskRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {TASK_COLUMNS} FROM tasks \
+             WHERE state = 'RUNNING' AND stage = 'WAITING_JOBS' \
+             ORDER BY updated_at ASC"
+        )))?;
+        let rows = db(statement.query_map([], model::task_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    pub fn has_active_jobs(&self, task_ref: &str) -> Result<bool> {
+        let connection = self.lock()?;
+        let count: i64 = db(connection.query_row(
+            "SELECT COUNT(*) FROM task_jobs WHERE task_ref = ?1 \
+             AND state IN ('STARTING','RUNNING')",
+            params![task_ref],
+            |row| row.get(0),
+        ))?;
+        Ok(count > 0)
+    }
+
+    /// Refresh sampler-owned columns. `None` leaves the previous value intact;
+    /// `progress_json` / `metrics_json` are written verbatim from the files the
+    /// agent configured.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_job_telemetry(
+        &self,
+        job_ref: &str,
+        pid: Option<i64>,
+        pgid: Option<i64>,
+        state: Option<&str>,
+        cpu_pct: Option<f64>,
+        rss_bytes: Option<i64>,
+        progress_json: Option<&str>,
+        metrics_json: Option<&str>,
+    ) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE task_jobs SET pid = COALESCE(?1, pid), pgid = COALESCE(?2, pgid), \
+             state = COALESCE(?3, state), cpu_pct = COALESCE(?4, cpu_pct), \
+             rss_bytes = COALESCE(?5, rss_bytes), \
+             progress_json = COALESCE(?6, progress_json), \
+             metrics_json = COALESCE(?7, metrics_json), updated_at = ?8 \
+             WHERE job_ref = ?9",
+            params![
+                pid,
+                pgid,
+                state,
+                cpu_pct,
+                rss_bytes,
+                progress_json,
+                metrics_json,
+                now,
+                job_ref,
+            ],
+        ))?;
+        Ok(())
+    }
+
+    /// Force a job row to `CANCELLED`. Used by the explicit `loop-job cancel`
+    /// path, where the supervisor may have raced ahead with `FAILED` for the
+    /// signal exit; a user-initiated cancel must win.
+    pub fn cancel_job(&self, job_ref: &str) -> Result<()> {
+        let now = model::now();
+        {
+            let connection = self.lock()?;
+            db(connection.execute(
+                "UPDATE task_jobs SET state = 'CANCELLED', exit_code = COALESCE(exit_code, -15), \
+                 completed_at = COALESCE(completed_at, ?1), updated_at = ?1 WHERE job_ref = ?2",
+                params![now, job_ref],
+            ))?;
+        }
+        let _ = self.sync_experiment_from_job(job_ref);
+        Ok(())
+    }
+
+    /// Write the terminal job state. An already terminal row (a cancel that
+    /// raced the supervisor, or a watcher failure) keeps its state but still
+    /// records the exit code when one is supplied.
+    pub fn finish_job(&self, job_ref: &str, state: &str, exit_code: Option<i64>) -> Result<()> {
+        if !model::job_terminal(state) {
+            return Err("JOB_STATE_INVALID".into());
+        }
+        let now = model::now();
+        {
+            let connection = self.lock()?;
+            db(connection.execute(
+                "UPDATE task_jobs SET \
+                 state = CASE WHEN state IN ('STARTING','RUNNING') THEN ?1 ELSE state END, \
+                 exit_code = COALESCE(?2, exit_code), \
+                 completed_at = COALESCE(completed_at, ?3), updated_at = ?3 \
+                 WHERE job_ref = ?4",
+                params![state, exit_code, now, job_ref],
+            ))?;
+        }
+        let _ = self.sync_experiment_from_job(job_ref);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Passive experiment ledger (`experiments`).
+    // ------------------------------------------------------------------
+
+    /// Idempotent upsert keyed by `job_ref`. Preserves any existing `verdict`,
+    /// `verdict_note`, `strategy_tag` and `hypothesis` already recorded.
+    pub fn upsert_experiment(&self, write: &ExperimentWrite) -> Result<model::ExperimentRow> {
+        let exp_ref = model::new_exp_ref()?;
+        let now = model::now();
+        let git_dirty = write.git_dirty.map(i64::from);
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "INSERT INTO experiments (exp_ref, job_ref, task_ref, workspace, project, name, \
+             strategy_tag, hypothesis, command, cwd, git_sha, git_branch, git_dirty, state, \
+             exit_code, duration_seconds, params_json, metrics_json, artifacts_json, verdict, \
+             verdict_note, created_at, updated_at, completed_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,\
+             'EXPLORE',NULL,?20,?21,?22) \
+             ON CONFLICT(job_ref) DO UPDATE SET \
+             workspace = excluded.workspace, \
+             project = excluded.project, \
+             name = excluded.name, \
+             strategy_tag = COALESCE(experiments.strategy_tag, excluded.strategy_tag), \
+             hypothesis = COALESCE(experiments.hypothesis, excluded.hypothesis), \
+             command = excluded.command, \
+             cwd = excluded.cwd, \
+             git_sha = COALESCE(experiments.git_sha, excluded.git_sha), \
+             git_branch = COALESCE(experiments.git_branch, excluded.git_branch), \
+             git_dirty = COALESCE(experiments.git_dirty, excluded.git_dirty), \
+             state = excluded.state, \
+             exit_code = COALESCE(excluded.exit_code, experiments.exit_code), \
+             duration_seconds = COALESCE(excluded.duration_seconds, experiments.duration_seconds), \
+             params_json = COALESCE(excluded.params_json, experiments.params_json), \
+             metrics_json = COALESCE(excluded.metrics_json, experiments.metrics_json), \
+             artifacts_json = COALESCE(excluded.artifacts_json, experiments.artifacts_json), \
+             updated_at = excluded.updated_at, \
+             completed_at = COALESCE(excluded.completed_at, experiments.completed_at)",
+            params![
+                exp_ref,
+                write.job_ref,
+                write.task_ref,
+                write.workspace,
+                write.project,
+                write.name,
+                write.strategy_tag,
+                write.hypothesis,
+                write.command,
+                write.cwd,
+                write.git_sha,
+                write.git_branch,
+                git_dirty,
+                write.state,
+                write.exit_code,
+                write.duration_seconds,
+                write.params_json,
+                write.metrics_json,
+                write.artifacts_json,
+                write.created_at,
+                now,
+                write.completed_at,
+            ],
+        ))?;
+        let row = db(transaction.query_row(
+            &format!(
+                "SELECT {} FROM experiments WHERE job_ref = ?1",
+                model::EXPERIMENT_COLUMNS
+            ),
+            params![write.job_ref],
+            model::experiment_from_row,
+        ))?;
+        db(transaction.commit())?;
+        Ok(row)
+    }
+
+    /// Passively sync a `task_jobs` row into `experiments`. Creates a row on
+    /// the fly if the job started without any experiment flags.
+    pub fn sync_experiment_from_job(&self, job_ref: &str) -> Result<Option<model::ExperimentRow>> {
+        let Some(job) = self.get_job(job_ref)? else {
+            return Ok(None);
+        };
+        let task = self.get_task(&job.task_ref)?;
+        let (workspace, project) = match task {
+            Some(task) => (task.workspace, task.project),
+            None => (job.cwd.clone(), model::project_name(Path::new(&job.cwd))),
+        };
+        let existing = self.get_experiment(job_ref)?;
+        let git = if existing.as_ref().and_then(|row| row.git_sha.as_ref()).is_some() {
+            crate::engine::experiments::GitSnapshot::default()
+        } else {
+            crate::engine::experiments::capture_git_snapshot(Path::new(&job.cwd))
+        };
+        let duration_seconds = model::seconds_between(
+            &job.started_at,
+            job.completed_at.as_deref().unwrap_or(&job.updated_at),
+        );
+        let artifacts = crate::engine::jobs::verify_artifacts(job.expected_artifacts_json.as_deref());
+        let artifacts_json = (!artifacts.is_empty()).then(|| {
+            Value::Array(artifacts.iter().map(|check| check.to_json()).collect()).to_string()
+        });
+        let strategy_tag = crate::engine::experiments::infer_strategy_tag(
+            &job.name,
+            &job.command,
+            &job.cwd,
+        );
+        let row = self.upsert_experiment(&ExperimentWrite {
+            job_ref: job.job_ref,
+            task_ref: job.task_ref,
+            workspace,
+            project,
+            name: job.name,
+            strategy_tag,
+            hypothesis: None,
+            command: job.command,
+            cwd: job.cwd,
+            git_sha: git.sha,
+            git_branch: git.branch,
+            git_dirty: git.dirty,
+            state: job.state,
+            exit_code: job.exit_code,
+            duration_seconds,
+            params_json: job.params_json,
+            metrics_json: job.metrics_json,
+            artifacts_json,
+            created_at: job.started_at,
+            completed_at: job.completed_at,
+        })?;
+        Ok(Some(row))
+    }
+
+    /// Resolve an experiment by exact `exp_ref` or `job_ref`, with unique
+    /// prefix fallback when `reference.len() >= 8`.
+    pub fn get_experiment(&self, reference: &str) -> Result<Option<model::ExperimentRow>> {
+        let needle = reference.trim();
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        let connection = self.lock()?;
+        if let Some(exact) = db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM experiments WHERE exp_ref = ?1 OR job_ref = ?1",
+                    model::EXPERIMENT_COLUMNS
+                ),
+                params![needle],
+                model::experiment_from_row,
+            )
+            .optional())?
+        {
+            return Ok(Some(exact));
+        }
+        if needle.len() < 8 {
+            return Ok(None);
+        }
+        let prefix = format!("{needle}%");
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM experiments WHERE exp_ref LIKE ?1 OR job_ref LIKE ?1 LIMIT 2",
+            model::EXPERIMENT_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![prefix], model::experiment_from_row))?;
+        let mut matches = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err("EXPERIMENT_REF_AMBIGUOUS".into()),
+        }
+    }
+
+    /// List experiments filtered by workspace/project, tag, verdict or task,
+    /// optionally ranked descending by a numeric metric key.
+    pub fn list_experiments(&self, filter: &ExperimentFilter) -> Result<Vec<model::ExperimentRow>> {
+        let limit = if filter.limit == 0 {
+            20
+        } else {
+            filter.limit.clamp(1, 200)
+        };
+        let mut clauses: Vec<String> = Vec::new();
+        let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(ws) = filter
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let pattern = format!("%{}%", ws.to_ascii_lowercase());
+            sql_params.push(rusqlite::types::Value::Text(pattern.clone()));
+            let idx1 = sql_params.len();
+            sql_params.push(rusqlite::types::Value::Text(pattern));
+            let idx2 = sql_params.len();
+            clauses.push(format!(
+                "(LOWER(workspace) LIKE ?{idx1} OR LOWER(project) LIKE ?{idx2})"
+            ));
+        }
+        if let Some(tag) = filter
+            .strategy_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sql_params.push(rusqlite::types::Value::Text(tag.to_ascii_lowercase()));
+            let idx = sql_params.len();
+            clauses.push(format!("LOWER(strategy_tag) = ?{idx}"));
+        }
+        if let Some(verdict) = filter
+            .verdict
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let normalized = model::normalize_experiment_verdict(verdict)?;
+            sql_params.push(rusqlite::types::Value::Text(normalized.to_owned()));
+            let idx = sql_params.len();
+            clauses.push(format!("verdict = ?{idx}"));
+        }
+        if let Some(task_ref) = filter
+            .task_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sql_params.push(rusqlite::types::Value::Text(task_ref.to_owned()));
+            let idx = sql_params.len();
+            clauses.push(format!("task_ref = ?{idx}"));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let sort_key = filter
+            .sort_metric
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let fetch_limit = if sort_key.is_some() { 500 } else { limit };
+        sql_params.push(rusqlite::types::Value::Integer(fetch_limit as i64));
+        let limit_idx = sql_params.len();
+        let sql = format!(
+            "SELECT {} FROM experiments {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT ?{limit_idx}",
+            model::EXPERIMENT_COLUMNS
+        );
+        let mut rows = {
+            let connection = self.lock()?;
+            let mut statement = db(connection.prepare(&sql))?;
+            let mapped = db(statement.query_map(
+                rusqlite::params_from_iter(sql_params),
+                model::experiment_from_row,
+            ))?;
+            mapped
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
+        };
+        if let Some(metric_key) = sort_key {
+            rows.sort_by(|a, b| {
+                let va = crate::engine::experiments::extract_metric(
+                    a.metrics_json.as_deref(),
+                    metric_key,
+                );
+                let vb = crate::engine::experiments::extract_metric(
+                    b.metrics_json.as_deref(),
+                    metric_key,
+                );
+                match (vb, va) {
+                    (Some(y), Some(x)) => y
+                        .partial_cmp(&x)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| b.created_at.cmp(&a.created_at)),
+                    (Some(_), None) => std::cmp::Ordering::Greater,
+                    (None, Some(_)) => std::cmp::Ordering::Less,
+                    (None, None) => b.created_at.cmp(&a.created_at),
+                }
+            });
+            rows.truncate(limit);
+        }
+        Ok(rows)
+    }
+
+    /// Annotate an experiment's verdict, note, tag or hypothesis without
+    /// altering recorded execution facts.
+    pub fn annotate_experiment(
+        &self,
+        reference: &str,
+        verdict: Option<&str>,
+        verdict_note: Option<&str>,
+        strategy_tag: Option<&str>,
+        hypothesis: Option<&str>,
+    ) -> Result<model::ExperimentRow> {
+        let existing = self
+            .get_experiment(reference)?
+            .ok_or_else(|| "EXPERIMENT_NOT_FOUND".to_owned())?;
+        let next_verdict = match verdict {
+            Some(raw) => model::normalize_experiment_verdict(raw)?.to_owned(),
+            None => existing.verdict.clone(),
+        };
+        let next_note = match verdict_note {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            None => existing.verdict_note.clone(),
+        };
+        let next_tag = match strategy_tag {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            None => existing.strategy_tag.clone(),
+        };
+        let next_hypothesis = match hypothesis {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            None => existing.hypothesis.clone(),
+        };
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE experiments SET verdict = ?1, verdict_note = ?2, strategy_tag = ?3, \
+             hypothesis = ?4, updated_at = ?5 WHERE exp_ref = ?6",
+            params![
+                next_verdict,
+                next_note,
+                next_tag,
+                next_hypothesis,
+                now,
+                existing.exp_ref,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM experiments WHERE exp_ref = ?1",
+                model::EXPERIMENT_COLUMNS
+            ),
+            params![existing.exp_ref],
+            model::experiment_from_row,
+        ))
+    }
+
+    /// Most recent `PASS` experiment ("Champion") for the same workspace and
+    /// optional strategy tag, excluding `exclude_exp_ref` if provided.
+    pub fn latest_champion(
+        &self,
+        workspace: &str,
+        strategy_tag: Option<&str>,
+        exclude_exp_ref: Option<&str>,
+    ) -> Result<Option<model::ExperimentRow>> {
+        let connection = self.lock()?;
+        let tag = strategy_tag.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(tag) = tag {
+            db(connection
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM experiments \
+                         WHERE workspace = ?1 AND verdict = 'PASS' \
+                           AND LOWER(strategy_tag) = LOWER(?2) \
+                           AND (?3 IS NULL OR exp_ref <> ?3) \
+                         ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1",
+                        model::EXPERIMENT_COLUMNS
+                    ),
+                    params![workspace, tag, exclude_exp_ref],
+                    model::experiment_from_row,
+                )
+                .optional())
+        } else {
+            db(connection
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM experiments \
+                         WHERE workspace = ?1 AND verdict = 'PASS' \
+                           AND (?2 IS NULL OR exp_ref <> ?2) \
+                         ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT 1",
+                        model::EXPERIMENT_COLUMNS
+                    ),
+                    params![workspace, exclude_exp_ref],
+                    model::experiment_from_row,
+                )
+                .optional())
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Multi-round research Campaigns (`campaigns` & `campaign_rounds`).
+    // ------------------------------------------------------------------
+
+    pub fn create_campaign(&self, req: CampaignCreate) -> Result<model::CampaignRow> {
+        if !model::provider_supported(&req.provider) {
+            return Err("PROVIDER_UNSUPPORTED".into());
+        }
+        if let Some(cp) = req.critic_provider.as_deref()
+            && !model::provider_supported(cp)
+        {
+            return Err("CRITIC_PROVIDER_UNSUPPORTED".into());
+        }
+        let goal = req.goal.trim().to_owned();
+        if goal.is_empty() {
+            return Err("CAMPAIGN_GOAL_REQUIRED".into());
+        }
+        let workspace = model::normalize_workspace(&req.workspace)?
+            .to_string_lossy()
+            .into_owned();
+        let project = model::project_name(Path::new(&workspace));
+        let title = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| model::default_title(&goal));
+        let execution_mode =
+            model::resolve_execution_mode(&req.provider, req.execution_mode.as_deref())?;
+        let campaign_ref = model::new_campaign_ref()?;
+        let max_rounds = req.max_rounds.clamp(1, 100);
+        let max_wall_time_s = req.max_wall_time_s.max(0);
+        let max_no_improve_streak = req.max_no_improve_streak.max(0);
+        let now = model::now();
+
+        let connection = self.lock()?;
+        db(connection.execute(
+            "INSERT INTO campaigns (campaign_ref, workspace, project, title, goal, strategy_tag, \
+             provider, model, critic_provider, critic_model, execution_mode, state, \
+             current_round, current_stage, max_rounds, max_wall_time_s, max_no_improve_streak, \
+             no_improve_streak, funnel_stages_json, primary_metric, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'RUNNING',1,1,?12,?13,?14,0,?15,?16,?17,?17)",
+            params![
+                campaign_ref,
+                workspace,
+                project,
+                title,
+                goal,
+                req.strategy_tag,
+                req.provider,
+                req.model,
+                req.critic_provider,
+                req.critic_model,
+                execution_mode,
+                max_rounds,
+                max_wall_time_s,
+                max_no_improve_streak,
+                req.funnel_stages_json,
+                req.primary_metric,
+                now,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM campaigns WHERE campaign_ref = ?1",
+                model::CAMPAIGN_COLUMNS
+            ),
+            params![campaign_ref],
+            model::campaign_from_row,
+        ))
+    }
+
+    pub fn get_campaign(&self, reference: &str) -> Result<Option<model::CampaignRow>> {
+        let needle = reference.trim();
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        let connection = self.lock()?;
+        if let Some(exact) = db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM campaigns WHERE campaign_ref = ?1",
+                    model::CAMPAIGN_COLUMNS
+                ),
+                params![needle],
+                model::campaign_from_row,
+            )
+            .optional())?
+        {
+            return Ok(Some(exact));
+        }
+        if needle.len() < 8 {
+            return Ok(None);
+        }
+        let prefix = format!("{needle}%");
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM campaigns WHERE campaign_ref LIKE ?1 LIMIT 2",
+            model::CAMPAIGN_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![prefix], model::campaign_from_row))?;
+        let mut matches = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err("CAMPAIGN_REF_AMBIGUOUS".into()),
+        }
+    }
+
+    pub fn list_campaigns(&self, filter: &CampaignFilter) -> Result<Vec<model::CampaignRow>> {
+        let limit = if filter.limit == 0 {
+            20
+        } else {
+            filter.limit.clamp(1, 200)
+        };
+        let mut clauses: Vec<String> = Vec::new();
+        let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(state) = filter
+            .state
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sql_params.push(rusqlite::types::Value::Text(state.to_ascii_uppercase()));
+            let idx = sql_params.len();
+            clauses.push(format!("state = ?{idx}"));
+        }
+        if let Some(ws) = filter
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let pattern = format!("%{}%", ws.to_ascii_lowercase());
+            sql_params.push(rusqlite::types::Value::Text(pattern.clone()));
+            let idx1 = sql_params.len();
+            sql_params.push(rusqlite::types::Value::Text(pattern));
+            let idx2 = sql_params.len();
+            clauses.push(format!(
+                "(LOWER(workspace) LIKE ?{idx1} OR LOWER(project) LIKE ?{idx2})"
+            ));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        sql_params.push(rusqlite::types::Value::Integer(limit as i64));
+        let limit_idx = sql_params.len();
+        let sql = format!(
+            "SELECT {} FROM campaigns {where_sql} ORDER BY updated_at DESC, created_at DESC LIMIT ?{limit_idx}",
+            model::CAMPAIGN_COLUMNS
+        );
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&sql))?;
+        let rows = db(statement.query_map(
+            rusqlite::params_from_iter(sql_params),
+            model::campaign_from_row,
+        ))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    pub fn record_campaign_round(
+        &self,
+        round: &CampaignRoundCreate,
+    ) -> Result<model::CampaignRoundRow> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "INSERT INTO campaign_rounds (campaign_ref, round_num, stage, role, task_ref, \
+             worktree_path, git_branch, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                round.campaign_ref,
+                round.round_num,
+                round.stage,
+                round.role,
+                round.task_ref,
+                round.worktree_path,
+                round.git_branch,
+                now,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM campaign_rounds WHERE task_ref = ?1",
+                model::CAMPAIGN_ROUND_COLUMNS
+            ),
+            params![round.task_ref],
+            model::campaign_round_from_row,
+        ))
+    }
+
+    pub fn get_campaign_round_by_task(
+        &self,
+        task_ref: &str,
+    ) -> Result<Option<model::CampaignRoundRow>> {
+        let connection = self.lock()?;
+        db(connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM campaign_rounds WHERE task_ref = ?1",
+                    model::CAMPAIGN_ROUND_COLUMNS
+                ),
+                params![task_ref],
+                model::campaign_round_from_row,
+            )
+            .optional())
+    }
+
+    pub fn list_campaign_rounds(&self, campaign_ref: &str) -> Result<Vec<model::CampaignRoundRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM campaign_rounds WHERE campaign_ref = ?1 \
+             ORDER BY round_num ASC, id ASC",
+            model::CAMPAIGN_ROUND_COLUMNS
+        )))?;
+        let rows = db(statement.query_map(params![campaign_ref], model::campaign_round_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    pub fn complete_campaign_round(
+        &self,
+        task_ref: &str,
+        decision_action: Option<&str>,
+        decision_json: Option<&str>,
+        metric_value: Option<f64>,
+    ) -> Result<()> {
+        let now = model::now();
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE campaign_rounds SET decision_action = COALESCE(?1, decision_action), \
+             decision_json = COALESCE(?2, decision_json), \
+             metric_value = COALESCE(?3, metric_value), \
+             completed_at = COALESCE(completed_at, ?4) WHERE task_ref = ?5",
+            params![decision_action, decision_json, metric_value, now, task_ref],
+        ))?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_campaign_progress(
+        &self,
+        campaign_ref: &str,
+        state: &str,
+        current_round: i64,
+        current_stage: i64,
+        no_improve_streak: i64,
+        best_metric: Option<f64>,
+        best_exp_ref: Option<&str>,
+        active_task_ref: Option<&str>,
+        critic_task_ref: Option<&str>,
+        last_decision_json: Option<&str>,
+        stop_reason: Option<&str>,
+    ) -> Result<model::CampaignRow> {
+        let now = model::now();
+        let completed_at = model::campaign_terminal(state).then(|| now.clone());
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE campaigns SET state = ?1, current_round = ?2, current_stage = ?3, \
+             no_improve_streak = ?4, best_metric = ?5, best_exp_ref = ?6, \
+             active_task_ref = ?7, critic_task_ref = ?8, \
+             last_decision_json = COALESCE(?9, last_decision_json), \
+             stop_reason = ?10, updated_at = ?11, \
+             completed_at = COALESCE(?12, completed_at) WHERE campaign_ref = ?13",
+            params![
+                state,
+                current_round,
+                current_stage,
+                no_improve_streak,
+                best_metric,
+                best_exp_ref,
+                active_task_ref,
+                critic_task_ref,
+                last_decision_json,
+                stop_reason,
+                now,
+                completed_at,
+                campaign_ref,
+            ],
+        ))?;
+        db(connection.query_row(
+            &format!(
+                "SELECT {} FROM campaigns WHERE campaign_ref = ?1",
+                model::CAMPAIGN_COLUMNS
+            ),
+            params![campaign_ref],
+            model::campaign_from_row,
+        ))
+    }
+
+    /// Park a RUNNING task on its live jobs. The execution that ended is
+    /// `COMPLETED`; the task itself stays `RUNNING` at
+    /// `stage = WAITING_JOBS`, which is what frees the scheduler slot without
+    /// pretending the work is over.
+    pub fn set_waiting_jobs(&self, task_ref: &str, execution_ref: &str) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "UPDATE executions SET state = 'COMPLETED', completed_at = ?1 \
+             WHERE execution_ref = ?2 AND state IN ('STARTING','RUNNING')",
+            params![now, execution_ref],
+        ))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET state = 'RUNNING', stage = 'WAITING_JOBS', completed_at = NULL, \
+             updated_at = ?1, last_progress_at = ?1, queue_reason = NULL \
+             WHERE task_ref = ?2 AND state = 'RUNNING'",
+            params![now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                Some(execution_ref),
+                "task.waiting_jobs",
+                "exact",
+                Some(&now),
+                &json!({"execution_ref": execution_ref}),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
+    }
+
+    /// Continue a `WAITING_JOBS` task once every job has reached a terminal
+    /// state. The same `task_ref` is re-queued for `attempt + 1` and the
+    /// structured job summary is appended to `effective_prompt`.
+    pub fn resume_from_jobs(&self, task_ref: &str) -> Result<Option<String>> {
+        let Some(task) = self.get_task(task_ref)? else {
+            return Ok(None);
+        };
+        if !(task.state == model::TASK_RUNNING && task.stage == model::STAGE_WAITING_JOBS) {
+            return Ok(None);
+        }
+        let jobs = self.list_jobs_for_task(task_ref)?;
+        if jobs.iter().any(|job| model::job_active(&job.state)) {
+            return Ok(None);
+        }
+        let mut notes: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for job in &jobs {
+            if let Ok(Some(exp)) = self.get_experiment(&job.job_ref) {
+                let mut lines = Vec::new();
+                if let Some(report) = crate::engine::experiments::evaluate_gates(&exp) {
+                    lines.push(report.summary_line());
+                }
+                if let Ok(Some(champ)) = self.latest_champion(
+                    &exp.workspace,
+                    exp.strategy_tag.as_deref(),
+                    Some(&exp.exp_ref),
+                ) && let Some(delta_line) =
+                    crate::engine::experiments::champion_delta_line(&exp, &champ)
+                {
+                    lines.push(delta_line);
+                }
+                if !lines.is_empty() {
+                    notes.insert(job.job_ref.clone(), lines);
+                }
+            }
+        }
+        let summary = crate::engine::jobs::summary_block_with_notes(&task, &jobs, &notes);
+        let effective = format!("{}\n\n{}", task.effective_prompt, summary);
+        crate::engine::jobs::cap_prompt(&effective)?;
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET state = 'QUEUED', stage = 'QUEUED', effective_prompt = ?1, \
+             jobs_resume = 1, completed_at = NULL, updated_at = ?2, last_progress_at = ?2, \
+             queue_reason = NULL WHERE task_ref = ?3 AND state = 'RUNNING' \
+             AND stage = 'WAITING_JOBS'",
+            params![effective, now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.resumed_from_jobs",
+                "exact",
+                Some(&now),
+                &json!({
+                    "job_refs": jobs.iter().map(|job| job.job_ref.clone()).collect::<Vec<_>>(),
+                    "summary_bytes": summary.len(),
+                }),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok((changed > 0).then_some(effective))
+    }
+
+    /// Terminate every active job of a task and mark the rows `CANCELLED`.
+    /// Signals are sent to the process group after the transaction commits so
+    /// the store lock is never held while a process is dying.
+    pub fn cancel_task_jobs(&self, task_ref: &str, reason: &str) -> Result<usize> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let mut statement = db(transaction.prepare(
+            "SELECT job_ref, pgid FROM task_jobs WHERE task_ref = ?1 \
+             AND state IN ('STARTING','RUNNING')",
+        ))?;
+        let rows = db(statement.query_map(params![task_ref], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        }))?;
+        let active = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        drop(statement);
+        for (job_ref, _) in &active {
+            db(transaction.execute(
+                "UPDATE task_jobs SET state = 'CANCELLED', exit_code = COALESCE(exit_code, -15), \
+                 completed_at = COALESCE(completed_at, ?1), updated_at = ?1 WHERE job_ref = ?2",
+                params![now, job_ref],
+            ))?;
+        }
+        if !active.is_empty() {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.jobs_cancelled",
+                "exact",
+                Some(&now),
+                &json!({
+                    "reason": reason,
+                    "job_refs": active.iter().map(|(job_ref, _)| job_ref.clone()).collect::<Vec<_>>(),
+                }),
+            )?;
+        }
+        db(transaction.commit())?;
+        drop(connection);
+        for (_, pgid) in &active {
+            crate::engine::jobs::terminate_group(*pgid);
+        }
+        Ok(active.len())
+    }
+
     /// Fail tasks/executions left RUNNING by a previous engine process.
     pub fn recover_interrupted(&self) -> Result<usize> {
         let now = model::now();
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        // A WAITING_JOBS task has no live execution row (the turn that started
+        // the jobs is already COMPLETED), so it is recovered separately: keep
+        // the task parked while a supervised job process still lives, and only
+        // fail it when every job died with the engine.
+        let waiting: Vec<String> = {
+            let mut statement = db(transaction.prepare(
+                "SELECT task_ref FROM tasks WHERE state = 'RUNNING' AND stage = 'WAITING_JOBS'",
+            ))?;
+            let rows = db(statement.query_map([], |row| row.get::<_, String>(0)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
+        };
+        for task_ref in &waiting {
+            let mut jobs_statement = db(transaction.prepare(
+                "SELECT job_ref, pid, pgid FROM task_jobs WHERE task_ref = ?1 \
+                 AND state IN ('STARTING','RUNNING')",
+            ))?;
+            let rows = db(jobs_statement.query_map(params![task_ref], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            }))?;
+            let jobs = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+            drop(jobs_statement);
+            let live = jobs.iter().any(|(_, pid, pgid)| {
+                pid.is_some_and(|pid| crate::engine::jobs::process_alive(pid))
+                    || pgid.is_some_and(|pgid| crate::engine::jobs::group_alive(pgid))
+            });
+            if live {
+                insert_event(
+                    &transaction,
+                    task_ref,
+                    None,
+                    "engine.recovered",
+                    "unknown",
+                    Some(&now),
+                    &json!({"stage": "WAITING_JOBS", "preserved_jobs": jobs.len()}),
+                )?;
+                continue;
+            }
+            for (job_ref, _, _) in &jobs {
+                db(transaction.execute(
+                    "UPDATE task_jobs SET state = 'FAILED', exit_code = -1, completed_at = ?1, \
+                     updated_at = ?1 WHERE job_ref = ?2 AND state IN ('STARTING','RUNNING')",
+                    params![now, job_ref],
+                ))?;
+            }
+            db(transaction.execute(
+                "UPDATE tasks SET state = 'FAILED', stage = 'FAILED', completed_at = ?1, \
+                 updated_at = ?1, last_progress_at = ?1, error_code = 'ENGINE_RESTARTED', \
+                 retry_required = 1, queue_reason = NULL WHERE task_ref = ?2",
+                params![now, task_ref],
+            ))?;
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "engine.recovered",
+                "unknown",
+                Some(&now),
+                &json!({"error_code": "ENGINE_RESTARTED", "stage": "WAITING_JOBS"}),
+            )?;
+        }
         let mut statement = db(transaction.prepare(
             "SELECT task_ref, execution_ref FROM executions WHERE state IN ('STARTING','RUNNING')",
         ))?;
@@ -2461,5 +3859,225 @@ mod tests {
             store.native_session_id("claude", &task.task_ref).unwrap(),
             Some("11111111-2222-4333-8444-555555555555".into())
         );
+    }
+
+    #[test]
+    fn finish_job_passively_syncs_experiment_and_supports_annotate_and_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("exp.sqlite3")).unwrap();
+        let task = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "run leadmm grid".into(),
+                title: Some("LeadMM Grid".into()),
+                project: Some("orion-hft".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+
+        let mk_job = |job_ref: &str, name: &str| JobRegistration {
+            job_ref: job_ref.into(),
+            task_ref: task.task_ref.clone(),
+            execution_ref: None,
+            name: name.into(),
+            command: "hft-replay --symbol SKHYNIX".into(),
+            cwd: dir.path().display().to_string(),
+            pid: Some(100),
+            pgid: Some(100),
+            state: model::JOB_RUNNING.into(),
+            log_path: None,
+            params_json: Some(r#"{"max_inv":1}"#.into()),
+            progress_file: None,
+            metrics_file: None,
+            expected_artifacts_json: None,
+            on_complete_prompt: None,
+            started_at: model::now(),
+        };
+
+        store.register_job(&mk_job("job_exp_aaaa1111", "leadmm-a")).unwrap();
+        store
+            .update_job_telemetry(
+                "job_exp_aaaa1111",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"net_bp": 1.25, "boot_p05": 0.02}"#),
+            )
+            .unwrap();
+        store.finish_job("job_exp_aaaa1111", model::JOB_COMPLETED, Some(0)).unwrap();
+
+        store.register_job(&mk_job("job_exp_bbbb2222", "leadmm-b")).unwrap();
+        store
+            .update_job_telemetry(
+                "job_exp_bbbb2222",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"net_bp": 3.39, "boot_p05": -0.02}"#),
+            )
+            .unwrap();
+        store.finish_job("job_exp_bbbb2222", model::JOB_COMPLETED, Some(0)).unwrap();
+
+        let exp_a = store.get_experiment("job_exp_aaaa1111").unwrap().unwrap();
+        assert_eq!(exp_a.verdict, model::EXP_VERDICT_EXPLORE);
+        assert_eq!(exp_a.strategy_tag.as_deref(), Some("leadmm"));
+        assert_eq!(exp_a.project, "orion-hft");
+
+        let annotated = store
+            .annotate_experiment(
+                &exp_a.exp_ref,
+                Some("PASS"),
+                Some("2.5ms stress passed"),
+                None,
+                Some("test toxshield"),
+            )
+            .unwrap();
+        assert_eq!(annotated.verdict, model::EXP_VERDICT_PASS);
+        assert_eq!(annotated.verdict_note.as_deref(), Some("2.5ms stress passed"));
+
+        let ranked = store
+            .list_experiments(&ExperimentFilter {
+                workspace: Some("orion".into()),
+                strategy_tag: Some("leadmm".into()),
+                verdict: None,
+                task_ref: None,
+                sort_metric: Some("net_bp".into()),
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].job_ref, "job_exp_bbbb2222");
+        assert_eq!(ranked[1].job_ref, "job_exp_aaaa1111");
+
+        let passed_only = store
+            .list_experiments(&ExperimentFilter {
+                verdict: Some("pass".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(passed_only.len(), 1);
+        assert_eq!(passed_only[0].exp_ref, exp_a.exp_ref);
+    }
+
+    #[test]
+    fn resume_from_jobs_injects_advisory_gates_and_champion_delta() {
+        let dir = tempfile::tempdir().unwrap();
+        let loop_dir = dir.path().join(".loop");
+        fs::create_dir_all(&loop_dir).unwrap();
+        fs::write(
+            loop_dir.join("gates.toml"),
+            r#"
+[[gate]]
+name = "2.5ms_boot_p05"
+metric = "2.5ms.boot_p05"
+op = ">"
+value = 0.0
+"#,
+        )
+        .unwrap();
+
+        let store = Store::open(&dir.path().join("resume_gates.sqlite3")).unwrap();
+        let task = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "evaluate leadmm candidate".into(),
+                title: Some("LeadMM Eval".into()),
+                project: Some("orion-hft".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exe_gate_1").unwrap());
+
+        // Record a prior PASS champion experiment in the same workspace & tag.
+        let champ = store
+            .upsert_experiment(&ExperimentWrite {
+                job_ref: "job_champ_0001".into(),
+                task_ref: task.task_ref.clone(),
+                workspace: task.workspace.clone(),
+                project: "orion-hft".into(),
+                name: "leadmm-baseline".into(),
+                strategy_tag: Some("leadmm".into()),
+                hypothesis: None,
+                command: "hft-replay".into(),
+                cwd: task.workspace.clone(),
+                git_sha: Some("43e8d87".into()),
+                git_branch: Some("main".into()),
+                git_dirty: Some(false),
+                state: model::JOB_COMPLETED.into(),
+                exit_code: Some(0),
+                duration_seconds: Some(60),
+                params_json: None,
+                metrics_json: Some(r#"{"net_bp": 3.60, "2.5ms": {"boot_p05": 0.01}}"#.into()),
+                artifacts_json: None,
+                created_at: model::now(),
+                completed_at: Some(model::now()),
+            })
+            .unwrap();
+        store
+            .annotate_experiment(&champ.exp_ref, Some("PASS"), Some("champion"), None, None)
+            .unwrap();
+
+        // Register a candidate job, park task in WAITING_JOBS, finish job, then resume.
+        store
+            .register_job(&JobRegistration {
+                job_ref: "job_cand_0002".into(),
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_gate_1".into()),
+                name: "leadmm-cand".into(),
+                command: "hft-replay --symbol SKHYNIX".into(),
+                cwd: task.workspace.clone(),
+                pid: Some(200),
+                pgid: Some(200),
+                state: model::JOB_RUNNING.into(),
+                log_path: None,
+                params_json: None,
+                progress_file: None,
+                metrics_file: None,
+                expected_artifacts_json: None,
+                on_complete_prompt: None,
+                started_at: model::now(),
+            })
+            .unwrap();
+        assert!(store.set_waiting_jobs(&task.task_ref, "exe_gate_1").unwrap());
+        store
+            .update_job_telemetry(
+                "job_cand_0002",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"net_bp": 4.45, "2.5ms": {"boot_p05": -0.02}}"#),
+            )
+            .unwrap();
+        store
+            .finish_job("job_cand_0002", model::JOB_COMPLETED, Some(0))
+            .unwrap();
+
+        let resumed = store
+            .resume_from_jobs(&task.task_ref)
+            .unwrap()
+            .expect("resumed effective prompt");
+        assert!(resumed.contains("gates (advisory): FAIL (0/1 passed)"));
+        assert!(resumed.contains("vs champion ("));
+        assert!(resumed.contains("net_bp +0.85 bp"));
     }
 }

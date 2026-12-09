@@ -51,6 +51,7 @@ pub fn run(
         &workspace,
         task.model.as_deref(),
         &task.task_ref,
+        execution_ref,
     )?;
     adapter.handshake()?;
     let session = adapter.create_session(&task.task_ref, &task.workspace, clean_model)?;
@@ -146,6 +147,12 @@ pub fn run(
             error_message: Some(bounded_text(&message)),
         },
     };
+    // False-completion guard: the provider turn ended, but managed jobs it
+    // launched are still alive. Park the task instead of reporting PASS.
+    if finish.state == model::TASK_COMPLETED && store.has_active_jobs(&task.task_ref)? {
+        store.set_waiting_jobs(&task.task_ref, execution_ref)?;
+        return Ok(());
+    }
     store.finish(&task.task_ref, execution_ref, finish)
 }
 

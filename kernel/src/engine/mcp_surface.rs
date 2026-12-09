@@ -5,12 +5,13 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    EngineConfig, MAX_CONCURRENT, Result, Store, model, projection,
+    EngineConfig, MAX_CONCURRENT, Result, Store, jobs, model, projection, shell_exec,
     store::{CancelOutcome, SubmitRequest},
     tmux,
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -46,6 +47,7 @@ struct ProviderStatus {
 pub struct Surface {
     store: Arc<Store>,
     tmux: tmux::Runtime,
+    shell: shell_exec::Manager,
     max_concurrent: usize,
     providers: Vec<ProviderStatus>,
 }
@@ -54,18 +56,22 @@ impl Surface {
     /// tmux-disabled surface for embedded/unit use. Production callers use
     /// `with_tmux` so placeholder sessions are created at submit time.
     pub fn new(store: Arc<Store>) -> Self {
+        let shell = shell_exec::Manager::new(shell_log_dir(&store), shell_exec::default_child_path());
         Self {
             store,
             tmux: tmux::Runtime::disabled(),
+            shell,
             max_concurrent: MAX_CONCURRENT,
             providers: unknown_providers(),
         }
     }
 
     pub fn with_tmux(store: Arc<Store>, tmux: tmux::Runtime) -> Self {
+        let shell = shell_exec::Manager::new(shell_log_dir(&store), shell_exec::default_child_path());
         Self {
             store,
             tmux,
+            shell,
             max_concurrent: MAX_CONCURRENT,
             providers: unknown_providers(),
         }
@@ -77,6 +83,7 @@ impl Surface {
     pub fn with_config(mut self, config: &EngineConfig) -> Self {
         self.max_concurrent = config.max_concurrent;
         let path = config.child_path();
+        self.shell.set_child_path(path.clone());
         self.providers = vec![
             provider_status("claude", &config.claude_bin, &path),
             provider_status("agy", &config.agy_bin, &path),
@@ -98,6 +105,9 @@ impl Surface {
             "loop_send_input" => self.send_input(arguments),
             "loop_peek_pane" => self.peek_pane(arguments),
             "loop_engine_status" => self.engine_status(),
+            "loop_exec" => self.exec(arguments),
+            "loop_exec_read" => self.exec_read(arguments),
+            "loop_exec_stop" => self.exec_stop(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
     }
@@ -380,6 +390,13 @@ impl Surface {
             .tmux_session
             .as_deref()
             .map(|session| self.tmux.inspect(session));
+        let observed_at = model::now();
+        let task_jobs = self.store.list_jobs_for_task(&task.task_ref)?;
+        let current_activity = if task.stage == model::STAGE_WAITING_JOBS {
+            jobs::activity_label(&task_jobs)
+        } else {
+            None
+        };
         Ok(json!({
             "task_ref": task.task_ref,
             "parent_task_id": task.parent_task_id,
@@ -414,6 +431,8 @@ impl Surface {
             "tmux": tmux,
             "execution": execution,
             "result": result,
+            "current_activity": current_activity,
+            "jobs": jobs::jobs_json(&task_jobs, &observed_at),
         }))
     }
 
@@ -664,6 +683,54 @@ impl Surface {
             "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
         }))
     }
+
+    fn exec(&self, arguments: &Value) -> Result<Value> {
+        let command = required_str(arguments, "command")?.to_owned();
+        let cwd = optional_str(arguments, "cwd")?;
+        let timeout_ms = optional_u64(arguments, "timeout_ms")?
+            .unwrap_or(shell_exec::DEFAULT_TIMEOUT_MS);
+        if !(100..=shell_exec::MAX_TIMEOUT_MS).contains(&timeout_ms) {
+            return Err("TIMEOUT_MS_INVALID".into());
+        }
+        let background = optional_bool(arguments, "background")?.unwrap_or(false);
+        let env = optional_env_map(arguments, "env")?;
+        self.shell.exec(shell_exec::ExecRequest {
+            command,
+            cwd,
+            timeout_ms,
+            background,
+            env,
+        })
+    }
+
+    fn exec_read(&self, arguments: &Value) -> Result<Value> {
+        let exec_id = required_str(arguments, "exec_id")?;
+        let cursor = optional_usize(arguments, "cursor")?.unwrap_or(0);
+        let wait_ms = optional_u64(arguments, "wait_ms")?.unwrap_or(0);
+        if wait_ms > shell_exec::MAX_READ_WAIT_MS {
+            return Err("WAIT_MS_INVALID".into());
+        }
+        let max_bytes = optional_usize(arguments, "max_bytes")?
+            .unwrap_or(shell_exec::DEFAULT_READ_MAX_BYTES);
+        if !(256..=shell_exec::MAX_READ_BYTES).contains(&max_bytes) {
+            return Err("MAX_BYTES_INVALID".into());
+        }
+        self.shell.read(exec_id, cursor, wait_ms, max_bytes)
+    }
+
+    fn exec_stop(&self, arguments: &Value) -> Result<Value> {
+        let exec_id = required_str(arguments, "exec_id")?;
+        let signal = optional_str(arguments, "signal")?.unwrap_or_else(|| "SIGTERM".into());
+        self.shell.stop(exec_id, &signal)
+    }
+}
+
+fn shell_log_dir(store: &Store) -> PathBuf {
+    store
+        .path()
+        .parent()
+        .map(|parent| parent.join("shell-exec"))
+        .unwrap_or_else(|| std::env::temp_dir().join("loop-shell-exec"))
 }
 
 fn attach_command(session: &str) -> String {
@@ -803,6 +870,40 @@ fn optional_usize(arguments: &Value, key: &str) -> Result<Option<usize>> {
             .and_then(|value| usize::try_from(value).ok())
             .map(Some)
             .ok_or_else(|| format!("{key}_INVALID").to_ascii_uppercase()),
+        Some(_) => Err(format!("{key}_INVALID").to_ascii_uppercase()),
+    }
+}
+
+fn optional_u64(arguments: &Value, key: &str) -> Result<Option<u64>> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("{key}_INVALID").to_ascii_uppercase()),
+        Some(_) => Err(format!("{key}_INVALID").to_ascii_uppercase()),
+    }
+}
+
+fn optional_env_map(arguments: &Value, key: &str) -> Result<BTreeMap<String, String>> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(map)) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in map {
+                if k.trim().is_empty() || k.contains('=') || k.contains('\0') {
+                    return Err(format!("{key}_INVALID").to_ascii_uppercase());
+                }
+                let val = v
+                    .as_str()
+                    .ok_or_else(|| format!("{key}_INVALID").to_ascii_uppercase())?;
+                if val.contains('\0') {
+                    return Err(format!("{key}_INVALID").to_ascii_uppercase());
+                }
+                out.insert(k.clone(), val.to_owned());
+            }
+            Ok(out)
+        }
         Some(_) => Err(format!("{key}_INVALID").to_ascii_uppercase()),
     }
 }

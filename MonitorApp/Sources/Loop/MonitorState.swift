@@ -1688,7 +1688,13 @@ final class MonitorStore: ObservableObject {
                 merged.append(candidate)
                 continue
             }
-            if isNewer(candidate, than: merged[index]) { merged[index] = candidate }
+            if isNewer(candidate, than: merged[index]) {
+                // List pages omit `jobs`; preserve previously fetched detail jobs until the next detail poll.
+                let preserved = candidate.jobs.isEmpty && !merged[index].jobs.isEmpty
+                    ? candidate.withJobs(merged[index].jobs)
+                    : candidate
+                merged[index] = preserved
+            }
         }
         return merged
     }
@@ -1764,6 +1770,29 @@ extension ObservedTask {
                      observationLivenessValidUntil: observationLivenessValidUntil,
                      executionMode: executionMode, tmuxSession: tmuxSession,
                      attachCommand: attachCommand, attachNewCommand: attachNewCommand,
-                     parentTaskId: parentTaskId, pendingQuestion: pendingQuestion)
+                     parentTaskId: parentTaskId, pendingQuestion: pendingQuestion,
+                     jobs: jobs)
+    }
+
+    /// Replaces only the managed jobs snapshot; every other field stays as observed.
+    func withJobs(_ newJobs: [ManagedJob]) -> ObservedTask {
+        ObservedTask(schemaVersion: schemaVersion, taskRef: taskRef, executionRef: executionRef,
+                     project: project, title: title, host: host, state: state, stage: stage,
+                     executionState: executionState, executionStage: executionStage, model: model,
+                     reasoning: reasoning, currentActivity: currentActivity, blocker: blocker,
+                     timestamps: timestamps, elapsedSeconds: elapsedSeconds, codexRunning: codexRunning,
+                     retryRequired: retryRequired, mutationBoundary: mutationBoundary, routing: routing,
+                     phases: phases, progressPercent: progressPercent, progressBasis: progressBasis,
+                     recentEvents: recentEvents,
+                     hostOperations: hostOperations, hostOperationsHasMore: hostOperationsHasMore,
+                     finalResult: finalResult, artifacts: artifacts, artifactsStatus: artifactsStatus,
+                     menuState: menuState, observationId: observationId, nativeConversation: nativeConversation,
+                     codexUri: codexUri, observationFreshness: observationFreshness,
+                     observationLivenessReason: observationLivenessReason,
+                     observationLivenessValidUntil: observationLivenessValidUntil,
+                     executionMode: executionMode, tmuxSession: tmuxSession,
+                     attachCommand: attachCommand, attachNewCommand: attachNewCommand,
+                     parentTaskId: parentTaskId, pendingQuestion: pendingQuestion,
+                     jobs: newJobs)
     }
 }
