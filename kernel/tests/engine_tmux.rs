@@ -128,8 +128,9 @@ AGYREADY
         printf 'pid=4242\ndead=1\nstatus=3\nsignal=\ncommand=claude\nattached=0\n' > "$dir/pane"
         printf 'fixture-fatal: workspace not trusted (exit 1)\n' > "$dir/screen"
         ;;
-      trust)
+      trust|trust-drop-first)
         touch "$dir/trust_pending"
+        if [ "$MODE" = "trust-drop-first" ]; then touch "$dir/drop_first_down"; fi
         cat > "$dir/screen" <<'TRUST'
  Accessing workspace:
  /tmp/workspace
@@ -230,7 +231,27 @@ READY
     printf '%s\n' "$key" >> "$dir/keys"
     if [ -f "$dir/trust_pending" ]; then
       case "$key" in
-        Down) touch "$dir/saw_down";;
+        Down)
+          # `trust-drop-first` models startup keystrokes Ink silently drops
+          # before its raw-mode stdin listener attaches.
+          if [ -f "$dir/drop_first_down" ]; then
+            rm -f "$dir/drop_first_down"
+          else
+            touch "$dir/saw_down"
+            # Claude Code 2.1.333 repaints the selection when the cursor moves.
+            cat > "$dir/screen" <<'TRUSTYES'
+ Accessing workspace:
+ /tmp/workspace
+
+ Quick safety check: Is this a project you created or one you trust?
+
+   No, exit
+ ❯ Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+TRUSTYES
+          fi
+          ;;
         Enter)
           if [ -f "$dir/saw_down" ]; then
             rm -f "$dir/trust_pending"
@@ -702,6 +723,58 @@ fn tmux_runner_completes_on_end_turn_and_injects_prompt() {
 }
 
 #[test]
+fn tmux_runner_pretrusts_claude_workspace_before_launch() {
+    let mut fixture = Fixture::new(
+        "normal",
+        Some(&end_turn_fixture("__SESSION_ID__")),
+        30,
+        10,
+    );
+    let claude_state = fixture.dir.path().join(".claude.json");
+    fixture.config = fixture
+        .config
+        .clone()
+        .with_claude_state_path(&claude_state);
+    let task = fixture.submit("claude", None, Some("pretrust"));
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_pretrust")
+        .unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_pretrust").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+
+    let root: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&claude_state).unwrap()).unwrap();
+    assert_eq!(
+        root["projects"][&task.workspace]["hasTrustDialogAccepted"],
+        json!(true)
+    );
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let kinds = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&"provider.tmux.workspace_pretrusted"),
+        "{kinds:?}"
+    );
+    let pretrust_at = events
+        .iter()
+        .position(|event| event.kind == "provider.tmux.workspace_pretrusted")
+        .unwrap();
+    let launch_at = events
+        .iter()
+        .position(|event| event.kind == "provider.tmux.launch")
+        .unwrap();
+    assert!(pretrust_at < launch_at, "{kinds:?}");
+}
+
+#[test]
 fn tmux_runner_fails_when_pane_exits_early() {
     let fixture = Fixture::new("dead", None, 30, 10);
     let task = fixture.submit("claude", None, Some("dead"));
@@ -817,6 +890,57 @@ fn tmux_runner_accepts_workspace_trust_prompt_before_prompt_injection() {
         .position(|event| event.kind == "provider.tmux.prompt_injected")
         .unwrap();
     assert!(trust_at < injected_at, "{kinds:?}");
+}
+
+#[test]
+fn tmux_runner_retries_trust_dialog_when_initial_keystroke_is_ignored() {
+    // Claude Code 2.1.x drops the first Down sent before Ink attaches its
+    // raw-mode stdin listener. The runner must retry instead of timing out.
+    let fixture = Fixture::new(
+        "trust-drop-first",
+        Some(&end_turn_fixture("__SESSION_ID__")),
+        30,
+        10,
+    );
+    let task = fixture.submit("claude", None, Some("trust-drop-first"));
+    let session = task.tmux_session.clone().unwrap();
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_trust_drop")
+        .unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_trust_drop").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    assert_eq!(finished.result_text.as_deref(), Some("TRANSCRIPT_OK"));
+
+    let keys = fixture
+        .session_file(&session, "keys")
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(keys.first().map(String::as_str), Some("Down"), "{keys:?}");
+    assert_eq!(keys.get(1).map(String::as_str), Some("Down"), "{keys:?}");
+    assert_eq!(keys.get(2).map(String::as_str), Some("Enter"), "{keys:?}");
+    assert!(
+        fixture
+            .session_file(&session, "injected")
+            .contains("do the thing")
+    );
+
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let trust = events
+        .iter()
+        .filter(|event| event.kind == "provider.tmux.trust_accepted")
+        .collect::<Vec<_>>();
+    assert_eq!(trust.len(), 1, "{trust:?}");
+    assert!(
+        trust[0].payload.contains("\"action\":\"down+enter\""),
+        "{}",
+        trust[0].payload
+    );
 }
 
 #[test]

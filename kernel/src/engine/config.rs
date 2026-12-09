@@ -40,6 +40,8 @@ pub struct EngineConfig {
     pub agy_home: PathBuf,
     /// Optional `--settings` file for a bare `claude` binary.
     pub claude_settings: Option<String>,
+    /// Path to the CLI's `~/.claude.json` state file, pre-trusted before launch.
+    pub claude_state_path: Option<PathBuf>,
     pub tmux_idle_timeout_s: u64,
     pub tmux_keep_s: u64,
     pub tmux_orphan_keep_s: u64,
@@ -102,6 +104,8 @@ impl EngineConfig {
         let agy_hook_root = std::env::var_os("LOOP_ENGINE_AGY_HOOK_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("runs"));
+        let claude_env = env_pairs("LOOP_ENGINE_CLAUDE_ENV")?;
+        let claude_state_path = Some(resolve_claude_state_path(&home, &claude_env));
         Ok(Self {
             db_path,
             port: port as u16,
@@ -111,7 +115,7 @@ impl EngineConfig {
             jitter_ms,
             claude_bin,
             agy_bin,
-            claude_env: env_pairs("LOOP_ENGINE_CLAUDE_ENV")?,
+            claude_env,
             agy_env: env_pairs("LOOP_ENGINE_AGY_ENV")?,
             tmux_bin,
             prompt_dir: data.join("prompts"),
@@ -122,6 +126,7 @@ impl EngineConfig {
                 .ok()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
+            claude_state_path,
             tmux_idle_timeout_s: number("LOOP_ENGINE_TMUX_IDLE_TIMEOUT_S", 1_800, 0, 86_400)?,
             tmux_keep_s: number("LOOP_ENGINE_TMUX_KEEP_S", 86_400, 0, 30 * 86_400)?,
             tmux_orphan_keep_s: number("LOOP_ENGINE_TMUX_ORPHAN_KEEP_S", 3_600, 0, 30 * 86_400)?,
@@ -156,6 +161,7 @@ impl EngineConfig {
             codex_home: home.join(".codex"),
             agy_home: home.join(".gemini/antigravity-cli"),
             claude_settings: None,
+            claude_state_path: None,
             tmux_idle_timeout_s: 1_800,
             tmux_keep_s: 86_400,
             tmux_orphan_keep_s: 3_600,
@@ -183,6 +189,12 @@ impl EngineConfig {
 
     pub fn with_external_scan_ms(mut self, ms: u64) -> Self {
         self.external_scan_ms = ms;
+        self
+    }
+
+    /// Point the runner at a specific `~/.claude.json` state file.
+    pub fn with_claude_state_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.claude_state_path = Some(path.into());
         self
     }
 
@@ -317,6 +329,34 @@ impl EngineConfig {
         }
         out.join(":")
     }
+}
+
+/// Resolve the CLI `~/.claude.json` state file.
+///
+/// The pane environment wins over the engine process environment: a task may
+/// be launched with a per-task `CLAUDE_CONFIG_DIR`/`HOME`, and the trust flag
+/// must land in the same state file that CLI instance reads. The last non-empty
+/// override wins so callers can shadow an earlier value.
+fn resolve_claude_state_path(home: &std::path::Path, claude_env: &[(String, String)]) -> PathBuf {
+    let last = |name: &str| {
+        claude_env
+            .iter()
+            .rev()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.trim())
+            .find(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(dir) = last("CLAUDE_CONFIG_DIR") {
+        return PathBuf::from(dir).join(".claude.json");
+    }
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join(".claude.json");
+    }
+    if let Some(home) = last("HOME") {
+        return PathBuf::from(home).join(".claude.json");
+    }
+    home.join(".claude.json")
 }
 
 fn env_number(name: &str) -> Option<u64> {

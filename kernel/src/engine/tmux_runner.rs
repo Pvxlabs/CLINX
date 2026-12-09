@@ -15,20 +15,161 @@ use crate::{
 };
 use serde_json::json;
 use std::{
+    io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
 
+/// Serialises read-modify-write of the shared Claude state file across every
+/// runner thread, so concurrent tasks cannot clobber each other's edits.
+static CLAUDE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Result of pre-trusting a workspace in the CLI state file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreTrustOutcome {
+    /// The state file was rewritten with the trust flag.
+    Updated,
+    /// Every workspace key was already trusted; the file is untouched.
+    AlreadyTrusted,
+}
+
+/// Mark `workspace` as trusted in the CLI's `~/.claude.json` so the trust
+/// dialog never blocks the launch.
+///
+/// The file is shared by every CLI process for the user, so edits are made
+/// under `CLAUDE_STATE_LOCK` and written atomically (temp file + rename) with
+/// the original mode preserved. Invalid JSON or an unexpected shape is left
+/// untouched and reported as an error: the caller falls back to the TUI
+/// trust dialog rather than destroying unrelated settings.
+pub fn ensure_claude_workspace_trusted(
+    state_path: &Path,
+    workspace: &Path,
+) -> std::result::Result<PreTrustOutcome, String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut push_unique = |key: String| {
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    let raw = workspace.to_string_lossy().into_owned();
+    let trimmed = if raw.len() > 1 {
+        raw.trim_end_matches('/').to_owned()
+    } else {
+        raw.clone()
+    };
+    push_unique(raw);
+    push_unique(trimmed);
+    if let Ok(canonical) = std::fs::canonicalize(workspace) {
+        let canonical = canonical.to_string_lossy().into_owned();
+        let stripped = if canonical.len() > 1 {
+            canonical.trim_end_matches('/').to_owned()
+        } else {
+            canonical.clone()
+        };
+        push_unique(canonical);
+        push_unique(stripped);
+    }
+
+    let _guard = CLAUDE_STATE_LOCK
+        .lock()
+        .map_err(|_| "CLAUDE_STATE_LOCK_POISONED".to_owned())?;
+
+    let existing_mode = match std::fs::metadata(state_path) {
+        Ok(meta) => Some(meta.permissions().mode() & 0o777),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("CLAUDE_STATE_STAT_FAILED: {error}")),
+    };
+    let mut root: serde_json::Value = match std::fs::read(state_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("CLAUDE_STATE_INVALID_JSON: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(error) => return Err(format!("CLAUDE_STATE_READ_FAILED: {error}")),
+    };
+    let root_object = root
+        .as_object_mut()
+        .ok_or_else(|| "CLAUDE_STATE_ROOT_NOT_OBJECT".to_owned())?;
+    let projects_value = root_object
+        .entry("projects")
+        .or_insert_with(|| json!({}));
+    if projects_value.is_null() {
+        *projects_value = json!({});
+    }
+    let projects = projects_value
+        .as_object_mut()
+        .ok_or_else(|| "CLAUDE_STATE_PROJECTS_NOT_OBJECT".to_owned())?;
+
+    let mut changed = false;
+    for key in &keys {
+        match projects.get_mut(key) {
+            Some(entry) if entry["hasTrustDialogAccepted"] == json!(true) => {}
+            Some(entry) => {
+                let object = entry
+                    .as_object_mut()
+                    .ok_or_else(|| "CLAUDE_STATE_PROJECT_NOT_OBJECT".to_owned())?;
+                object.insert("hasTrustDialogAccepted".into(), json!(true));
+                changed = true;
+            }
+            None => {
+                projects.insert(
+                    key.clone(),
+                    json!({"hasTrustDialogAccepted": true}),
+                );
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Ok(PreTrustOutcome::AlreadyTrusted);
+    }
+
+    let mut payload = serde_json::to_vec_pretty(&root)
+        .map_err(|error| format!("CLAUDE_STATE_SERIALIZE_FAILED: {error}"))?;
+    payload.push(b'\n');
+    let parent = state_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut temp = tempfile::NamedTempFile::new_in(&parent)
+        .map_err(|error| format!("CLAUDE_STATE_TEMP_FAILED: {error}"))?;
+    temp.write_all(&payload)
+        .and_then(|_| temp.flush())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|error| format!("CLAUDE_STATE_WRITE_FAILED: {error}"))?;
+    temp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(
+            existing_mode.unwrap_or(0o600),
+        ))
+        .map_err(|error| format!("CLAUDE_STATE_CHMOD_FAILED: {error}"))?;
+    temp.persist(state_path)
+        .map_err(|error| format!("CLAUDE_STATE_PERSIST_FAILED: {}", error.error))?;
+    Ok(PreTrustOutcome::Updated)
+}
+
 const POLL: Duration = Duration::from_millis(250);
 const READY_DEADLINE: Duration = Duration::from_secs(30);
 /// The interactive screen must stay stable this long before the prompt paste.
 const READY_STABLE: Duration = Duration::from_millis(500);
+/// Ink only attaches its raw-mode stdin listener after the trust dialog has
+/// rendered; keys sent before that are silently dropped. Wait this long after
+/// the dialog first appears before the first keystroke.
+const TRUST_STABLE: Duration = Duration::from_millis(250);
+/// Startup keystrokes can still be dropped on slow first paints, so retry the
+/// navigation/confirmation at this cadence until the dialog actually moves.
+const TRUST_RETRY_INTERVAL: Duration = Duration::from_millis(750);
 const PANE_TAIL_LINES: usize = 8;
 const PANE_TAIL_BYTES: usize = 500;
 /// Markers of the interactive main view. The splash banner and an unrendered
 /// pane deliberately do not count: injecting into those loses the prompt.
-const READY_MARKERS: [&str; 4] = ["bypass permissions", "? for shortcuts", "shift+tab", "│ >"];
+const READY_MARKERS: [&str; 5] = [
+    "bypass permissions",
+    "? for shortcuts",
+    "shift+tab",
+    "│ >",
+    "← for agents",
+];
 const TRUST_DIALOG_MARKERS: [&str; 2] = ["Quick safety check", "Yes, I trust this folder"];
 /// `agy` main view. `? for shortcuts` is shared with `claude`; `CTX:` and the
 /// mode banner are agy-specific but kept as independent alternatives.
@@ -59,6 +200,104 @@ enum Terminal {
         code: String,
         message: String,
     },
+}
+
+/// Drives the workspace trust dialog to its "Yes, I trust this folder" option.
+///
+/// Claude Code 2.1.x takes a moment to attach Ink's raw-mode stdin listener
+/// after painting the dialog, so a single early `Down`/`Enter` is routinely
+/// dropped and the dialog then stalls until `PROVIDER_START_TIMEOUT`. This
+/// helper waits for the dialog to settle, then retries at a bounded cadence
+/// until the highlight actually reaches Yes and Enter removes the dialog.
+#[derive(Debug, Default)]
+struct TrustAcceptance {
+    /// First tick the dialog was observed; keys are held until it is older
+    /// than `TRUST_STABLE`.
+    dialog_since: Option<Instant>,
+    /// When the last `Down` was sent, so retries are throttled.
+    last_down_at: Option<Instant>,
+    /// When the last `Enter` was sent, so retries are throttled.
+    last_enter_at: Option<Instant>,
+    /// Whether any `Down` was ever sent; also records that Enter alone was not
+    /// the initial state.
+    moved_down: bool,
+    /// The accept event is emitted exactly once per dialog.
+    event_recorded: bool,
+}
+
+impl TrustAcceptance {
+    fn clear_dialog(&mut self) {
+        self.dialog_since = None;
+        self.last_down_at = None;
+        self.last_enter_at = None;
+        self.moved_down = false;
+        self.event_recorded = false;
+    }
+
+    /// Advance the dialog one poll tick. `highlight_on_yes` is the freshly
+    /// captured screen state: while false the cursor is still on `No, exit`,
+    /// so only `Down` may be sent; Enter is unsafe until it reads true.
+    fn step(
+        &mut self,
+        store: &Store,
+        config: &EngineConfig,
+        task: &TaskRow,
+        execution_ref: &str,
+        session: &str,
+        provider_tag: Option<&str>,
+        highlight_on_yes: bool,
+    ) -> Result<()> {
+        let now = Instant::now();
+        let since = *self.dialog_since.get_or_insert(now);
+        // Ink drops keystrokes until its raw-mode listener is attached; hold
+        // every key until the dialog has been on screen for TRUST_STABLE.
+        if now.duration_since(since) < TRUST_STABLE {
+            return Ok(());
+        }
+        if !highlight_on_yes {
+            // Never send Enter while the cursor sits on "No, exit": that exits
+            // the provider. Retry Down until the highlight moves.
+            let due = self
+                .last_down_at
+                .is_none_or(|at| now.duration_since(at) >= TRUST_RETRY_INTERVAL);
+            if due {
+                tmux::send_down(&config.tmux_bin, session)?;
+                self.last_down_at = Some(now);
+                self.moved_down = true;
+            }
+            return Ok(());
+        }
+        // The cursor is confirmed on the trust option: Enter is safe. Retry it
+        // if a dropped key leaves the dialog on screen.
+        let due = self
+            .last_enter_at
+            .is_none_or(|at| now.duration_since(at) >= TRUST_RETRY_INTERVAL);
+        if due {
+            tmux::send_enter(&config.tmux_bin, session)?;
+            self.last_enter_at = Some(now);
+        }
+        if !self.event_recorded {
+            let initial_highlight_on_yes = !self.moved_down;
+            let mut payload = json!({
+                "source": "tmux",
+                "highlight_on_yes": initial_highlight_on_yes,
+                "action": if initial_highlight_on_yes { "enter" } else { "down+enter" },
+            });
+            if provider_tag == Some("agy") {
+                payload["provider"] = json!("agy");
+            }
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.trust_accepted",
+                "exact",
+                None,
+                &payload,
+            )?;
+            self.event_recorded = true;
+        }
+        Ok(())
+    }
 }
 
 /// How a follow-up turn reaches the parent conversation.
@@ -381,6 +620,36 @@ fn run_claude(
         }
     }
     if !matches!(&mode, ClaudeMode::FastPath { .. }) {
+        if let Some(state_path) = config.claude_state_path.as_deref() {
+            match ensure_claude_workspace_trusted(state_path, Path::new(&task.workspace)) {
+                Ok(PreTrustOutcome::Updated) => {
+                    let _ = store.append_event(
+                        &task.task_ref,
+                        Some(execution_ref),
+                        "provider.tmux.workspace_pretrusted",
+                        "exact",
+                        None,
+                        &json!({"source": "tmux", "workspace": task.workspace}),
+                    );
+                }
+                Ok(PreTrustOutcome::AlreadyTrusted) => {}
+                // Non-fatal: the TUI TrustAcceptance loop remains the fallback.
+                Err(reason) => {
+                    let _ = store.append_event(
+                        &task.task_ref,
+                        Some(execution_ref),
+                        "provider.tmux.pretrust_skipped",
+                        "exact",
+                        None,
+                        &json!({
+                            "source": "tmux",
+                            "workspace": task.workspace,
+                            "reason": reason,
+                        }),
+                    );
+                }
+            }
+        }
         tmux::respawn(
             &config.tmux_bin,
             session,
@@ -470,7 +739,7 @@ fn run_claude(
     let mut cancel_deadline: Option<Instant> = None;
     let mut last_activity = Instant::now();
     let mut injected = false;
-    let mut trust_handled = false;
+    let mut trust = TrustAcceptance::default();
     let mut ready_since: Option<Instant> = None;
     let ready_deadline = Instant::now() + READY_DEADLINE;
     // Tool-use id of the interactive question currently parked in the store.
@@ -488,10 +757,7 @@ fn run_claude(
                 break Terminal::Cancelled;
             }
             if Instant::now() >= ready_deadline {
-                break Terminal::Failed {
-                    code: "PROVIDER_START_TIMEOUT".into(),
-                    message: "claude TUI did not become ready".into(),
-                };
+                break start_timeout(store, config, task, execution_ref, session, "claude");
             }
             if pane_is_dead(&config.tmux_bin, session) {
                 break early_exit(store, config, task, execution_ref, session);
@@ -501,40 +767,23 @@ fn run_claude(
                 // choice is "No, exit" and an Enter there kills the provider.
                 Screen::TrustDialog { highlight_on_yes } => {
                     ready_since = None;
-                    if !trust_handled {
-                        let highlight_move = if highlight_on_yes {
-                            Ok(())
-                        } else {
-                            tmux::send_down(&config.tmux_bin, session)
+                    if let Err(error) = trust.step(
+                        store,
+                        config,
+                        task,
+                        execution_ref,
+                        session,
+                        None,
+                        highlight_on_yes,
+                    ) {
+                        break Terminal::Failed {
+                            code: error.clone(),
+                            message: error,
                         };
-                        if let Err(error) = highlight_move {
-                            break Terminal::Failed {
-                                code: error.clone(),
-                                message: error,
-                            };
-                        }
-                        if let Err(error) = tmux::send_enter(&config.tmux_bin, session) {
-                            break Terminal::Failed {
-                                code: error.clone(),
-                                message: error,
-                            };
-                        }
-                        trust_handled = true;
-                        store.append_event(
-                            &task.task_ref,
-                            Some(execution_ref),
-                            "provider.tmux.trust_accepted",
-                            "exact",
-                            None,
-                            &json!({
-                                "source": "tmux",
-                                "highlight_on_yes": highlight_on_yes,
-                                "action": if highlight_on_yes { "enter" } else { "down+enter" },
-                            }),
-                        )?;
                     }
                 }
                 Screen::Ready => {
+                    trust.clear_dialog();
                     let now = Instant::now();
                     let stable =
                         ready_since.is_some_and(|since| now.duration_since(since) >= READY_STABLE);
@@ -570,7 +819,10 @@ fn run_claude(
                         ready_since = Some(now);
                     }
                 }
-                Screen::Waiting => ready_since = None,
+                Screen::Waiting => {
+                    ready_since = None;
+                    trust.clear_dialog();
+                }
             }
             std::thread::sleep(POLL);
             continue;
@@ -951,7 +1203,7 @@ fn run_agy(
     let mut transcript_path: Option<std::path::PathBuf> = None;
     let mut transcript_len = 0u64;
     let mut injected = false;
-    let mut trust_handled = false;
+    let mut trust = TrustAcceptance::default();
     let mut ready_since: Option<Instant> = None;
     let started = Instant::now();
     let ready_deadline = started + READY_DEADLINE;
@@ -1182,10 +1434,7 @@ fn run_agy(
 
         if !injected {
             if Instant::now() >= ready_deadline {
-                break Terminal::Failed {
-                    code: "PROVIDER_START_TIMEOUT".into(),
-                    message: "agy TUI did not become ready".into(),
-                };
+                break start_timeout(store, config, task, execution_ref, session, "agy");
             }
             if pane_is_dead(&config.tmux_bin, session) {
                 break early_exit(store, config, task, execution_ref, session);
@@ -1193,44 +1442,23 @@ fn run_agy(
             match agy_screen_state(&config.tmux_bin, session) {
                 Screen::TrustDialog { highlight_on_yes } => {
                     ready_since = None;
-                    if !trust_handled {
-                        // `agy` defaults to "Yes, I trust this folder"; unlike
-                        // claude the safe Enter is first when the cursor is on
-                        // the trust option.
-                        let highlight_move = if highlight_on_yes {
-                            Ok(())
-                        } else {
-                            tmux::send_down(&config.tmux_bin, session)
+                    if let Err(error) = trust.step(
+                        store,
+                        config,
+                        task,
+                        execution_ref,
+                        session,
+                        Some("agy"),
+                        highlight_on_yes,
+                    ) {
+                        break Terminal::Failed {
+                            code: error.clone(),
+                            message: error,
                         };
-                        if let Err(error) = highlight_move {
-                            break Terminal::Failed {
-                                code: error.clone(),
-                                message: error,
-                            };
-                        }
-                        if let Err(error) = tmux::send_enter(&config.tmux_bin, session) {
-                            break Terminal::Failed {
-                                code: error.clone(),
-                                message: error,
-                            };
-                        }
-                        trust_handled = true;
-                        store.append_event(
-                            &task.task_ref,
-                            Some(execution_ref),
-                            "provider.tmux.trust_accepted",
-                            "exact",
-                            None,
-                            &json!({
-                                "source": "tmux",
-                                "provider": "agy",
-                                "highlight_on_yes": highlight_on_yes,
-                                "action": if highlight_on_yes { "enter" } else { "down+enter" },
-                            }),
-                        )?;
                     }
                 }
                 Screen::Ready => {
+                    trust.clear_dialog();
                     let now = Instant::now();
                     let stable =
                         ready_since.is_some_and(|since| now.duration_since(since) >= READY_STABLE);
@@ -1267,7 +1495,10 @@ fn run_agy(
                         ready_since = Some(now);
                     }
                 }
-                Screen::Waiting => ready_since = None,
+                Screen::Waiting => {
+                    ready_since = None;
+                    trust.clear_dialog();
+                }
             }
             std::thread::sleep(POLL);
             continue;
@@ -1389,6 +1620,44 @@ fn finish_terminal(
         },
     };
     store.finish(&task.task_ref, execution_ref, finish)
+}
+
+/// Fail the turn when the provider TUI never reaches its main view. The pane
+/// tail is the only evidence of why (trust stall, splash hang, crash banner),
+/// so it is attached to both the error event and the task message.
+fn start_timeout(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution_ref: &str,
+    session: &str,
+    provider: &str,
+) -> Terminal {
+    let pane_tail = tmux::capture_tail(&config.tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
+    store
+        .append_event(
+            &task.task_ref,
+            Some(execution_ref),
+            "provider.error",
+            "exact",
+            None,
+            &json!({
+                "source": "tmux",
+                "provider": provider,
+                "error_code": "PROVIDER_START_TIMEOUT",
+                "pane_tail": pane_tail,
+            }),
+        )
+        .ok();
+    let mut message = format!("{provider} TUI did not become ready");
+    if !pane_tail.is_empty() {
+        message.push('\n');
+        message.push_str(&pane_tail);
+    }
+    Terminal::Failed {
+        code: "PROVIDER_START_TIMEOUT".into(),
+        message,
+    }
 }
 
 fn early_exit(
@@ -1685,6 +1954,96 @@ mod tests {
         let settings: serde_json::Value =
             serde_json::from_str(&argv[settings_at + 1]).expect("inline settings JSON");
         assert_eq!(settings["trustedWorkspaces"][0], "/work/dev/demo");
+    }
+
+    #[test]
+    fn ensure_claude_workspace_trusted_creates_file_with_0600_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join(".claude.json");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let first = ensure_claude_workspace_trusted(&state_path, &workspace).unwrap();
+        assert_eq!(first, PreTrustOutcome::Updated);
+
+        let mode = std::fs::metadata(&state_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let root: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        let key = workspace.to_string_lossy().to_string();
+        assert_eq!(root["projects"][&key]["hasTrustDialogAccepted"], json!(true));
+        let canonical = std::fs::canonicalize(&workspace).unwrap();
+        assert_eq!(
+            root["projects"][canonical.to_string_lossy().as_ref()]["hasTrustDialogAccepted"],
+            json!(true)
+        );
+
+        let second = ensure_claude_workspace_trusted(&state_path, &workspace).unwrap();
+        assert_eq!(second, PreTrustOutcome::AlreadyTrusted);
+    }
+
+    #[test]
+    fn ensure_claude_workspace_trusted_preserves_existing_keys_and_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join(".claude.json");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let key = workspace.to_string_lossy().to_string();
+        let existing = json!({
+            "projects": {
+                "/other/project": {"hasTrustDialogAccepted": true, "note": "keep"},
+                key.clone(): {"hasTrustDialogAccepted": false, "custom": 42}
+            },
+            "theme": "dark"
+        });
+        std::fs::write(&state_path, serde_json::to_vec_pretty(&existing).unwrap()).unwrap();
+        std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let outcome = ensure_claude_workspace_trusted(&state_path, &workspace).unwrap();
+        assert_eq!(outcome, PreTrustOutcome::Updated);
+
+        let mode = std::fs::metadata(&state_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o640, "existing mode is preserved");
+
+        let root: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(root["theme"], json!("dark"));
+        assert_eq!(
+            root["projects"]["/other/project"]["hasTrustDialogAccepted"],
+            json!(true)
+        );
+        assert_eq!(root["projects"]["/other/project"]["note"], json!("keep"));
+        assert_eq!(root["projects"][&key]["hasTrustDialogAccepted"], json!(true));
+        assert_eq!(root["projects"][&key]["custom"], json!(42));
+    }
+
+    #[test]
+    fn ensure_claude_workspace_trusted_refuses_to_clobber_invalid_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join(".claude.json");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let original = b"{ this is not json";
+        std::fs::write(&state_path, original).unwrap();
+
+        let error = ensure_claude_workspace_trusted(&state_path, &workspace).unwrap_err();
+        assert!(error.starts_with("CLAUDE_STATE_INVALID_JSON"), "{error}");
+        assert_eq!(std::fs::read(&state_path).unwrap(), original);
+
+        // A non-object root is refused the same way and left untouched.
+        std::fs::write(&state_path, b"[1, 2, 3]").unwrap();
+        let error = ensure_claude_workspace_trusted(&state_path, &workspace).unwrap_err();
+        assert!(error.starts_with("CLAUDE_STATE_ROOT_NOT_OBJECT"), "{error}");
+        assert_eq!(std::fs::read(&state_path).unwrap(), b"[1, 2, 3]");
     }
 
     #[test]
