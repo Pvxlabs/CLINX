@@ -295,8 +295,8 @@ struct TaskComposerCard: View {
         VStack(spacing: 0) {
             contextStrip
                 .padding(.horizontal, 8)
-                .padding(.top, 6)
-                .padding(.bottom, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 14)
                 .background(contextStripBackground)
                 .overlay {
                     PanelShape(radius: 14, corners: [.topLeft, .topRight])
@@ -449,8 +449,8 @@ struct TaskComposerCard: View {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(hostMenuHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
                 .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
@@ -474,7 +474,7 @@ struct TaskComposerCard: View {
                     Image(systemName: "folder")
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundStyle(projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
@@ -505,9 +505,9 @@ struct TaskComposerCard: View {
                                 .truncationMode(.middle)
                                 .foregroundStyle(DS.Palette.textPrimary)
                         }
-                        .padding(.leading, 8)
+                        .padding(.leading, 7)
                         .padding(.trailing, 4)
-                        .frame(height: 24)
+                        .frame(height: 20)
                         .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
@@ -561,7 +561,7 @@ struct TaskComposerCard: View {
                 }
                 .padding(.trailing, 6)
                 .frame(maxWidth: .infinity)
-                .frame(height: 26)
+                .frame(height: 22)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -572,7 +572,7 @@ struct TaskComposerCard: View {
                 ComposerUsagePopoverView(supervisor: supervisor)
             }
         }
-        .frame(height: 26)
+        .frame(height: 22)
     }
 
     private var contextStripBackground: some View {
