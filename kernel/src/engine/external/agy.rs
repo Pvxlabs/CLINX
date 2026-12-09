@@ -360,6 +360,7 @@ pub struct Tailer {
     activity: Activity,
     last_event_unix: Option<u64>,
     last_text: Option<String>,
+    pending_question: Option<Value>,
     receipt: u64,
     last_message: Option<PathBuf>,
     last_message_mtime: u64,
@@ -383,6 +384,7 @@ impl Tailer {
             activity: Activity::None,
             last_event_unix: None,
             last_text: None,
+            pending_question: None,
             receipt: 0,
             last_message: None,
             last_message_mtime: 0,
@@ -403,6 +405,12 @@ impl Tailer {
 
     pub fn last_event_unix(&self) -> Option<u64> {
         self.last_event_unix
+    }
+
+    /// Structured interactive question emitted by an `ask_user` tool call,
+    /// cleared once the tool result or next user/assistant turn arrives.
+    pub fn pending_question(&self) -> Option<&Value> {
+        self.pending_question.as_ref()
     }
 
     fn push(&mut self, events: &mut Vec<NormalizedEvent>, kind: &str, payload: Value) {
@@ -616,6 +624,7 @@ impl Tailer {
             "USER_INPUT" => {
                 self.activity = Activity::UserInput;
                 self.last_event_unix = created;
+                self.pending_question = None;
                 let text = bounded(record["content"].as_str().unwrap_or(""));
                 self.push(
                     events,
@@ -658,9 +667,36 @@ impl Tailer {
                     );
                 }
                 let mut tools = 0usize;
+                let mut saw_question = false;
                 if let Some(calls) = record["tool_calls"].as_array() {
-                    for call in calls {
+                    for (index, call) in calls.iter().enumerate() {
                         tools += 1;
+                        let tool_name = call["name"].as_str().unwrap_or("");
+                        if crate::engine::transcript::is_question_tool(tool_name) {
+                            let fallback_id = format!(
+                                "agy_step_{}_{}",
+                                record["step_index"].as_u64().unwrap_or(0),
+                                index
+                            );
+                            let id = call["id"]
+                                .as_str()
+                                .filter(|id| !id.is_empty())
+                                .unwrap_or(fallback_id.as_str());
+                            let args = call
+                                .get("args")
+                                .or_else(|| call.get("input"))
+                                .unwrap_or(&Value::Null);
+                            if let Some(question) =
+                                crate::engine::transcript::normalize_question_payload(
+                                    Some(id),
+                                    args,
+                                    Some("agy_transcript"),
+                                )
+                            {
+                                self.pending_question = Some(question);
+                                saw_question = true;
+                            }
+                        }
                         self.push(
                             events,
                             "assistant.tool_use",
@@ -674,6 +710,9 @@ impl Tailer {
                         );
                     }
                 }
+                if !saw_question && tools == 0 {
+                    self.pending_question = None;
+                }
                 self.activity = if tools > 0 {
                     Activity::ToolCall
                 } else {
@@ -683,6 +722,7 @@ impl Tailer {
             "GENERIC" => {
                 self.activity = Activity::Output;
                 self.last_event_unix = created;
+                self.pending_question = None;
                 self.push(
                     events,
                     "user.tool_result",
@@ -808,5 +848,49 @@ mod tests {
             stage(Some(&busy), Activity::Assistant, None, now),
             "RUNNING"
         );
+    }
+
+    #[test]
+    fn ask_user_tool_call_sets_and_clears_pending_question() {
+        let mut tailer = Tailer::open(Path::new("/nonexistent"), "conv-1", 0);
+        let mut events = Vec::new();
+        tailer.map_record(
+            &json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 7,
+                "content": "Before proceeding, please confirm:",
+                "tool_calls": [{
+                    "id": "call_agy_1",
+                    "name": "ask_user",
+                    "args": {
+                        "question": "Which branch should I push to?",
+                        "header": "Git Push",
+                        "options": [
+                            {"label": "main (recommended)", "description": "Push directly to origin/main"},
+                            {"label": "feature branch", "description": "Create a new branch"}
+                        ]
+                    }
+                }]
+            }),
+            &mut events,
+        );
+        let q = tailer
+            .pending_question()
+            .expect("ask_user should populate pending_question");
+        assert_eq!(q["tool_use_id"], "call_agy_1");
+        assert_eq!(q["source"], "agy_transcript");
+        assert_eq!(q["question"], "Which branch should I push to?");
+        assert_eq!(q["options"].as_array().map(Vec::len), Some(2));
+
+        // Subsequent tool result (GENERIC) clears pending_question
+        tailer.map_record(
+            &json!({
+                "type": "GENERIC",
+                "step_index": 8,
+                "content": "User selected: main (recommended)"
+            }),
+            &mut events,
+        );
+        assert!(tailer.pending_question().is_none());
     }
 }

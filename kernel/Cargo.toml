@@ -25,6 +25,10 @@ path = "src/bin/loop-job.rs"
 name = "loop-supervisor"
 path = "src/bin/loop-supervisor.rs"
 
+[[bin]]
+name = "loop-ask"
+path = "src/bin/loop-ask.rs"
+
 [dependencies]
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["float_roundtrip"] }

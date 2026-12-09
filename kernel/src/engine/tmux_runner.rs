@@ -901,6 +901,9 @@ fn run_claude(
             question_seen = None;
             question_dismissed = false;
             last_activity = Instant::now();
+        } else if store.pending_question(&task.task_ref)?.is_some() {
+            // A cross-CLI `loop_ask_user` / `loop-ask` call parked the task.
+            awaiting_input = true;
         }
 
         if batch.end_turn {
@@ -1225,6 +1228,8 @@ fn run_agy(
     let mut last_activity = Instant::now();
     let mut cancel_sent = false;
     let mut cancel_deadline: Option<Instant> = None;
+    let mut question_seen: Option<String> = None;
+    let mut question_dismissed = false;
 
     let terminal = 'outer: loop {
         if !cancel_sent && store.is_cancel_requested(&task.task_ref)? {
@@ -1548,11 +1553,47 @@ fn run_agy(
             };
         }
 
+        // Track native `agy` `ask_user` tool calls and cross-CLI `loop_ask_user`
+        // waits so the task surfaces as `WAITING_INPUT` and the idle watchdog
+        // never turns a human confirmation wait into `PROVIDER_STALLED`.
+        let mut awaiting_input = false;
+        if let Some(question) = agy_tailer
+            .as_ref()
+            .and_then(|stream| stream.pending_question())
+            .cloned()
+        {
+            let id = question["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if question_seen.as_deref() != Some(id.as_str()) {
+                store.set_waiting_input(&task.task_ref, &question)?;
+                question_seen = Some(id);
+                question_dismissed = false;
+                awaiting_input = true;
+            } else if store.pending_question(&task.task_ref)?.is_none() {
+                if !question_dismissed {
+                    last_activity = Instant::now();
+                    question_dismissed = true;
+                }
+            } else {
+                awaiting_input = true;
+            }
+        } else if question_seen.is_some() {
+            store.clear_waiting_input(&task.task_ref, "agy_transcript")?;
+            question_seen = None;
+            question_dismissed = false;
+            last_activity = Instant::now();
+        } else if store.pending_question(&task.task_ref)?.is_some() {
+            awaiting_input = true;
+        }
+
         if pane_is_dead(&config.tmux_bin, session) {
             break early_exit(store, config, task, execution_ref, session);
         }
 
-        if config.tmux_idle_timeout_s > 0
+        if !awaiting_input
+            && config.tmux_idle_timeout_s > 0
             && last_activity.elapsed() >= Duration::from_secs(config.tmux_idle_timeout_s)
         {
             store.append_event(

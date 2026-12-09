@@ -399,9 +399,10 @@ impl Tailer {
 }
 
 /// Tool names that block the turn on an operator answer. Claude uses
-/// `AskUserQuestion`; the other spellings cover the same tool exposed through
-/// an MCP server (`mcp__<server>__ask_user_question`) and compatible CLIs.
-fn is_question_tool(name: &str) -> bool {
+/// `AskUserQuestion`; `agy` uses `ask_user`; Loop's cross-CLI unified tool is
+/// `loop_ask_user`. The other spellings cover MCP-prefixed variants and
+/// compatible CLIs.
+pub(crate) fn is_question_tool(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let leaf = lower.rsplit(['.', ':']).next().unwrap_or(lower.as_str());
     let leaf = leaf.rsplit("__").next().unwrap_or(leaf);
@@ -409,6 +410,10 @@ fn is_question_tool(name: &str) -> bool {
         leaf,
         "askuserquestion"
             | "ask_user_question"
+            | "ask_user"
+            | "askuser"
+            | "loop_ask_user"
+            | "loopaskuser"
             | "askfollowupquestion"
             | "ask_followup_question"
             | "request_user_input"
@@ -489,12 +494,14 @@ fn question_entry(item: &Value) -> Option<Value> {
     }))
 }
 
-/// Normalize an `AskUserQuestion` tool input into the structured payload the
-/// engine returns from `loop_get_task`. Both the batched `questions` shape and
-/// a single `question`/`options` shape are accepted; the first question is
-/// duplicated at the top level so a short client does not have to index.
-fn question_payload(block: &Value) -> Option<Value> {
-    let input = block.get("input").unwrap_or(&Value::Null);
+/// Normalize an interactive question tool input into the structured payload
+/// stored in `tasks.pending_question`. Shared by Claude transcripts, `agy`
+/// transcripts, `loop_ask_user` MCP calls, and the `loop-ask` CLI.
+pub fn normalize_question_payload(
+    tool_use_id: Option<&str>,
+    input: &Value,
+    source: Option<&str>,
+) -> Option<Value> {
     let mut questions = Vec::new();
     if let Some(items) = input.get("questions").and_then(Value::as_array) {
         for item in items.iter().take(MAX_QUESTIONS) {
@@ -509,11 +516,8 @@ fn question_payload(block: &Value) -> Option<Value> {
         questions.push(entry);
     }
     let first = questions.first()?.clone();
-    let tool_use_id = block
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
-    let payload = json!({
+    let tool_use_id = tool_use_id.filter(|id| !id.is_empty());
+    let mut payload = json!({
         "tool_use_id": tool_use_id,
         "question": first["question"].clone(),
         "header": first["header"].clone(),
@@ -521,13 +525,16 @@ fn question_payload(block: &Value) -> Option<Value> {
         "multi_select": first["multi_select"].clone(),
         "questions": questions,
     });
+    if let Some(src) = source.filter(|s| !s.is_empty()) {
+        payload["source"] = json!(src);
+    }
     let encoded = serde_json::to_string(&payload).ok()?;
     if encoded.len() <= MAX_PENDING_QUESTION_BYTES {
         return Some(payload);
     }
     // Keep the first question and drop the rest rather than storing an
     // unbounded provider payload in the task row.
-    Some(json!({
+    let mut truncated = json!({
         "tool_use_id": tool_use_id,
         "question": first["question"].clone(),
         "header": first["header"].clone(),
@@ -536,7 +543,21 @@ fn question_payload(block: &Value) -> Option<Value> {
         "questions": [first],
         "truncated": true,
         "original_bytes": encoded.len(),
-    }))
+    });
+    if let Some(src) = source.filter(|s| !s.is_empty()) {
+        truncated["source"] = json!(src);
+    }
+    Some(truncated)
+}
+
+/// Normalize an `AskUserQuestion` tool input into the structured payload the
+/// engine returns from `loop_get_task`. Both the batched `questions` shape and
+/// a single `question`/`options` shape are accepted; the first question is
+/// duplicated at the top level so a short client does not have to index.
+fn question_payload(block: &Value) -> Option<Value> {
+    let input = block.get("input").unwrap_or(&Value::Null);
+    let tool_use_id = block.get("id").and_then(Value::as_str);
+    normalize_question_payload(tool_use_id, input, None)
 }
 
 /// Find `<uuid>.jsonl` under any project directory. The project slug is a

@@ -361,7 +361,7 @@ const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'exe
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
-const ADDED_COLUMNS: [(&str, &str, &str); 10] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 11] = [
     ("tasks", "tmux_session", "TEXT"),
     ("tasks", "tmux_tag", "TEXT"),
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
@@ -379,6 +379,9 @@ const ADDED_COLUMNS: [(&str, &str, &str); 10] = [
     // runner must then keep the appended summary instead of recomputing the
     // upstream parent context.
     ("tasks", "jobs_resume", "INTEGER NOT NULL DEFAULT 0"),
+    // Structured operator answer written by `loop_send_input` when replying to
+    // a cross-CLI `loop_ask_user` / `loop-ask` question card.
+    ("tasks", "pending_answer", "TEXT"),
 ];
 
 /// A follow-up task may share the parent's live tmux session, so the session
@@ -2119,6 +2122,150 @@ impl Store {
         )?;
         db(transaction.commit())?;
         Ok(cleared > 0)
+    }
+
+    /// Clear any stale `pending_answer` before parking a new `loop_ask_user`
+    /// question so an old answer can never satisfy a subsequent prompt.
+    pub fn clear_ask_answer(&self, task_ref: &str) -> Result<()> {
+        let connection = self.lock()?;
+        db(connection.execute(
+            "UPDATE tasks SET pending_answer = NULL WHERE task_ref = ?1",
+            params![task_ref],
+        ))?;
+        Ok(())
+    }
+
+    /// Deliver an operator answer directly to a waiting `loop_ask_user` /
+    /// `loop-ask` call via SQLite instead of pasting keystrokes into tmux.
+    pub fn record_ask_answer(
+        &self,
+        task_ref: &str,
+        question_id: Option<&str>,
+        answer: &str,
+        bytes: usize,
+        sha256: &str,
+    ) -> Result<bool> {
+        let now = model::now();
+        let payload = serde_json::to_string(&json!({
+            "tool_use_id": question_id,
+            "answer": answer,
+            "answered_at": now,
+        }))
+        .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let cleared = db(transaction.execute(
+            "UPDATE tasks SET stage = 'RUNNING', pending_question = NULL, \
+             pending_answer = ?1, updated_at = ?2, last_progress_at = ?2 \
+             WHERE task_ref = ?3 AND state = 'RUNNING' AND stage = 'WAITING_INPUT'",
+            params![payload, now, task_ref],
+        ))?;
+        if cleared > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "provider.engine.input_received",
+                "exact",
+                Some(&now),
+                &json!({
+                    "source": "loop_ask_user",
+                    "approved": true,
+                    "tool_use_id": question_id,
+                    "bytes": bytes,
+                    "sha256": sha256,
+                }),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(cleared > 0)
+    }
+
+    /// Atomically consume a delivered `pending_answer` for `task_ref`.
+    pub fn take_ask_answer(
+        &self,
+        task_ref: &str,
+        expected_question_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let raw: Option<Option<String>> = db(transaction
+            .query_row(
+                "SELECT pending_answer FROM tasks WHERE task_ref = ?1",
+                params![task_ref],
+                |row| row.get(0),
+            )
+            .optional())?;
+        let Some(encoded) = raw.flatten() else {
+            db(transaction.commit())?;
+            return Ok(None);
+        };
+        let parsed: Value = serde_json::from_str(&encoded).unwrap_or(Value::Null);
+        if let Some(expected) = expected_question_id
+            && let Some(actual) = parsed["tool_use_id"].as_str()
+            && actual != expected
+        {
+            db(transaction.commit())?;
+            return Ok(None);
+        }
+        let answer = parsed["answer"].as_str().map(str::to_owned);
+        db(transaction.execute(
+            "UPDATE tasks SET pending_answer = NULL WHERE task_ref = ?1",
+            params![task_ref],
+        ))?;
+        db(transaction.commit())?;
+        Ok(answer)
+    }
+
+    /// Park `task_ref` at `WAITING_INPUT` with `question` and block until the
+    /// operator answers via `Loop.app` / `loop_send_input`, the task stops
+    /// running, or `timeout_s` elapses.
+    pub fn ask_user_blocking(
+        &self,
+        task_ref: &str,
+        question: &Value,
+        timeout_s: u64,
+    ) -> Result<Value> {
+        let task = self
+            .get_task(task_ref)?
+            .ok_or_else(|| "TASK_NOT_FOUND".to_owned())?;
+        if task.state != model::TASK_RUNNING {
+            return Err("TASK_NOT_RUNNING".into());
+        }
+        let tool_use_id = question["tool_use_id"].as_str().map(str::to_owned);
+        self.clear_ask_answer(task_ref)?;
+        self.set_waiting_input(task_ref, question)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(timeout_s.clamp(5, 3600));
+        loop {
+            if let Some(answer) = self.take_ask_answer(task_ref, tool_use_id.as_deref())? {
+                return Ok(json!({
+                    "status": "answered",
+                    "task_ref": task_ref,
+                    "tool_use_id": tool_use_id,
+                    "answer": answer,
+                }));
+            }
+            if let Some(current) = self.get_task(task_ref)? {
+                if current.state != model::TASK_RUNNING {
+                    return Ok(json!({
+                        "status": "cancelled",
+                        "task_ref": task_ref,
+                        "state": current.state,
+                    }));
+                }
+            } else {
+                return Err("TASK_NOT_FOUND".into());
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = self.clear_waiting_input(task_ref, "timeout");
+                return Ok(json!({
+                    "status": "timeout",
+                    "task_ref": task_ref,
+                    "timeout_s": timeout_s,
+                }));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     pub fn finish(&self, task_ref: &str, execution_ref: &str, finish: Finish) -> Result<()> {

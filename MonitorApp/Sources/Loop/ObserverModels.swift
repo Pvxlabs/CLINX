@@ -283,6 +283,7 @@ public struct PendingQuestion: Codable, Sendable, Equatable {
     public let multiSelect: Bool
     public let questions: [PendingQuestionItem]
     public let truncated: Bool
+    public let source: String?
 
     public init(
         toolUseId: String? = nil,
@@ -291,7 +292,8 @@ public struct PendingQuestion: Codable, Sendable, Equatable {
         options: [PendingQuestionOption] = [],
         multiSelect: Bool = false,
         questions: [PendingQuestionItem] = [],
-        truncated: Bool = false
+        truncated: Bool = false,
+        source: String? = nil
     ) {
         self.toolUseId = toolUseId
         self.question = question
@@ -300,10 +302,11 @@ public struct PendingQuestion: Codable, Sendable, Equatable {
         self.multiSelect = multiSelect
         self.questions = questions
         self.truncated = truncated
+        self.source = source
     }
 
     private enum CodingKeys: String, CodingKey {
-        case toolUseId, question, header, options, multiSelect, questions, truncated
+        case toolUseId, question, header, options, multiSelect, questions, truncated, source
     }
 
     public init(from decoder: Decoder) throws {
@@ -315,6 +318,7 @@ public struct PendingQuestion: Codable, Sendable, Equatable {
         multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
         questions = try c.decodeIfPresent([PendingQuestionItem].self, forKey: .questions) ?? []
         truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        source = try c.decodeIfPresent(String.self, forKey: .source)
     }
 
     public var effectiveQuestions: [PendingQuestionItem] {

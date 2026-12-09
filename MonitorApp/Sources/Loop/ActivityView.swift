@@ -10,6 +10,7 @@ struct ActivityView: View, Equatable {
     let turnMetaRevision: Int
     let pendingFollowUp: PendingFollowUp?
     let onAnswerQuestion: ((ObservedTask, String) async throws -> Void)?
+    let onSendFollowUp: ((ObservedTask, String) async -> Void)?
     let onRetryTurn: ((ObservedTask) -> Void)?
 
     init(
@@ -19,6 +20,7 @@ struct ActivityView: View, Equatable {
         turnMetaRevision: Int = 0,
         pendingFollowUp: PendingFollowUp? = nil,
         onAnswerQuestion: ((ObservedTask, String) async throws -> Void)? = nil,
+        onSendFollowUp: ((ObservedTask, String) async -> Void)? = nil,
         onRetryTurn: ((ObservedTask) -> Void)? = nil
     ) {
         let resolvedTurns = turns.isEmpty ? [] : turns
@@ -28,6 +30,7 @@ struct ActivityView: View, Equatable {
         self.turnMetaRevision = turnMetaRevision
         self.pendingFollowUp = pendingFollowUp
         self.onAnswerQuestion = onAnswerQuestion
+        self.onSendFollowUp = onSendFollowUp
         self.onRetryTurn = onRetryTurn
     }
 
@@ -70,6 +73,7 @@ struct ActivityView: View, Equatable {
             threadIdentity: threadIdentity,
             service: service,
             onAnswerQuestion: onAnswerQuestion,
+            onSendFollowUp: onSendFollowUp,
             onRetryTurn: onRetryTurn
         )
     }
@@ -226,6 +230,7 @@ private struct ActivityContentView: View {
     let threadIdentity: String
     let service: (any ActivityServing)?
     let onAnswerQuestion: ((ObservedTask, String) async throws -> Void)?
+    let onSendFollowUp: ((ObservedTask, String) async -> Void)?
     let onRetryTurn: ((ObservedTask) -> Void)?
 
     @StateObject private var coordinator = ThreadActivityCoordinator()
@@ -509,6 +514,28 @@ private struct ActivityContentView: View {
                     question: pendingQuestion,
                     isTurnStart: consumeTurnGap()
                 ))
+            } else if turnIndex == sections.count - 1,
+                      !section.isRunning,
+                      activePendingFollowUp == nil,
+                      !section.turn.isExternalSession,
+                      onSendFollowUp != nil {
+                let latestAssistantText: String? = {
+                    for entry in entries.reversed() {
+                        if case .assistant(_, let text, _, _, _, _) = entry {
+                            return text
+                        }
+                    }
+                    return section.turn.exactResult?.summary
+                }()
+                if let text = latestAssistantText,
+                   let fallbackQuestion = StructuredOptionParser.parse(text) {
+                    rows.append(.pendingQuestion(
+                        id: "md-fallback:\(section.id):\(fallbackQuestion.toolUseId ?? "")",
+                        section: section,
+                        question: fallbackQuestion,
+                        isTurnStart: consumeTurnGap()
+                    ))
+                }
             }
 
             if section.isRunning {
@@ -646,7 +673,9 @@ private struct ActivityContentView: View {
                 task: section.turn,
                 question: pendingQuestion
             ) { answer in
-                if let onAnswerQuestion {
+                if pendingQuestion.source == StructuredOptionParser.fallbackSource {
+                    await onSendFollowUp?(section.turn, answer)
+                } else if let onAnswerQuestion {
                     try await onAnswerQuestion(section.turn, answer)
                 } else {
                     let target = ConversationTurnStore.shared.resolveTarget(for: section.turn)
@@ -1837,6 +1866,14 @@ private struct PendingQuestionCardView: View {
         question.effectiveQuestions
     }
 
+    private var isFallback: Bool {
+        question.source == StructuredOptionParser.fallbackSource
+    }
+
+    private var accentTone: Color {
+        isFallback ? DS.Palette.accent : DS.Palette.warning
+    }
+
     private var canSubmit: Bool {
         guard !submitting && submittedText == nil else { return false }
         if !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1844,6 +1881,15 @@ private struct PendingQuestionCardView: View {
         }
         guard !items.isEmpty else { return false }
         return items.indices.allSatisfy { !(selectedIndicesByQuestion[$0] ?? []).isEmpty }
+    }
+
+    private func preselectRecommendedIfNeeded() {
+        guard selectedIndicesByQuestion.isEmpty else { return }
+        for (qIdx, item) in items.enumerated() {
+            if let recIdx = item.options.firstIndex(where: { StructuredOptionParser.isRecommended($0) }) {
+                selectedIndicesByQuestion[qIdx] = [recIdx]
+            }
+        }
     }
 
     private func toggleSelection(questionIndex: Int, optionIndex: Int, multiSelect: Bool) {
@@ -1864,6 +1910,10 @@ private struct PendingQuestionCardView: View {
 
     private func buildPayload() -> String {
         let trimmedCustom = customText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let useClaudeInkIndex = task.providerText.lowercased().contains("claude")
+            && question.source != "loop_ask_user"
+            && !isFallback
+
         if items.count == 1 {
             let item = items[0]
             let picks = selectedIndicesByQuestion[0] ?? []
@@ -1875,8 +1925,13 @@ private struct PendingQuestionCardView: View {
                 return (labels + [trimmedCustom]).joined(separator: " — ")
             }
             if !item.multiSelect, let first = picks.first {
-                // Send 1-based option index so Claude Code's Ink AskUserQuestion selector accepts it directly.
-                return "\(first + 1)"
+                if useClaudeInkIndex {
+                    // Send 1-based option index so Claude Code's Ink AskUserQuestion selector accepts it directly.
+                    return "\(first + 1)"
+                }
+                if first < item.options.count {
+                    return item.options[first].label
+                }
             }
             let labels = picks.compactMap { $0 < item.options.count ? item.options[$0].label : nil }
             return labels.joined(separator: ", ")
@@ -1886,8 +1941,10 @@ private struct PendingQuestionCardView: View {
             let picks = selectedIndicesByQuestion[qIdx] ?? []
             let labels = picks.compactMap { $0 < item.options.count ? item.options[$0].label : nil }
             if !labels.isEmpty {
-                let prefix = item.header?.isEmpty == false ? item.header! : "Q\(qIdx + 1)"
-                lines.append("\(prefix): \(labels.joined(separator: ", "))")
+                let title = !item.question.isEmpty
+                    ? item.question
+                    : (item.header?.isEmpty == false ? item.header! : "Q\(qIdx + 1)")
+                lines.append("\(qIdx + 1). \(title): \(labels.joined(separator: ", "))")
             }
         }
         if !trimmedCustom.isEmpty {
@@ -1920,10 +1977,10 @@ private struct PendingQuestionCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "questionmark.circle.fill")
+                Image(systemName: isFallback ? "checklist" : "questionmark.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DS.Palette.warning)
-                Text(submittedText == nil ? "需要你的确认" : "已发送回复，等待继续执行…")
+                    .foregroundStyle(accentTone)
+                Text(submittedText == nil ? (isFallback ? "快速确认选项" : "需要你的确认") : "已发送回复，等待继续执行…")
                     .font(DS.Font.metaEmphasis)
                     .foregroundStyle(DS.Palette.textPrimary)
                 if let header = items.first?.header, !header.isEmpty, items.count == 1 {
@@ -2044,7 +2101,7 @@ private struct PendingQuestionCardView: View {
                     Button {
                         submitAnswer()
                     } label: {
-                        Text(submitting ? "发送中…" : "发送回复")
+                        Text(submitting ? "发送中…" : (isFallback ? "确认并继续" : "发送回复"))
                             .font(DS.Font.metaEmphasis)
                             .foregroundStyle(canSubmit ? Color.white : DS.Palette.textTertiary)
                             .padding(.horizontal, 14)
@@ -2069,14 +2126,17 @@ private struct PendingQuestionCardView: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(DS.Palette.warning.opacity(isPaneDimmed ? 0.04 : 0.06))
+                .fill(accentTone.opacity(isPaneDimmed ? 0.04 : 0.06))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(DS.Palette.warning.opacity(isPaneDimmed ? 0.25 : 0.45), lineWidth: 1)
+                .strokeBorder(accentTone.opacity(isPaneDimmed ? 0.25 : 0.45), lineWidth: 1)
         )
         .saturation(isPaneDimmed ? 0.35 : 1.0)
         .opacity(isPaneDimmed ? 0.55 : 1.0)
+        .onAppear {
+            preselectRecommendedIfNeeded()
+        }
     }
 }
 

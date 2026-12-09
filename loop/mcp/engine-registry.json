@@ -170,6 +170,54 @@
       "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
     },
     {
+      "name": "loop_ask_user",
+      "description": "Present a structured interactive confirmation card in Loop.app (works across claude, agy, codex, and any CLI) and block until the operator selects an answer. Parks the task at WAITING_INPUT and returns the operator's response directly without fragile terminal keystroke simulation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": {
+            "type": "string",
+            "pattern": "^tsk_[a-f0-9]{24}$",
+            "description": "Optional task_ref (defaults to LOOP_TASK_REF from the pane environment)."
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Single question prompt (alternative to batched questions array)."
+          },
+          "header": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional short section badge for a single question."
+          },
+          "options": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Selectable choices for a single question (string labels or {label, description} objects)."
+          },
+          "multi_select": {
+            "type": "boolean",
+            "default": false
+          },
+          "questions": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Optional batched list of {question, header?, options?, multi_select?} objects."
+          },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 3600,
+            "default": 1800,
+            "description": "Maximum seconds to wait for the operator's response."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
       "name": "loop_send_input",
       "description": "Answer a running task parked at WAITING_INPUT by pasting the operator's response into its live tmux pane and submitting it. Requires approved=true and a RUNNING task. The input is written to a 0600 file only for the paste and removed afterwards; the audit event records only its size and SHA-256.",
       "inputSchema": {

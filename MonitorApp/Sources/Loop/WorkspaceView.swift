@@ -503,6 +503,16 @@ struct WorkspacePaneView: View {
                         store.wakePolling()
                         await store.refresh()
                     },
+                    onSendFollowUp: { turn, answer in
+                        if let ref = await dispatch.submitFollowUpReference(
+                            task: turn,
+                            threadIdentity: threadID,
+                            prompt: answer,
+                            monitor: store
+                        ) {
+                            workspace.openCreatedTask(ref, side: side, store: store)
+                        }
+                    },
                     onRetryTurn: { turn in
                         Task {
                             if let ref = await dispatch.retryTurn(turn, threadIdentity: threadID, monitor: store) {

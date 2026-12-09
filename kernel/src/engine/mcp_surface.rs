@@ -129,6 +129,7 @@ impl Surface {
             "loop_get_events" => self.events(arguments),
             "loop_wait_task" => self.wait(arguments),
             "loop_cancel_task" => self.cancel(arguments),
+            "loop_ask_user" => self.ask_user(arguments),
             "loop_send_input" => self.send_input(arguments),
             "loop_peek_pane" => self.peek_pane(arguments),
             "loop_engine_status" => self.engine_status(),
@@ -583,10 +584,39 @@ impl Surface {
         }))
     }
 
-    /// `loop_send_input`: answer a parked question by pasting operator text
-    /// into the live pane. This is the only engine tool that writes into a
-    /// running provider turn, so it requires `approved=true`, a live pane and
-    /// a non-terminal task.
+    /// `loop_ask_user`: cross-CLI interactive confirmation card. Any agent
+    /// running inside a Loop task (Claude, Agy, Codex, or custom scripts) can
+    /// call this tool to park the task at `WAITING_INPUT`, present a native
+    /// multi-choice card in `Loop.app`, and block until the operator clicks an
+    /// answer—receiving the structured answer directly without fragile terminal
+    /// keystroke simulation.
+    fn ask_user(&self, arguments: &Value) -> Result<Value> {
+        let task_ref = match optional_str(arguments, "task_ref")? {
+            Some(explicit) => explicit,
+            None => std::env::var("LOOP_TASK_REF")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "TASK_REF_REQUIRED".to_owned())?,
+        };
+        let timeout_s = optional_u64(arguments, "timeout_s")?.unwrap_or(1800);
+        if !(5..=3600).contains(&timeout_s) {
+            return Err("TIMEOUT_S_INVALID".into());
+        }
+        let ask_id = format!("ask_{}", crate::provider_adapter::random_uuid()?);
+        let question = crate::engine::transcript::normalize_question_payload(
+            Some(&ask_id),
+            arguments,
+            Some("loop_ask_user"),
+        )
+        .ok_or_else(|| "QUESTION_REQUIRED".to_owned())?;
+        self.store.ask_user_blocking(&task_ref, &question, timeout_s)
+    }
+
+    /// `loop_send_input`: answer a parked question. When the pending question
+    /// was raised by `loop_ask_user` / `loop-ask`, the answer is delivered
+    /// directly through SQLite without pasting keystrokes into tmux; otherwise
+    /// it pastes operator text into the live pane.
     fn send_input(&self, arguments: &Value) -> Result<Value> {
         let task_ref = required_str(arguments, "task_ref")?;
         if arguments["approved"] != true {
@@ -614,6 +644,43 @@ impl Surface {
         if task.state != model::TASK_RUNNING {
             return Err("TASK_NOT_RUNNING".into());
         }
+        let waiting_input = task.stage == model::STAGE_WAITING_INPUT;
+        let pending_json = task
+            .pending_question
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        let is_direct_ask = pending_json
+            .as_ref()
+            .and_then(|q| q["source"].as_str())
+            == Some("loop_ask_user");
+        if is_direct_ask {
+            let question_id = pending_json
+                .as_ref()
+                .and_then(|q| q["tool_use_id"].as_str());
+            let bytes = input.len();
+            let digest = model::sha(input.as_bytes());
+            let cleared = self.store.record_ask_answer(
+                &task.task_ref,
+                question_id,
+                input,
+                bytes,
+                &digest,
+            )?;
+            let current = self.store.get_task(&task.task_ref)?;
+            return Ok(json!({
+                "task_ref": task.task_ref,
+                "delivery": "loop_ask_user",
+                "tmux_session": task.tmux_session,
+                "attach_command": task.tmux_session.as_deref().map(attach_command),
+                "bytes": bytes,
+                "sha256": digest,
+                "approved": true,
+                "waiting_input_before": waiting_input,
+                "waiting_input_cleared": cleared,
+                "state": current.as_ref().map(|row| row.state.clone()),
+                "stage": current.as_ref().map(|row| row.stage.clone()),
+            }));
+        }
         let session = task
             .tmux_session
             .clone()
@@ -622,7 +689,6 @@ impl Surface {
         if inspection["alive"] != true || inspection["pane_dead"] == true {
             return Err("TMUX_SESSION_NOT_ALIVE".into());
         }
-        let waiting_input = task.stage == model::STAGE_WAITING_INPUT;
         let bytes = self
             .tmux
             .inject_text(&task.task_ref, &session, &self.input_dir(), input)?;
@@ -633,6 +699,7 @@ impl Surface {
         let current = self.store.get_task(&task.task_ref)?;
         Ok(json!({
             "task_ref": task.task_ref,
+            "delivery": "tmux_paste",
             "tmux_session": session,
             "attach_command": attach_command(&session),
             "bytes": bytes,
@@ -1179,5 +1246,89 @@ mod tests {
             tool_result(json!({"error_code": "X"}), true)["isError"],
             true
         );
+    }
+
+    #[test]
+    fn loop_ask_user_and_send_input_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "loop-ask-roundtrip-{}-{}",
+            std::process::id(),
+            crate::provider_adapter::random_uuid().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("engine.db");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let task = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.to_string_lossy().into_owned(),
+                prompt: "test ask".into(),
+                title: Some("Ask test".into()),
+                project: Some("loop".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exec_ask_test_1").unwrap());
+
+        let surface_ask = Surface::new(store.clone());
+        let task_ref = task.task_ref.clone();
+        let waiter = std::thread::spawn(move || {
+            surface_ask.invoke(
+                "loop_ask_user",
+                &json!({
+                    "task_ref": task_ref,
+                    "timeout_s": 10,
+                    "questions": [{
+                        "question": "Merge to main?",
+                        "header": "Git",
+                        "options": [
+                            {"label": "Yes (recommended)", "description": "Merge and push"},
+                            {"label": "No", "description": "Keep local"}
+                        ]
+                    }]
+                }),
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let row = store.get_task(&task.task_ref).unwrap().unwrap();
+            if row.stage == model::STAGE_WAITING_INPUT && row.pending_question.is_some() {
+                let pq: Value =
+                    serde_json::from_str(row.pending_question.as_deref().unwrap()).unwrap();
+                assert_eq!(pq["source"], "loop_ask_user");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for WAITING_INPUT"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let surface_reply = Surface::new(store.clone());
+        let reply = surface_reply
+            .invoke(
+                "loop_send_input",
+                &json!({
+                    "task_ref": task.task_ref,
+                    "input": "Yes (recommended)",
+                    "approved": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(reply["delivery"], "loop_ask_user");
+        assert_eq!(reply["waiting_input_before"], true);
+        assert_eq!(reply["waiting_input_cleared"], true);
+
+        let ask_result = waiter.join().unwrap().unwrap();
+        assert_eq!(ask_result["status"], "answered");
+        assert_eq!(ask_result["answer"], "Yes (recommended)");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

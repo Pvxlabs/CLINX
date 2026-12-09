@@ -19,11 +19,11 @@ UID_NUM="$(id -u)"
 mkdir -p "$BIN_DIR" "$DATA_DIR" "$AGENT_DIR"
 
 echo "==> 1. Installing release binaries into $BIN_DIR"
-for bin in loop-engine loop-mcp loop-supervisor; do
+for bin in loop-engine loop-mcp loop-supervisor loop-ask; do
     SRC="$REPO_ROOT/kernel/target/release/$bin"
     if [[ ! -x "$SRC" ]]; then
         echo "ERROR: missing release binary $SRC"
-        echo "Run: cargo build --release --manifest-path $REPO_ROOT/kernel/Cargo.toml --bin loop-engine --bin loop-mcp --bin loop-supervisor"
+        echo "Run: cargo build --release --manifest-path $REPO_ROOT/kernel/Cargo.toml --bin loop-engine --bin loop-mcp --bin loop-supervisor --bin loop-ask"
         exit 1
     fi
     cp "$SRC" "$BIN_DIR/$bin.new"
