@@ -13,7 +13,6 @@ import SwiftUI
 struct SidebarView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
-    @EnvironmentObject var supervisor: SupervisorStore
 
     @FocusState private var searchFocused: Bool
 
@@ -157,10 +156,6 @@ struct SidebarView: View {
                 .padding(.bottom, 12)
             }
             .focusEffectDisabledIfAvailable()
-
-            SidebarUsageFooter(supervisor: supervisor) {
-                withoutAnimation { workspace.enterSettings(section: .supervisor) }
-            }
         }
     }
 
@@ -578,129 +573,4 @@ private struct SidebarThreadRow: View {
     }
 }
 
-// MARK: - Bottom Supervisor Usage Footer
 
-private struct SidebarUsageFooter: View {
-    @ObservedObject var supervisor: SupervisorStore
-    let onOpenSettings: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Rectangle()
-                .fill(DS.Palette.divider)
-                .frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Text("Usage")
-                        .font(DS.Font.sectionLabel)
-                        .foregroundStyle(DS.Palette.textTertiary)
-                    Spacer(minLength: 0)
-                    Button {
-                        Task { await supervisor.refreshUsage() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DS.Palette.textTertiary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .disabled(supervisor.isRefreshing)
-                    .opacity(hovering || supervisor.isRefreshing ? 0.9 : 0.0)
-                    .help("刷新套餐余量")
-                }
-
-                usageRow(
-                    title: "OpenCode Go",
-                    configured: supervisor.hasOpenCodeKey,
-                    remainingPercent: supervisor.opencodeMonthlyRemainingPercent,
-                    valueLabel: openCodeLabel,
-                    tooltip: openCodeTooltip
-                )
-
-                usageRow(
-                    title: "JEV",
-                    configured: supervisor.hasJevKey,
-                    remainingPercent: supervisor.hasJevKey ? supervisor.jevRemainingPercent : nil,
-                    valueLabel: jevLabel,
-                    tooltip: jevTooltip
-                )
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 2)
-            .padding(.bottom, 10)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpenSettings)
-        }
-        .background(hovering ? DS.Palette.hover.opacity(0.55) : Color.clear)
-        .onHover { hovering = $0 }
-    }
-
-    private var openCodeLabel: String {
-        guard supervisor.hasOpenCodeKey else { return "未配置" }
-        if let rem = supervisor.opencodeMonthlyRemainingPercent {
-            return "\(Int(rem.rounded()))%"
-        }
-        return supervisor.opencodeOnline == false ? "离线" : "…"
-    }
-
-    private var openCodeTooltip: String {
-        guard supervisor.hasOpenCodeKey else { return "点击配置 OpenCode Go API Key" }
-        guard let q = supervisor.opencodeQuota else { return "OpenCode Go · 点击查看详情" }
-        var parts: [String] = ["OpenCode Go (DeepSeek)"]
-        if let m = q.monthly { parts.append("月度剩余 \(Int(m.remainingPercent.rounded()))%（已用 \(Int(m.usedPercent.rounded()))%）") }
-        if let w = q.weekly { parts.append("周度剩余 \(Int(w.remainingPercent.rounded()))%") }
-        if let r = q.rolling { parts.append("5h 窗口剩余 \(Int(r.remainingPercent.rounded()))%") }
-        parts.append("点击管理 API Key")
-        return parts.joined(separator: "\n")
-    }
-
-    private var jevLabel: String {
-        guard supervisor.hasJevKey else { return "未配置" }
-        return "\(Int(supervisor.jevRemainingPercent.rounded()))%"
-    }
-
-    private var jevTooltip: String {
-        guard supervisor.hasJevKey else { return "点击配置 TypeSafe AI JEV API Key" }
-        let used = SupervisorStore.formatTokenCount(supervisor.jevMeter.totalTokens)
-        let budget = SupervisorStore.formatTokenCount(supervisor.jevMonthlyBudget)
-        return "TypeSafe AI JEV (System 1)\n本月已用 \(used) / \(budget) tokens（\(supervisor.jevMeter.calls) 次决策）\n点击管理 API Key 与预算"
-    }
-
-    private func usageRow(
-        title: String,
-        configured: Bool,
-        remainingPercent: Double?,
-        valueLabel: String,
-        tooltip: String
-    ) -> some View {
-        let pct = remainingPercent ?? 0
-        let tint: Color = {
-            if !configured || remainingPercent == nil { return DS.Palette.textTertiary.opacity(0.35) }
-            if pct <= 15 { return DS.Palette.error }
-            if pct <= 35 { return DS.Palette.stale }
-            return DS.Palette.success
-        }()
-
-        return VStack(alignment: .leading, spacing: 3.5) {
-            HStack(spacing: 4) {
-                Text(title)
-                    .interfaceFont(size: 11, weight: .medium)
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(valueLabel)
-                    .font(DS.Font.mono(10))
-                    .monospacedDigit()
-                    .foregroundStyle(configured ? DS.Palette.textSecondary : DS.Palette.textTertiary)
-            }
-            UsageProgressTrack(remainingPercent: remainingPercent ?? 0, tint: tint)
-                .frame(height: 4)
-        }
-        .help(tooltip)
-    }
-}

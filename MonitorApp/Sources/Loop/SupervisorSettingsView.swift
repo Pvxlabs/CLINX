@@ -144,6 +144,23 @@ struct SupervisorSettingsView: View {
                 }
             }
 
+            // MARK: - Composer Bar Usage Display
+            LinearSettingsSection("启动栏用量显示") {
+                LinearSettingsRow(
+                    title: "+ Loop 顶部横条",
+                    meta: "选择在 + Loop 输入框上方横条显示的套餐余量，点击横条空白处可展开全部套餐"
+                ) {
+                    Picker("", selection: $supervisor.featuredUsagePlan) {
+                        ForEach(SupervisorStore.UsagePlan.allCases) { plan in
+                            Text(plan.displayName).tag(plan)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+                }
+            }
+
             // MARK: - Local Daemon / MCP Info
             LinearSettingsSection("本地守护与 MCP 工具") {
                 LinearSettingsRow(

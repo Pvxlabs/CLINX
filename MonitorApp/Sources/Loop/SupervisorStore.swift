@@ -31,7 +31,40 @@ final class SupervisorStore: ObservableObject {
         var totalTokens: UInt64 { inputTokens + outputTokens }
     }
 
+    enum UsagePlan: String, CaseIterable, Identifiable, Equatable {
+        case opencode = "opencode"
+        case jev = "jev"
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .opencode: return "OpenCode Go"
+            case .jev: return "JEV"
+            }
+        }
+
+        var detailName: String {
+            switch self {
+            case .opencode: return "OpenCode Go · DeepSeek"
+            case .jev: return "TypeSafe AI JEV"
+            }
+        }
+    }
+
+    struct PlanUsageSummary: Equatable, Identifiable {
+        let plan: UsagePlan
+        let configured: Bool
+        let online: Bool?
+        let remainingPercent: Double?
+        let valueLabel: String
+        let detailLine: String?
+
+        var id: UsagePlan { plan }
+    }
+
     static let defaultJevBudget: UInt64 = 10_000_000
+    static let featuredUsagePlanDefaultsKey = "loop.supervisor.featuredUsagePlan"
 
     @Published private(set) var hasJevKey = false
     @Published private(set) var hasOpenCodeKey = false
@@ -40,6 +73,14 @@ final class SupervisorStore: ObservableObject {
     @Published private(set) var jevModel = "jev-latest"
     @Published private(set) var opencodeModel = "deepseek-v4.1-flash"
     @Published private(set) var jevMonthlyBudget: UInt64 = SupervisorStore.defaultJevBudget
+
+    @Published var featuredUsagePlan: UsagePlan {
+        didSet {
+            guard isInitialized else { return }
+            hasExplicitFeaturedPlan = true
+            userDefaults.set(featuredUsagePlan.rawValue, forKey: Self.featuredUsagePlanDefaultsKey)
+        }
+    }
 
     @Published private(set) var opencodeQuota: OpenCodeQuota?
     @Published private(set) var opencodeOnline: Bool?
@@ -50,10 +91,26 @@ final class SupervisorStore: ObservableObject {
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastRefreshedAt: Date?
 
+    private let userDefaults: UserDefaults
+    private var isInitialized = false
+    private var hasExplicitFeaturedPlan = false
     private var jevRawKey: String?
     private var opencodeRawKey: String?
     private var extraVars: [String: String] = [:]
     private var refreshTask: Task<Void, Never>?
+
+    init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+        if let raw = userDefaults.string(forKey: Self.featuredUsagePlanDefaultsKey),
+           let saved = UsagePlan(rawValue: raw) {
+            self.featuredUsagePlan = saved
+            self.hasExplicitFeaturedPlan = true
+        } else {
+            self.featuredUsagePlan = .opencode
+            self.hasExplicitFeaturedPlan = false
+        }
+        self.isInitialized = true
+    }
 
     var envFilePath: String {
         FileManager.default.homeDirectoryForCurrentUser
@@ -82,6 +139,88 @@ final class SupervisorStore: ObservableObject {
 
     var opencodeMonthlyRemainingPercent: Double? {
         opencodeQuota?.monthly?.remainingPercent
+    }
+
+    var resolvedFeaturedUsagePlan: UsagePlan {
+        if isConfigured(featuredUsagePlan) {
+            return featuredUsagePlan
+        }
+        if !hasExplicitFeaturedPlan {
+            if let configured = UsagePlan.allCases.first(where: { isConfigured($0) }) {
+                return configured
+            }
+        }
+        return featuredUsagePlan
+    }
+
+    var featuredUsageSummary: PlanUsageSummary {
+        usageSummary(for: resolvedFeaturedUsagePlan)
+    }
+
+    var allUsageSummaries: [PlanUsageSummary] {
+        UsagePlan.allCases.map { usageSummary(for: $0) }
+    }
+
+    func isConfigured(_ plan: UsagePlan) -> Bool {
+        switch plan {
+        case .opencode: return hasOpenCodeKey
+        case .jev: return hasJevKey
+        }
+    }
+
+    func usageSummary(for plan: UsagePlan) -> PlanUsageSummary {
+        switch plan {
+        case .opencode:
+            let label: String
+            if !hasOpenCodeKey {
+                label = "未配置"
+            } else if let rem = opencodeMonthlyRemainingPercent {
+                label = "\(Int(rem.rounded()))%"
+            } else {
+                label = opencodeOnline == false ? "离线" : "…"
+            }
+
+            let detail: String?
+            if !hasOpenCodeKey {
+                detail = "未配置 API Key"
+            } else if let q = opencodeQuota {
+                var parts: [String] = []
+                if let r = q.rolling { parts.append("5h \(Int(r.remainingPercent.rounded()))%") }
+                if let w = q.weekly { parts.append("周 \(Int(w.remainingPercent.rounded()))%") }
+                if let m = q.monthly { parts.append("月 \(Int(m.remainingPercent.rounded()))%") }
+                detail = parts.isEmpty ? nil : parts.joined(separator: " · ")
+            } else {
+                detail = opencodeOnline == false ? "鉴权失败或网络不可达" : "正在获取用量…"
+            }
+
+            return PlanUsageSummary(
+                plan: .opencode,
+                configured: hasOpenCodeKey,
+                online: opencodeOnline,
+                remainingPercent: hasOpenCodeKey ? opencodeMonthlyRemainingPercent : nil,
+                valueLabel: label,
+                detailLine: detail
+            )
+
+        case .jev:
+            let label = hasJevKey ? "\(Int(jevRemainingPercent.rounded()))%" : "未配置"
+            let detail: String
+            if hasJevKey {
+                let used = Self.formatTokenCount(jevMeter.totalTokens)
+                let budget = Self.formatTokenCount(jevMonthlyBudget)
+                detail = "本月已用 \(used) / \(budget) · \(jevMeter.calls) 次决策"
+            } else {
+                detail = "未配置 API Key"
+            }
+            return PlanUsageSummary(
+                plan: .jev,
+                configured: hasJevKey,
+                online: jevOnline,
+                remainingPercent: hasJevKey ? jevRemainingPercent : nil,
+                valueLabel: label,
+                detailLine: detail
+            )
+        }
     }
 
     func start() {

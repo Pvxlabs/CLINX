@@ -100,6 +100,7 @@ struct TaskComposerCard: View {
 
     @ObservedObject var store: MonitorStore
     @EnvironmentObject var dispatch: DispatchStore
+    @EnvironmentObject var supervisor: SupervisorStore
     let mode: Mode
     /// Reports the accepted task reference so the hosting workspace pane can switch to
     /// the newly created turn. Nil keeps the original in-place behaviour.
@@ -134,6 +135,8 @@ struct TaskComposerCard: View {
     @State private var projectMenuHovering = false
     @State private var clearProjectHovering = false
     @State private var sendButtonHovering = false
+    @State private var usageStripHovering = false
+    @State private var usagePopoverOpen = false
 
     private var isFollowUpTurnBusy: Bool {
         guard case .followUp(let task, _) = mode else { return false }
@@ -545,15 +548,62 @@ struct TaskComposerCard: View {
                 .onHover { projectMenuHovering = $0 }
             }
 
-            Spacer(minLength: 0)
+            Button {
+                usagePopoverOpen.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Spacer(minLength: 8)
 
-            if dispatch.probingLocal || dispatch.probingHostID != nil {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.65)
-                    .padding(.trailing, 4)
+                    if dispatch.probingLocal || dispatch.probingHostID != nil {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.65)
+                    }
+
+                    composerUsageBadge
+                }
+                .padding(.trailing, 6)
+                .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .onHover { usageStripHovering = $0 }
+            .help("点击查看全部套餐用量")
+            .nativeFloatingPopover(isPresented: $usagePopoverOpen, preferredEdge: .maxY) {
+                ComposerUsagePopoverView(supervisor: supervisor)
             }
         }
+    }
+
+    private var composerUsageBadge: some View {
+        let summary = supervisor.featuredUsageSummary
+        let tint = usageTint(configured: summary.configured, remainingPercent: summary.remainingPercent)
+        let active = usageStripHovering || usagePopoverOpen
+
+        return HStack(spacing: 6) {
+            Text(summary.plan.displayName)
+                .interfaceFont(size: 11, weight: .regular)
+                .foregroundStyle(active ? DS.Palette.textSecondary : DS.Palette.textTertiary)
+                .lineLimit(1)
+            UsageProgressTrack(remainingPercent: summary.remainingPercent ?? 0, tint: tint)
+                .frame(width: 28, height: 3)
+                .opacity(summary.configured ? (active ? 0.95 : 0.72) : 0.4)
+            Text(summary.valueLabel)
+                .font(DS.Font.mono(10.5))
+                .monospacedDigit()
+                .foregroundStyle(active ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                .lineLimit(1)
+        }
+    }
+
+    private func usageTint(configured: Bool, remainingPercent: Double?) -> Color {
+        guard configured, let pct = remainingPercent else {
+            return DS.Palette.textTertiary.opacity(0.35)
+        }
+        if pct <= 15 { return DS.Palette.error }
+        if pct <= 35 { return DS.Palette.stale }
+        return DS.Palette.success
     }
 
     @ViewBuilder
@@ -1670,5 +1720,102 @@ private struct ComposerAttachmentChip: View {
         )
         .onHover { hovering = $0 }
         .help(item.url.path)
+    }
+}
+
+// MARK: - Composer Bar All-Plans Usage Popover
+
+private struct ComposerUsagePopoverView: View {
+    @ObservedObject var supervisor: SupervisorStore
+    @State private var refreshHovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("套餐用量")
+                    .interfaceFont(size: 12.5, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Spacer(minLength: 0)
+                Button {
+                    Task { await supervisor.refreshUsage() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(refreshHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            Circle()
+                                .fill(refreshHovering ? Color.primary.opacity(0.08) : Color.clear)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .disabled(supervisor.isRefreshing)
+                .onHover { refreshHovering = $0 }
+                .help("刷新全部套餐余量")
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(supervisor.allUsageSummaries) { summary in
+                    planRow(summary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: 272)
+    }
+
+    private func planRow(_ summary: SupervisorStore.PlanUsageSummary) -> some View {
+        let pct = summary.remainingPercent ?? 0
+        let tint: Color = {
+            if !summary.configured || summary.remainingPercent == nil {
+                return DS.Palette.textTertiary.opacity(0.35)
+            }
+            if pct <= 15 { return DS.Palette.error }
+            if pct <= 35 { return DS.Palette.stale }
+            return DS.Palette.success
+        }()
+        let isFeatured = supervisor.resolvedFeaturedUsagePlan == summary.plan
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(summary.plan.displayName)
+                    .interfaceFont(size: 12, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                if isFeatured {
+                    Text("横条显示")
+                        .interfaceFont(size: 9.5, weight: .medium)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule()
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                Spacer(minLength: 4)
+                Text(summary.valueLabel)
+                    .font(DS.Font.mono(11))
+                    .monospacedDigit()
+                    .foregroundStyle(summary.configured ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+            }
+
+            UsageProgressTrack(remainingPercent: summary.remainingPercent ?? 0, tint: tint)
+                .frame(height: 4.5)
+
+            if let detail = summary.detailLine {
+                Text(detail)
+                    .font(DS.Font.mono(10))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
     }
 }
