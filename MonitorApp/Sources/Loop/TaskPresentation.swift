@@ -549,3 +549,32 @@ extension ObservedTask {
         }.map(\.element)
     }
 }
+
+// MARK: - Managed long-running jobs
+
+extension ObservedTask {
+    /// The provider turn ended but its child jobs are still alive. `state` stays
+    /// `RUNNING`, so the task remains in Active and keeps the 2s poll cadence.
+    var waitsOnJobs: Bool { stage == "WAITING_JOBS" }
+
+    var activeJobs: [ManagedJob] { jobs.filter(\.isActive) }
+
+    /// Distinct subtitle while a task waits on jobs. The server already projects a
+    /// running job's name/percentage into `current_activity.label`; fall back to a
+    /// local summary so the UI never shows the generic "Thinking..." footer.
+    var jobActivitySummary: String? {
+        guard waitsOnJobs else { return nil }
+        let label = currentActivity.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !label.isEmpty, label != "Waiting for jobs" { return label }
+        let active = activeJobs
+        guard !active.isEmpty else { return label.isEmpty ? "Waiting for jobs" : label }
+        if active.count == 1, let job = active.first {
+            if let progress = job.progressText {
+                return "Running job \(job.name) · \(progress)"
+            }
+            return "Running job \(job.name)"
+        }
+        let names = active.map(\.name).joined(separator: ", ")
+        return "\(active.count) jobs running · \(names)"
+    }
+}

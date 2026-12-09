@@ -569,6 +569,11 @@ private struct ActivityContentView: View {
                 }
             }
             let statusText: String = {
+                // A WAITING_JOBS task is alive but no longer thinking: the agent
+                // turn ended and child jobs own the remaining work.
+                if let jobSummary = section.turn.jobActivitySummary {
+                    return jobSummary
+                }
                 if !hasAgentOutput {
                     return section.transcript.liveThinking
                         ? "Thinking..."

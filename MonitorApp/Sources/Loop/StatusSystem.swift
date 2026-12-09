@@ -59,6 +59,28 @@ enum StatusGlyph {
     case spinner, circleMinus, squareCross, circleCheck, slash, triangle, dashedRing
 }
 
+extension ManagedJobStatus {
+    var color: Color {
+        switch self {
+        case .starting, .running: return DS.Palette.running
+        case .completed: return DS.Palette.success
+        case .failed: return DS.Palette.error
+        case .cancelled, .unknown: return DS.Palette.unknown
+        }
+    }
+
+    /// Same shape-per-state rule as `MonitorStatus`: status never relies on colour.
+    var glyph: StatusGlyph {
+        switch self {
+        case .starting, .running: return .spinner
+        case .completed: return .circleCheck
+        case .failed: return .squareCross
+        case .cancelled: return .slash
+        case .unknown: return .dashedRing
+        }
+    }
+}
+
 // MARK: - Observer → UI status mapping
 
 extension ObservedTask {
@@ -70,7 +92,10 @@ extension ObservedTask {
             Date().timeIntervalSince1970 >= (observationLivenessValidUntil ?? 0)) { return "更新延迟 · 显示上次状态" }
         return nil
     }
-    var statusLabel: String { observationId == nil ? monitorStatus.label : stage.capitalized }
+    var statusLabel: String {
+        if waitsOnJobs { return jobActivitySummary ?? "Running jobs" }
+        return observationId == nil ? monitorStatus.label : stage.capitalized
+    }
     var hasCanonicalTerminalState: Bool {
         ["COMPLETED", "IN_REVIEW", "FAILED", "CANCELLED", "STOPPED"].contains(state)
     }

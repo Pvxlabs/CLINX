@@ -73,6 +73,9 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     public var tmuxSession: String? = nil
     public var attachCommand: String? = nil
     public var attachNewCommand: String? = nil
+    /// Managed long-running child jobs. Only `GET /v1/tasks/{ref}` projects
+    /// `jobs`; list pages and older servers omit the key, which decodes as `[]`.
+    public let jobs: [ManagedJob]
 
     public init(
         schemaVersion: String,
@@ -114,7 +117,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         executionMode: String? = nil,
         tmuxSession: String? = nil,
         attachCommand: String? = nil,
-        attachNewCommand: String? = nil
+        attachNewCommand: String? = nil,
+        jobs: [ManagedJob] = []
     ) {
         self.schemaVersion = schemaVersion
         self.taskRef = taskRef
@@ -156,6 +160,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         self.tmuxSession = tmuxSession
         self.attachCommand = attachCommand
         self.attachNewCommand = attachNewCommand
+        self.jobs = jobs
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -166,7 +171,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         case hostOperations, hostOperationsHasMore, finalResult, artifacts, artifactsStatus
         case menuState, observationId, nativeConversation, codexUri, observationFreshness
         case observationLivenessReason, observationLivenessValidUntil
-        case executionMode, tmuxSession, attachCommand, attachNewCommand
+        case executionMode, tmuxSession, attachCommand, attachNewCommand, jobs
     }
 
     public init(from decoder: Decoder) throws {
@@ -217,6 +222,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         tmuxSession = try c.decodeIfPresent(String.self, forKey: .tmuxSession)
         attachCommand = try c.decodeIfPresent(String.self, forKey: .attachCommand)
         attachNewCommand = try c.decodeIfPresent(String.self, forKey: .attachNewCommand)
+        jobs = try c.decodeIfPresent([ManagedJob].self, forKey: .jobs) ?? []
     }
 }
 
@@ -417,5 +423,308 @@ public struct AppReleaseInfo: Codable, Sendable, Equatable {
         self.sizeBytes = sizeBytes
         self.publishedAt = publishedAt
         self.notes = notes
+    }
+}
+
+// MARK: - Managed long-running jobs (stage == "WAITING_JOBS")
+
+/// Arbitrary JSON carried by `jobs[].params|progress|metrics`. The server projects
+/// whatever the agent wrote; nothing here is interpreted as canonical task state.
+public enum JSONValue: Codable, Sendable, Equatable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null; return }
+        if let value = try? container.decode(Bool.self) { self = .bool(value); return }
+        if let value = try? container.decode(Double.self) { self = .number(value); return }
+        if let value = try? container.decode(String.self) { self = .string(value); return }
+        if let value = try? container.decode([JSONValue].self) { self = .array(value); return }
+        if let value = try? container.decode([String: JSONValue].self) { self = .object(value); return }
+        throw DecodingError.dataCorruptedError(in: container,
+                                               debugDescription: "Unsupported JSON value")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+}
+
+extension JSONValue {
+    /// One-line display text for grids and badges. Collections render as compact JSON.
+    public var displayText: String {
+        switch self {
+        case .null: return "—"
+        case .bool(let value): return value ? "true" : "false"
+        case .number(let value):
+            if value.isFinite, value.rounded() == value, abs(value) < 1e15 {
+                return String(Int64(value))
+            }
+            return String(value)
+        case .string(let value): return value
+        case .array, .object:
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard let data = try? encoder.encode(self),
+                  let text = String(data: data, encoding: .utf8) else { return "…" }
+            return text
+        }
+    }
+
+    public var doubleValue: Double? {
+        if case .number(let value) = self { return value }
+        return nil
+    }
+
+    public var intValue: Int? {
+        guard let value = doubleValue, value.isFinite, abs(value) < 1e15 else { return nil }
+        return Int(value.rounded())
+    }
+
+    public var stringValue: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+}
+
+/// `jobs[].state` — STARTING/RUNNING are active, the rest are terminal.
+public enum ManagedJobStatus: String, Sendable, Equatable {
+    case starting = "STARTING"
+    case running = "RUNNING"
+    case completed = "COMPLETED"
+    case failed = "FAILED"
+    case cancelled = "CANCELLED"
+    case unknown = "UNKNOWN"
+
+    public init(rawState: String?) {
+        switch rawState?.uppercased() {
+        case "STARTING": self = .starting
+        case "RUNNING": self = .running
+        case "COMPLETED": self = .completed
+        case "FAILED": self = .failed
+        case "CANCELLED": self = .cancelled
+        default: self = .unknown
+        }
+    }
+
+    public var isActive: Bool { self == .starting || self == .running }
+    public var isTerminal: Bool { self == .completed || self == .failed || self == .cancelled }
+    public var label: String { rawValue }
+}
+
+/// One sorted key/value row from `jobs[].params` or `jobs[].metrics`.
+public struct ManagedJobDisplayRow: Sendable, Equatable, Identifiable {
+    public var id: String { key }
+    public let key: String
+    public let value: String
+
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
+    }
+}
+
+/// One verified entry of `expected_artifacts`.
+public struct ManagedJobArtifact: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { path }
+    public let path: String
+    public let exists: Bool
+    public let bytes: Int64?
+    public let ok: Bool
+
+    public init(path: String, exists: Bool, bytes: Int64?, ok: Bool) {
+        self.path = path
+        self.exists = exists
+        self.bytes = bytes
+        self.ok = ok
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        exists = try container.decodeIfPresent(Bool.self, forKey: .exists) ?? false
+        bytes = try container.decodeIfPresent(Int64.self, forKey: .bytes)
+        // `ok` is server-derived (exists && bytes > 0); recompute for older payloads.
+        ok = try container.decodeIfPresent(Bool.self, forKey: .ok)
+            ?? (exists && (bytes ?? 0) > 0)
+    }
+
+    public var displayName: String {
+        let last = (path as NSString).lastPathComponent
+        return last.isEmpty ? path : last
+    }
+
+    public var bytesText: String? { bytes.map(ManagedJob.formatBytes) }
+}
+
+/// A managed child job projected by `GET /v1/tasks/{ref}`.
+public struct ManagedJob: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { jobRef }
+    public let jobRef: String
+    public let name: String
+    public let command: String?
+    public let cwd: String?
+    public let state: String
+    public let pid: Int?
+    public let pgid: Int?
+    public let exitCode: Int?
+    public let cpuPct: Double?
+    public let rssBytes: Int64?
+    public let elapsedSeconds: Int?
+    public let params: JSONValue?
+    public let progress: JSONValue?
+    public let metrics: JSONValue?
+    public let expectedArtifacts: [ManagedJobArtifact]
+    public let logPath: String?
+    public let logTail: String
+    public let startedAt: String?
+    public let updatedAt: String?
+    public let completedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case jobRef, name, command, cwd, state, pid, pgid, exitCode
+        case cpuPct, rssBytes, elapsedSeconds, params, progress, metrics
+        case expectedArtifacts, logPath, logTail, startedAt, updatedAt, completedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        jobRef = try container.decodeIfPresent(String.self, forKey: .jobRef) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "job"
+        command = try container.decodeIfPresent(String.self, forKey: .command)
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
+        state = try container.decodeIfPresent(String.self, forKey: .state) ?? "UNKNOWN"
+        pid = try container.decodeIfPresent(Int.self, forKey: .pid)
+        pgid = try container.decodeIfPresent(Int.self, forKey: .pgid)
+        exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
+        cpuPct = try container.decodeIfPresent(Double.self, forKey: .cpuPct)
+        rssBytes = try container.decodeIfPresent(Int64.self, forKey: .rssBytes)
+        elapsedSeconds = try container.decodeIfPresent(Int.self, forKey: .elapsedSeconds)
+        params = try container.decodeIfPresent(JSONValue.self, forKey: .params)
+        progress = try container.decodeIfPresent(JSONValue.self, forKey: .progress)
+        metrics = try container.decodeIfPresent(JSONValue.self, forKey: .metrics)
+        expectedArtifacts = try container.decodeIfPresent([ManagedJobArtifact].self,
+                                                          forKey: .expectedArtifacts) ?? []
+        logPath = try container.decodeIfPresent(String.self, forKey: .logPath)
+        logTail = try container.decodeIfPresent(String.self, forKey: .logTail) ?? ""
+        startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+        completedAt = try container.decodeIfPresent(String.self, forKey: .completedAt)
+    }
+}
+
+extension ManagedJob {
+    public var status: ManagedJobStatus { ManagedJobStatus(rawState: state) }
+    public var isActive: Bool { status.isActive }
+    public var isTerminal: Bool { status.isTerminal }
+
+    private var progressObject: [String: JSONValue]? {
+        if case .object(let object)? = progress { return object }
+        return nil
+    }
+
+    private func firstInt(_ keys: [String]) -> Int? {
+        for key in keys {
+            if let value = progressObject?[key]?.intValue { return value }
+        }
+        return nil
+    }
+
+    private func firstDouble(_ keys: [String]) -> Double? {
+        for key in keys {
+            if let value = progressObject?[key]?.doubleValue, value.isFinite { return value }
+        }
+        return nil
+    }
+
+    private func firstString(_ keys: [String]) -> String? {
+        for key in keys {
+            if let value = progressObject?[key]?.stringValue,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return value }
+        }
+        return nil
+    }
+
+    /// Counter keys mirror `jobs::progress_counters` on the server.
+    public var progressDone: Int? { firstInt(["done", "current", "completed", "step"]) }
+    public var progressTotal: Int? { firstInt(["total", "steps"]) }
+
+    /// `done/total` first, then `fraction` (0…1), then `pct`/`percent` (0…100).
+    public var progressFraction: Double? {
+        if let done = progressDone, let total = progressTotal, total > 0 {
+            return min(1, max(0, Double(done) / Double(total)))
+        }
+        if let fraction = firstDouble(["fraction"]) {
+            return min(1, max(0, fraction))
+        }
+        if let percent = firstDouble(["pct", "percent"]) {
+            return min(1, max(0, percent / 100))
+        }
+        return nil
+    }
+
+    public var progressLabel: String? {
+        firstString(["label", "stage", "phase", "detail", "message"])
+    }
+
+    /// `1/3 · segA · 33%` when the job reported structured progress.
+    public var progressText: String? {
+        var parts: [String] = []
+        if let done = progressDone, let total = progressTotal {
+            parts.append("\(done)/\(total)")
+        }
+        if let label = progressLabel, label != name { parts.append(label) }
+        if let fraction = progressFraction {
+            parts.append("\(Int((fraction * 100).rounded()))%")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public var cpuText: String? {
+        guard let cpuPct, cpuPct.isFinite else { return nil }
+        return String(format: "%.0f%%", cpuPct)
+    }
+
+    public var rssText: String? { rssBytes.map(ManagedJob.formatBytes) }
+    public var elapsedText: String? { elapsedSeconds.map(ManagedJob.formatElapsed) }
+
+    /// Stable, sorted display rows for the Parameters/Metrics grids.
+    public var paramRows: [ManagedJobDisplayRow] { Self.rows(from: params) }
+    public var metricRows: [ManagedJobDisplayRow] { Self.rows(from: metrics) }
+
+    private static func rows(from value: JSONValue?) -> [ManagedJobDisplayRow] {
+        guard case .object(let object)? = value else { return [] }
+        return object.keys.sorted().map { key in
+            ManagedJobDisplayRow(key: key, value: object[key]?.displayText ?? "—")
+        }
+    }
+
+    public static func formatBytes(_ bytes: Int64) -> String {
+        let value = Double(bytes)
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1_048_576 { return String(format: "%.1f KB", value / 1024) }
+        if bytes < 1_073_741_824 { return String(format: "%.1f MB", value / 1_048_576) }
+        return String(format: "%.2f GB", value / 1_073_741_824)
+    }
+
+    public static func formatElapsed(_ seconds: Int) -> String {
+        let total = max(0, seconds)
+        if total < 60 { return "\(total)s" }
+        let minutes = total / 60
+        if minutes < 60 { return String(format: "%dm %02ds", minutes, total % 60) }
+        return String(format: "%dh %02dm", minutes / 60, minutes % 60)
     }
 }
