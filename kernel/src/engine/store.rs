@@ -882,7 +882,7 @@ impl Store {
         } else {
             let base_effective = model::compose_prompt(&prompt, parent.as_ref());
             crate::engine::memory::inject_memory_into_prompt(
-                &crate::engine::memory::memory_root(),
+                &crate::engine::memory::memory_root_for_db(&self.path),
                 Some(&project),
                 &base_effective,
                 crate::engine::memory::DEFAULT_PROMPT_MEMORY_CHARS,

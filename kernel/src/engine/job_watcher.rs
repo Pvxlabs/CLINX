@@ -79,6 +79,7 @@ fn run(store: Arc<Store>, stop: Arc<AtomicBool>) {
 /// One sampler pass. Public so tests can drive the transition deterministically
 /// without waiting on the two-second loop.
 pub fn tick(store: &Store, state: &mut WatchState) -> Result<()> {
+    let _ = adopt_untracked_workloads(store);
     sample_active(store, state)?;
     resume_waiting(store)?;
     Ok(())
@@ -118,14 +119,26 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
             }
         }
 
-        let progress = job
+        let mut progress = job
             .progress_file
             .as_deref()
             .and_then(jobs::read_telemetry_file);
-        let metrics = job
+        let mut metrics = job
             .metrics_file
             .as_deref()
             .and_then(jobs::read_telemetry_file);
+        let mut synth_failed = false;
+        if progress.is_none() || metrics.is_none() {
+            let active_leaf = active_descendant_summary(job.pid, job.pgid);
+            let (syn_p, syn_m, failed_flag) = jobs::synthesize_flywheel_or_dir_telemetry(
+                &job.command,
+                &job.cwd,
+                active_leaf.as_deref(),
+            );
+            synth_failed = failed_flag;
+            if progress.is_none() { progress = syn_p; }
+            if metrics.is_none() { metrics = syn_m; }
+        }
 
         if observed_alive == Some(true) && job.state == model::JOB_STARTING {
             store.update_job_telemetry(
@@ -155,6 +168,9 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
             )?;
         }
 
+        if metrics.is_some() && metrics.as_deref() != job.metrics_json.as_deref() {
+            let _ = store.sync_experiment_from_job(&job.job_ref);
+        }
         let changed = progress.as_deref() != job.progress_json.as_deref()
             || metrics.as_deref() != job.metrics_json.as_deref();
         let due = state
@@ -191,7 +207,7 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
         let eff_progress = progress.as_deref().or(job.progress_json.as_deref());
         let eff_metrics = metrics.as_deref().or(job.metrics_json.as_deref());
         if let Some(reason) = check_prune_rule(job.params_json.as_deref(), eff_progress, eff_metrics) {
-            jobs::terminate_group(job.pgid);
+            jobs::terminate_job(job.pid, job.pgid);
             store.cancel_job(&job.job_ref)?;
             state.dead_since.remove(&job.job_ref);
             state.cpu.remove(&job.job_ref);
@@ -212,28 +228,384 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
         }
 
         if observed_alive == Some(false) {
-            let first = *state.dead_since.entry(job.job_ref.clone()).or_insert(now);
-            if now.duration_since(first) >= DEAD_GRACE {
-                store.finish_job(&job.job_ref, model::JOB_FAILED, Some(-1))?;
+            if is_adopted_job(job.params_json.as_deref()) {
+                let (final_state, exit_code, event_kind) = if synth_failed {
+                    (model::JOB_FAILED, 1_i64, "job.failed")
+                } else {
+                    (model::JOB_COMPLETED, 0_i64, "job.completed")
+                };
+                store.finish_job(&job.job_ref, final_state, Some(exit_code))?;
                 state.dead_since.remove(&job.job_ref);
                 state.cpu.remove(&job.job_ref);
+                state.progress_at.remove(&job.job_ref);
                 let _ = store.append_event(
                     &job.task_ref,
                     job.execution_ref.as_deref(),
-                    "job.failed",
+                    event_kind,
                     "exact",
                     None,
-                    &json!({
-                        "job_ref": job.job_ref,
-                        "name": job.name,
-                        "exit_code": -1,
-                        "reason": "PROCESS_DIED_WITHOUT_SUPERVISOR",
-                    }),
+                    &json!({"job_ref": job.job_ref, "name": job.name, "exit_code": exit_code, "adopted": true}),
                 );
+            } else {
+                let first = *state.dead_since.entry(job.job_ref.clone()).or_insert(now);
+                if now.duration_since(first) >= DEAD_GRACE {
+                    store.finish_job(&job.job_ref, model::JOB_FAILED, Some(-1))?;
+                    state.dead_since.remove(&job.job_ref);
+                    state.cpu.remove(&job.job_ref);
+                    let _ = store.append_event(
+                        &job.task_ref,
+                        job.execution_ref.as_deref(),
+                        "job.failed",
+                        "exact",
+                        None,
+                        &json!({"job_ref": job.job_ref, "name": job.name, "exit_code": -1, "reason": "PROCESS_DIED_WITHOUT_SUPERVISOR"}),
+                    );
+                }
             }
         } else if observed_alive == Some(true) {
             state.dead_since.remove(&job.job_ref);
         }
+    }
+    Ok(())
+}
+
+
+const AUTO_ADOPT_MIN_AGE_SECS: u64 = 8;
+
+fn is_adopted_job(params_json: Option<&str>) -> bool {
+    params_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|v| v.get("adopted").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
+}
+
+struct ProcCandidate {
+    pid: i64,
+    ppid: i64,
+    pgrp: i64,
+    task_ref: String,
+    exec_ref: Option<String>,
+    argv: Vec<String>,
+    command: String,
+    exe_base: String,
+    cwd: String,
+    stdout_log: Option<String>,
+}
+
+fn is_excluded_wrapper_or_provider(exe_base: &str, argv: &[String]) -> bool {
+    let lower = exe_base.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "agy" | "agy.real" | "claude" | "claude-go" | "codex" | "language_server"
+            | "tmux" | "sh" | "bash" | "zsh" | "dash" | "fish" | "ssh" | "scp" | "sftp"
+            | "git" | "sleep" | "tail" | "head" | "cat" | "grep" | "rg" | "sed" | "awk"
+            | "tr" | "cut" | "sort" | "uniq" | "tee" | "watch" | "ps" | "top" | "less"
+            | "more" | "sqlite3" | "curl" | "loop-engine" | "loop-job" | "loop-exp"
+            | "loop-ask" | "loop-mcp" | "loop-supervisor"
+    ) {
+        return true;
+    }
+    if (lower == "python" || lower == "python3" || lower.starts_with("python3."))
+        && argv.get(1).is_some_and(|a| a == "-c" || a == "-")
+    {
+        return true;
+    }
+    false
+}
+
+fn system_uptime_ticks() -> Option<u64> {
+    let raw = std::fs::read_to_string("/proc/uptime").ok()?;
+    let secs: f64 = raw.split_whitespace().next()?.parse().ok()?;
+    (secs.is_finite() && secs > 0.0).then(|| (secs * 100.0) as u64)
+}
+
+fn parse_proc_stat_full(pid: i64) -> Option<(i64, i64, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = text.get(text.rfind(')')? + 1..)?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(2)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
+fn read_proc_environ_vars(pid: i64) -> Option<(String, Option<String>, bool)> {
+    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    if bytes.is_empty() { return None; }
+    let mut task_ref = None;
+    let mut exec_ref = None;
+    let mut has_job_ref = false;
+    for entry in bytes.split(|&b| b == 0) {
+        if let Some(val) = entry.strip_prefix(b"LOOP_TASK_REF=") {
+            let s = String::from_utf8_lossy(val).trim().to_owned();
+            if !s.is_empty() { task_ref = Some(s); }
+        } else if let Some(val) = entry.strip_prefix(b"LOOP_EXECUTION_REF=") {
+            let s = String::from_utf8_lossy(val).trim().to_owned();
+            if !s.is_empty() { exec_ref = Some(s); }
+        } else if let Some(val) = entry.strip_prefix(b"LOOP_JOB_REF=") && !val.is_empty() {
+            has_job_ref = true;
+        }
+    }
+    task_ref.map(|t| (t, exec_ref, has_job_ref))
+}
+
+fn read_proc_argv(pid: i64) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|bytes| {
+            bytes.split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn derive_workload_display_name(exe_base: &str, argv: &[String]) -> String {
+    let lower = exe_base.to_ascii_lowercase();
+    let script_idx = if lower == "python" || lower == "python3" || lower.starts_with("python3.") || lower == "uv" || lower == "node" {
+        argv.iter().enumerate().skip(1).find(|(_, a)| !a.starts_with('-')).map(|(i, _)| i)
+    } else { None };
+    let primary = if let Some(idx) = script_idx {
+        std::path::Path::new(&argv[idx])
+            .file_stem()
+            .or_else(|| std::path::Path::new(&argv[idx]).file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or(exe_base)
+            .to_owned()
+    } else if lower == "cargo" {
+        format!("cargo {}", argv.get(1).map(String::as_str).unwrap_or("run"))
+    } else {
+        exe_base.to_owned()
+    };
+    for (i, tok) in argv.iter().enumerate() {
+        if (tok == "--run-id" || tok == "--strategy" || tok == "--tag")
+            && let Some(val) = argv.get(i + 1) && !val.is_empty()
+        {
+            return format!("{primary} · {val}");
+        }
+        for prefix in ["--run-id=", "--strategy=", "--tag="] {
+            if let Some(val) = tok.strip_prefix(prefix) && !val.is_empty() {
+                return format!("{primary} · {val}");
+            }
+        }
+    }
+    if lower == "cargo"
+        && let Some(pos) = argv.iter().position(|a| a == "-p" || a == "--package")
+        && let Some(pkg) = argv.get(pos + 1)
+    {
+        return format!("{primary} · {pkg}");
+    }
+    primary
+}
+
+fn extract_out_artifacts(argv: &[String], cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, tok) in argv.iter().enumerate() {
+        let candidate = if tok == "--out" || tok == "--output" {
+            argv.get(i + 1).map(String::as_str)
+        } else {
+            tok.strip_prefix("--out=").or_else(|| tok.strip_prefix("--output="))
+        };
+        if let Some(raw) = candidate {
+            let trimmed = raw.trim_matches(|c| c == '"' || c == '\'');
+            if !trimmed.is_empty() {
+                let p = std::path::Path::new(trimmed);
+                let resolved = if p.is_absolute() { p.to_path_buf() } else { std::path::Path::new(cwd).join(p) };
+                let s = resolved.to_string_lossy().into_owned();
+                if !out.contains(&s) { out.push(s); }
+            }
+        }
+    }
+    out
+}
+
+fn active_descendant_summary(root_pid: Option<i64>, pgid: Option<i64>) -> Option<String> {
+    let pids: Vec<i64> = if let Some(g) = pgid.filter(|&v| v > 1) {
+        let entries = std::fs::read_dir("/proc").ok()?;
+        entries.flatten()
+            .filter_map(|e| e.file_name().into_string().ok()?.parse::<i64>().ok())
+            .filter(|&p| Some(p) != root_pid && parse_proc_stat_full(p).is_some_and(|(_, grp, _)| grp == g))
+            .collect()
+    } else if let Some(root) = root_pid.filter(|&v| v > 1) {
+        jobs::proc_subtree_pids(root).into_iter().filter(|&p| p != root).collect()
+    } else {
+        return None;
+    };
+    let mut best: Option<(i64, String)> = None;
+    for p in pids {
+        let argv = read_proc_argv(p);
+        let Some(first) = argv.first() else { continue };
+        let base = std::path::Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or(first);
+        if is_excluded_wrapper_or_provider(base, &argv) { continue; }
+        let mut label = derive_workload_display_name(base, &argv);
+        if let Some(pos) = argv.iter().position(|a| a == "--threads" || a == "-j")
+            && let Some(th) = argv.get(pos + 1)
+        {
+            label.push_str(&format!(" ({th}t)"));
+        }
+        if best.as_ref().is_none_or(|(prev_p, _)| p > *prev_p) {
+            best = Some((p, label));
+        }
+    }
+    best.map(|(_, l)| l)
+}
+
+fn match_provider_background_log(store: &Store, task_ref: &str, command: &str) -> Option<String> {
+    let events = store.recent_events(task_ref, 80).ok()?;
+    let needle = command
+        .split_whitespace()
+        .find(|tok| tok.ends_with(".py") || tok.ends_with(".sh") || tok.contains("hft-replay") || tok.contains("orion-sim") || tok.contains("flywheel_cli") || tok.contains("cargo"))
+        .unwrap_or("");
+    let mut fallback = None;
+    for ev in events.iter().rev() {
+        if ev.kind != "provider.user.tool_result" || !ev.payload.contains("file:///") { continue; }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&ev.payload) else { continue };
+        let content = val.get("content").and_then(serde_json::Value::as_str).unwrap_or("");
+        let Some(idx) = content.find("file:///") else { continue };
+        let log_path = content[idx + "file://".len()..].lines().next().unwrap_or("").trim();
+        if log_path.is_empty() || !std::path::Path::new(log_path).is_file() { continue; }
+        if !needle.is_empty() && content.contains(needle) {
+            return Some(log_path.to_owned());
+        }
+        if fallback.is_none() { fallback = Some(log_path.to_owned()); }
+    }
+    fallback
+}
+
+fn adopt_untracked_workloads(store: &Store) -> Result<()> {
+    let active_tasks = store.list_tasks("active", 64, 0)?;
+    let running_refs: std::collections::HashSet<String> = active_tasks
+        .iter()
+        .filter(|t| t.state == model::TASK_RUNNING)
+        .map(|t| t.task_ref.clone())
+        .collect();
+    if running_refs.is_empty() { return Ok(()); }
+    let Some(uptime_ticks) = system_uptime_ticks() else { return Ok(()); };
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Ok(()); };
+
+    let mut provider_pgrps: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut candidates: Vec<ProcCandidate> = Vec::new();
+
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Ok(pid) = name.parse::<i64>() else { continue };
+        let Some((raw_task_ref, raw_exec_ref, has_job_ref)) = read_proc_environ_vars(pid) else { continue };
+        if has_job_ref { continue; }
+        let Some((ppid, pgrp, starttime)) = parse_proc_stat_full(pid) else { continue };
+        let argv = read_proc_argv(pid);
+        let Some(first) = argv.first() else { continue };
+        let exe_base = std::path::Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or(first).to_owned();
+        if is_excluded_wrapper_or_provider(&exe_base, &argv) {
+            if matches!(exe_base.to_ascii_lowercase().as_str(), "agy" | "agy.real" | "claude" | "claude-go" | "tmux") {
+                provider_pgrps.insert(pgrp);
+            }
+            continue;
+        }
+        if uptime_ticks.saturating_sub(starttime) / 100 < AUTO_ADOPT_MIN_AGE_SECS { continue; }
+        let (resolved_task, resolved_exec) = if running_refs.contains(&raw_task_ref) {
+            (raw_task_ref, raw_exec_ref)
+        } else if let Ok((active_ref, active_exec)) = store.resolve_active_turn_refs(&raw_task_ref, raw_exec_ref.as_deref())
+            && running_refs.contains(&active_ref)
+        {
+            (active_ref, active_exec)
+        } else {
+            continue;
+        };
+        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "/tmp".to_owned());
+        let stdout_log = std::fs::read_link(format!("/proc/{pid}/fd/1"))
+            .ok().map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| !p.starts_with("/dev/") && !p.starts_with("pipe:") && !p.starts_with("socket:") && std::path::Path::new(p).is_file());
+        candidates.push(ProcCandidate {
+            pid, ppid, pgrp, task_ref: resolved_task, exec_ref: resolved_exec,
+            command: argv.join(" "), exe_base, argv, cwd, stdout_log,
+        });
+    }
+    if candidates.is_empty() { return Ok(()); }
+
+    let cand_pids: std::collections::HashSet<(String, i64)> =
+        candidates.iter().map(|c| (c.task_ref.clone(), c.pid)).collect();
+
+    for cand in &candidates {
+        if cand_pids.contains(&(cand.task_ref.clone(), cand.ppid)) { continue; }
+        let existing = store.list_jobs_for_task(&cand.task_ref)?;
+        let short_task: String = cand.task_ref.strip_prefix("tsk_").unwrap_or(&cand.task_ref).chars().take(8).collect();
+        let job_ref = format!("job_auto_{short_task}_{}", cand.pid);
+        let isolated_pgid = (cand.pgrp > 1 && !provider_pgrps.contains(&cand.pgrp)).then_some(cand.pgrp);
+        if existing.iter().any(|j| {
+            j.job_ref == job_ref || (model::job_active(&j.state) && (j.pid == Some(cand.pid) || (isolated_pgid.is_some() && j.pgid == isolated_pgid)))
+        }) {
+            continue;
+        }
+        let mut artifacts = extract_out_artifacts(&cand.argv, &cand.cwd);
+        for other in &candidates {
+            if other.task_ref == cand.task_ref && other.pid != cand.pid
+                && (isolated_pgid.is_some_and(|g| other.pgrp == g) || other.ppid == cand.pid)
+            {
+                for art in extract_out_artifacts(&other.argv, &other.cwd) {
+                    if !artifacts.contains(&art) { artifacts.push(art); }
+                }
+            }
+        }
+        let expected_artifacts_json = (!artifacts.is_empty()).then(|| serde_json::to_string(&artifacts).unwrap_or_default());
+        let log_path = cand.stdout_log.clone().or_else(|| match_provider_background_log(store, &cand.task_ref, &cand.command));
+        let name = derive_workload_display_name(&cand.exe_base, &cand.argv);
+        let started_at = model::now();
+        let params_json = Some(json!({"adopted": true, "source": "auto_adopt"}).to_string());
+
+        store.register_job(&crate::engine::store::JobRegistration {
+            job_ref: job_ref.clone(),
+            task_ref: cand.task_ref.clone(),
+            execution_ref: cand.exec_ref.clone(),
+            name: name.clone(),
+            command: cand.command.clone(),
+            cwd: cand.cwd.clone(),
+            pid: Some(cand.pid),
+            pgid: isolated_pgid,
+            state: model::JOB_RUNNING.into(),
+            log_path,
+            params_json: params_json.clone(),
+            progress_file: None,
+            metrics_file: None,
+            expected_artifacts_json,
+            on_complete_prompt: None,
+            started_at: started_at.clone(),
+        })?;
+
+        if let Some(tag) = experiments::infer_strategy_tag(&name, &cand.command, &cand.cwd) {
+            let (workspace, project) = match store.get_task(&cand.task_ref).ok().flatten() {
+                Some(t) => (t.workspace, t.project),
+                None => (cand.cwd.clone(), model::project_name(std::path::Path::new(&cand.cwd))),
+            };
+            let git = experiments::capture_git_snapshot(std::path::Path::new(&cand.cwd));
+            let _ = store.upsert_experiment(&crate::engine::store::ExperimentWrite {
+                job_ref: job_ref.clone(),
+                task_ref: cand.task_ref.clone(),
+                workspace,
+                project,
+                name: name.clone(),
+                strategy_tag: Some(tag),
+                hypothesis: None,
+                command: cand.command.clone(),
+                cwd: cand.cwd.clone(),
+                git_sha: git.sha,
+                git_branch: git.branch,
+                git_dirty: git.dirty,
+                state: model::JOB_RUNNING.into(),
+                exit_code: None,
+                duration_seconds: None,
+                params_json,
+                metrics_json: None,
+                artifacts_json: None,
+                created_at: started_at,
+                completed_at: None,
+            });
+        }
+        let _ = store.append_event(
+            &cand.task_ref,
+            cand.exec_ref.as_deref(),
+            "job.adopted",
+            "exact",
+            None,
+            &json!({"job_ref": job_ref, "name": name, "pid": cand.pid, "pgid": isolated_pgid}),
+        );
     }
     Ok(())
 }
@@ -536,5 +908,40 @@ mod tests {
             store.get_job("job_prune").unwrap().unwrap().state,
             model::JOB_CANCELLED
         );
+    }
+
+    #[test]
+    fn adopted_job_completes_cleanly_when_process_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        store
+            .register_job(&JobRegistration {
+                job_ref: "job_auto_1".into(),
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                name: "flywheel_cli · 20261210_phase3".into(),
+                command: "python3 flywheel_cli.py run --run-id 20261210_phase3".into(),
+                cwd: dir.path().display().to_string(),
+                pid: Some(2_147_483_646),
+                pgid: None,
+                state: model::JOB_RUNNING.into(),
+                log_path: None,
+                params_json: Some(r#"{"adopted":true,"source":"auto_adopt"}"#.into()),
+                progress_file: None,
+                metrics_file: None,
+                expected_artifacts_json: None,
+                on_complete_prompt: None,
+                started_at: model::now(),
+            })
+            .unwrap();
+
+        let mut state = WatchState::default();
+        tick(&store, &mut state).unwrap();
+        let finished = store.get_job("job_auto_1").unwrap().unwrap();
+        assert_eq!(finished.state, model::JOB_COMPLETED);
+        assert_eq!(finished.exit_code, Some(0));
+        assert_eq!(store.get_task(&task.task_ref).unwrap().unwrap().state, model::TASK_RUNNING);
     }
 }

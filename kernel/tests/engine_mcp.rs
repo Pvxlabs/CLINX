@@ -29,17 +29,32 @@ fn registry_exposes_nine_tools_with_wait_and_event_defaults() {
         names,
         vec![
             "loop_submit_task",
+            "loop_resolve_workspace",
             "loop_list_tasks",
             "loop_get_task",
             "loop_get_events",
             "loop_wait_task",
             "loop_cancel_task",
+            "loop_ask_user",
             "loop_send_input",
             "loop_peek_pane",
             "loop_engine_status",
             "loop_exec",
             "loop_exec_read",
-            "loop_exec_stop"
+            "loop_exec_stop",
+            "loop_supervisor_triage",
+            "loop_supervisor_run",
+            "loop_supervisor_supervise",
+            "loop_supervisor_usage",
+            "loop_supervisor_route",
+            "loop_supervisor_escalate",
+            "loop_memory_read",
+            "loop_memory_write",
+            "loop_memory_sync",
+            "loop_memory_edit",
+            "loop_memory_delete",
+            "loop_memory_restore",
+            "loop_memory_prompt_preview"
         ]
     );
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();

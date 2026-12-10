@@ -475,6 +475,19 @@ struct WorkspacePaneView: View {
     private func conversation(_ latest: ObservedTask) -> some View {
         let turns = store.conversationTurns(for: latest)
         let threadID = store.threadIdentity(for: latest)
+        let threadJobs: [ManagedJob] = {
+            var byRef: [String: ManagedJob] = [:]
+            var order: [String] = []
+            for turn in turns {
+                for job in turn.jobs {
+                    if byRef[job.jobRef] == nil {
+                        order.append(job.jobRef)
+                    }
+                    byRef[job.jobRef] = job
+                }
+            }
+            return order.compactMap { byRef[$0] }
+        }()
 
         return VStack(spacing: 0) {
             if let blocker = latest.blocker {
@@ -486,8 +499,8 @@ struct WorkspacePaneView: View {
                     .opacity(isDimmed ? 0.50 : 1.0)
             }
 
-            if !latest.jobs.isEmpty {
-                ManagedJobsPanelView(jobs: latest.jobs, onCancel: { job in
+            if !threadJobs.isEmpty {
+                ManagedJobsPanelView(jobs: threadJobs, onCancel: { job in
                     let target = dispatch.targetForTask(latest)
                     let message = await ManagedJobCancellation.cancel(job, on: target)
                     await store.refresh()

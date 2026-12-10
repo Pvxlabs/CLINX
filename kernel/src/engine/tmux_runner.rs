@@ -640,7 +640,11 @@ fn run_claude(
         ClaudeMode::Fresh => effective_prompt.to_owned(),
     };
     store.set_effective_prompt(&task.task_ref, &prompt_text)?;
-    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &prompt_text)?;
+    let wire_prompt = match &mode {
+        ClaudeMode::Fresh => crate::engine::memory::with_runtime_capabilities(&prompt_text),
+        _ => prompt_text.clone(),
+    };
+    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &wire_prompt)?;
 
     let (session_id, argv, tailer) = match &mode {
         ClaudeMode::FastPath { session_id } | ClaudeMode::Native { session_id } => {
@@ -1139,7 +1143,11 @@ fn run_agy(
         AgyMode::Fresh { .. } => effective_prompt.to_owned(),
     };
     store.set_effective_prompt(&task.task_ref, &prompt_text)?;
-    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &prompt_text)?;
+    let wire_prompt = match &mode {
+        AgyMode::Fresh { .. } => crate::engine::memory::with_runtime_capabilities(&prompt_text),
+        _ => prompt_text.clone(),
+    };
+    let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &wire_prompt)?;
     let workspace = Path::new(&task.workspace);
     let sink = match &mode {
         AgyMode::FastPath { sink, .. } => sink.clone(),

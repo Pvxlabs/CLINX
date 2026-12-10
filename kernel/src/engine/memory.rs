@@ -80,6 +80,19 @@ pub struct SyncReport {
 }
 
 /// Root directory for Loop's shared Markdown memory on this machine.
+/// Resolve the memory directory colocated with a specific `engine.sqlite3` path
+/// (respecting `LOOP_MEMORY_DIR` when explicitly set). Keeps production at
+/// `~/.local/share/loop/memory` while isolating `TempDir` test stores from host memory.
+pub fn memory_root_for_db(db_path: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os("LOOP_MEMORY_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        return parent.join("memory");
+    }
+    memory_root()
+}
+
 pub fn memory_root() -> PathBuf {
     if let Some(custom) = std::env::var_os("LOOP_MEMORY_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(custom);
@@ -747,20 +760,42 @@ pub fn render_prompt_preview_with_query(
     })
 }
 
-/// Compose a prompt with `[Loop Shared Memory]` injected before the user task.
+/// Concise unified runtime contract injected into fresh task prompts so agents in any
+/// workspace converge onto `loop-job` / `loop-exp` rather than ad-hoc polling or status silos.
+pub const RUNTIME_CAPABILITIES_BLOCK: &str = "\
+[Loop Runtime Capabilities]
+- Unified long-task & experiment spine (`loop-job` / `loop-exp`): launch >30s backtests, replays (`hft-replay`/`orion-sim`), GPU training, or sweeps via `loop-job run --name \"<title>\" [--tag <tag>] [--progress-file <p.json>] [--metrics-file <m.json>] -- <cmd>` (child scripts can self-report via `loop-job update --progress <json> --metrics <json>`), and query/annotate history via `loop-exp list|show|compare|note`. Reuse this shared pipeline instead of ad-hoc polling loops or separate status files.";
+
+/// Compose a prompt with `[Loop Shared Memory]` and `[Loop Runtime Capabilities]` injected before the user task.
 pub fn inject_memory_into_prompt(
     root: &Path,
     project: Option<&str>,
     prompt: &str,
     max_chars: usize,
 ) -> String {
-    if prompt.contains("[Loop Shared Memory") {
+    if prompt.contains("[Loop Shared Memory") || prompt.contains("[Loop Runtime Capabilities]") {
         return prompt.to_owned();
     }
     match render_prompt_context(root, project, prompt, max_chars) {
-        Some(block) => format!("{block}\n\n[User Task]\n{prompt}"),
+        Some(block) => format!("{block}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}"),
         None => prompt.to_owned(),
     }
+}
+
+/// Ensure fresh provider prompts carry `[Loop Runtime Capabilities]` even when
+/// cross-host shared memory is empty, without mutating `tasks.effective_prompt` at submit time.
+pub fn with_runtime_capabilities(prompt: &str) -> String {
+    if prompt.contains("[Loop Runtime Capabilities]") {
+        return prompt.to_owned();
+    }
+    if prompt.contains("[Loop Shared Memory")
+        && let Some(idx) = prompt.find("[User Task]")
+    {
+        let head = prompt[..idx].trim_end();
+        let tail = &prompt[idx..];
+        return format!("{head}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n{tail}");
+    }
+    format!("{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}")
 }
 
 /// Conflict-free bidirectional LWW merge of two memory Markdown files (`p620` / `imac` / `air`).
@@ -1013,10 +1048,10 @@ pub struct BackfillReport {
     pub tasks: Vec<BackfillTaskOutcome>,
 }
 
-/// Strip any previously injected `[Loop Shared Memory ...]\n\n[User Task]\n` header from a prompt
-/// so System 2 distills the actual user request instead of echoing prior memory lines.
+/// Strip any previously injected `[Loop Shared Memory ...]` / `[Loop Runtime Capabilities]`
+/// header before `[User Task]` so System 2 and UI projections see only the actual user request.
 pub fn strip_injected_memory_prefix(prompt: &str) -> &str {
-    if prompt.contains("[Loop Shared Memory")
+    if (prompt.contains("[Loop Shared Memory") || prompt.contains("[Loop Runtime Capabilities]"))
         && let Some(idx) = prompt.find("[User Task]")
     {
         return prompt[idx + "[User Task]".len()..].trim();

@@ -546,7 +546,7 @@ fn foreground(
     );
     store.register_job(&reg)?;
     record_experiment_start(&store, &reg, &options);
-    let mut command = command_for(&options)?;
+    let mut command = command_for(&options, job_ref)?;
     if options.log.is_some() {
         jobs::ensure_parent(log_path)?;
         let file = OpenOptions::new()
@@ -584,13 +584,14 @@ fn foreground(
     Ok(code)
 }
 
-fn command_for(options: &Options) -> Result<Command> {
+fn command_for(options: &Options, job_ref: &str) -> Result<Command> {
     let program = options
         .command
         .first()
         .ok_or_else(|| "JOB_COMMAND_REQUIRED".to_owned())?;
     let mut command = Command::new(program);
     command.args(&options.command[1..]);
+    command.env("LOOP_JOB_REF", job_ref);
     if let Some(cwd) = &options.cwd {
         command.current_dir(cwd);
     }
@@ -634,7 +635,7 @@ fn supervise(options: Options) -> Result<i32> {
     let stderr = file
         .try_clone()
         .map_err(|_| "JOB_LOG_UNAVAILABLE".to_owned())?;
-    let mut command = command_for(&options)?;
+    let mut command = command_for(&options, &job_ref)?;
     command
         .stdout(Stdio::from(file))
         .stderr(Stdio::from(stderr));
@@ -716,6 +717,12 @@ fn update(options: &Options) -> Result<i32> {
     let job_ref = options
         .job
         .clone()
+        .or_else(|| {
+            env::var("LOOP_JOB_REF")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
         .ok_or_else(|| "JOB_REF_REQUIRED".to_owned())?;
     let store = open_store(options)?;
     if store.get_job(&job_ref)?.is_none() {
@@ -761,7 +768,7 @@ fn cancel(options: &Options) -> Result<i32> {
         );
         return Ok(0);
     }
-    jobs::terminate_group(job.pgid);
+    jobs::terminate_job(job.pid, job.pgid);
     // The supervisor may observe the signal exit and write `FAILED` first; an
     // explicit cancel must own the final state.
     store.cancel_job(&job_ref)?;

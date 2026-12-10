@@ -78,6 +78,83 @@ pub fn terminate_group(pgid: Option<i64>) {
     }
 }
 
+fn signal_single(pid_value: i64, signal: rustix::process::Signal) {
+    if let Some(p) = pid(pid_value) {
+        let _ = rustix::process::kill_process(p, signal);
+    }
+}
+
+/// Terminate either an isolated process group (`pgid`) or, for an auto-adopted
+/// foreground child sharing the provider CLI's process group (`pgid == None`),
+/// only `root_pid` and its descendants.
+pub fn terminate_job(root_pid: Option<i64>, pgid: Option<i64>) {
+    if pgid.is_some_and(|g| g > 1) {
+        terminate_group(pgid);
+        return;
+    }
+    let Some(root) = root_pid.filter(|&p| p > 1) else {
+        return;
+    };
+    for &m in proc_subtree_pids(root).iter().rev() {
+        signal_single(m, rustix::process::Signal::TERM);
+    }
+    let deadline = std::time::Instant::now() + CANCEL_GRACE;
+    while process_alive(root) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for &m in proc_subtree_pids(root).iter().rev() {
+        if process_alive(m) {
+            signal_single(m, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// Collect `root_pid` and all live `/proc` descendants (BFS order).
+pub fn proc_subtree_pids(root_pid: i64) -> Vec<i64> {
+    if root_pid <= 1 {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return if process_alive(root_pid) { vec![root_pid] } else { Vec::new() };
+    };
+    let mut children: std::collections::HashMap<i64, Vec<i64>> = std::collections::HashMap::new();
+    let mut root_seen = false;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Ok(p) = name.parse::<i64>() else { continue };
+        if p == root_pid { root_seen = true; }
+        if let Some((ppid, _, _)) = proc_stat_ppid_pgrp_ticks(p) {
+            children.entry(ppid).or_default().push(p);
+        }
+    }
+    if !root_seen && !process_alive(root_pid) {
+        return Vec::new();
+    }
+    let mut out = vec![root_pid];
+    let mut idx = 0;
+    while idx < out.len() && out.len() < 512 {
+        let cur = out[idx];
+        idx += 1;
+        if let Some(kids) = children.get(&cur) {
+            for &k in kids {
+                if !out.contains(&k) { out.push(k); }
+            }
+        }
+    }
+    out
+}
+
+fn proc_stat_ppid_pgrp_ticks(pid_value: i64) -> Option<(i64, i64, u64)> {
+    let text = fs::read_to_string(format!("/proc/{pid_value}/stat")).ok()?;
+    let rest = text.get(text.rfind(')')? + 1..)?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let ppid: i64 = fields.get(1)?.parse().ok()?;
+    let pgrp: i64 = fields.get(2)?.parse().ok()?;
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some((ppid, pgrp, utime + stime))
+}
+
 /// Parse `(pgrp, utime + stime)` from `/proc/<pid>/stat`.
 fn proc_stat_pgrp_and_ticks(pid_value: i64) -> Option<(i64, u64)> {
     let text = fs::read_to_string(format!("/proc/{pid_value}/stat")).ok()?;
@@ -140,6 +217,26 @@ pub fn proc_group_sample(pid_value: Option<i64>, pgid_value: Option<i64>) -> Opt
         }
     }
     let pid_value = pid_value?;
+    let subtree = proc_subtree_pids(pid_value);
+    if subtree.len() > 1 {
+        let mut total_ticks: u64 = 0;
+        let mut total_rss: i64 = 0;
+        let mut saw_rss = false;
+        let mut matched = 0usize;
+        for member in subtree {
+            if let Some(ticks) = proc_cpu_ticks(member) {
+                matched += 1;
+                total_ticks = total_ticks.saturating_add(ticks);
+                if let Some(rss) = proc_rss_bytes(member) {
+                    total_rss = total_rss.saturating_add(rss);
+                    saw_rss = true;
+                }
+            }
+        }
+        if matched > 0 {
+            return Some((total_ticks, saw_rss.then_some(total_rss)));
+        }
+    }
     let ticks = proc_cpu_ticks(pid_value)?;
     Some((ticks, proc_rss_bytes(pid_value)))
 }
@@ -487,6 +584,215 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Bridge `loop_progress.json` / `STATUS.json` / `arena_summary.json` / `arena_verdict.json`
+/// directly into `ManagedJob`'s single unified `(progress_json, metrics_json, has_failed)` contract.
+pub fn synthesize_flywheel_or_dir_telemetry(
+    command: &str,
+    cwd: &str,
+    active_leaf: Option<&str>,
+) -> (Option<String>, Option<String>, bool) {
+    let Some(run_dir) = resolve_telemetry_run_dir(command, cwd) else {
+        return (None, None, false);
+    };
+    let explicit_progress = read_telemetry_file(&run_dir.join("loop_progress.json").to_string_lossy());
+    let explicit_metrics = read_telemetry_file(&run_dir.join("loop_metrics.json").to_string_lossy());
+    let status_val = fs::read_to_string(run_dir.join("STATUS.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let verdict_val = fs::read_to_string(run_dir.join("arena_verdict.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let arena_val = fs::read_to_string(run_dir.join("results").join("arena_summary.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+
+    if explicit_progress.is_some() && explicit_metrics.is_some() && status_val.is_none() {
+        return (explicit_progress, explicit_metrics, false);
+    }
+
+    let stage_catalog: [(&str, &str); 5] = [
+        ("01_sync_live_feedback", "01 Live Feedback"),
+        ("02_build_dataset", "02 Dataset"),
+        ("03_colab_train", "03 Colab GPU"),
+        ("04_golden_and_arena", "04 Arena"),
+        ("05_emit_report", "05 Verdict"),
+    ];
+
+    let mut lanes: Vec<Value> = Vec::new();
+    let mut done_stages = 0usize;
+    let mut total_stages = 0usize;
+    let mut current_label: Option<String> = None;
+    let mut has_failed = false;
+    let mut metrics_map = serde_json::Map::new();
+
+    if let Some(raw_steps) = status_val.as_ref().and_then(|v| v.get("steps")).and_then(Value::as_object) {
+        total_stages = stage_catalog.len();
+        for (prefix, label) in stage_catalog {
+            let matched = raw_steps.iter().find(|(k, _)| k.as_str() == prefix || k.starts_with(prefix));
+            let (raw_state, elapsed_sec, detail) = match matched {
+                Some((_, v)) => {
+                    let st = v.get("state").and_then(Value::as_str).unwrap_or("pending").to_ascii_lowercase();
+                    let det = v.get("detail").and_then(Value::as_object);
+                    let el = det.and_then(|d| d.get("total_elapsed_sec").or_else(|| d.get("elapsed_sec"))).and_then(Value::as_f64);
+                    (st, el, det)
+                }
+                None => {
+                    let inf = if verdict_val.is_some() && prefix == "03_colab_train" { "done" } else { "pending" };
+                    (inf.to_owned(), None, None)
+                }
+            };
+            if let Some(det) = detail {
+                if let Some(fills) = det.get("fills_total").and_then(Value::as_i64) {
+                    metrics_map.insert("live_fills".into(), json!(fills));
+                }
+                if let Some(stops) = det.get("dec09_stops").or_else(|| det.get("stops_total")).and_then(Value::as_i64) {
+                    metrics_map.insert("live_stops".into(), json!(stops));
+                }
+            }
+            let lane_state = match raw_state.as_str() {
+                "done" | "completed" => { done_stages += 1; "done" }
+                "running" | "in_progress" => {
+                    current_label = Some(active_leaf.filter(|s| !s.is_empty()).map(|s| format!("{label} · {s}")).unwrap_or_else(|| label.to_owned()));
+                    "running"
+                }
+                "failed" | "error" => { has_failed = true; "failed" }
+                _ => "queued",
+            };
+            let fraction = match lane_state { "done" => 1.0, "running" => 0.5, _ => 0.0 };
+            let mut lane = json!({
+                "id": format!("stage:{prefix}"),
+                "group": "stage",
+                "label": label,
+                "state": lane_state,
+                "fraction": fraction,
+            });
+            if lane_state == "running" && let Some(leaf) = active_leaf.filter(|s| !s.is_empty()) {
+                lane["current"] = json!(leaf);
+            }
+            if let Some(el) = elapsed_sec {
+                lane["elapsed_seconds"] = json!(el.round() as i64);
+            }
+            lanes.push(lane);
+        }
+    }
+
+    if let Some(verdict) = verdict_val.as_ref().and_then(Value::as_object) {
+        if let Some(v) = verdict.get("verdict").and_then(Value::as_str) {
+            metrics_map.insert("verdict".into(), json!(v));
+        }
+        if let Some(w) = verdict.get("winner_arm").and_then(Value::as_str) {
+            metrics_map.insert("winner".into(), json!(w));
+        }
+        if let Some(cu) = verdict.get("colab_usage").and_then(Value::as_object).and_then(|o| o.get("cu_delta")).and_then(Value::as_f64) {
+            metrics_map.insert("colab_cu".into(), json!((cu * 100.0).round() / 100.0));
+        }
+        if let Some(scores) = verdict.get("all_challenger_scores").and_then(Value::as_array) {
+            for item in scores {
+                let Some(arm) = item.get("arm").and_then(Value::as_str) else { continue };
+                let mut arm_metrics = serde_json::Map::new();
+                if let Some(v) = item.get("mean_oos_net_usd").and_then(Value::as_f64) {
+                    arm_metrics.insert("net_usd".into(), json!(format!("{v:+.4}")));
+                }
+                if let Some(v) = item.get("mean_oos_net_bps").and_then(Value::as_f64) {
+                    arm_metrics.insert("net_bp".into(), json!(format!("{v:+.3}bp")));
+                }
+                lanes.push(json!({
+                    "id": format!("arm:{arm}"),
+                    "group": "arm",
+                    "label": arm,
+                    "state": "done",
+                    "fraction": 1.0,
+                    "metrics": arm_metrics,
+                }));
+            }
+            if let Some(best) = scores.first() {
+                if let Some(v) = best.get("mean_oos_net_usd").and_then(Value::as_f64) {
+                    metrics_map.insert("net_usd".into(), json!((v * 10000.0).round() / 10000.0));
+                }
+                if let Some(v) = best.get("mean_oos_net_bps").and_then(Value::as_f64) {
+                    metrics_map.insert("net_bp".into(), json!((v * 1000.0).round() / 1000.0));
+                }
+            }
+        }
+    } else if let Some(rows) = arena_val.as_ref().and_then(|v| v.get("gate3_oos")).and_then(Value::as_array) {
+        for row in rows.iter().take(12) {
+            let Some(cfg) = row.get("config_name").and_then(Value::as_str) else { continue };
+            let place_ms = row.get("place_ms").and_then(Value::as_f64).unwrap_or(0.0);
+            let label = format!("{cfg}@{place_ms:.1}ms");
+            let mut arm_metrics = serde_json::Map::new();
+            if let Some(v) = row.get("net_usd").and_then(Value::as_f64) {
+                arm_metrics.insert("net_usd".into(), json!(format!("{v:+.4}")));
+            }
+            if let Some(v) = row.get("net_bps").and_then(Value::as_f64) {
+                arm_metrics.insert("net_bp".into(), json!(format!("{v:+.3}bp")));
+            }
+            lanes.push(json!({
+                "id": format!("arm:{label}"),
+                "group": "arm",
+                "label": label,
+                "state": "done",
+                "fraction": 1.0,
+                "metrics": arm_metrics,
+            }));
+        }
+    }
+
+    let progress_out = explicit_progress.or_else(|| {
+        if total_stages == 0 && lanes.is_empty() { return None; }
+        let mut p = json!({ "done": done_stages, "total": total_stages.max(1), "lanes": lanes });
+        if let Some(cur) = current_label { p["current"] = json!(cur); }
+        Some(p.to_string())
+    });
+    let metrics_out = explicit_metrics.or_else(|| {
+        (!metrics_map.is_empty()).then(|| Value::Object(metrics_map).to_string())
+    });
+    (progress_out, metrics_out, has_failed)
+}
+
+fn resolve_telemetry_run_dir(command: &str, cwd: &str) -> Option<PathBuf> {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let spec_opt = if *tok == "--spec" {
+            tokens.get(idx + 1).copied()
+        } else {
+            tok.strip_prefix("--spec=")
+        };
+        if let Some(spec_raw) = spec_opt {
+            let spec_path = Path::new(spec_raw.trim_matches(|c| c == '"' || c == '\''));
+            if let Some(parent) = spec_path.parent()
+                && (parent.join("STATUS.json").is_file() || parent.join("loop_progress.json").is_file())
+            {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    let mut run_id: Option<&str> = None;
+    for (idx, tok) in tokens.iter().enumerate() {
+        if *tok == "--run-id" { run_id = tokens.get(idx + 1).copied(); break; }
+        if let Some(val) = tok.strip_prefix("--run-id=") { run_id = Some(val); break; }
+    }
+    if let Some(rid) = run_id.map(|s| s.trim_matches(|c| c == '"' || c == '\'')) && !rid.is_empty() {
+        let mut bases = vec![PathBuf::from(cwd)];
+        for tok in &tokens {
+            if tok.ends_with("flywheel_cli.py") && let Some(p) = Path::new(tok).parent() {
+                bases.push(p.to_path_buf());
+            }
+        }
+        bases.push(PathBuf::from("/hot/orion-research/toxshield-flywheel"));
+        for base in bases {
+            let candidate = base.join("runs").join(rid);
+            if candidate.join("STATUS.json").is_file() || candidate.join("loop_progress.json").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let cwd_path = Path::new(cwd);
+    if cwd_path.join("STATUS.json").is_file() || cwd_path.join("loop_progress.json").is_file() {
+        return Some(cwd_path.to_path_buf());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,5 +909,26 @@ mod tests {
         assert!(block.contains("artifacts: ok="));
         assert!(block.contains("line two"));
         assert!(block.contains("on_complete: Summarise the run"));
+    }
+
+    #[test]
+    fn flywheel_status_json_synthesizes_into_managed_job_lanes_and_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("runs").join("20261210_phase3");
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(
+            run_dir.join("STATUS.json"),
+            r#"{"steps":{"01_sync_live_feedback":{"state":"done","detail":{"fills_total":8728,"dec09_stops":12}},"02_build_dataset_v3":{"state":"done"},"03_colab_train_v3":{"state":"done"},"04_golden_and_arena_v3":{"state":"running"}}}"#,
+        ).unwrap();
+        let cmd = format!("python3 {}/flywheel_cli.py run --run-id 20261210_phase3", dir.path().display());
+        let (prog, metrics, failed) = synthesize_flywheel_or_dir_telemetry(&cmd, &dir.path().to_string_lossy(), Some("hft-replay-v3 (16t)"));
+        assert!(!failed);
+        let prog_val: Value = serde_json::from_str(&prog.unwrap()).unwrap();
+        assert_eq!(prog_val["done"], 3);
+        assert_eq!(prog_val["total"], 5);
+        assert_eq!(prog_val["current"], "04 Arena · hft-replay-v3 (16t)");
+        let met_val: Value = serde_json::from_str(&metrics.unwrap()).unwrap();
+        assert_eq!(met_val["live_fills"], 8728);
+        assert_eq!(met_val["live_stops"], 12);
     }
 }

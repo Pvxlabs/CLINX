@@ -117,7 +117,17 @@ pub fn task_page(
     for task in tasks {
         let execution = store.latest_execution(&task.task_ref)?;
         let events = store.recent_events(&task.task_ref, 5)?;
-        items.push(task_json(task, execution.as_ref(), &events, observed_at));
+        let mut value = task_json(task, execution.as_ref(), &events, observed_at);
+        let task_jobs = store.list_jobs_for_task(&task.task_ref)?;
+        if !task_jobs.is_empty() {
+            if task.stage == model::STAGE_WAITING_JOBS
+                && let Some(label) = jobs::activity_label(&task_jobs)
+            {
+                value["current_activity"]["label"] = json!(label);
+            }
+            value["jobs"] = jobs::jobs_json(&task_jobs, observed_at);
+        }
+        items.push(value);
     }
     Ok(json!({
         "schema_version": "1",
@@ -704,7 +714,8 @@ fn user_text(payload: &Value) -> String {
             .unwrap_or("")
             .to_owned()
     };
-    unwrap_pasted_content(&raw)
+    let unwrapped = unwrap_pasted_content(&raw);
+    crate::engine::memory::strip_injected_memory_prefix(&unwrapped).to_owned()
 }
 
 /// Claude CLI wraps bracketed-paste multi-line prompts in
