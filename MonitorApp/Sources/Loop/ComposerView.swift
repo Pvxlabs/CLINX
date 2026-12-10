@@ -182,6 +182,13 @@ struct TaskComposerCard: View {
         return task
     }
 
+    private var isFollowUpTurnStopped: Bool {
+        guard !isFollowUpTurnBusy, let task = activeFollowUpTask else { return false }
+        let stoppedStates = ["CANCELLED", "STOPPED"]
+        return stoppedStates.contains(task.state.uppercased()) ||
+            stoppedStates.contains(task.executionState.uppercased())
+    }
+
     private var isCancellingActiveTask: Bool {
         guard let task = activeFollowUpTask else { return false }
         return dispatch.isCancelling(task.taskRef)
@@ -396,31 +403,53 @@ struct TaskComposerCard: View {
     }
 
     private var sendButton: some View {
-        let stopMode = isFollowUpTurnBusy
-        let buttonDisabled = stopMode ? isCancellingActiveTask : !canSend
+        let runningMode = isFollowUpTurnBusy
+        let stoppedMode = !runningMode && isFollowUpTurnStopped && !hasContentToSend
+        let isActionMode = runningMode || stoppedMode
+        let buttonDisabled: Bool = {
+            if runningMode { return isCancellingActiveTask }
+            if stoppedMode { return dispatch.isSubmitting }
+            return !canSend
+        }()
+
+        let circleFill: Color = {
+            if runningMode {
+                // Running: muted lavender-purple matching newly-focused +Loop composer;
+                // hovering deepens to vivid accent purple.
+                return sendButtonHovering ? DS.Palette.accent : DS.Palette.accent.opacity(0.45)
+            }
+            if stoppedMode {
+                // Stopped: vivid accent purple both normally and on hover.
+                return DS.Palette.accent
+            }
+            if isSendHighlighted {
+                return DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.85)
+            }
+            return sendButtonHovering ? DS.Palette.hover : DS.Palette.surfaceSecondary
+        }()
+
+        let helpText: String = {
+            if runningMode { return "点击停止当前任务（或按 Esc 取消）" }
+            if stoppedMode { return "点击恢复继续执行" }
+            return "发送（Enter · Shift+Enter 换行）"
+        }()
 
         return Button {
-            if stopMode {
+            if runningMode {
                 cancelActiveTask()
+            } else if stoppedMode {
+                resumeStoppedTask()
             } else {
                 triggerSubmit()
             }
         } label: {
             ZStack {
                 Circle()
-                    .fill(
-                        stopMode
-                            ? (sendButtonHovering ? DS.Palette.accent : DS.Palette.accent.opacity(0.9))
-                            : (
-                                isSendHighlighted
-                                    ? DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.85)
-                                    : (sendButtonHovering ? DS.Palette.hover : DS.Palette.surfaceSecondary)
-                            )
-                    )
+                    .fill(circleFill)
                     .frame(width: 28, height: 28)
                     .overlay(
                         Circle().strokeBorder(
-                            !stopMode && !isSendHighlighted && sendButtonHovering ? DS.Palette.border : Color.clear,
+                            !isActionMode && !isSendHighlighted && sendButtonHovering ? DS.Palette.border : Color.clear,
                             lineWidth: 1
                         )
                     )
@@ -428,7 +457,11 @@ struct TaskComposerCard: View {
                     ProgressView()
                         .controlSize(.small)
                         .scaleEffect(0.65)
-                } else if stopMode {
+                } else if runningMode {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(sendButtonHovering ? 1.0 : 0.78))
+                } else if stoppedMode {
                     Image(systemName: sendButtonHovering ? "play.fill" : "stop.fill")
                         .font(.system(size: sendButtonHovering ? 10 : 9.5, weight: .semibold))
                         .foregroundStyle(Color.white)
@@ -445,20 +478,38 @@ struct TaskComposerCard: View {
             }
             .animation(.easeOut(duration: 0.14), value: isSendHighlighted)
             .animation(.easeOut(duration: 0.14), value: canSend)
-            .animation(.easeOut(duration: 0.14), value: stopMode)
+            .animation(.easeOut(duration: 0.14), value: runningMode)
+            .animation(.easeOut(duration: 0.14), value: stoppedMode)
             .animation(.easeOut(duration: 0.14), value: sendButtonHovering)
         }
         .buttonStyle(.plain)
         .focusable(false)
         .onHover { sendButtonHovering = $0 }
         .disabled(buttonDisabled)
-        .help(stopMode ? "点击停止当前任务（或按 Esc 取消）" : "发送（Enter · Shift+Enter 换行）")
+        .help(helpText)
     }
 
     private func cancelActiveTask() {
         guard let task = activeFollowUpTask, isFollowUpTurnBusy, !isCancellingActiveTask else { return }
         Task {
             _ = await dispatch.cancelTask(task, monitor: store)
+        }
+    }
+
+    private func resumeStoppedTask() {
+        guard case .followUp(let task, let threadID) = mode,
+              isFollowUpTurnStopped,
+              !dispatch.isSubmitting else { return }
+        Task {
+            if let created = await dispatch.submitFollowUpReference(
+                task: task,
+                threadIdentity: threadID,
+                prompt: "继续执行",
+                attachments: [],
+                monitor: store
+            ) {
+                onTaskCreated?(created)
+            }
         }
     }
 
@@ -901,6 +952,13 @@ struct PaneComposerView: View {
         canSend || isEditorFocused || hasContentToSend
     }
 
+    private var isFollowUpTurnStopped: Bool {
+        guard !isFollowUpTurnBusy, let task = targetTask else { return false }
+        let stoppedStates = ["CANCELLED", "STOPPED"]
+        return stoppedStates.contains(task.state.uppercased()) ||
+            stoppedStates.contains(task.executionState.uppercased())
+    }
+
     private var isCancellingActiveTask: Bool {
         guard let task = targetTask else { return false }
         return dispatch.isCancelling(task.taskRef)
@@ -1076,30 +1134,55 @@ struct PaneComposerView: View {
     }
 
     private var sendButton: some View {
-        let stopMode = isFollowUpTurnBusy
-        let buttonDisabled = stopMode ? isCancellingActiveTask : !canSend
+        let runningMode = isFollowUpTurnBusy
+        let stoppedMode = !runningMode && isFollowUpTurnStopped && !hasContentToSend
+        let buttonDisabled: Bool = {
+            if runningMode { return isCancellingActiveTask }
+            if stoppedMode { return dispatch.isSubmitting }
+            return !canSend
+        }()
+
+        let circleFill: Color = {
+            if runningMode {
+                return sendButtonHovering ? DS.Palette.accent : DS.Palette.accent.opacity(0.45)
+            }
+            if stoppedMode {
+                return DS.Palette.accent
+            }
+            if isSendHighlighted {
+                return DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.88)
+            }
+            return DS.Palette.surface
+        }()
+
+        let helpText: String = {
+            if runningMode { return "点击停止当前任务（或按 Esc 取消）" }
+            if stoppedMode { return "点击恢复继续执行" }
+            return "发送（Enter · Shift+Enter 换行）"
+        }()
+
         return Button {
-            if stopMode {
+            if runningMode {
                 cancelActiveTask()
+            } else if stoppedMode {
+                resumeStoppedTask()
             } else {
                 submit()
             }
         } label: {
             ZStack {
                 Circle()
-                    .fill(
-                        stopMode
-                            ? (sendButtonHovering ? DS.Palette.accent : DS.Palette.accent.opacity(0.9))
-                            : (isSendHighlighted
-                                ? DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.88)
-                                : DS.Palette.surface)
-                    )
+                    .fill(circleFill)
                     .frame(width: 26, height: 26)
                 if dispatch.isSubmitting || isCancellingActiveTask {
                     ProgressView()
                         .controlSize(.small)
                         .scaleEffect(0.6)
-                } else if stopMode {
+                } else if runningMode {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(sendButtonHovering ? 1.0 : 0.78))
+                } else if stoppedMode {
                     Image(systemName: sendButtonHovering ? "play.fill" : "stop.fill")
                         .font(.system(size: sendButtonHovering ? 9.5 : 9, weight: .semibold))
                         .foregroundStyle(Color.white)
@@ -1112,20 +1195,38 @@ struct PaneComposerView: View {
             }
             .animation(.easeOut(duration: 0.14), value: isSendHighlighted)
             .animation(.easeOut(duration: 0.14), value: canSend)
-            .animation(.easeOut(duration: 0.14), value: stopMode)
+            .animation(.easeOut(duration: 0.14), value: runningMode)
+            .animation(.easeOut(duration: 0.14), value: stoppedMode)
             .animation(.easeOut(duration: 0.14), value: sendButtonHovering)
         }
         .buttonStyle(.plain)
         .focusable(false)
         .onHover { sendButtonHovering = $0 }
         .disabled(buttonDisabled)
-        .help(stopMode ? "点击停止当前任务（或按 Esc 取消）" : "发送（Enter · Shift+Enter 换行）")
+        .help(helpText)
     }
 
     private func cancelActiveTask() {
         guard let task = targetTask, isFollowUpTurnBusy, !isCancellingActiveTask else { return }
         Task {
             _ = await dispatch.cancelTask(task, monitor: store)
+        }
+    }
+
+    private func resumeStoppedTask() {
+        guard let task = targetTask,
+              isFollowUpTurnStopped,
+              !dispatch.isSubmitting else { return }
+        Task {
+            if let created = await dispatch.submitFollowUpReference(
+                task: task,
+                threadIdentity: store.threadIdentity(for: task),
+                prompt: "继续执行",
+                attachments: [],
+                monitor: store
+            ) {
+                onTaskCreated(created)
+            }
         }
     }
 
