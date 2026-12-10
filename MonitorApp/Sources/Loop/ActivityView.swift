@@ -1051,17 +1051,14 @@ private struct ActivityContentView: View {
         return blocks.joined(separator: "\n\n")
     }
 
-    private func followUpdates(proxy: ScrollViewProxy) {
-        // Keep viewport steady while the user has expanded a raw execution detail log.
-        guard expandedGroupIDs.isEmpty else {
-            newActivity = true
-            return
-        }
+    private func followUpdates(proxy _: ScrollViewProxy) {
+        // Never yank the viewport to the bottom when a reply arrives or expands;
+        // let new content unfold downward from the current reading position and
+        // expose the jump-to-bottom control if the user wants to skip ahead.
         if following {
-            scrollToBottom(proxy: proxy, force: false)
-        } else {
-            newActivity = true
+            following = false
         }
+        newActivity = true
     }
 
     private func scrollToBottom(proxy: ScrollViewProxy, force: Bool) {
@@ -1820,6 +1817,7 @@ private struct AssistantMessageView: View {
     @State private var copiedFlash = false
     @State private var sentFlash = false
     @State private var retryFlash = false
+    @State private var revealed = false
     @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
 
     init(
@@ -1921,6 +1919,14 @@ private struct AssistantMessageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(revealed ? 1 : 0)
+        .offset(y: revealed ? 0 : 8)
+        .onAppear {
+            guard !revealed else { return }
+            withAnimation(.easeOut(duration: 0.24)) {
+                revealed = true
+            }
+        }
     }
 }
 

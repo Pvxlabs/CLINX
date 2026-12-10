@@ -1488,6 +1488,70 @@ enum DispatchClient {
         }.value
     }
 
+    static func cancelTask(
+        target: ExecutionTarget,
+        taskRef: String
+    ) async throws {
+        let trimmedRef = taskRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRef.isEmpty else {
+            throw DispatchError.invalidArgument("任务标识不能为空")
+        }
+        let rpc: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": [
+                "name": "loop_cancel_task",
+                "arguments": [
+                    "task_ref": trimmedRef,
+                    "approved": true,
+                ],
+            ],
+        ]
+        var payload = try JSONSerialization.data(withJSONObject: rpc)
+        payload.append(0x0A)
+
+        try await Task.detached(priority: .userInitiated) {
+            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec loop-mcp --stdio"
+            let output: (status: Int32, stdout: String, stderr: String)
+            switch target {
+            case .local:
+                output = runProcess(executable: "/bin/sh", arguments: ["-lc", cmd], stdinData: payload)
+            case .ssh(let alias):
+                output = runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: sshArgs(timeout: 8, alias: alias, command: cmd),
+                    stdinData: payload
+                )
+            }
+            if output.status != 0 && output.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw DispatchError.processFailed(err.isEmpty ? "取消任务失败（exit \(output.status)）" : err)
+            }
+            for line in output.stdout.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("{"),
+                      let data = trimmed.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let errorObj = obj["error"] as? [String: Any],
+                   let message = errorObj["message"] as? String {
+                    throw DispatchError.engineError(message)
+                }
+                if let result = obj["result"] as? [String: Any] {
+                    let isError = (result["isError"] as? Bool) ?? false
+                    if isError {
+                        let structured = result["structuredContent"] as? [String: Any]
+                        let code = structured?["error_code"] as? String ?? "CANCEL_REJECTED"
+                        throw DispatchError.engineError("引擎拒绝取消：\(code)")
+                    }
+                    return
+                }
+            }
+            let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw DispatchError.processFailed(err.isEmpty ? "未收到取消确认" : err)
+        }.value
+    }
+
     static func sendInput(
         target: ExecutionTarget,
         taskRef: String,
@@ -1642,6 +1706,11 @@ final class DispatchStore: ObservableObject {
     @Published var threadModelOverrides: [String: ThreadModelOverride] = [:]
 
     @Published var isSubmitting = false
+    @Published var cancellingTaskRefs: Set<String> = []
+
+    func isCancelling(_ taskRef: String) -> Bool {
+        cancellingTaskRefs.contains(taskRef)
+    }
     @Published var submitError: String?
     @Published var probingHostID: String?
     @Published var probingLocal = false
@@ -2133,6 +2202,24 @@ final class DispatchStore: ObservableObject {
     }
 
     /// Same follow-up path, returning the created turn reference.
+    @discardableResult
+    func cancelTask(_ task: ObservedTask, monitor: MonitorStore) async -> Bool {
+        guard !cancellingTaskRefs.contains(task.taskRef) else { return false }
+        cancellingTaskRefs.insert(task.taskRef)
+        submitError = nil
+        defer { cancellingTaskRefs.remove(task.taskRef) }
+        do {
+            let target = targetForTask(task)
+            try await DispatchClient.cancelTask(target: target, taskRef: task.taskRef)
+            monitor.wakePolling()
+            await monitor.refresh()
+            return true
+        } catch {
+            submitError = error.localizedDescription
+            return false
+        }
+    }
+
     func submitFollowUpReference(
         task: ObservedTask,
         threadIdentity: String? = nil,
