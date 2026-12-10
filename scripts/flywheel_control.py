@@ -531,6 +531,51 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
     champion_replay_ref: dict[str, Any] | None = None
     latest_report_path: Path | None = None
 
+    global_4d_by_arm: dict[str, dict[str, Any]] = defaultdict(dict)
+    for rp in sorted(runs_dir.iterdir(), key=lambda p: p.name):
+        r_dir = rp / "results"
+        if not r_dir.is_dir():
+            continue
+        for fp in sorted(r_dir.glob("*multiday*_batch.json"), key=lambda p: p.stat().st_mtime):
+            doc = read_json(fp)
+            if doc and isinstance(doc.get("results"), list):
+                for row in doc["results"]:
+                    if isinstance(row, dict) and row.get("config_name"):
+                        lat = float(row.get("cancel_latency_ms") or 0.0)
+                        lk = "1.2" if abs(lat - 1.2) < 0.2 else "2.5"
+                        global_4d_by_arm[str(row["config_name"])][lk] = row
+
+    def parse_g2_metrics(entry: Any) -> tuple[int | None, int | None, float | None]:
+        if not isinstance(entry, dict):
+            return None, None, None
+        ev_rescued: int | None = None
+        ev_total: int | None = None
+        if entry.get("events_joint_cancel_or_maker_escaped") is not None or entry.get("events_cancelled") is not None:
+            ev_rescued = int(
+                entry["events_joint_cancel_or_maker_escaped"]
+                if entry.get("events_joint_cancel_or_maker_escaped") is not None
+                else (entry.get("events_cancelled") or 0)
+            )
+            ev_total = int(entry.get("events_total") or 7)
+        else:
+            frac = entry.get("ev_joint_c_or_esc") or entry.get("ev_joint") or entry.get("ev_cancel")
+            if isinstance(frac, str) and "/" in frac:
+                num_s, den_s = frac.split("/", 1)
+                if num_s.strip().isdigit() and den_s.strip().isdigit():
+                    ev_rescued = int(num_s.strip())
+                    ev_total = int(den_s.strip())
+        usd_val: float | None = None
+        for uk in (
+            "stop_loss_usd_saved_joint_cancel_plus_maker_escape",
+            "usd_joint",
+            "stop_loss_usd_covered_by_cancel",
+            "usd_cancel",
+        ):
+            if entry.get(uk) is not None:
+                usd_val = round(float(entry[uk]), 4)
+                break
+        return ev_rescued, ev_total, usd_val
+
     for run_path in sorted(runs_dir.iterdir(), key=lambda p: p.name, reverse=True):
         if not run_path.is_dir():
             continue
@@ -573,7 +618,13 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
             for fp in sorted(results_dir.glob("gate2*_summary.json"), key=lambda p: p.stat().st_mtime):
                 doc = read_json(fp)
                 if isinstance(doc, dict):
-                    g2_fallback.update(doc)
+                    inner = doc.get("summary") if isinstance(doc.get("summary"), dict) else doc
+                    for k, v in inner.items():
+                        if isinstance(v, dict):
+                            g2_fallback[str(k)] = v
+
+        promo_manifest_path = run_path / "promotion_bundle" / "promotion_manifest.json"
+        promo_manifest = read_json(promo_manifest_path)
 
         raw_steps = status_doc.get("steps") or {}
         steps = []
@@ -792,24 +843,59 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                     lk = "1.2" if abs(lat - 1.2) < 0.2 else "2.5"
                     by_4d_lat[cname][lk] = r
 
+            promoted_name = str(promo_manifest.get("promoted_champion") or "") if isinstance(promo_manifest, dict) else ""
+            if isinstance(promo_manifest, dict) and (run_path / "promotion_bundle").is_dir():
+                promo_dir = str(run_path / "promotion_bundle")
+                pm_g2 = (promo_manifest.get("metrics") or {}).get("gate2_1209_stops")
+                if promoted_name and isinstance(pm_g2, dict) and promoted_name not in g2_fallback:
+                    g2_fallback[promoted_name] = pm_g2
+
             best_arm_name = None
-            best_mean = -1e18
+            best_score = (-1e18, -1e18)
             for arm_name, lmap in by_arm_lat.items():
+                if arm_name == live_arm:
+                    continue
                 r12 = lmap.get("1.2") or {}
                 r25 = lmap.get("2.5") or {}
                 n12 = r12.get("acct_net_pnl_usd")
                 n25 = r25.get("acct_net_pnl_usd")
                 vals = [float(x) for x in (n12, n25) if x is not None]
-                mean_u = sum(vals) / len(vals) if vals else 0.0
-                if arm_name != live_arm and mean_u > best_mean:
-                    best_mean = mean_u
+                mean_u = sum(vals) / len(vals) if vals else -1e18
+                m_src = by_4d_lat.get(arm_name) or global_4d_by_arm.get(arm_name) or {}
+                mv = [float(x) for x in ((m_src.get("1.2") or {}).get("acct_net_pnl_usd"), (m_src.get("2.5") or {}).get("acct_net_pnl_usd")) if x is not None]
+                m4_u = sum(mv) / len(mv) if mv else -1e18
+                # Rank by (4-Day mean if available & OOS > 0, Strict OOS mean)
+                cand_score = (m4_u if mean_u > 0.0 and mv else -1e18, mean_u)
+                if cand_score > best_score:
+                    best_score = cand_score
                     best_arm_name = arm_name
 
-            winner_arm = best_arm_name
-            verdict_str = "CANDIDATE_READY"
-            g1_pass, g1_total = 2, 2
+            winner_arm = promoted_name if (promoted_name and promoted_name in by_arm_lat) else best_arm_name
+
+            # Dynamic Gate 1 counting from gate1*.json or promotion_manifest gate1_stdout
+            if results_dir.is_dir():
+                for g1_fp in sorted(results_dir.glob("gate1*.json"), key=lambda p: p.stat().st_mtime):
+                    g1_doc = read_json(g1_fp)
+                    if isinstance(g1_doc, dict):
+                        for gv in g1_doc.values():
+                            if isinstance(gv, dict) and "passed" in gv:
+                                g1_total += 1
+                                if gv.get("passed"):
+                                    g1_pass += 1
+            if g1_total == 0 and isinstance(promo_manifest, dict):
+                g1_out = str((promo_manifest.get("metrics") or {}).get("gate1_stdout") or "")
+                m_g1 = re.search(r"pass=(\d+)\s+fail=(\d+)", g1_out)
+                if m_g1:
+                    p_cnt, f_cnt = int(m_g1.group(1)), int(m_g1.group(2))
+                    g1_pass, g1_total = p_cnt, p_cnt + f_cnt
+
             if winner_arm:
-                for m_dir in (root / "models" / winner_arm, run_path / "models" / winner_arm):
+                search_dirs = [
+                    run_path / "promotion_bundle" / "models",
+                    run_path / "models" / winner_arm,
+                    root / "models" / winner_arm,
+                ] + sorted(runs_dir.glob(f"*/models/{winner_arm}"), reverse=True)
+                for m_dir in search_dirs:
                     for sym in live_cfg["symbols"]:
                         if sym not in winner_shas:
                             d = sha256_file(m_dir / f"{sym}_toxshield_model.json")
@@ -820,8 +906,9 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                 lmap = by_arm_lat[arm_name]
                 r12 = lmap.get("1.2") or {}
                 r25 = lmap.get("2.5") or {}
-                m12 = by_4d_lat.get(arm_name, {}).get("1.2") or {}
-                m25 = by_4d_lat.get(arm_name, {}).get("2.5") or {}
+                m_src = by_4d_lat.get(arm_name) or global_4d_by_arm.get(arm_name) or {}
+                m12 = m_src.get("1.2") or {}
+                m25 = m_src.get("2.5") or {}
                 n12 = r12.get("acct_net_pnl_usd")
                 n25 = r25.get("acct_net_pnl_usd")
                 b12 = r12.get("acct_net_bps")
@@ -829,6 +916,9 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                 vals = [float(x) for x in (n12, n25) if x is not None]
                 bvals = [float(x) for x in (b12, b25) if x is not None]
                 mvals = [float(x) for x in (m12.get("acct_net_pnl_usd"), m25.get("acct_net_pnl_usd")) if x is not None]
+                mean_oos_val = round(sum(vals) / len(vals), 4) if vals else 0.0
+                mean_4d_val = round(sum(mvals) / len(mvals), 4) if mvals else None
+                both_lat_pos = (n12 is not None and float(n12) > 0.0) and (n25 is not None and float(n25) > 0.0)
 
                 per_sym_out = []
                 ps12_list = {str(s.get("symbol")): s for s in (r12.get("per_symbol") or []) if isinstance(s, dict)}
@@ -845,7 +935,18 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                         "maker_pct": round(float(s1["maker_vol_pct"]), 2) if s1.get("maker_vol_pct") is not None else None,
                     })
 
-                role = "LIVE" if arm_name == live_arm else ("WINNER" if arm_name == winner_arm else "ELIGIBLE")
+                ev_rescued, ev_total, usd_saved = parse_g2_metrics(g2_fallback.get(arm_name))
+                if arm_name == live_arm:
+                    role = "LIVE"
+                elif arm_name == winner_arm:
+                    role = "WINNER"
+                elif arm_name == legacy_arm:
+                    role = "V1 BASE"
+                elif both_lat_pos and (mean_4d_val is None or mean_4d_val > 0.0):
+                    role = "ELIGIBLE"
+                else:
+                    role = "HOLD"
+
                 arms_table.append({
                     "arm": arm_name,
                     "role": role,
@@ -853,39 +954,27 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                     "is_winner": arm_name == winner_arm,
                     "net_1_2ms": round(float(n12), 4) if n12 is not None else None,
                     "net_2_5ms": round(float(n25), 4) if n25 is not None else None,
-                    "mean_oos_net_usd": round(sum(vals) / len(vals), 4) if vals else 0.0,
+                    "mean_oos_net_usd": mean_oos_val,
                     "mean_oos_net_bps": round(sum(bvals) / len(bvals), 3) if bvals else 0.0,
-                    "multiday_mean_net_usd": round(sum(mvals) / len(mvals), 4) if mvals else None,
+                    "multiday_mean_net_usd": mean_4d_val,
                     "max_dd_usd": round(max(float(r12.get("max_dd_usd") or 0.0), float(r25.get("max_dd_usd") or 0.0)), 4),
                     "stops_total": int(r12.get("stop_triggers") or 0) + int(r25.get("stop_triggers") or 0),
-                    "events_rescued": (
-                        int(
-                            g2_fallback[arm_name].get("events_joint_cancel_or_maker_escaped")
-                            if g2_fallback[arm_name].get("events_joint_cancel_or_maker_escaped") is not None
-                            else (g2_fallback[arm_name].get("events_cancelled") or 0)
-                        )
-                        if isinstance(g2_fallback.get(arm_name), dict)
-                        else None
-                    ),
-                    "events_total": (
-                        int(g2_fallback[arm_name].get("events_total") or 7)
-                        if isinstance(g2_fallback.get(arm_name), dict)
-                        else None
-                    ),
-                    "usd_saved": (
-                        round(
-                            float(
-                                g2_fallback[arm_name].get("stop_loss_usd_saved_joint_cancel_plus_maker_escape")
-                                if g2_fallback[arm_name].get("stop_loss_usd_saved_joint_cancel_plus_maker_escape") is not None
-                                else (g2_fallback[arm_name].get("stop_loss_usd_covered_by_cancel") or 0.0)
-                            ),
-                            4,
-                        )
-                        if isinstance(g2_fallback.get(arm_name), dict)
-                        else None
-                    ),
+                    "events_rescued": ev_rescued,
+                    "events_total": ev_total,
+                    "usd_saved": usd_saved,
                     "per_symbol": per_sym_out,
                 })
+
+            win_entry = next((a for a in arms_table if a["arm"] == winner_arm), None)
+            critic_status = str((promo_manifest or {}).get("critic_audit_status") or "") if isinstance(promo_manifest, dict) else ""
+            if critic_status:
+                verdict_str = critic_status
+            elif win_entry and win_entry["mean_oos_net_usd"] > 0.0 and (win_entry["multiday_mean_net_usd"] is not None and win_entry["multiday_mean_net_usd"] > 0.0) and (g1_total > 0 and g1_pass == g1_total):
+                verdict_str = "CANDIDATE_READY"
+            elif win_entry and win_entry["mean_oos_net_usd"] > -0.7072:
+                verdict_str = "CANDIDATE_IMPROVED_HOLD"
+            else:
+                verdict_str = "NO_GO_HOLD" 
 
         report_excerpt = None
         for md_p in (evidence_md_path, report_md_path):
