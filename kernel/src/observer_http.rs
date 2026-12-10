@@ -575,7 +575,7 @@ fn request(a: &Value, call: &Callback) -> Response {
     let activity = &ACTIVITY;
     if let Some(c) = activity.captures(&path) {
         let eref = arg(&query, "execution_ref", json!(""));
-        if !allowed(&query, &["execution_ref", "after", "before", "limit", "compact"])
+        if !allowed(&query, crate::engine::projection::ACTIVITY_QUERY_KEYS)
             || (query.contains_key("after") && query.contains_key("before"))
             || !IDENTIFIER.is_match(text(&eref))
             || ["after", "before"]
@@ -594,11 +594,8 @@ fn request(a: &Value, call: &Callback) -> Response {
             args["limit"] = integer(raw)?;
         }
         if let Some(raw) = query.get("compact") {
-            let flag = match text(raw) {
-                "1" | "true" => true,
-                "0" | "false" => false,
-                _ => return Err(Failure::api(400, "INVALID_QUERY")),
-            };
+            let flag = crate::engine::projection::ActivityQueryArgs::parse_bool_flag(text(raw))
+                .ok_or_else(|| Failure::api(400, "INVALID_QUERY"))?;
             args["compact"] = json!(flag);
         }
         return read(call, "store", "task_activity", args);

@@ -257,35 +257,32 @@ fn activity(
     arguments: &Value,
     now: &str,
 ) -> std::result::Result<Value, (u16, &'static str)> {
-    let task_ref = task_ref(arguments)?;
+    let query = projection::ActivityQueryArgs::from_arguments(arguments)?;
+    let task_ref = query.task_ref;
+    let execution_ref = query.execution_ref.as_str();
     let task = store
         .get_task(&task_ref)
         .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?
         .ok_or((404, "TASK_NOT_FOUND"))?;
-    let execution_ref = arguments["execution_ref"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .ok_or((400, "INVALID_QUERY"))?;
     let execution = store
         .execution_for_task(&task_ref, execution_ref)
         .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
     let after = activity_cursor_argument(&task_ref, arguments, "after")?;
     let before = activity_cursor_argument(&task_ref, arguments, "before")?;
-    if after.is_some() && before.is_some() {
-        return Err((400, "INVALID_QUERY"));
-    }
-    let limit = arguments["limit"]
-        .as_u64()
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(projection::ACTIVITY_PAGE)
-        .clamp(1, projection::MAX_ACTIVITY_PAGE);
-    let compact = matches!(arguments["compact"].as_u64(), Some(1))
-        || arguments["compact"].as_bool() == Some(true)
-        || matches!(arguments["compact"].as_str(), Some("1" | "true"));
+    let limit = query.limit;
+    let compact = query.compact;
     let started = execution.is_some() || task.started_at.is_some();
     if execution.is_none() {
         return Ok(projection::activity_page_opts(
-            &task, execution_ref, started, &[], now, None, None, false, compact,
+            &task,
+            execution_ref,
+            started,
+            &[],
+            now,
+            None,
+            None,
+            false,
+            compact,
         ));
     }
     let (events, next_cursor, older_cursor, has_more) = if let Some(after) = after {
@@ -301,8 +298,13 @@ fn activity(
         let (rows, has_more) = store
             .activity_before_opts(&task_ref, execution_ref, before, limit, compact)
             .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
-        let next = rows.last().map(|event| projection::activity_cursor(&task_ref, event.seq));
-        let older = (has_more).then(|| rows.first()).flatten().map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let next = rows
+            .last()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let older = (has_more)
+            .then(|| rows.first())
+            .flatten()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq));
         (rows, next, older, has_more)
     } else {
         let (rows, has_more) = store
@@ -312,11 +314,22 @@ fn activity(
             .last()
             .map(|event| projection::activity_cursor(&task_ref, event.seq))
             .unwrap_or_else(|| projection::activity_cursor(&task_ref, 0));
-        let older = (has_more).then(|| rows.first()).flatten().map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let older = (has_more)
+            .then(|| rows.first())
+            .flatten()
+            .map(|event| projection::activity_cursor(&task_ref, event.seq));
         (rows, Some(next), older, has_more)
     };
     Ok(projection::activity_page_opts(
-        &task, execution_ref, started, &events, now, next_cursor, older_cursor, has_more, compact,
+        &task,
+        execution_ref,
+        started,
+        &events,
+        now,
+        next_cursor,
+        older_cursor,
+        has_more,
+        compact,
     ))
 }
 

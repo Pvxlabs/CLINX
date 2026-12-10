@@ -21,6 +21,85 @@ pub const ACTIVITY_PAGE: usize = 40;
 /// Maximum page size when `limit` is explicitly requested by newer clients so
 /// full single-turn transcripts load in one round-trip without spurious paging.
 pub const MAX_ACTIVITY_PAGE: usize = 600;
+/// Single source of truth for allowed query parameters on `/v1/tasks/:id/activity`.
+/// Both `observer_http` (outer HTTP gateway) and `engine::http` (inner store handler)
+/// reference this contract so parameter allowlists cannot drift.
+pub const ACTIVITY_QUERY_KEYS: &[&str] = &["execution_ref", "after", "before", "limit", "compact"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityQueryArgs {
+    pub task_ref: String,
+    pub execution_ref: String,
+    pub after: Option<String>,
+    pub before: Option<String>,
+    pub limit: usize,
+    pub compact: bool,
+}
+
+impl ActivityQueryArgs {
+    pub fn parse_bool_flag(raw: &str) -> Option<bool> {
+        match raw {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn from_arguments(arguments: &Value) -> std::result::Result<Self, (u16, &'static str)> {
+        let task_ref = arguments["task_ref"]
+            .as_str()
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 128
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+            .ok_or((400, "INVALID_QUERY"))?
+            .to_owned();
+        let execution_ref = arguments["execution_ref"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or((400, "INVALID_QUERY"))?
+            .to_owned();
+        let after = match &arguments["after"] {
+            Value::Null => None,
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            _ => return Err((400, "INVALID_QUERY")),
+        };
+        let before = match &arguments["before"] {
+            Value::Null => None,
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            _ => return Err((400, "INVALID_QUERY")),
+        };
+        if after.is_some() && before.is_some() {
+            return Err((400, "INVALID_QUERY"));
+        }
+        let limit = arguments["limit"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(ACTIVITY_PAGE)
+            .clamp(1, MAX_ACTIVITY_PAGE);
+        let compact = match &arguments["compact"] {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => match n.as_u64() {
+                Some(1) => true,
+                Some(0) => false,
+                _ => return Err((400, "INVALID_QUERY")),
+            },
+            Value::String(s) => Self::parse_bool_flag(s).ok_or((400, "INVALID_QUERY"))?,
+            _ => return Err((400, "INVALID_QUERY")),
+        };
+        Ok(Self {
+            task_ref,
+            execution_ref,
+            after,
+            before,
+            limit,
+            compact,
+        })
+    }
+}
 /// `ActivityMessage.text` must stay below the client's 16 KiB inspection cap.
 const ACTIVITY_TEXT_BYTES: usize = 16_000;
 /// A tool call collapses to a short structured line; unknown tools keep a
@@ -476,7 +555,15 @@ pub fn activity_page_opts(
     let items = if available {
         events
             .iter()
-            .filter_map(|event| activity_item_opts(event, &tools, Some(workspace), compact))
+            .filter_map(|event| {
+                activity_item_opts(
+                    event,
+                    &tools,
+                    Some(workspace),
+                    Some(task.prompt.as_str()),
+                    compact,
+                )
+            })
             .take(MAX_ACTIVITY_PAGE)
             .collect::<Vec<_>>()
     } else {
@@ -552,45 +639,237 @@ fn tool_use_id(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Structured classification emitted alongside legacy `kind` + `text` so clients
+/// can render roles, tool calls, errors, and folds without regex-parsing Markdown.
+struct ItemMeta {
+    role: &'static str,
+    item_type: &'static str,
+    tool_name: Option<String>,
+    tool_use_id: Option<String>,
+    is_error: bool,
+    ephemeral: bool,
+}
+
+fn extract_tool_name(payload: &Value) -> Option<String> {
+    let block = payload.get("block").unwrap_or(payload);
+    block
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("name").and_then(Value::as_str))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn extract_tool_use_id(payload: &Value) -> Option<String> {
+    let block = payload.get("block").unwrap_or(payload);
+    tool_use_id(block).or_else(|| tool_use_id(payload))
+}
+
+fn tool_result_is_error(payload: &Value) -> bool {
+    let block = payload.get("block").unwrap_or(payload);
+    let exit_code =
+        number_field(block, &["exit_code"]).or_else(|| number_field(payload, &["exit_code"]));
+    block
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .or_else(|| payload.get("is_error").and_then(Value::as_bool))
+        .unwrap_or(false)
+        || exit_code.is_some_and(|code| code != 0)
+}
+
 fn activity_item_opts(
     event: &EventRow,
     tools: &ToolIndex,
     workspace: Option<&str>,
+    task_prompt: Option<&str>,
     compact: bool,
 ) -> Option<Value> {
     let payload = serde_json::from_str::<Value>(&event.payload).unwrap_or(Value::Null);
-    let (kind, body) = match event.kind.as_str() {
-        "provider.assistant.thinking" => ("feedback", thinking_text(&payload)),
-        "provider.assistant.message" | "provider.assistant.content" => {
-            ("feedback", assistant_text(&payload, workspace))
-        }
-        "provider.assistant.tool_use" => ("feedback", tool_use_text(&payload, workspace)),
-        "provider.user.tool_result" => (
+    let (kind, body, meta) = match event.kind.as_str() {
+        "provider.assistant.thinking" => (
             "feedback",
-            tool_result_text(&payload, tools.name_for(&payload)),
+            thinking_text(&payload),
+            ItemMeta {
+                role: "assistant",
+                item_type: "reasoning",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
-        "provider.user.message" => (if compact { "user" } else { "feedback" }, user_text(&payload)),
-        "provider.result" => ("result", result_text(&payload)),
-        "provider.error" => ("feedback", error_text(&payload)),
-        "provider.interrupted" => ("feedback", detail_line("interrupted", &payload, &[])),
+        "provider.assistant.message" | "provider.assistant.content" => (
+            "feedback",
+            assistant_text(&payload, workspace),
+            ItemMeta {
+                role: "assistant",
+                item_type: "message",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: false,
+            },
+        ),
+        "provider.assistant.tool_use" => (
+            "feedback",
+            tool_use_text(&payload, workspace),
+            ItemMeta {
+                role: "assistant",
+                item_type: "tool_call",
+                tool_name: extract_tool_name(&payload),
+                tool_use_id: extract_tool_use_id(&payload),
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
+        "provider.user.tool_result" => {
+            let is_err = tool_result_is_error(&payload);
+            let tname =
+                extract_tool_name(&payload).or_else(|| tools.name_for(&payload).map(str::to_owned));
+            (
+                "feedback",
+                tool_result_text(&payload, tools.name_for(&payload)),
+                ItemMeta {
+                    role: "assistant",
+                    item_type: "tool_result",
+                    tool_name: tname,
+                    tool_use_id: extract_tool_use_id(&payload),
+                    is_error: is_err,
+                    ephemeral: !is_err,
+                },
+            )
+        }
+        "provider.user.message" => (
+            if compact { "user" } else { "feedback" },
+            user_text_for_task(&payload, task_prompt),
+            ItemMeta {
+                role: "user",
+                item_type: "message",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: false,
+            },
+        ),
+        "provider.result" => (
+            "result",
+            result_text(&payload),
+            ItemMeta {
+                role: "assistant",
+                item_type: "result",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: false,
+            },
+        ),
+        "provider.error" => (
+            "feedback",
+            error_text(&payload),
+            ItemMeta {
+                role: "system",
+                item_type: "error",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: true,
+                ephemeral: false,
+            },
+        ),
+        "provider.interrupted" => (
+            "feedback",
+            detail_line("interrupted", &payload, &[]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: true,
+                ephemeral: false,
+            },
+        ),
         "provider.stalled" => (
             "feedback",
             detail_line("stalled", &payload, &["idle_seconds"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: true,
+                ephemeral: false,
+            },
         ),
         "provider.session.init" => (
             "feedback",
             detail_line("session ready", &payload, &["model"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
-        "provider.turn.accepted" => ("feedback", "prompt accepted".into()),
-        "task.started" => ("feedback", detail_line("task started", &payload, &[])),
-        "execution.started" => ("feedback", detail_line("execution started", &payload, &[])),
+        "provider.turn.accepted" => (
+            "feedback",
+            "prompt accepted".into(),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
+        "task.started" => (
+            "feedback",
+            detail_line("task started", &payload, &[]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
+        "execution.started" => (
+            "feedback",
+            detail_line("execution started", &payload, &[]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
         "provider.tmux.started" => (
             "feedback",
             detail_line("tmux session started", &payload, &["tmux_session"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.tmux.launch" => (
             "feedback",
             detail_line("provider launched in tmux", &payload, &["tmux_session"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.tmux.resume" => {
             let label = if payload["mode"].as_str() == Some("fast_path") {
@@ -598,7 +877,18 @@ fn activity_item_opts(
             } else {
                 "provider session resumed"
             };
-            ("feedback", detail_line(label, &payload, &["tmux_session"]))
+            (
+                "feedback",
+                detail_line(label, &payload, &["tmux_session"]),
+                ItemMeta {
+                    role: "system",
+                    item_type: "status",
+                    tool_name: None,
+                    tool_use_id: None,
+                    is_error: false,
+                    ephemeral: true,
+                },
+            )
         }
         "provider.resume.fallback" => (
             "feedback",
@@ -607,18 +897,50 @@ fn activity_item_opts(
                 &payload,
                 &["provider", "reason"],
             ),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.tmux.trust_accepted" => (
             "feedback",
             detail_line("workspace trust accepted", &payload, &["tmux_session"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.tmux.prompt_injected" => (
             "feedback",
             detail_line("prompt injected", &payload, &["tmux_session", "bytes"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.tmux.cancel_requested" => (
             "feedback",
             detail_line("cancel sent to tmux", &payload, &["tmux_session"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.tmux.pane_dead" => (
             "feedback",
@@ -627,17 +949,63 @@ fn activity_item_opts(
                 &payload,
                 &["pane_dead_status", "pane_dead_signal"],
             ),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
-        "provider.tmux.unavailable" => ("feedback", "tmux unavailable".into()),
+        "provider.tmux.unavailable" => (
+            "feedback",
+            "tmux unavailable".into(),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: true,
+                ephemeral: false,
+            },
+        ),
         "provider.hook.session_start" => (
             "feedback",
             detail_line("session started", &payload, &["model"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
         "provider.hook.stop" => (
             "feedback",
             detail_line("session stopped", &payload, &["termination_reason"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
         ),
-        "engine.cancel.requested" => ("feedback", "cancel requested".into()),
+        "engine.cancel.requested" => (
+            "feedback",
+            "cancel requested".into(),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
         _ => return None,
     };
     let body = redact(&body);
@@ -650,7 +1018,7 @@ fn activity_item_opts(
     } else {
         text
     };
-    Some(json!({
+    let mut item = json!({
         "id": format!("evt_{}", event.seq),
         "ordinal": event.seq,
         "revision": event.seq,
@@ -658,7 +1026,19 @@ fn activity_item_opts(
         "kind": kind,
         "text": text,
         "truncated": truncated,
-    }))
+        "role": meta.role,
+        "item_type": meta.item_type,
+        "event_kind": event.kind,
+        "is_error": meta.is_error,
+        "ephemeral": meta.ephemeral,
+    });
+    if let Some(name) = meta.tool_name {
+        item["tool_name"] = json!(name);
+    }
+    if let Some(id) = meta.tool_use_id {
+        item["tool_use_id"] = json!(id);
+    }
+    Some(item)
 }
 
 fn thinking_text(payload: &Value) -> String {
@@ -727,7 +1107,16 @@ fn assistant_text(payload: &Value, workspace: Option<&str>) -> String {
     String::new()
 }
 
+#[cfg(test)]
 fn user_text(payload: &Value) -> String {
+    user_text_for_task(payload, None)
+}
+
+/// Project a `provider.user.message` while guaranteeing injected Loop context
+/// (`[Loop Shared Memory]`, `[Loop Runtime Capabilities]`, `[Upstream Task Context]`)
+/// can never leak into the rendered user bubble when the authoritative `task.prompt`
+/// is known.
+fn user_text_for_task(payload: &Value, task_prompt: Option<&str>) -> String {
     let raw = if let Some(content) = payload
         .pointer("/message/content")
         .or_else(|| payload.get("content"))
@@ -752,7 +1141,25 @@ fn user_text(payload: &Value) -> String {
     let pasted = unwrap_pasted_content(&raw);
     let agy = unwrap_agy_user_request(&pasted);
     let stripped = strip_task_notification_blocks(&agy);
-    crate::engine::memory::strip_injected_memory_prefix(&stripped).to_owned()
+    let trimmed = stripped.trim();
+    let has_injected_header = trimmed.starts_with("[Loop Shared Memory")
+        || trimmed.starts_with("[Loop Runtime Capabilities]")
+        || trimmed.starts_with("[Upstream Task Context:");
+    let cleaned = crate::engine::memory::strip_injected_memory_prefix(trimmed).to_owned();
+    if has_injected_header
+        && let Some(auth) = task_prompt
+            .map(|p| crate::engine::memory::strip_injected_memory_prefix(p).trim())
+            .filter(|p| !p.is_empty())
+    {
+        let leaked = cleaned.is_empty()
+            || cleaned.contains("[Loop Shared Memory")
+            || cleaned.contains("[Loop Runtime Capabilities]")
+            || (auth.len() >= 8 && trimmed.contains(auth));
+        if leaked {
+            return auth.to_owned();
+        }
+    }
+    cleaned
 }
 
 fn unwrap_agy_user_request(text: &str) -> String {
@@ -804,10 +1211,7 @@ fn unwrap_pasted_content(text: &str) -> String {
     if !text.contains("<pasted_content") {
         return text.to_owned();
     }
-    PASTED_CONTENT_TAG
-        .replace_all(text, "$1")
-        .trim()
-        .to_owned()
+    PASTED_CONTENT_TAG.replace_all(text, "$1").trim().to_owned()
 }
 
 fn render_blocks(value: &Value, workspace: Option<&str>) -> String {
@@ -2063,5 +2467,181 @@ mod tests {
         assert_eq!(projected["execution_state"], "RUNNING");
         assert_eq!(projected["retry_required"], false);
         assert!(projected["blocker"].is_null());
+    }
+
+    #[test]
+    fn activity_items_emit_structured_contract_fields() {
+        let mut task = task_row();
+        task.prompt = "真正干净的用户任务".into();
+        let events = vec![
+            EventRow {
+                seq: 1,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.user.message".into(),
+                payload: json!({
+                    "text": "[Loop Shared Memory — cross-host]\n- broken inline '[User Task]' snippet\n\n[Loop Runtime Capabilities]\n- spine\n\n真正干净的用户任务"
+                }).to_string(),
+                occurred_at: Some("2026-12-10T00:00:01Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:01Z".into(),
+            },
+            EventRow {
+                seq: 2,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.assistant.thinking".into(),
+                payload: json!({"thinking": "Check the files first."}).to_string(),
+                occurred_at: Some("2026-12-10T00:00:02Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:02Z".into(),
+            },
+            EventRow {
+                seq: 3,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.assistant.tool_use".into(),
+                payload: json!({"block": {"id": "call_1", "name": "Read", "input": {"file_path": "/work/a.rs"}}}).to_string(),
+                occurred_at: Some("2026-12-10T00:00:03Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:03Z".into(),
+            },
+            EventRow {
+                seq: 4,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.user.tool_result".into(),
+                payload: json!({"block": {"tool_use_id": "call_1", "content": "ok", "is_error": false}}).to_string(),
+                occurred_at: Some("2026-12-10T00:00:04Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:04Z".into(),
+            },
+            EventRow {
+                seq: 5,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.user.tool_result".into(),
+                payload: json!({"block": {"tool_use_id": "call_1", "content": "boom", "is_error": true}}).to_string(),
+                occurred_at: Some("2026-12-10T00:00:05Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:05Z".into(),
+            },
+            EventRow {
+                seq: 6,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.assistant.message".into(),
+                payload: json!({"text": "| Col | Val |\n|---|---|\n| a | 1 |"}).to_string(),
+                occurred_at: Some("2026-12-10T00:00:06Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:06Z".into(),
+            },
+            EventRow {
+                seq: 7,
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                kind: "provider.result".into(),
+                payload: json!({"result": "All done."}).to_string(),
+                occurred_at: Some("2026-12-10T00:00:07Z".into()),
+                correlation: String::new(),
+                payload_bytes: 0,
+                recorded_at: "2026-12-10T00:00:07Z".into(),
+            },
+        ];
+        let page = activity_page_opts(
+            &task,
+            "exe_1",
+            true,
+            &events,
+            "2026-12-10T00:00:08Z",
+            None,
+            None,
+            false,
+            true,
+        );
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 7);
+
+        // User message falls back to authoritative task.prompt without leaking injected memory.
+        assert_eq!(items[0]["role"], "user");
+        assert_eq!(items[0]["item_type"], "message");
+        assert_eq!(items[0]["kind"], "user");
+        assert_eq!(items[0]["text"], "真正干净的用户任务");
+        assert_eq!(items[0]["ephemeral"], false);
+
+        // Reasoning
+        assert_eq!(items[1]["role"], "assistant");
+        assert_eq!(items[1]["item_type"], "reasoning");
+        assert_eq!(items[1]["ephemeral"], true);
+
+        // Tool call carries structured tool_name + tool_use_id
+        assert_eq!(items[2]["item_type"], "tool_call");
+        assert_eq!(items[2]["tool_name"], "Read");
+        assert_eq!(items[2]["tool_use_id"], "call_1");
+        assert_eq!(items[2]["ephemeral"], true);
+
+        // Ok tool result is ephemeral and resolves tool_name via ToolIndex
+        assert_eq!(items[3]["item_type"], "tool_result");
+        assert_eq!(items[3]["tool_name"], "Read");
+        assert_eq!(items[3]["tool_use_id"], "call_1");
+        assert_eq!(items[3]["is_error"], false);
+        assert_eq!(items[3]["ephemeral"], true);
+
+        // Error tool result is NEVER ephemeral
+        assert_eq!(items[4]["item_type"], "tool_result");
+        assert_eq!(items[4]["is_error"], true);
+        assert_eq!(items[4]["ephemeral"], false);
+
+        // Assistant markdown table passes through untouched
+        assert_eq!(items[5]["role"], "assistant");
+        assert_eq!(items[5]["item_type"], "message");
+        assert_eq!(items[5]["ephemeral"], false);
+        assert_eq!(items[5]["text"], "| Col | Val |\n|---|---|\n| a | 1 |");
+
+        // Final result
+        assert_eq!(items[6]["role"], "assistant");
+        assert_eq!(items[6]["item_type"], "result");
+        assert_eq!(items[6]["kind"], "result");
+        assert_eq!(items[6]["ephemeral"], false);
+    }
+
+    #[test]
+    fn activity_query_args_enforces_single_contract() {
+        assert!(ACTIVITY_QUERY_KEYS.contains(&"compact"));
+        assert!(ACTIVITY_QUERY_KEYS.contains(&"limit"));
+        let parsed = ActivityQueryArgs::from_arguments(&json!({
+            "task_ref": "tsk_1",
+            "execution_ref": "exe_1",
+            "after": Value::Null,
+            "before": Value::Null,
+            "limit": 600,
+            "compact": true,
+        }))
+        .unwrap();
+        assert_eq!(parsed.limit, 600);
+        assert!(parsed.compact);
+
+        let invalid = ActivityQueryArgs::from_arguments(&json!({
+            "task_ref": "tsk_1",
+            "execution_ref": "exe_1",
+            "after": "a",
+            "before": "b",
+        }));
+        assert_eq!(invalid, Err((400, "INVALID_QUERY")));
+
+        let invalid_compact = ActivityQueryArgs::from_arguments(&json!({
+            "task_ref": "tsk_1",
+            "execution_ref": "exe_1",
+            "after": Value::Null,
+            "before": Value::Null,
+            "compact": "maybe",
+        }));
+        assert_eq!(invalid_compact, Err((400, "INVALID_QUERY")));
     }
 }

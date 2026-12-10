@@ -293,6 +293,24 @@ fn activity_projects_running_events_and_paginates() {
     );
     assert_eq!(items.last().unwrap()["kind"], "result");
     assert_eq!(items.last().unwrap()["text"], "Done.");
+    // Phase 1 structured contract fields are emitted alongside legacy v1 fields.
+    assert_eq!(items.last().unwrap()["role"], "assistant");
+    assert_eq!(items.last().unwrap()["item_type"], "result");
+    assert_eq!(items.last().unwrap()["event_kind"], "provider.result");
+    assert_eq!(items.last().unwrap()["ephemeral"], false);
+    assert!(
+        items
+            .iter()
+            .any(|item| item["item_type"] == "tool_call" && item["tool_name"] == "Read")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item["item_type"] == "reasoning" && item["ephemeral"] == true)
+    );
+    assert!(items.iter().any(|item| item["item_type"] == "message"
+        && item["role"] == "assistant"
+        && item["ephemeral"] == false));
 
     // Activity cursors are opaque and match MonitorApp's URL-safe shape.
     let next = page["next_cursor"].as_str().unwrap();
@@ -350,7 +368,11 @@ fn activity_projects_running_events_and_paginates() {
     assert!(!compact_texts.iter().any(|t| t.contains("Thinking")));
     assert!(!compact_texts.iter().any(|t| t.contains("Read")));
     assert!(!compact_texts.iter().any(|t| t.contains("Tool result")));
-    assert!(compact_texts.iter().any(|t| t.contains("Implemented the fix.")));
+    assert!(
+        compact_texts
+            .iter()
+            .any(|t| t.contains("Implemented the fix."))
+    );
     assert_eq!(compact_items.last().unwrap()["text"], "Done.");
 
     store
