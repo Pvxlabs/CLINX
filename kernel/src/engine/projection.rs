@@ -715,7 +715,34 @@ fn user_text(payload: &Value) -> String {
             .to_owned()
     };
     let unwrapped = unwrap_pasted_content(&raw);
-    crate::engine::memory::strip_injected_memory_prefix(&unwrapped).to_owned()
+    let stripped = strip_task_notification_blocks(&unwrapped);
+    crate::engine::memory::strip_injected_memory_prefix(&stripped).to_owned()
+}
+
+/// Strip Claude Code synthetic `<task-notification>…</task-notification>`
+/// envelopes from historical `provider.user.message` rows so Monitor /
+/// background-task notifications never render as raw XML in Activity.
+fn strip_task_notification_blocks(text: &str) -> String {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    if !text.contains(OPEN) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find(OPEN) {
+        out.push_str(&text[cursor..cursor + relative]);
+        let block_start = cursor + relative + OPEN.len();
+        let Some(close_rel) = text[block_start..].find(CLOSE) else {
+            cursor = text.len();
+            break;
+        };
+        cursor = block_start + close_rel + CLOSE.len();
+    }
+    if cursor < text.len() {
+        out.push_str(&text[cursor..]);
+    }
+    out.trim().to_owned()
 }
 
 /// Claude CLI wraps bracketed-paste multi-line prompts in
@@ -1946,6 +1973,11 @@ mod tests {
 
         let plain = json!({ "text": "normal prompt" });
         assert_eq!(user_text(&plain), "normal prompt");
+
+        let notif = json!({
+            "text": "<task-notification>\n<task-id>bvj4fzbsg</task-id>\n<summary>Monitor event</summary>\n<event>[Monitor expired]</event>\n</task-notification>"
+        });
+        assert_eq!(user_text(&notif), "");
     }
 
     #[test]

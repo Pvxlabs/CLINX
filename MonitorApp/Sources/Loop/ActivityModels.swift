@@ -1265,6 +1265,7 @@ enum ChatTranscriptBuilder {
         let xmlNoiseMarkers = [
             "<command-name>", "<command-message>", "<command-args>",
             "<local-command-stdout>", "<local-command-caveat>", "<system-reminder>",
+            "<task-notification>",
         ]
         if xmlNoiseMarkers.contains(where: { trimmed.contains($0) }) {
             return .noise(injectedPromptBytes: nil)

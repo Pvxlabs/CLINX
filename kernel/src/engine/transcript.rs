@@ -366,6 +366,9 @@ impl Tailer {
                 }
                 match &record["message"]["content"] {
                     Value::String(text) => {
+                        if is_task_notification_only(text) {
+                            return;
+                        }
                         // A typed prompt starts a new turn; tool calls from the
                         // previous one can no longer be outstanding.
                         self.pending_tools.clear();
@@ -413,6 +416,12 @@ impl Tailer {
                                     batch.events.push(event);
                                 }
                                 "text" => {
+                                    if block["text"]
+                                        .as_str()
+                                        .is_some_and(is_task_notification_only)
+                                    {
+                                        continue;
+                                    }
                                     let event = self.event(
                                         "user.message",
                                         json!({
@@ -473,6 +482,32 @@ fn content_text(value: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// True when `text` consists solely of one or more Claude Code synthetic
+/// `<task-notification>…</task-notification>` envelopes (background command /
+/// Monitor completions or expiry notices). Those wake the session and clear
+/// `pending_bg_tasks`, but are not human prompts and must not leak raw XML
+/// into the user-visible transcript.
+fn is_task_notification_only(text: &str) -> bool {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    if !text.contains(OPEN) {
+        return false;
+    }
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find(OPEN) {
+        let before = &text[cursor..cursor + relative];
+        if !before.trim().is_empty() {
+            return false;
+        }
+        let block_start = cursor + relative + OPEN.len();
+        let Some(close_rel) = text[block_start..].find(CLOSE) else {
+            return true;
+        };
+        cursor = block_start + close_rel + CLOSE.len();
+    }
+    text[cursor..].trim().is_empty()
 }
 
 /// Task ids carried by `<task-notification><task-id>…</task-id>` blocks.
@@ -894,10 +929,14 @@ mod tests {
             })],
         )
         .unwrap();
-        tailer.poll(dir.path()).unwrap();
+        let notif_batch = tailer.poll(dir.path()).unwrap();
         assert!(
             !tailer.has_pending_bg_tasks(),
             "the completion notification must clear the pending task"
+        );
+        assert!(
+            notif_batch.events.is_empty(),
+            "synthetic <task-notification> must not emit a user.message event"
         );
 
         append(

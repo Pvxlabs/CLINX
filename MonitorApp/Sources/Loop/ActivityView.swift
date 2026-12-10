@@ -483,7 +483,19 @@ private struct ActivityContentView: View {
                 rows.append(.notice(id: "\(section.id)::notice", text: notice, isTurnStart: consumeTurnGap()))
             }
 
-            if let feed = section.feed, feed.olderCursor != nil {
+            // When the leading entry is the synthetic turn prompt (`turn_prompt`)
+            // prepended ahead of a paginated tail, the omitted earlier turns sit
+            // *between* the user prompt and the first retained reply. Place the
+            // "加载更早对话" control right after the prompt bubble so users never
+            // see the prompt jump straight into a late tail without a visible cue.
+            let insertLoadEarlierAfterSyntheticPrompt: Bool = {
+                guard let first = entries.first, case .user(let id, _, _) = first else {
+                    return false
+                }
+                return id == "turn_prompt"
+            }()
+
+            if let feed = section.feed, feed.olderCursor != nil, !insertLoadEarlierAfterSyntheticPrompt {
                 rows.append(.loadEarlier(
                     id: "\(section.id)::load-earlier",
                     feed: feed,
@@ -492,7 +504,7 @@ private struct ActivityContentView: View {
                 ))
             }
 
-            for entry in entries {
+            for (index, entry) in entries.enumerated() {
                 rows.append(.entry(
                     id: "\(section.id)::\(entry.id)",
                     section: section,
@@ -502,6 +514,16 @@ private struct ActivityContentView: View {
                     isLastAssistantInTurn: entry.id == lastAssistantID,
                     isTurnStart: consumeTurnGap()
                 ))
+                if index == 0, insertLoadEarlierAfterSyntheticPrompt,
+                   let feed = section.feed, feed.olderCursor != nil {
+                    let nextAnchor = entries.count > 1 ? "\(section.id)::\(entries[1].id)" : nil
+                    rows.append(.loadEarlier(
+                        id: "\(section.id)::load-earlier",
+                        feed: feed,
+                        firstAnchorID: nextAnchor,
+                        isTurnStart: consumeTurnGap()
+                    ))
+                }
             }
 
             let hasAssistant = entries.contains {
