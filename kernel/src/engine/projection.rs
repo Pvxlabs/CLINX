@@ -156,9 +156,25 @@ pub fn task_json(
         task.state.as_str()
     };
     let execution_ref = execution.map(|value| value.execution_ref.clone());
-    let execution_state = execution
-        .map(|value| value.state.clone())
-        .unwrap_or_else(|| "UNKNOWN".into());
+    // Never project a stale `ENGINE_RESTARTED` execution failure or `retry_required`
+    // flag onto a task that is actively `RUNNING`; doing so causes MonitorApp to
+    // render an active live turn as `.failed` / `.blocked` (split-brain).
+    let execution_state = match execution {
+        Some(exec)
+            if task.state == "RUNNING"
+                && exec.state == "FAILED"
+                && exec.error_code.as_deref() == Some("ENGINE_RESTARTED") =>
+        {
+            "RUNNING".to_owned()
+        }
+        Some(exec) => exec.state.clone(),
+        None => "UNKNOWN".into(),
+    };
+    let retry_required = if task.state == "RUNNING" {
+        false
+    } else {
+        task.retry_required
+    };
     let elapsed = task.started_at.as_deref().and_then(|start| {
         seconds_between(start, task.completed_at.as_deref().unwrap_or(observed_at))
     });
@@ -221,7 +237,7 @@ pub fn task_json(
         },
         "elapsed_seconds": elapsed,
         "codex_running": task.state == "RUNNING",
-        "retry_required": task.retry_required,
+        "retry_required": retry_required,
         "mutation_boundary": {
             "observer_read_only": true,
             "allowed_actions": [],
@@ -1919,5 +1935,35 @@ mod tests {
 
         let plain = json!({ "text": "normal prompt" });
         assert_eq!(user_text(&plain), "normal prompt");
+    }
+
+    #[test]
+    fn task_json_coerces_split_brain_running_task_with_engine_restarted_execution() {
+        let mut task = task_row();
+        task.state = "RUNNING".into();
+        task.retry_required = true;
+        let exec = ExecutionRow {
+            execution_ref: "exe_split".into(),
+            task_ref: task.task_ref.clone(),
+            attempt: 1,
+            provider: "agy".into(),
+            provider_handle: Some("conv-1".into()),
+            connection_generation: 1,
+            state: "FAILED".into(),
+            pid: Some(12345),
+            started_at: Some(crate::engine::model::now()),
+            completed_at: Some(crate::engine::model::now()),
+            exit_code: None,
+            cancel_requested: false,
+            error_code: Some("ENGINE_RESTARTED".into()),
+            execution_mode: "tmux".into(),
+            tmux_session: Some("loop-activity".into()),
+            tmux_pane: Some("%1".into()),
+        };
+        let projected = task_json(&task, Some(&exec), &[], &crate::engine::model::now());
+        assert_eq!(projected["state"], "RUNNING");
+        assert_eq!(projected["execution_state"], "RUNNING");
+        assert_eq!(projected["retry_required"], false);
+        assert!(projected["blocker"].is_null());
     }
 }

@@ -53,6 +53,7 @@ impl Scheduler {
         if self.config.tmux_reaper_enabled {
             tmux::spawn_reaper(self.store.clone(), self.config.clone(), self.stop.clone());
         }
+        self.reattach_running();
         let this = self.clone();
         thread::spawn(move || {
             while !this.stop.load(Ordering::Acquire) {
@@ -60,6 +61,38 @@ impl Scheduler {
                 thread::sleep(Duration::from_millis(250));
             }
         })
+    }
+
+    /// Adopt live `tmux` turns preserved across an engine restart so their
+    /// transcripts, hooks, and completion events continue streaming seamlessly.
+    fn reattach_running(self: &Arc<Self>) {
+        let Ok(active) = self.store.list_running_tmux_reattach() else {
+            return;
+        };
+        for (task, execution) in active {
+            let inserted = self
+                .running
+                .lock()
+                .map(|mut set| set.insert(task.task_ref.clone()))
+                .unwrap_or(false);
+            if !inserted {
+                continue;
+            }
+            let this = self.clone();
+            thread::spawn(move || {
+                if let Err(code) = crate::engine::tmux_runner::reattach(
+                    &this.store,
+                    &this.config,
+                    &task,
+                    &execution,
+                ) {
+                    fail_if_running(&this.store, &task.task_ref, &execution.execution_ref, &code);
+                }
+                if let Ok(mut set) = this.running.lock() {
+                    set.remove(&task.task_ref);
+                }
+            });
+        }
     }
 
     pub fn stop(&self) {

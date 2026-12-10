@@ -31,6 +31,7 @@ fn parse_option(raw: &str) -> Value {
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    let mut explicit_task = false;
     let mut task_ref = std::env::var("LOOP_TASK_REF")
         .ok()
         .map(|v| v.trim().to_owned())
@@ -53,6 +54,7 @@ fn main() {
             "--help" | "-h" => usage(),
             "--task" | "--task-ref" => {
                 task_ref = Some(args.next().unwrap_or_else(|| usage()));
+                explicit_task = true;
             }
             "--db" => {
                 db_path = Some(PathBuf::from(args.next().unwrap_or_else(|| usage())));
@@ -86,7 +88,7 @@ fn main() {
         }
     }
 
-    let Some(task_ref) = task_ref else {
+    let Some(raw_task_ref) = task_ref else {
         eprintln!("loop-ask: LOOP_TASK_REF is not set (pass --task <task_ref>)");
         std::process::exit(1);
     };
@@ -139,6 +141,14 @@ fn main() {
         eprintln!("loop-ask: failed to open store {}: {err}", db_path.display());
         std::process::exit(1);
     });
+    let task_ref = if explicit_task {
+        raw_task_ref
+    } else {
+        store
+            .resolve_active_turn_refs(&raw_task_ref, None)
+            .map(|(resolved, _)| resolved)
+            .unwrap_or(raw_task_ref)
+    };
 
     let outcome = store
         .ask_user_blocking(&task_ref, &question, timeout_s)

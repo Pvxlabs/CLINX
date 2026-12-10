@@ -526,6 +526,52 @@ pub fn run(
     )
 }
 
+/// Re-attach a watcher loop to an already-running `tmux` turn that survived
+/// an engine restart, without respawning the pane or re-injecting the prompt.
+pub fn reattach(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution: &model::ExecutionRow,
+) -> Result<()> {
+    let Some(session) = execution
+        .tmux_session
+        .clone()
+        .or_else(|| task.tmux_session.clone())
+    else {
+        return Err("TMUX_SESSION_MISSING".into());
+    };
+    if !pane_alive(&config.tmux_bin, &session) {
+        if store.has_active_jobs(&task.task_ref)? {
+            store.set_waiting_jobs(&task.task_ref, &execution.execution_ref)?;
+            return Ok(());
+        }
+        let terminal = early_exit(store, config, task, &execution.execution_ref, &session);
+        return finish_terminal(store, task, &execution.execution_ref, terminal);
+    }
+    let _ = tmux::set_option(&config.tmux_bin, &session, tmux::OPT_TASK_REF, &task.task_ref);
+    let pane = tmux::pane_state(&config.tmux_bin, &session).unwrap_or_default();
+    store.append_event(
+        &task.task_ref,
+        Some(&execution.execution_ref),
+        "provider.tmux.reattached",
+        "exact",
+        None,
+        &json!({
+            "source": "tmux",
+            "provider": task.provider,
+            "tmux_session": session,
+            "pane_pid": pane.pane_pid,
+            "provider_handle": execution.provider_handle,
+        }),
+    )?;
+    if task.provider == "agy" {
+        reattach_agy(store, config, task, execution, &session)
+    } else {
+        reattach_claude(store, config, task, execution, &session)
+    }
+}
+
 fn run_claude(
     store: &Store,
     config: &EngineConfig,
@@ -618,7 +664,9 @@ fn run_claude(
     let mut tailer = tailer;
 
     match &mode {
-        ClaudeMode::FastPath { .. } => {}
+        ClaudeMode::FastPath { .. } => {
+            let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_TASK_REF, &task.task_ref);
+        }
         ClaudeMode::Native { .. } => {
             prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
         }
@@ -926,6 +974,10 @@ fn run_claude(
             break early_exit(store, config, task, execution_ref, session);
         }
 
+        if store.has_active_jobs(&task.task_ref).unwrap_or(false) {
+            last_activity = Instant::now();
+        }
+
         if !awaiting_input
             && config.tmux_idle_timeout_s > 0
             && last_activity.elapsed() >= Duration::from_secs(config.tmux_idle_timeout_s)
@@ -1098,7 +1150,9 @@ fn run_agy(
         AgyMode::Fresh { .. } => build_agy_argv(config, task.model.as_deref(), workspace),
     };
     match &mode {
-        AgyMode::FastPath { .. } => {}
+        AgyMode::FastPath { .. } => {
+            let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_TASK_REF, &task.task_ref);
+        }
         AgyMode::Resume { .. } => {
             prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
         }
@@ -1590,6 +1644,427 @@ fn run_agy(
 
         if pane_is_dead(&config.tmux_bin, session) {
             break early_exit(store, config, task, execution_ref, session);
+        }
+
+        if store.has_active_jobs(&task.task_ref).unwrap_or(false) {
+            last_activity = Instant::now();
+        }
+
+        if !awaiting_input
+            && config.tmux_idle_timeout_s > 0
+            && last_activity.elapsed() >= Duration::from_secs(config.tmux_idle_timeout_s)
+        {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.stalled",
+                "exact",
+                None,
+                &json!({
+                    "source": "hook",
+                    "idle_seconds": last_activity.elapsed().as_secs(),
+                }),
+            )?;
+            break Terminal::Failed {
+                code: "PROVIDER_STALLED".into(),
+                message: format!(
+                    "no agy hook activity for {}s",
+                    last_activity.elapsed().as_secs()
+                ),
+            };
+        }
+
+        std::thread::sleep(POLL);
+    };
+
+    let _ = tmux::set_option(
+        &config.tmux_bin,
+        session,
+        "@loop_finished_at",
+        &model::now(),
+    );
+    finish_terminal(store, task, execution_ref, terminal)
+}
+
+fn reattach_claude(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution: &model::ExecutionRow,
+    session: &str,
+) -> Result<()> {
+    let execution_ref = execution.execution_ref.as_str();
+    let session_id = execution
+        .provider_handle
+        .clone()
+        .filter(|h| !h.trim().is_empty() && !h.starts_with(tmux::SESSION_PREFIX))
+        .or_else(|| store.native_session_id("claude", &task.task_ref).ok().flatten())
+        .ok_or_else(|| "CONTINUE_SESSION_UNAVAILABLE".to_owned())?;
+
+    // Check if the turn already finished during the brief startup window.
+    let mut probe = transcript::Tailer::from_start(&session_id);
+    if probe.poll(&config.transcript_root).is_ok()
+        && probe.last_end_turn()
+        && !probe.pending_tool_use()
+    {
+        let text = probe.last_text().unwrap_or_default().to_owned();
+        let _ = tmux::set_option(&config.tmux_bin, session, "@loop_finished_at", &model::now());
+        return finish_terminal(
+            store,
+            task,
+            execution_ref,
+            Terminal::Completed {
+                result_text: text,
+                source: "transcript",
+            },
+        );
+    }
+
+    let mut tailer = transcript::Tailer::new(&session_id);
+    tailer.start_offset(&config.transcript_root);
+    let mut cancel_sent = false;
+    let mut cancel_deadline: Option<Instant> = None;
+    let mut last_activity = Instant::now();
+    let mut question_seen: Option<String> = None;
+    let mut question_dismissed = false;
+
+    let terminal = loop {
+        if !cancel_sent && store.is_cancel_requested(&task.task_ref)? {
+            let _ = tmux::send_escape(&config.tmux_bin, session);
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.cancel_requested",
+                "exact",
+                None,
+                &json!({"source": "tmux", "grace_s": config.tmux_cancel_grace_s}),
+            )?;
+            cancel_sent = true;
+            cancel_deadline =
+                Some(Instant::now() + Duration::from_secs(config.tmux_cancel_grace_s));
+        }
+        if cancel_sent && cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            let _ =
+                tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "CANCELLED");
+            let _ = tmux::kill_pane(&config.tmux_bin, session);
+            break Terminal::Cancelled;
+        }
+
+        let batch = tailer.poll(&config.transcript_root)?;
+        if batch.grew {
+            last_activity = Instant::now();
+            for event in &batch.events {
+                persist(store, task, execution_ref, event);
+            }
+            if !batch.events.is_empty() {
+                let _ = store.touch(&task.task_ref);
+            }
+        }
+
+        let mut awaiting_input = false;
+        if let Some(question) = tailer.pending_question().cloned() {
+            let id = question["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if question_seen.as_deref() != Some(id.as_str()) {
+                store.set_waiting_input(&task.task_ref, &question)?;
+                question_seen = Some(id);
+                question_dismissed = false;
+                awaiting_input = true;
+            } else if store.pending_question(&task.task_ref)?.is_none() {
+                if !question_dismissed {
+                    last_activity = Instant::now();
+                    question_dismissed = true;
+                }
+            } else {
+                awaiting_input = true;
+            }
+        } else if question_seen.is_some() {
+            store.clear_waiting_input(&task.task_ref, "transcript")?;
+            question_seen = None;
+            question_dismissed = false;
+            last_activity = Instant::now();
+        } else if store.pending_question(&task.task_ref)?.is_some() {
+            awaiting_input = true;
+        }
+
+        if batch.end_turn {
+            let mut source = "transcript";
+            let mut text = batch.end_turn_text.clone();
+            if text.trim().is_empty() {
+                text = tailer.last_text().unwrap_or("").to_owned();
+            }
+            if text.trim().is_empty() {
+                text = tmux::capture(&config.tmux_bin, session).unwrap_or_default();
+                source = "screen";
+            }
+            break Terminal::Completed {
+                result_text: text,
+                source,
+            };
+        }
+
+        if pane_is_dead(&config.tmux_bin, session) {
+            break early_exit(store, config, task, execution_ref, session);
+        }
+
+        if store.has_active_jobs(&task.task_ref).unwrap_or(false) {
+            last_activity = Instant::now();
+        }
+
+        if !awaiting_input
+            && config.tmux_idle_timeout_s > 0
+            && last_activity.elapsed() >= Duration::from_secs(config.tmux_idle_timeout_s)
+        {
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.stalled",
+                "exact",
+                None,
+                &json!({
+                    "source": "transcript",
+                    "idle_seconds": last_activity.elapsed().as_secs(),
+                }),
+            )?;
+            break Terminal::Failed {
+                code: "PROVIDER_STALLED".into(),
+                message: format!(
+                    "no transcript activity for {}s",
+                    last_activity.elapsed().as_secs()
+                ),
+            };
+        }
+
+        std::thread::sleep(POLL);
+    };
+
+    let _ = tmux::set_option(
+        &config.tmux_bin,
+        session,
+        "@loop_finished_at",
+        &model::now(),
+    );
+    finish_terminal(store, task, execution_ref, terminal)
+}
+
+fn reattach_agy(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution: &model::ExecutionRow,
+    session: &str,
+) -> Result<()> {
+    let execution_ref = execution.execution_ref.as_str();
+    let own_sink = agy_hooks::existing_sink_path(&config.agy_hook_root, &task.task_ref);
+    let sink = if own_sink.is_file() {
+        own_sink
+    } else if let Some(inherited) = inherited_agy_sink(store, &config.agy_hook_root, task)? {
+        inherited
+    } else {
+        own_sink
+    };
+    let mut tailer = agy_hooks::Tailer::new(sink);
+    tailer.skip_to_end();
+
+    let mut conversation = execution
+        .provider_handle
+        .clone()
+        .filter(|h| !h.trim().is_empty() && !h.starts_with(tmux::SESSION_PREFIX))
+        .or_else(|| store.native_session_id("agy", &task.task_ref).ok().flatten());
+    let mut agy_tailer = conversation.as_deref().map(|conv| {
+        let full = crate::engine::external::agy::transcript_path(&config.agy_home, conv);
+        let initial_offset = std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+        crate::engine::external::agy::Tailer::open(&config.agy_home, conv, initial_offset)
+    });
+    let mut last_streamed_text: Option<String> = None;
+    let mut last_activity = Instant::now();
+    let mut cancel_sent = false;
+    let mut cancel_deadline: Option<Instant> = None;
+    let mut question_seen: Option<String> = None;
+    let mut question_dismissed = false;
+
+    let terminal = 'outer: loop {
+        if !cancel_sent && store.is_cancel_requested(&task.task_ref)? {
+            let _ = tmux::send_key(&config.tmux_bin, session, "C-c");
+            store.append_event(
+                &task.task_ref,
+                Some(execution_ref),
+                "provider.tmux.cancel_requested",
+                "exact",
+                None,
+                &json!({
+                    "source": "tmux",
+                    "signal": "C-c",
+                    "grace_s": config.tmux_cancel_grace_s,
+                }),
+            )?;
+            cancel_sent = true;
+            cancel_deadline =
+                Some(Instant::now() + Duration::from_secs(config.tmux_cancel_grace_s));
+        }
+        if cancel_sent && cancel_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            let _ =
+                tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "CANCELLED");
+            let _ = tmux::kill_pane(&config.tmux_bin, session);
+            break Terminal::Cancelled;
+        }
+        if cancel_sent && pane_is_dead(&config.tmux_bin, session) {
+            let _ =
+                tmux::set_pane_option(&config.tmux_bin, session, "@loop_cancelled", "CANCELLED");
+            let _ = tmux::kill_pane(&config.tmux_bin, session);
+            break Terminal::Cancelled;
+        }
+
+        let records = tailer.poll()?;
+        if !records.is_empty() {
+            last_activity = Instant::now();
+            let _ = store.touch(&task.task_ref);
+        }
+        if let Some(stream) = agy_tailer.as_mut() {
+            let batch = stream.poll(&config.agy_home);
+            if batch.grew {
+                last_activity = Instant::now();
+                for event in &batch.events {
+                    persist(store, task, execution_ref, event);
+                }
+                if let Some(text) = batch.last_text {
+                    last_streamed_text = Some(text);
+                }
+                if !batch.events.is_empty() {
+                    let _ = store.touch(&task.task_ref);
+                }
+            }
+        }
+        for record in records {
+            if cancel_sent {
+                continue;
+            }
+            match record.event.as_str() {
+                agy_hooks::EVENT_SESSION_START => {
+                    if conversation.is_none() {
+                        conversation = record.conversation_id.clone();
+                        if let Some(handle) = conversation.as_deref() {
+                            store.set_provider_handle(execution_ref, handle)?;
+                            if agy_tailer.is_none() {
+                                agy_tailer = Some(crate::engine::external::agy::Tailer::open(
+                                    &config.agy_home,
+                                    handle,
+                                    0,
+                                ));
+                            }
+                        }
+                    }
+                }
+                agy_hooks::EVENT_STOP => {
+                    if let (Some(expected), Some(actual)) =
+                        (conversation.as_deref(), record.conversation_id.as_deref())
+                        && expected != actual
+                    {
+                        continue;
+                    }
+                    if let Some(stream) = agy_tailer.as_mut() {
+                        let batch = stream.poll(&config.agy_home);
+                        if batch.grew {
+                            for event in &batch.events {
+                                persist(store, task, execution_ref, event);
+                            }
+                            if let Some(text) = batch.last_text {
+                                last_streamed_text = Some(text);
+                            }
+                        }
+                    }
+                    store.append_event(
+                        &task.task_ref,
+                        Some(execution_ref),
+                        "provider.hook.stop",
+                        "exact",
+                        None,
+                        &json!({
+                            "source": "hook",
+                            "conversation_id": record.conversation_id,
+                            "termination_reason": record.termination_reason,
+                            "fully_idle": record.fully_idle,
+                            "transcript_path": record.transcript_path,
+                        }),
+                    )?;
+                    if record.failed() {
+                        let message = record
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "agy reported a provider error".into());
+                        break 'outer Terminal::Failed {
+                            code: "AGY_STOP_ERROR".into(),
+                            message: runner::bounded_text(&message),
+                        };
+                    }
+                    if !record.is_terminal_stop() {
+                        continue;
+                    }
+                    let mut source = agy_hooks::SOURCE;
+                    let mut text = record
+                        .transcript_path
+                        .as_deref()
+                        .and_then(agy_hooks::last_assistant_text)
+                        .or_else(|| last_streamed_text.clone())
+                        .unwrap_or_default();
+                    if text.trim().is_empty() {
+                        text = tmux::capture_tail(
+                            &config.tmux_bin,
+                            session,
+                            PANE_TAIL_LINES,
+                            PANE_TAIL_BYTES,
+                        );
+                        source = "screen";
+                    }
+                    break 'outer Terminal::Completed {
+                        result_text: text,
+                        source,
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        let mut awaiting_input = false;
+        if let Some(question) = agy_tailer
+            .as_ref()
+            .and_then(|stream| stream.pending_question())
+            .cloned()
+        {
+            let id = question["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if question_seen.as_deref() != Some(id.as_str()) {
+                store.set_waiting_input(&task.task_ref, &question)?;
+                question_seen = Some(id);
+                question_dismissed = false;
+                awaiting_input = true;
+            } else if store.pending_question(&task.task_ref)?.is_none() {
+                if !question_dismissed {
+                    last_activity = Instant::now();
+                    question_dismissed = true;
+                }
+            } else {
+                awaiting_input = true;
+            }
+        } else if question_seen.is_some() {
+            store.clear_waiting_input(&task.task_ref, "agy_transcript")?;
+            question_seen = None;
+            question_dismissed = false;
+            last_activity = Instant::now();
+        } else if store.pending_question(&task.task_ref)?.is_some() {
+            awaiting_input = true;
+        }
+
+        if pane_is_dead(&config.tmux_bin, session) {
+            break early_exit(store, config, task, execution_ref, session);
+        }
+
+        if store.has_active_jobs(&task.task_ref).unwrap_or(false) {
+            last_activity = Instant::now();
         }
 
         if !awaiting_input

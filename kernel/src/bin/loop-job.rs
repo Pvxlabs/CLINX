@@ -36,6 +36,7 @@ const START_HANDSHAKE: Duration = Duration::from_secs(3);
 #[derive(Default, Debug)]
 struct Options {
     task: Option<String>,
+    execution_ref: Option<String>,
     db: Option<PathBuf>,
     job: Option<String>,
     name: Option<String>,
@@ -179,6 +180,7 @@ fn parse(args: Vec<String>) -> Result<Options> {
         };
         match argument.as_str() {
             "--task" => options.task = Some(next("--task")?),
+            "--execution-ref" => options.execution_ref = Some(next("--execution-ref")?),
             "--db" => options.db = Some(PathBuf::from(next("--db")?)),
             "--job" => options.job = Some(next("--job")?),
             "--name" => options.name = Some(next("--name")?),
@@ -249,14 +251,36 @@ fn task_ref(options: &Options) -> Result<String> {
         .ok_or_else(|| "JOB_TASK_REF_REQUIRED".into())
 }
 
+fn execution_ref(options: &Options) -> Option<String> {
+    options.execution_ref.clone().or_else(|| {
+        env::var("LOOP_EXECUTION_REF")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+/// When `--task` is omitted, resolve an inherited terminal `LOOP_TASK_REF` (from
+/// Turn 1 of a reused `tmux` pane) to the currently `RUNNING` descendant turn.
+fn resolve_turn_refs(store: &Store, options: &Options) -> Result<(String, Option<String>)> {
+    let raw_task = task_ref(options)?;
+    let raw_exec = execution_ref(options);
+    if options.task.is_some() {
+        return Ok((raw_task, raw_exec));
+    }
+    store.resolve_active_turn_refs(&raw_task, raw_exec.as_deref())
+}
+
 fn open_store(options: &Options) -> Result<Store> {
     Store::open(&db_path(options)?)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn registration(
     options: &Options,
     job_ref: &str,
     task_ref: &str,
+    exec_ref: Option<&str>,
     pid: Option<i64>,
     pgid: Option<i64>,
     state: &str,
@@ -285,10 +309,7 @@ fn registration(
     JobRegistration {
         job_ref: job_ref.to_owned(),
         task_ref: task_ref.to_owned(),
-        execution_ref: env::var("LOOP_EXECUTION_REF")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty()),
+        execution_ref: exec_ref.map(str::to_owned),
         name,
         command,
         cwd: cwd.to_string_lossy().into_owned(),
@@ -318,16 +339,19 @@ fn run_foreground_or_detach(options: Options) -> Result<i32> {
     if options.command.is_empty() {
         return Err("JOB_COMMAND_REQUIRED".into());
     }
-    let task_ref = task_ref(&options)?;
+    let (task_ref, exec_ref) = match open_store(&options) {
+        Ok(store) => resolve_turn_refs(&store, &options)?,
+        Err(_) => (task_ref(&options)?, execution_ref(&options)),
+    };
     let job_ref = model::new_job_ref()?;
     let log_path = options
         .log
         .clone()
         .unwrap_or_else(|| jobs::default_log_path(&job_ref));
     if options.detach {
-        detach(options, &task_ref, &job_ref, &log_path)
+        detach(options, &task_ref, exec_ref.as_deref(), &job_ref, &log_path)
     } else {
-        foreground(options, &task_ref, &job_ref, &log_path)
+        foreground(options, &task_ref, exec_ref.as_deref(), &job_ref, &log_path)
     }
 }
 
@@ -335,6 +359,7 @@ fn spawn_args(
     options: &Options,
     job_ref: &str,
     task_ref: &str,
+    exec_ref: Option<&str>,
     log_path: &Path,
     db: &Path,
 ) -> Vec<String> {
@@ -355,6 +380,7 @@ fn spawn_args(
             args.push(value.to_owned());
         }
     };
+    push("--execution-ref", exec_ref);
     push("--name", options.name.as_deref());
     push("--tag", options.tag.as_deref());
     push("--hypothesis", options.hypothesis.as_deref());
@@ -393,7 +419,13 @@ fn spawn_args(
     args
 }
 
-fn detach(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) -> Result<i32> {
+fn detach(
+    options: Options,
+    task_ref: &str,
+    exec_ref: Option<&str>,
+    job_ref: &str,
+    log_path: &Path,
+) -> Result<i32> {
     jobs::ensure_parent(log_path)?;
     OpenOptions::new()
         .create(true)
@@ -405,7 +437,7 @@ fn detach(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) -> R
     let binary = env::current_exe().map_err(|_| "JOB_BINARY_UNAVAILABLE".to_owned())?;
     let mut command = Command::new(binary);
     command
-        .args(spawn_args(&options, job_ref, task_ref, log_path, &db))
+        .args(spawn_args(&options, job_ref, task_ref, exec_ref, log_path, &db))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -491,7 +523,13 @@ fn record_experiment_start(store: &Store, reg: &JobRegistration, options: &Optio
     });
 }
 
-fn foreground(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) -> Result<i32> {
+fn foreground(
+    options: Options,
+    task_ref: &str,
+    exec_ref: Option<&str>,
+    job_ref: &str,
+    log_path: &Path,
+) -> Result<i32> {
     let store = open_store(&options)?;
     // Only a `--log` run writes the file; without it the child inherits the
     // agent's stdio, so recording a log path would be misleading.
@@ -500,6 +538,7 @@ fn foreground(options: Options, task_ref: &str, job_ref: &str, log_path: &Path) 
         &options,
         job_ref,
         task_ref,
+        exec_ref,
         None,
         None,
         model::JOB_STARTING,
@@ -565,12 +604,12 @@ fn supervise(options: Options) -> Result<i32> {
         .job
         .clone()
         .ok_or_else(|| "JOB_REF_REQUIRED".to_owned())?;
-    let task_ref = task_ref(&options)?;
+    let store = open_store(&options)?;
+    let (task_ref, exec_ref) = resolve_turn_refs(&store, &options)?;
     let log_path = options
         .log
         .clone()
         .unwrap_or_else(|| jobs::default_log_path(&job_ref));
-    let store = open_store(&options)?;
     // Detach from the agent's session so a tmux teardown cannot take the
     // supervisor (and the job it owns) with it.
     let _ = rustix::process::setsid();
@@ -578,6 +617,7 @@ fn supervise(options: Options) -> Result<i32> {
         &options,
         &job_ref,
         &task_ref,
+        exec_ref.as_deref(),
         Some(std::process::id() as i64),
         Some(std::process::id() as i64),
         model::JOB_STARTING,
@@ -653,8 +693,8 @@ fn supervise(options: Options) -> Result<i32> {
 }
 
 fn status(options: &Options) -> Result<i32> {
-    let task_ref = task_ref(options)?;
     let store = open_store(options)?;
+    let (task_ref, _) = resolve_turn_refs(&store, options)?;
     let task = store
         .get_task(&task_ref)?
         .ok_or_else(|| "TASK_NOT_FOUND".to_owned())?;

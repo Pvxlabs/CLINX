@@ -63,6 +63,7 @@ pub struct HookRecord {
     /// background work or follow-up steps are still running and the turn MUST
     /// NOT terminate yet even when `terminationReason` is `NO_TOOL_CALL`.
     pub fully_idle: Option<bool>,
+    pub last_user_input: Option<String>,
     pub error: Option<String>,
     pub raw: Value,
 }
@@ -83,6 +84,7 @@ impl HookRecord {
                 .get("fullyIdle")
                 .or_else(|| value.get("fully_idle"))
                 .and_then(Value::as_bool),
+            last_user_input: text(&value, &["lastUserInput", "last_user_input"]),
             error: text(&value, &["error"]),
             raw: value,
         })

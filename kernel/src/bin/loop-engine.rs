@@ -64,7 +64,7 @@ fn run() -> Result<()> {
     );
 
     let store = Arc::new(Store::open(&config.db_path)?.with_host(config.host.clone()));
-    let recovered = store.recover_interrupted()?;
+    let recovered = store.recover_interrupted_with_tmux(&config.tmux_bin)?;
     let pruned = store.prune_managed_events().unwrap_or(0);
     let discovered = workspace_memory::discover_and_sync(
         &store,

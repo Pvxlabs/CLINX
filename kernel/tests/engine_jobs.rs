@@ -528,3 +528,81 @@ fn false_completion_guard_parks_then_watcher_resumes_the_same_task() {
     scheduler.stop();
     scheduler_thread.join().unwrap();
 }
+
+#[test]
+fn loop_job_resolves_inherited_terminal_parent_env_to_active_running_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("engine.sqlite3");
+    let store = Store::open(&db).unwrap();
+
+    // Turn 1 finished in a tmux session.
+    let turn1 = store
+        .submit(SubmitRequest {
+            provider: "agy".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "turn 1".into(),
+            title: Some("Turn 1".into()),
+            project: Some("orion-hft".into()),
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("tmux".into()),
+            tmux_tag: None,
+            continue_session: false,
+        })
+        .unwrap();
+    assert!(store.claim(&turn1.task_ref, "exe_turn1").unwrap());
+    store
+        .finish(
+            &turn1.task_ref,
+            "exe_turn1",
+            loop_decision_kernel::engine::store::Finish {
+                state: model::TASK_COMPLETED,
+                result_status: Some("PASS".into()),
+                result_text: Some("turn 1 done".into()),
+                error_code: None,
+                error_message: None,
+            },
+        )
+        .unwrap();
+
+    // Turn 2 continues the session and is currently RUNNING.
+    let turn2 = store
+        .submit(SubmitRequest {
+            provider: "agy".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "turn 2 launch arena".into(),
+            title: Some("Turn 2".into()),
+            project: Some("orion-hft".into()),
+            model: None,
+            parent_task_id: Some(turn1.task_ref.clone()),
+            execution_mode: Some("tmux".into()),
+            tmux_tag: None,
+            continue_session: true,
+        })
+        .unwrap();
+    assert!(store.claim(&turn2.task_ref, "exe_turn2").unwrap());
+
+    // Invoke `loop-job run` WITHOUT `--task`, passing Turn 1's inherited env vars.
+    let output = Command::new(env!("CARGO_BIN_EXE_loop-job"))
+        .args(["run", "--name", "04_golden_and_arena", "--", "true"])
+        .env("LOOP_ENGINE_DB", &db)
+        .env("LOOP_TASK_REF", &turn1.task_ref)
+        .env("LOOP_EXECUTION_REF", "exe_turn1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "loop-job failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Job and passive experiment must attach to Turn 2 (`exe_turn2`), not Turn 1.
+    assert!(store.list_jobs_for_task(&turn1.task_ref).unwrap().is_empty());
+    let turn2_jobs = store.list_jobs_for_task(&turn2.task_ref).unwrap();
+    assert_eq!(turn2_jobs.len(), 1);
+    assert_eq!(turn2_jobs[0].name, "04_golden_and_arena");
+    assert_eq!(turn2_jobs[0].execution_ref.as_deref(), Some("exe_turn2"));
+    assert_eq!(turn2_jobs[0].state, model::JOB_COMPLETED);
+    let exp = store.get_experiment(&turn2_jobs[0].job_ref).unwrap().unwrap();
+    assert_eq!(exp.task_ref, turn2.task_ref);
+}

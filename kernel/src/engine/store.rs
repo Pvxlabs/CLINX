@@ -1978,9 +1978,66 @@ impl Store {
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
     }
 
+    /// Resolve an inherited `LOOP_TASK_REF` / `LOOP_EXECUTION_REF` (for example
+    /// from Turn 1's shell environment inside a reused `continue_session` tmux
+    /// pane) to the currently `RUNNING` descendant turn on the same conversation
+    /// chain or `tmux_session`.
+    pub fn resolve_active_turn_refs(
+        &self,
+        candidate_task_ref: &str,
+        candidate_exec_ref: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let needle = candidate_task_ref.trim();
+        if needle.is_empty() {
+            return Ok((String::new(), candidate_exec_ref.map(str::to_owned)));
+        }
+        let connection = self.lock()?;
+        Ok(resolve_active_turn_in_tx(&connection, needle, candidate_exec_ref)?
+            .unwrap_or_else(|| (needle.to_owned(), candidate_exec_ref.map(str::to_owned))))
+    }
+
+    /// Live `tmux` turns preserved across an engine restart (`tasks.state = 'RUNNING'`,
+    /// `stage <> 'WAITING_JOBS'`, latest `executions.state IN ('STARTING','RUNNING')`),
+    /// ready for `Scheduler` to spawn `tmux_runner::reattach` watcher threads.
+    pub fn list_running_tmux_reattach(&self) -> Result<Vec<(TaskRow, ExecutionRow)>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {TASK_COLUMNS} FROM tasks t \
+             WHERE t.state = 'RUNNING' AND t.stage <> 'WAITING_JOBS' \
+               AND t.execution_mode = 'tmux' \
+             ORDER BY COALESCE(t.started_at, t.created_at) ASC, t.rowid ASC"
+        )))?;
+        let rows = db(statement.query_map([], model::task_from_row))?;
+        let tasks = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+        drop(statement);
+        let mut pairs = Vec::new();
+        for task in tasks {
+            let exec: Option<ExecutionRow> = db(connection
+                .query_row(
+                    &format!(
+                        "SELECT {EXEC_COLUMNS} FROM executions WHERE task_ref = ?1 \
+                         ORDER BY attempt DESC LIMIT 1"
+                    ),
+                    params![task.task_ref],
+                    model::execution_from_row,
+                )
+                .optional())?;
+            if let Some(exec) = exec
+                && matches!(exec.state.as_str(), "STARTING" | "RUNNING")
+                && exec.execution_mode == model::MODE_TMUX
+            {
+                pairs.push((task, exec));
+            }
+        }
+        Ok(pairs)
+    }
+
     /// Toggle `tasks.state` when the operator runs a manual turn directly inside
     /// a post-completion `loop-*` tmux pane. `executions.state` stays terminal so
-    /// `recover_interrupted` and worker admission remain strictly unaffected.
+    /// `recover_interrupted` and worker admission remain strictly unaffected,
+    /// while clearing any stale `ENGINE_RESTARTED` markers to prevent split-brain.
     pub fn set_manual_tmux_state(
         &self,
         task_ref: &str,
@@ -1988,24 +2045,36 @@ impl Store {
         last_text: Option<&str>,
     ) -> Result<()> {
         let now = model::now();
-        let connection = self.lock()?;
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         if running {
-            db(connection.execute(
+            db(transaction.execute(
                 "UPDATE tasks SET state = 'RUNNING', stage = 'RUNNING', \
-                 completed_at = NULL, updated_at = ?1, last_progress_at = ?1 \
+                 completed_at = NULL, error_code = NULL, error_message = NULL, \
+                 retry_required = 0, result_status = NULL, \
+                 updated_at = ?1, last_progress_at = ?1 \
                  WHERE task_ref = ?2",
                 params![now, task_ref],
             ))?;
+            db(transaction.execute(
+                "UPDATE executions SET state = 'COMPLETED', error_code = NULL \
+                 WHERE task_ref = ?1 AND state = 'FAILED' \
+                   AND error_code = 'ENGINE_RESTARTED' \
+                   AND attempt = (SELECT MAX(attempt) FROM executions WHERE task_ref = ?1)",
+                params![task_ref],
+            ))?;
         } else {
-            db(connection.execute(
+            db(transaction.execute(
                 "UPDATE tasks SET state = 'COMPLETED', stage = 'COMPLETED', \
                  completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
+                 error_code = NULL, error_message = NULL, retry_required = 0, \
                  result_status = COALESCE(result_status, 'PASS'), \
                  result_text = COALESCE(?2, result_text) \
                  WHERE task_ref = ?3 AND state = 'RUNNING'",
                 params![now, last_text, task_ref],
             ))?;
         }
+        db(transaction.commit())?;
         Ok(())
     }
 
@@ -3680,12 +3749,110 @@ impl Store {
         Ok(active.len())
     }
 
-    /// Fail tasks/executions left RUNNING by a previous engine process.
+    /// Recover interrupted tasks/executions using the default `tmux` binary.
     pub fn recover_interrupted(&self) -> Result<usize> {
+        self.recover_interrupted_with_tmux("tmux")
+    }
+
+    /// Recover tasks/executions across an engine restart without killing or
+    /// falsely failing live `tmux` turns and detached/foreground `task_jobs`.
+    pub fn recover_interrupted_with_tmux(&self, tmux_bin: &str) -> Result<usize> {
         let now = model::now();
         let mut connection = self.lock()?;
         let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        // A WAITING_JOBS task has no live execution row (the turn that started
+
+        // 1. Rebind any active `task_jobs` (and matching `experiments`) that
+        // attached to a terminal ancestor turn due to an inherited `LOOP_TASK_REF`
+        // inside a reused multi-turn `tmux` pane.
+        let misattached_jobs: Vec<(String, String)> = {
+            let mut stmt = db(transaction.prepare(
+                "SELECT j.job_ref, j.task_ref FROM task_jobs j \
+                 JOIN tasks t ON t.task_ref = j.task_ref \
+                 WHERE j.state IN ('STARTING','RUNNING') \
+                   AND t.state IN ('COMPLETED','FAILED','CANCELLED')",
+            ))?;
+            let rows = db(stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
+        };
+        for (job_ref, old_task_ref) in &misattached_jobs {
+            if let Some((active_task_ref, active_exec_ref)) =
+                resolve_active_turn_in_tx(&transaction, old_task_ref, None)?
+                && active_task_ref != *old_task_ref
+            {
+                db(transaction.execute(
+                    "UPDATE task_jobs SET task_ref = ?1, \
+                     execution_ref = COALESCE(?2, execution_ref), updated_at = ?3 \
+                     WHERE job_ref = ?4",
+                    params![active_task_ref, active_exec_ref, now, job_ref],
+                ))?;
+                db(transaction.execute(
+                    "UPDATE experiments SET task_ref = ?1, updated_at = ?2 WHERE job_ref = ?3",
+                    params![active_task_ref, now, job_ref],
+                ))?;
+                insert_event(
+                    &transaction,
+                    &active_task_ref,
+                    active_exec_ref.as_deref(),
+                    "engine.recovered",
+                    "exact",
+                    Some(&now),
+                    &json!({
+                        "outcome": "REBOUND_ACTIVE_JOB",
+                        "job_ref": job_ref,
+                        "from_task_ref": old_task_ref,
+                    }),
+                )?;
+            }
+        }
+
+        // 2. Heal split-brain rows where `tasks.state = 'RUNNING'` while the
+        // latest execution carries a stale `FAILED (ENGINE_RESTARTED)` or
+        // `tasks.retry_required != 0`.
+        let split_brain: Vec<(String, Option<String>, bool)> = {
+            let mut stmt = db(transaction.prepare(
+                "SELECT t.task_ref, e.execution_ref, \
+                   COALESCE(e.state = 'FAILED' AND e.error_code = 'ENGINE_RESTARTED', 0) \
+                 FROM tasks t \
+                 LEFT JOIN executions e ON e.task_ref = t.task_ref \
+                   AND e.attempt = (SELECT MAX(e2.attempt) FROM executions e2 WHERE e2.task_ref = t.task_ref) \
+                 WHERE t.state = 'RUNNING' AND t.stage <> 'WAITING_JOBS' \
+                   AND (t.retry_required <> 0 OR t.error_code IS NOT NULL \
+                        OR (e.state = 'FAILED' AND e.error_code = 'ENGINE_RESTARTED'))",
+            ))?;
+            let rows = db(stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            }))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
+        };
+        for (task_ref, exec_ref, exec_restarted_failed) in &split_brain {
+            db(transaction.execute(
+                "UPDATE tasks SET error_code = NULL, error_message = NULL, \
+                 retry_required = 0, result_status = NULL, completed_at = NULL, \
+                 updated_at = ?1 WHERE task_ref = ?2",
+                params![now, task_ref],
+            ))?;
+            if *exec_restarted_failed
+                && let Some(execution_ref) = exec_ref.as_deref()
+            {
+                // Re-open into RUNNING so Step 4 below applies unified completion
+                // evidence and live tmux/PID liveness verification.
+                db(transaction.execute(
+                    "UPDATE executions SET state = 'RUNNING', completed_at = NULL, \
+                     error_code = NULL WHERE execution_ref = ?1",
+                    params![execution_ref],
+                ))?;
+            }
+        }
+
+        // 3. A WAITING_JOBS task has no live execution row (the turn that started
         // the jobs is already COMPLETED), so it is recovered separately: keep
         // the task parked while a supervised job process still lives, and only
         // fail it when every job died with the engine.
@@ -3698,26 +3865,13 @@ impl Store {
                 .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
         };
         for task_ref in &waiting {
-            let mut jobs_statement = db(transaction.prepare(
-                "SELECT job_ref, pid, pgid FROM task_jobs WHERE task_ref = ?1 \
-                 AND state IN ('STARTING','RUNNING')",
-            ))?;
-            let rows = db(jobs_statement.query_map(params![task_ref], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            }))?;
-            let jobs = rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-            drop(jobs_statement);
-            let live = jobs.iter().any(|(_, pid, pgid)| {
-                pid.is_some_and(|pid| crate::engine::jobs::process_alive(pid))
-                    || pgid.is_some_and(|pgid| crate::engine::jobs::group_alive(pgid))
-            });
+            let (live, jobs) = live_task_jobs_in_tx(&transaction, task_ref)?;
             if live {
+                db(transaction.execute(
+                    "UPDATE tasks SET error_code = NULL, error_message = NULL, \
+                     retry_required = 0 WHERE task_ref = ?1",
+                    params![task_ref],
+                ))?;
                 insert_event(
                     &transaction,
                     task_ref,
@@ -3752,28 +3906,65 @@ impl Store {
                 &json!({"error_code": "ENGINE_RESTARTED", "stage": "WAITING_JOBS"}),
             )?;
         }
-        let mut statement = db(transaction.prepare(
-            "SELECT e.task_ref, e.execution_ref, e.provider, e.provider_handle \
-             FROM executions e WHERE e.state IN ('STARTING','RUNNING')",
-        ))?;
-        let rows = db(statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        }))?;
-        let interrupted = rows
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-        drop(statement);
+
+        // 4. Inspect unfinished executions: complete if terminal evidence already
+        // landed on disk, preserve RUNNING if the tmux pane / provider PID survived
+        // in its own cgroup/scope, park at WAITING_JOBS if only detached jobs remain
+        // alive, and fail with ENGINE_RESTARTED only when genuinely dead.
+        #[allow(clippy::type_complexity)]
+        let interrupted: Vec<(
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<i64>,
+            String,
+            bool,
+        )> = {
+            let mut statement = db(transaction.prepare(
+                "SELECT e.task_ref, e.execution_ref, e.provider, e.provider_handle, \
+                   e.execution_mode, COALESCE(e.tmux_session, t.tmux_session), e.pid, \
+                   t.prompt, t.continue_session \
+                 FROM executions e \
+                 JOIN tasks t ON t.task_ref = e.task_ref \
+                 WHERE e.state IN ('STARTING','RUNNING')",
+            ))?;
+            let rows = db(statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, i64>(8)? != 0,
+                ))
+            }))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
+        };
         let agy_hook_root = self
             .path
             .parent()
             .map(|parent| parent.join("runs"))
             .unwrap_or_else(|| PathBuf::from("/tmp"));
-        for (task_ref, execution_ref, provider, provider_handle) in &interrupted {
+        for (
+            task_ref,
+            execution_ref,
+            provider,
+            provider_handle,
+            execution_mode,
+            tmux_session,
+            pid,
+            task_prompt,
+            continue_session,
+        ) in &interrupted
+        {
+            let (live_jobs, active_jobs) = live_task_jobs_in_tx(&transaction, task_ref)?;
             if let Some((source, result_text)) = recover_completed_evidence(
                 &transaction,
                 &agy_hook_root,
@@ -3781,7 +3972,33 @@ impl Store {
                 execution_ref,
                 provider,
                 provider_handle.as_deref(),
+                task_prompt,
+                *continue_session,
             )? {
+                if live_jobs {
+                    db(transaction.execute(
+                        "UPDATE executions SET state = 'COMPLETED', completed_at = ?1, \
+                         error_code = NULL WHERE execution_ref = ?2",
+                        params![now, execution_ref],
+                    ))?;
+                    db(transaction.execute(
+                        "UPDATE tasks SET state = 'RUNNING', stage = 'WAITING_JOBS', \
+                         completed_at = NULL, updated_at = ?1, last_progress_at = ?1, \
+                         error_code = NULL, error_message = NULL, retry_required = 0, \
+                         queue_reason = NULL WHERE task_ref = ?2",
+                        params![now, task_ref],
+                    ))?;
+                    insert_event(
+                        &transaction,
+                        task_ref,
+                        Some(execution_ref),
+                        "engine.recovered",
+                        "exact",
+                        Some(&now),
+                        &json!({"outcome": "WAITING_JOBS", "source": source}),
+                    )?;
+                    continue;
+                }
                 let text_opt = (!result_text.trim().is_empty()).then_some(result_text);
                 db(transaction.execute(
                     "UPDATE executions SET state = 'COMPLETED', completed_at = ?1, \
@@ -3806,6 +4023,90 @@ impl Store {
                     &json!({"outcome": "COMPLETED", "source": source}),
                 )?;
                 continue;
+            }
+
+            let pid_alive = pid.is_some_and(crate::engine::jobs::process_alive);
+            let live_pane = if execution_mode == model::MODE_TMUX {
+                tmux_session.as_deref().and_then(|session| {
+                    if !tmux::has_session(tmux_bin, session).unwrap_or(false) {
+                        return None;
+                    }
+                    let state = tmux::pane_state(tmux_bin, session).ok()?;
+                    (!state.pane_dead).then_some(state)
+                })
+            } else {
+                None
+            };
+            let pane_alive = live_pane.is_some();
+
+            if execution_mode == model::MODE_TMUX && (pid_alive || pane_alive) {
+                let fresh_pid = live_pane.as_ref().and_then(|p| p.pane_pid).or(*pid);
+                let fresh_pane = live_pane.as_ref().and_then(|p| p.pane_id.clone());
+                db(transaction.execute(
+                    "UPDATE executions SET state = 'RUNNING', completed_at = NULL, \
+                     error_code = NULL, pid = COALESCE(?1, pid), \
+                     tmux_pane = COALESCE(?2, tmux_pane) WHERE execution_ref = ?3",
+                    params![fresh_pid, fresh_pane, execution_ref],
+                ))?;
+                db(transaction.execute(
+                    "UPDATE tasks SET state = 'RUNNING', \
+                     stage = CASE WHEN stage = 'WAITING_INPUT' THEN 'WAITING_INPUT' ELSE 'RUNNING' END, \
+                     completed_at = NULL, updated_at = ?1, last_progress_at = ?1, \
+                     error_code = NULL, error_message = NULL, retry_required = 0, \
+                     result_status = NULL, queue_reason = NULL WHERE task_ref = ?2",
+                    params![now, task_ref],
+                ))?;
+                insert_event(
+                    &transaction,
+                    task_ref,
+                    Some(execution_ref),
+                    "engine.recovered",
+                    "exact",
+                    Some(&now),
+                    &json!({
+                        "outcome": "PRESERVED_RUNNING",
+                        "pid_alive": pid_alive,
+                        "pane_alive": pane_alive,
+                        "live_jobs": live_jobs,
+                    }),
+                )?;
+                continue;
+            }
+
+            if live_jobs {
+                db(transaction.execute(
+                    "UPDATE executions SET state = 'COMPLETED', completed_at = ?1, \
+                     error_code = NULL WHERE execution_ref = ?2",
+                    params![now, execution_ref],
+                ))?;
+                db(transaction.execute(
+                    "UPDATE tasks SET state = 'RUNNING', stage = 'WAITING_JOBS', \
+                     completed_at = NULL, updated_at = ?1, last_progress_at = ?1, \
+                     error_code = NULL, error_message = NULL, retry_required = 0, \
+                     queue_reason = NULL WHERE task_ref = ?2",
+                    params![now, task_ref],
+                ))?;
+                insert_event(
+                    &transaction,
+                    task_ref,
+                    Some(execution_ref),
+                    "engine.recovered",
+                    "exact",
+                    Some(&now),
+                    &json!({
+                        "outcome": "WAITING_JOBS",
+                        "preserved_jobs": active_jobs.len(),
+                    }),
+                )?;
+                continue;
+            }
+
+            for (job_ref, _, _) in &active_jobs {
+                db(transaction.execute(
+                    "UPDATE task_jobs SET state = 'FAILED', exit_code = -1, completed_at = ?1, \
+                     updated_at = ?1 WHERE job_ref = ?2 AND state IN ('STARTING','RUNNING')",
+                    params![now, job_ref],
+                ))?;
             }
             db(transaction.execute(
                 "UPDATE executions SET state = 'FAILED', completed_at = ?1, \
@@ -3919,10 +4220,158 @@ impl Store {
     }
 }
 
+fn live_task_jobs_in_tx(
+    connection: &Connection,
+    task_ref: &str,
+) -> Result<(bool, Vec<(String, Option<i64>, Option<i64>)>)> {
+    let mut stmt = db(connection.prepare(
+        "SELECT job_ref, pid, pgid FROM task_jobs WHERE task_ref = ?1 \
+         AND state IN ('STARTING','RUNNING')",
+    ))?;
+    let rows = db(stmt.query_map(params![task_ref], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+        ))
+    }))?;
+    let jobs = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+    let live = jobs.iter().any(|(_, pid, pgid)| {
+        pid.is_some_and(crate::engine::jobs::process_alive)
+            || pgid.is_some_and(crate::engine::jobs::group_alive)
+    });
+    Ok((live, jobs))
+}
+
+fn resolve_active_turn_in_tx(
+    connection: &Connection,
+    candidate_task_ref: &str,
+    candidate_exec_ref: Option<&str>,
+) -> Result<Option<(String, Option<String>)>> {
+    let current: Option<(String, Option<String>)> = db(connection
+        .query_row(
+            "SELECT state, tmux_session FROM tasks WHERE task_ref = ?1",
+            params![candidate_task_ref],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional())?;
+    let Some((state, tmux_session)) = current else {
+        return Ok(None);
+    };
+    if !model::terminal(&state) {
+        let exec = match candidate_exec_ref {
+            Some(explicit) => Some(explicit.to_owned()),
+            None => db(connection
+                .query_row(
+                    "SELECT execution_ref FROM executions WHERE task_ref = ?1 \
+                     ORDER BY attempt DESC LIMIT 1",
+                    params![candidate_task_ref],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional())?,
+        };
+        return Ok(Some((candidate_task_ref.to_owned(), exec)));
+    }
+    let descendant: Option<String> = db(connection
+        .query_row(
+            "WITH RECURSIVE descendants(task_ref, depth) AS ( \
+               SELECT task_ref, 1 FROM tasks WHERE parent_task_id = ?1 \
+               UNION ALL \
+               SELECT t.task_ref, d.depth + 1 FROM tasks t \
+               JOIN descendants d ON t.parent_task_id = d.task_ref \
+               WHERE d.depth < 64 \
+             ) \
+             SELECT t.task_ref FROM tasks t \
+             JOIN descendants d ON d.task_ref = t.task_ref \
+             WHERE t.state = 'RUNNING' \
+             ORDER BY t.created_at DESC, d.depth DESC \
+             LIMIT 1",
+            params![candidate_task_ref],
+            |row| row.get(0),
+        )
+        .optional())?;
+    let active_task = match descendant {
+        Some(found) => Some(found),
+        None => match tmux_session.as_deref() {
+            Some(session) if !session.trim().is_empty() => db(connection
+                .query_row(
+                    "SELECT task_ref FROM tasks \
+                     WHERE tmux_session = ?1 AND state = 'RUNNING' \
+                     ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    params![session],
+                    |row| row.get(0),
+                )
+                .optional())?,
+            _ => None,
+        },
+    };
+    let Some(active_task_ref) = active_task else {
+        return Ok(Some((
+            candidate_task_ref.to_owned(),
+            candidate_exec_ref.map(str::to_owned),
+        )));
+    };
+    let latest_exec: Option<String> = db(connection
+        .query_row(
+            "SELECT execution_ref FROM executions WHERE task_ref = ?1 \
+             ORDER BY attempt DESC LIMIT 1",
+            params![active_task_ref],
+            |row| row.get(0),
+        )
+        .optional())?;
+    Ok(Some((active_task_ref, latest_exec)))
+}
+
+fn locate_agy_sink_in_tx(
+    connection: &Connection,
+    agy_hook_root: &Path,
+    task_ref: &str,
+    continue_session: bool,
+) -> Result<Option<(PathBuf, bool)>> {
+    let own = crate::engine::agy_hooks::existing_sink_path(agy_hook_root, task_ref);
+    if own.is_file() {
+        return Ok(Some((own, false)));
+    }
+    if !continue_session {
+        return Ok(None);
+    }
+    let mut cursor: Option<String> = db(connection
+        .query_row(
+            "SELECT parent_task_id FROM tasks WHERE task_ref = ?1",
+            params![task_ref],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional())?
+    .flatten();
+    let mut hops = 0usize;
+    while let Some(parent_ref) = cursor {
+        if hops >= 64 {
+            break;
+        }
+        hops += 1;
+        let inherited = crate::engine::agy_hooks::existing_sink_path(agy_hook_root, &parent_ref);
+        if inherited.is_file() {
+            return Ok(Some((inherited, true)));
+        }
+        cursor = db(connection
+            .query_row(
+                "SELECT parent_task_id FROM tasks WHERE task_ref = ?1",
+                params![parent_ref],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional())?
+        .flatten();
+    }
+    Ok(None)
+}
+
 /// Check whether an execution left RUNNING across an engine/MCP restart had
 /// already produced verifiable completion evidence before or during shutdown.
 /// Prevents false `FAILED (ENGINE_RESTARTED)` verdicts when the provider turn
 /// actually finished.
+#[allow(clippy::too_many_arguments)]
 fn recover_completed_evidence(
     connection: &Connection,
     agy_hook_root: &Path,
@@ -3930,6 +4379,8 @@ fn recover_completed_evidence(
     execution_ref: &str,
     provider: &str,
     provider_handle: Option<&str>,
+    task_prompt: &str,
+    continue_session: bool,
 ) -> Result<Option<(&'static str, String)>> {
     // 1. Persisted `provider.result` event for this execution.
     let result_payload: Option<String> = db(connection
@@ -4004,15 +4455,33 @@ fn recover_completed_evidence(
     }
 
     // 3. On-disk `agy` hook sink (Stop may have landed while the engine was restarting).
-    if provider == "agy" {
-        let sink = crate::engine::agy_hooks::existing_sink_path(agy_hook_root, task_ref);
-        if sink.is_file() {
-            let mut tailer = crate::engine::agy_hooks::Tailer::new(sink);
-            if let Ok(records) = tailer.poll()
-                && let Some(stop) = records.iter().rev().find(|record| record.is_stop())
-                && stop.is_terminal_stop()
-                && !stop.failed()
-            {
+    // When an inherited parent sink is shared across FastPath turns, require
+    // `lastUserInput` on the last Stop record to match `task_prompt` so an
+    // ancestor turn's earlier Stop never completes an active child turn.
+    if provider == "agy"
+        && let Some((sink, inherited)) =
+            locate_agy_sink_in_tx(connection, agy_hook_root, task_ref, continue_session)?
+    {
+        let mut tailer = crate::engine::agy_hooks::Tailer::new(sink);
+        if let Ok(records) = tailer.poll()
+            && let Some(stop) = records.iter().rev().find(|record| record.is_stop())
+            && stop.is_terminal_stop()
+            && !stop.failed()
+        {
+            let matches_turn = if inherited {
+                let prompt_trimmed = task_prompt.trim();
+                !prompt_trimmed.is_empty()
+                    && stop.last_user_input.as_deref().is_some_and(|input| {
+                        let inp = input.trim();
+                        !inp.is_empty()
+                            && (inp == prompt_trimmed
+                                || inp.contains(prompt_trimmed)
+                                || prompt_trimmed.starts_with(inp))
+                    })
+            } else {
+                true
+            };
+            if matches_turn {
                 let text = stop
                     .transcript_path
                     .as_deref()
@@ -4635,5 +5104,233 @@ value = 0.0
         assert_eq!(r3.state, model::TASK_FAILED);
         assert_eq!(r3.error_code.as_deref(), Some("ENGINE_RESTARTED"));
         assert!(r3.retry_required);
+    }
+
+    #[test]
+    fn recover_preserves_live_tmux_heals_split_brain_and_rebinds_multi_turn_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("live_takeover.sqlite3")).unwrap();
+
+        // Turn 1 (COMPLETED root)
+        let t1 = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "turn 1 inspect".into(),
+                title: Some("Turn 1".into()),
+                project: Some("orion-hft".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&t1.task_ref, "exe_t1").unwrap());
+        store
+            .mark_tmux_running(
+                &t1.task_ref,
+                "exe_t1",
+                "loop-shared123456",
+                Some("%1"),
+                Some(111),
+                "conv-flywheel-1",
+            )
+            .unwrap();
+        // Write Turn 1's Stop hook to the shared sink (must NOT falsely complete Turn 3!).
+        let sink = crate::engine::agy_hooks::sink_path(&dir.path().join("runs"), &t1.task_ref)
+            .unwrap();
+        fs::write(
+            &sink,
+            format!(
+                "{}\n",
+                json!({
+                    "hookEventName": "Stop",
+                    "conversationId": "conv-flywheel-1",
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": true,
+                    "lastUserInput": "turn 1 inspect",
+                    "error": ""
+                })
+            ),
+        )
+        .unwrap();
+        store
+            .finish(
+                &t1.task_ref,
+                "exe_t1",
+                Finish {
+                    state: model::TASK_COMPLETED,
+                    result_status: Some("PASS".into()),
+                    result_text: Some("turn 1 ok".into()),
+                    error_code: None,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+
+        // Turn 2 (COMPLETED follow-up)
+        let t2 = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "turn 2 build dataset".into(),
+                title: Some("Turn 2".into()),
+                project: Some("orion-hft".into()),
+                model: None,
+                parent_task_id: Some(t1.task_ref.clone()),
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: true,
+            })
+            .unwrap();
+        assert!(store.claim(&t2.task_ref, "exe_t2").unwrap());
+        store
+            .mark_tmux_running(
+                &t2.task_ref,
+                "exe_t2",
+                "loop-shared123456",
+                Some("%1"),
+                Some(111),
+                "conv-flywheel-1",
+            )
+            .unwrap();
+        store
+            .finish(
+                &t2.task_ref,
+                "exe_t2",
+                Finish {
+                    state: model::TASK_COMPLETED,
+                    result_status: Some("PASS".into()),
+                    result_text: Some("turn 2 ok".into()),
+                    error_code: None,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+
+        // Turn 3 (actively RUNNING with a live PID = current test process PID)
+        let t3 = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "turn 3 run 04_golden_and_arena".into(),
+                title: Some("Turn 3".into()),
+                project: Some("orion-hft".into()),
+                model: None,
+                parent_task_id: Some(t2.task_ref.clone()),
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: true,
+            })
+            .unwrap();
+        assert!(store.claim(&t3.task_ref, "exe_t3").unwrap());
+        let live_pid = std::process::id() as i64;
+        store
+            .mark_tmux_running(
+                &t3.task_ref,
+                "exe_t3",
+                "loop-shared123456",
+                Some("%1"),
+                Some(live_pid),
+                "conv-flywheel-1",
+            )
+            .unwrap();
+
+        // Verify `resolve_active_turn_refs` resolves inherited Turn 1 env to Turn 3.
+        let (resolved_task, resolved_exec) = store
+            .resolve_active_turn_refs(&t1.task_ref, Some("exe_t1"))
+            .unwrap();
+        assert_eq!(resolved_task, t3.task_ref);
+        assert_eq!(resolved_exec.as_deref(), Some("exe_t3"));
+
+        // Simulate a misattached active job registered under Turn 1 + split-brain
+        // state (`tasks.state = 'RUNNING'` while `executions.state = 'FAILED'`).
+        store
+            .register_job(&JobRegistration {
+                job_ref: "job_arena_live".into(),
+                task_ref: t1.task_ref.clone(),
+                execution_ref: Some("exe_t1".into()),
+                name: "04_golden_and_arena".into(),
+                command: "python3 04_golden_and_arena.py".into(),
+                cwd: dir.path().display().to_string(),
+                pid: Some(live_pid),
+                pgid: Some(live_pid),
+                state: model::JOB_RUNNING.into(),
+                log_path: None,
+                params_json: None,
+                progress_file: None,
+                metrics_file: None,
+                expected_artifacts_json: None,
+                on_complete_prompt: None,
+                started_at: model::now(),
+            })
+            .unwrap();
+        store.sync_experiment_from_job("job_arena_live").unwrap();
+
+        {
+            let conn = store.lock().unwrap();
+            conn.execute(
+                "UPDATE executions SET state = 'FAILED', error_code = 'ENGINE_RESTARTED', \
+                 completed_at = '2026-12-09T23:58:05Z' WHERE execution_ref = 'exe_t3'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE tasks SET state = 'RUNNING', stage = 'RUNNING', \
+                 error_code = 'ENGINE_RESTARTED', retry_required = 1 WHERE task_ref = ?1",
+                params![t3.task_ref],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(store.recover_interrupted().unwrap(), 1);
+
+        // Turn 3 must remain RUNNING with zero error_code / retry_required,
+        // its execution restored to RUNNING, and ready for Scheduler::reattach!
+        let healed_t3 = store.get_task(&t3.task_ref).unwrap().unwrap();
+        assert_eq!(healed_t3.state, model::TASK_RUNNING);
+        assert_eq!(healed_t3.error_code, None);
+        assert!(!healed_t3.retry_required);
+        let healed_exec = store.latest_execution(&t3.task_ref).unwrap().unwrap();
+        assert_eq!(healed_exec.state, "RUNNING");
+        assert_eq!(healed_exec.error_code, None);
+
+        let reattach = store.list_running_tmux_reattach().unwrap();
+        assert_eq!(reattach.len(), 1);
+        assert_eq!(reattach[0].0.task_ref, t3.task_ref);
+        assert_eq!(reattach[0].1.execution_ref, "exe_t3");
+
+        // Misattached active job + experiment must now belong to Turn 3.
+        let rebound_job = store.get_job("job_arena_live").unwrap().unwrap();
+        assert_eq!(rebound_job.task_ref, t3.task_ref);
+        assert_eq!(rebound_job.execution_ref.as_deref(), Some("exe_t3"));
+        let rebound_exp = store.get_experiment("job_arena_live").unwrap().unwrap();
+        assert_eq!(rebound_exp.task_ref, t3.task_ref);
+
+        // Also verify `set_manual_tmux_state(true)` clears stale ENGINE_RESTARTED.
+        {
+            let conn = store.lock().unwrap();
+            conn.execute(
+                "UPDATE executions SET state = 'FAILED', error_code = 'ENGINE_RESTARTED' \
+                 WHERE execution_ref = 'exe_t3'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE tasks SET state = 'FAILED', error_code = 'ENGINE_RESTARTED', \
+                 retry_required = 1 WHERE task_ref = ?1",
+                params![t3.task_ref],
+            )
+            .unwrap();
+        }
+        store.set_manual_tmux_state(&t3.task_ref, true, None).unwrap();
+        let manual_t3 = store.get_task(&t3.task_ref).unwrap().unwrap();
+        assert_eq!(manual_t3.state, model::TASK_RUNNING);
+        assert_eq!(manual_t3.error_code, None);
+        assert!(!manual_t3.retry_required);
+        let manual_exec = store.latest_execution(&t3.task_ref).unwrap().unwrap();
+        assert_eq!(manual_exec.state, "COMPLETED");
+        assert_eq!(manual_exec.error_code, None);
     }
 }

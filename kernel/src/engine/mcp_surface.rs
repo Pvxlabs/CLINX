@@ -633,11 +633,17 @@ impl Surface {
     fn ask_user(&self, arguments: &Value) -> Result<Value> {
         let task_ref = match optional_str(arguments, "task_ref")? {
             Some(explicit) => explicit,
-            None => std::env::var("LOOP_TASK_REF")
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| "TASK_REF_REQUIRED".to_owned())?,
+            None => {
+                let env_ref = std::env::var("LOOP_TASK_REF")
+                    .ok()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| "TASK_REF_REQUIRED".to_owned())?;
+                self.store
+                    .resolve_active_turn_refs(&env_ref, None)
+                    .map(|(resolved, _)| resolved)
+                    .unwrap_or(env_ref)
+            }
         };
         let timeout_s = optional_u64(arguments, "timeout_s")?.unwrap_or(1800);
         if !(5..=3600).contains(&timeout_s) {
