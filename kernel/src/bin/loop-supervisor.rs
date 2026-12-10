@@ -13,6 +13,7 @@
 //!   loop-supervisor memory-prompt-preview [--project <name>] [--max-chars <n>] [<query>]
 //!   loop-supervisor memory-sync [--peer <alias>]
 //!   loop-supervisor memory-merge-stdin
+//!   loop-supervisor memory-backfill [--days <n>] [--limit <n>] [--project <name>] [--host <name>] [--db <path>] [--dry-run] [--peer <alias>] [--no-sync]
 //!   loop-supervisor triage "<waiting_prompt>"
 //!   loop-supervisor run [--cwd <dir>] "<local_task_prompt>"
 //!   loop-supervisor supervise [--cwd <dir>] "<waiting_prompt>"
@@ -36,7 +37,7 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         return Err(
-            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|triage|run|supervise> [options] <text>".to_owned(),
+            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|memory-backfill|triage|run|supervise> [options] <text>".to_owned(),
         );
     };
 
@@ -54,7 +55,10 @@ fn run() -> Result<(), String> {
     let mut bucket: Option<String> = None;
     let mut task_ref: Option<String> = None;
     let mut entry_id: Option<String> = None;
-    let mut limit: usize = 20;
+    let mut limit: Option<usize> = None;
+    let mut days: u32 = memory::DEFAULT_BACKFILL_DAYS;
+    let mut db_path: Option<std::path::PathBuf> = None;
+    let mut dry_run = false;
     let mut max_chars: Option<usize> = None;
     let mut include_deleted = false;
     let mut peer: Option<String> = None;
@@ -80,10 +84,24 @@ fn run() -> Result<(), String> {
             "--task" => task_ref = Some(next_val(&mut args, "MISSING_TASK_VALUE")?),
             "--id" => entry_id = Some(next_val(&mut args, "MISSING_ID_VALUE")?),
             "--limit" => {
-                limit = next_val(&mut args, "MISSING_LIMIT_VALUE")?
-                    .parse::<usize>()
-                    .map_err(|_| "INVALID_LIMIT_VALUE".to_owned())?;
+                limit = Some(
+                    next_val(&mut args, "MISSING_LIMIT_VALUE")?
+                        .parse::<usize>()
+                        .map_err(|_| "INVALID_LIMIT_VALUE".to_owned())?,
+                );
             }
+            "--days" => {
+                days = next_val(&mut args, "MISSING_DAYS_VALUE")?
+                    .parse::<u32>()
+                    .map_err(|_| "INVALID_DAYS_VALUE".to_owned())?;
+            }
+            "--db" => {
+                db_path = Some(std::path::PathBuf::from(next_val(
+                    &mut args,
+                    "MISSING_DB_VALUE",
+                )?));
+            }
+            "--dry-run" => dry_run = true,
             "--max-chars" => {
                 max_chars = Some(
                     next_val(&mut args, "MISSING_MAX_CHARS_VALUE")?
@@ -108,7 +126,7 @@ fn run() -> Result<(), String> {
                 project.as_deref(),
                 bucket.as_deref(),
                 (!text.is_empty()).then_some(text.as_str()),
-                limit.clamp(1, 100),
+                limit.unwrap_or(20).clamp(1, 100),
                 include_deleted,
             );
             println!(
@@ -233,6 +251,33 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("MEMORY_MERGE_STDIN_READ:{e}"))?;
             let merged_json = memory::merge_markdown_stdin_json(&memory::memory_root(), &stdin_raw)?;
             println!("{merged_json}");
+            return Ok(());
+        }
+        "memory-backfill" => {
+            let config = SupervisorConfig::load();
+            let root = memory::memory_root();
+            let host_label = host.unwrap_or_else(memory::detect_host_label);
+            let opts = memory::BackfillOptions {
+                db_path: db_path.unwrap_or_else(memory::default_engine_db_path),
+                memory_root: root.clone(),
+                days: days.max(1),
+                limit: limit.unwrap_or(memory::DEFAULT_BACKFILL_LIMIT).max(1),
+                project,
+                host: host_label,
+                dry_run,
+                min_result_chars: memory::MIN_BACKFILL_RESULT_CHARS,
+            };
+            let report = memory::backfill_from_engine_db(&config, &opts)?;
+            let synced = if !dry_run && report.entries_added_total > 0 {
+                maybe_sync_peer(&root, no_sync, peer)
+            } else {
+                None
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"report": report, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
             return Ok(());
         }
         _ => {}

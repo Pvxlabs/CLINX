@@ -36,6 +36,12 @@ use std::{
 pub const MAX_ACTIVE_ENTRIES_PER_FILE: usize = 160;
 /// Maximum characters injected into a fresh task's effective prompt (~1,200–1,500 tokens).
 pub const DEFAULT_PROMPT_MEMORY_CHARS: usize = 3200;
+/// Default lookback window in days for `memory-backfill`.
+pub const DEFAULT_BACKFILL_DAYS: u32 = 14;
+/// Default maximum tasks scanned per `memory-backfill` run.
+pub const DEFAULT_BACKFILL_LIMIT: usize = 40;
+/// Minimum trimmed `result_text` character count eligible for historical backfill.
+pub const MIN_BACKFILL_RESULT_CHARS: usize = 200;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -84,6 +90,19 @@ pub fn memory_root() -> PathBuf {
     std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join(".local/share/loop/memory"))
         .unwrap_or_else(|| std::env::temp_dir().join("loop-memory"))
+}
+
+/// Default SQLite database path for `loop-engine` on this host (`LOOP_ENGINE_DB` overrideable).
+pub fn default_engine_db_path() -> PathBuf {
+    if let Some(custom) = std::env::var_os("LOOP_ENGINE_DB").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("loop/engine.sqlite3");
+    }
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share/loop/engine.sqlite3"))
+        .unwrap_or_else(|| std::env::temp_dir().join("loop-engine.sqlite3"))
 }
 
 /// Normalize a raw node name or hostname into a canonical Loop host label (`air`, `imac`, `p620`,
@@ -882,17 +901,19 @@ pub fn distill_task_completion(
     let client =
         OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
     let proj_label = project.unwrap_or("global");
+    let clean_prompt = strip_injected_memory_prefix(prompt);
     let sys = "You distill completed engineering or quant research tasks into durable cross-host memory.\n\
         Return ONLY a JSON array of 0 to 3 items. Each item MUST have:\n\
         {\"bucket\": \"decisions\"|\"research\", \"scope\": \"project\"|\"global\", \"text\": \"one crisp factual sentence <= 160 chars\"}\n\
         Rules:\n\
-        - Record ONLY durable architectural/engineering decisions, root-cause bug pitfalls, verified data/file paths, or validated/disproven strategy hypotheses.\n\
-        - Return [] for routine status checks, simple git ops, trivial edits, or ephemeral output.\n\
+        - Record ONLY durable architectural/engineering decisions, root-cause bug pitfalls, verified data/file/service paths, or validated/disproven strategy/backtest hypotheses with concrete numbers.\n\
+        - Return [] for routine status checks, read-only progress/log polling, simple git push/sync ops, ephemeral E2E smoke tests, or vague summaries.\n\
+        - Prefer concrete identifiers, metrics, parameters, and paths; never write generic fluff.\n\
         - Never wrap JSON in markdown fences if avoidable; output valid JSON array only.";
 
     let user = format!(
         "host: {host_label}\nproject: {proj_label}\ntask_ref: {task_ref}\n\n[Prompt]\n{}\n\n[Result]\n{}",
-        prompt.chars().take(1200).collect::<String>(),
+        clean_prompt.chars().take(1200).collect::<String>(),
         trimmed_result.chars().take(3600).collect::<String>()
     );
 
@@ -901,7 +922,7 @@ pub fn distill_task_completion(
         &session_id,
         &[ChatMessage::system(sys), ChatMessage::user(user)],
         &[],
-        Some(512),
+        Some(1536),
     )?;
     let raw = completion.content.unwrap_or_default();
     let extracted = parse_distilled_items(&raw);
@@ -925,6 +946,424 @@ pub fn distill_task_completion(
         }
     }
     Ok(written)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackfillOptions {
+    pub db_path: PathBuf,
+    pub memory_root: PathBuf,
+    pub days: u32,
+    pub limit: usize,
+    pub project: Option<String>,
+    pub host: String,
+    pub dry_run: bool,
+    pub min_result_chars: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfillCandidate {
+    pub task_ref: String,
+    pub project: String,
+    pub target_project: Option<String>,
+    pub workspace: String,
+    pub host: String,
+    pub title: String,
+    pub prompt: String,
+    pub result_text: String,
+    pub completed_at: String,
+    pub result_chars: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfillBucketCounts {
+    pub decisions: usize,
+    pub research: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackfillTaskOutcome {
+    pub task_ref: String,
+    pub project: String,
+    pub completed_at: String,
+    pub result_chars: usize,
+    pub status: String,
+    pub entries_added: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackfillReport {
+    pub db_path: String,
+    pub memory_root: String,
+    pub days: u32,
+    pub limit: usize,
+    pub project_filter: Option<String>,
+    pub host: String,
+    pub dry_run: bool,
+    pub scanned_tasks: usize,
+    pub skipped_existing: usize,
+    pub skipped_ephemeral: usize,
+    pub eligible_tasks: usize,
+    pub distilled_tasks: usize,
+    pub empty_distillations: usize,
+    pub failed_tasks: usize,
+    pub entries_added_total: usize,
+    pub by_project: BTreeMap<String, BackfillBucketCounts>,
+    pub tasks: Vec<BackfillTaskOutcome>,
+}
+
+/// Strip any previously injected `[Loop Shared Memory ...]\n\n[User Task]\n` header from a prompt
+/// so System 2 distills the actual user request instead of echoing prior memory lines.
+pub fn strip_injected_memory_prefix(prompt: &str) -> &str {
+    if prompt.contains("[Loop Shared Memory")
+        && let Some(idx) = prompt.find("[User Task]")
+    {
+        return prompt[idx + "[User Task]".len()..].trim();
+    }
+    prompt.trim()
+}
+
+/// Collect all `task_ref`s already present in any Markdown file under `root` (including active,
+/// archived, and tombstoned entries) so historical backfill is strictly idempotent.
+pub fn collect_existing_task_refs(root: &Path) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    for (rel, content) in collect_local_markdown(root) {
+        let (project, bucket) = infer_project_bucket_from_rel(&rel);
+        let (_, entries) = parse_markdown_document(&content, &project, &bucket);
+        for entry in entries {
+            if let Some(task_ref) = entry.task_ref.as_deref().map(str::trim)
+                && !task_ref.is_empty()
+                && task_ref != "-"
+            {
+                seen.insert(task_ref.to_owned());
+            }
+        }
+    }
+    seen
+}
+
+fn is_ephemeral_workspace(workspace: &str) -> bool {
+    let trimmed = workspace.trim();
+    trimmed == "/tmp"
+        || trimmed.starts_with("/tmp/")
+        || trimmed == "/private/tmp"
+        || trimmed.starts_with("/private/tmp/")
+}
+
+fn resolve_backfill_target_project(
+    raw_project: &str,
+    workspace: &str,
+    raw_host: &str,
+    host_label: &str,
+) -> Option<String> {
+    let trimmed = raw_project.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("global")
+        || trimmed.eq_ignore_ascii_case(raw_host.trim())
+        || trimmed.eq_ignore_ascii_case(host_label)
+    {
+        return None;
+    }
+    if workspace_memory::is_node_root(workspace)
+        && let Some(base) = Path::new(workspace).file_name().and_then(|n| n.to_str())
+        && trimmed.eq_ignore_ascii_case(base)
+    {
+        return None;
+    }
+    let clean = sanitize_project(trimmed);
+    (!clean.eq_ignore_ascii_case("global")).then_some(clean)
+}
+
+fn project_matches_filter(candidate: &BackfillCandidate, filter: &str) -> bool {
+    let wanted = filter.trim();
+    if wanted.is_empty() {
+        return true;
+    }
+    let wanted_sanitized = sanitize_project(wanted);
+    if wanted.eq_ignore_ascii_case("global") {
+        return candidate.target_project.is_none()
+            || candidate.project.eq_ignore_ascii_case("global");
+    }
+    candidate.project.eq_ignore_ascii_case(wanted)
+        || candidate
+            .target_project
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(wanted) || p.eq_ignore_ascii_case(&wanted_sanitized))
+}
+
+/// Read-only query against `engine.sqlite3` returning recent `COMPLETED` tasks eligible for
+/// historical memory distillation, ordered newest-first.
+pub fn query_backfill_candidates(
+    db_path: &Path,
+    days: u32,
+    limit: usize,
+    project_filter: Option<&str>,
+    min_result_chars: usize,
+    host_override: &str,
+) -> Result<(Vec<BackfillCandidate>, usize)> {
+    if !db_path.is_file() {
+        return Err(format!("BACKFILL_DB_NOT_FOUND:{}", db_path.display()));
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(db_path, flags)
+        .map_err(|e| format!("BACKFILL_DB_OPEN:{e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+
+    let cutoff = (DateTime::<Utc>::from(std::time::SystemTime::now())
+        - ChronoDuration::days(days.max(1) as i64))
+    .to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT task_ref, project, workspace, host, title, prompt, result_text, \
+                    COALESCE(completed_at, updated_at) AS done_at \
+             FROM tasks \
+             WHERE state = 'COMPLETED' \
+               AND result_text IS NOT NULL \
+               AND length(trim(result_text)) >= ?1 \
+               AND COALESCE(completed_at, updated_at) >= ?2 \
+             ORDER BY done_at DESC, task_ref DESC",
+        )
+        .map_err(|e| format!("BACKFILL_QUERY_PREPARE:{e}"))?;
+
+    let rows = stmt
+        .query_map(
+            rusqlite::params![min_result_chars as i64, cutoff],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            },
+        )
+        .map_err(|e| format!("BACKFILL_QUERY_RUN:{e}"))?;
+
+    let effective_host = if host_override.trim().is_empty() {
+        detect_host_label()
+    } else {
+        normalize_host_label(host_override).unwrap_or_else(|| host_override.trim().to_owned())
+    };
+    let max_items = limit.max(1);
+    let mut candidates = Vec::new();
+    let mut skipped_ephemeral = 0usize;
+
+    for row in rows {
+        let (task_ref, project, workspace, raw_host, title, prompt, result_text, completed_at) =
+            row.map_err(|e| format!("BACKFILL_QUERY_ROW:{e}"))?;
+        let trimmed_result = result_text.trim();
+        let result_chars = trimmed_result.chars().count();
+        if result_chars < min_result_chars {
+            continue;
+        }
+        if project_filter.is_none() && is_ephemeral_workspace(&workspace) {
+            skipped_ephemeral += 1;
+            continue;
+        }
+        let target_project =
+            resolve_backfill_target_project(&project, &workspace, &raw_host, &effective_host);
+        let candidate = BackfillCandidate {
+            task_ref,
+            project,
+            target_project,
+            workspace,
+            host: effective_host.clone(),
+            title,
+            prompt,
+            result_text,
+            completed_at,
+            result_chars,
+        };
+        if let Some(filter) = project_filter
+            && !project_matches_filter(&candidate, filter)
+        {
+            continue;
+        }
+        candidates.push(candidate);
+        if candidates.len() >= max_items {
+            break;
+        }
+    }
+
+    Ok((candidates, skipped_ephemeral))
+}
+
+/// Backfill historical completed tasks from `engine.sqlite3` into shared Markdown memory using
+/// System 2 (`distill_task_completion` via OpenCode Go DeepSeek Flash, zero AGY cost).
+pub fn backfill_from_engine_db(
+    config: &SupervisorConfig,
+    opts: &BackfillOptions,
+) -> Result<BackfillReport> {
+    if !opts.dry_run
+        && config
+            .opencode_go_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .is_none()
+    {
+        return Err("BACKFILL_MISSING_OPENCODE_GO_API_KEY".into());
+    }
+    backfill_from_engine_db_with_distiller(opts, |candidate| {
+        distill_task_completion(
+            config,
+            &opts.memory_root,
+            &opts.host,
+            candidate.target_project.as_deref(),
+            &candidate.task_ref,
+            &candidate.prompt,
+            &candidate.result_text,
+        )
+    })
+}
+
+fn backfill_from_engine_db_with_distiller<F>(
+    opts: &BackfillOptions,
+    mut distiller: F,
+) -> Result<BackfillReport>
+where
+    F: FnMut(&BackfillCandidate) -> Result<Vec<MemoryEntry>>,
+{
+    let host_label = if opts.host.trim().is_empty() {
+        detect_host_label()
+    } else {
+        normalize_host_label(&opts.host).unwrap_or_else(|| opts.host.trim().to_owned())
+    };
+    let (candidates, skipped_ephemeral) = query_backfill_candidates(
+        &opts.db_path,
+        opts.days,
+        opts.limit,
+        opts.project.as_deref(),
+        opts.min_result_chars,
+        &host_label,
+    )?;
+
+    let mut existing_task_refs = collect_existing_task_refs(&opts.memory_root);
+    let mut skipped_existing = 0usize;
+    let mut eligible_tasks = 0usize;
+    let mut distilled_tasks = 0usize;
+    let mut empty_distillations = 0usize;
+    let mut failed_tasks = 0usize;
+    let mut entries_added_total = 0usize;
+    let mut by_project: BTreeMap<String, BackfillBucketCounts> = BTreeMap::new();
+    let mut tasks = Vec::with_capacity(candidates.len());
+
+    let scanned_tasks = candidates.len();
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let display_project = candidate
+            .target_project
+            .clone()
+            .unwrap_or_else(|| "global".to_owned());
+        if existing_task_refs.contains(&candidate.task_ref) {
+            skipped_existing += 1;
+            tasks.push(BackfillTaskOutcome {
+                task_ref: candidate.task_ref.clone(),
+                project: display_project,
+                completed_at: candidate.completed_at.clone(),
+                result_chars: candidate.result_chars,
+                status: "skipped_existing".to_owned(),
+                entries_added: 0,
+                error: None,
+            });
+            continue;
+        }
+        eligible_tasks += 1;
+        if opts.dry_run {
+            tasks.push(BackfillTaskOutcome {
+                task_ref: candidate.task_ref.clone(),
+                project: display_project,
+                completed_at: candidate.completed_at.clone(),
+                result_chars: candidate.result_chars,
+                status: "dry_run".to_owned(),
+                entries_added: 0,
+                error: None,
+            });
+            continue;
+        }
+
+        eprintln!(
+            "[memory-backfill {}/{}] distilling {} ({})...",
+            idx + 1,
+            scanned_tasks,
+            candidate.task_ref,
+            display_project
+        );
+        match distiller(candidate) {
+            Ok(entries) if entries.is_empty() => {
+                empty_distillations += 1;
+                tasks.push(BackfillTaskOutcome {
+                    task_ref: candidate.task_ref.clone(),
+                    project: display_project,
+                    completed_at: candidate.completed_at.clone(),
+                    result_chars: candidate.result_chars,
+                    status: "skipped_empty".to_owned(),
+                    entries_added: 0,
+                    error: None,
+                });
+            }
+            Ok(entries) => {
+                distilled_tasks += 1;
+                entries_added_total += entries.len();
+                for entry in &entries {
+                    let counts = by_project.entry(entry.project.clone()).or_default();
+                    if entry.bucket == "research" {
+                        counts.research += 1;
+                    } else {
+                        counts.decisions += 1;
+                    }
+                }
+                existing_task_refs.insert(candidate.task_ref.clone());
+                tasks.push(BackfillTaskOutcome {
+                    task_ref: candidate.task_ref.clone(),
+                    project: display_project,
+                    completed_at: candidate.completed_at.clone(),
+                    result_chars: candidate.result_chars,
+                    status: "distilled".to_owned(),
+                    entries_added: entries.len(),
+                    error: None,
+                });
+            }
+            Err(err) => {
+                failed_tasks += 1;
+                tasks.push(BackfillTaskOutcome {
+                    task_ref: candidate.task_ref.clone(),
+                    project: display_project,
+                    completed_at: candidate.completed_at.clone(),
+                    result_chars: candidate.result_chars,
+                    status: "error".to_owned(),
+                    entries_added: 0,
+                    error: Some(err),
+                });
+            }
+        }
+    }
+
+    Ok(BackfillReport {
+        db_path: opts.db_path.to_string_lossy().into_owned(),
+        memory_root: opts.memory_root.to_string_lossy().into_owned(),
+        days: opts.days,
+        limit: opts.limit,
+        project_filter: opts.project.clone(),
+        host: host_label,
+        dry_run: opts.dry_run,
+        scanned_tasks,
+        skipped_existing,
+        skipped_ephemeral,
+        eligible_tasks,
+        distilled_tasks,
+        empty_distillations,
+        failed_tasks,
+        entries_added_total,
+        by_project,
+        tasks,
+    })
 }
 
 /// Detect the peer SSH alias for cross-host iMac/Air <-> P620 Hub memory sync.
@@ -1136,6 +1575,9 @@ pub fn spawn_background_distill(
     prompt: String,
     result_text: String,
 ) {
+    if cfg!(test) {
+        return;
+    }
     if result_text.trim().chars().count() < 80 {
         return;
     }
@@ -1941,5 +2383,133 @@ mod tests {
         assert_eq!(zero_fit["used_chars"], 0);
         assert_eq!(zero_fit["truncated_count"], 3);
         assert_eq!(zero_fit["included_ids"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn strip_injected_memory_prefix_extracts_user_task() {
+        let wrapped = "[Loop Shared Memory — cross-host decisions & research]\n- [2026-12-10 · imac · loop/decisions] foo\n\n[User Task]\n实现 memory-backfill 子命令";
+        assert_eq!(
+            strip_injected_memory_prefix(wrapped),
+            "实现 memory-backfill 子命令"
+        );
+        assert_eq!(strip_injected_memory_prefix("普通任务提示词"), "普通任务提示词");
+    }
+
+    #[test]
+    fn backfill_filters_queries_skips_ephemeral_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("engine.sqlite3");
+        let mem_root = dir.path().join("memory");
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tasks (
+                task_ref TEXT PRIMARY KEY,
+                workspace TEXT NOT NULL,
+                project TEXT NOT NULL,
+                title TEXT NOT NULL,
+                host TEXT NOT NULL DEFAULT 'p620',
+                provider TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                effective_prompt TEXT NOT NULL,
+                state TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                result_text TEXT
+            );",
+        )
+        .unwrap();
+
+        let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+        let recent_1 = (now - ChronoDuration::hours(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let recent_2 = (now - ChronoDuration::hours(5)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let recent_3 = (now - ChronoDuration::hours(8)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let old_ts = (now - ChronoDuration::days(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let long_result = "实测 OOS 结论：".to_owned() + &"详细指标数据".repeat(45);
+        assert!(long_result.chars().count() >= 200);
+
+        let insert = |task_ref: &str,
+                      ws: &str,
+                      proj: &str,
+                      state: &str,
+                      ts: &str,
+                      res: Option<&str>| {
+            conn.execute(
+                "INSERT INTO tasks (task_ref, workspace, project, title, host, provider, prompt, effective_prompt, state, stage, created_at, updated_at, completed_at, result_text)
+                 VALUES (?1, ?2, ?3, ?4, 'workstation-p620', 'agy', 'prompt', 'prompt', ?5, ?5, ?6, ?6, ?6, ?7)",
+                rusqlite::params![task_ref, ws, proj, task_ref, state, ts, res],
+            )
+            .unwrap();
+        };
+
+        insert("tsk_new_orion", "/work/dev/orion-hft", "orion-hft", "COMPLETED", &recent_1, Some(&long_result));
+        insert("tsk_already_done", "/work/dev/loop", "loop", "COMPLETED", &recent_2, Some(&long_result));
+        insert("tsk_tmp_e2e", "/tmp/loop-e2e-suite", "loop-e2e-suite", "COMPLETED", &recent_3, Some(&long_result));
+        insert("tsk_short", "/work/dev/loop", "loop", "COMPLETED", &recent_1, Some("short"));
+        insert("tsk_failed", "/work/dev/orion-hft", "orion-hft", "FAILED", &recent_1, Some(&long_result));
+        insert("tsk_too_old", "/work/dev/orion-hft", "orion-hft", "COMPLETED", &old_ts, Some(&long_result));
+        drop(conn);
+
+        // Pre-populate tsk_already_done so backfill must skip it for idempotency.
+        append_entry(
+            &mem_root,
+            Some("loop"),
+            "decisions",
+            "p620",
+            Some("tsk_already_done"),
+            "已有历史记忆条目",
+        )
+        .unwrap();
+
+        let dry_opts = BackfillOptions {
+            db_path: db_path.clone(),
+            memory_root: mem_root.clone(),
+            days: 14,
+            limit: 40,
+            project: None,
+            host: "p620".to_owned(),
+            dry_run: true,
+            min_result_chars: MIN_BACKFILL_RESULT_CHARS,
+        };
+        let dry_report =
+            backfill_from_engine_db_with_distiller(&dry_opts, |_| unreachable!("dry_run must not distill"))
+                .unwrap();
+        assert_eq!(dry_report.scanned_tasks, 2);
+        assert_eq!(dry_report.skipped_ephemeral, 1);
+        assert_eq!(dry_report.skipped_existing, 1);
+        assert_eq!(dry_report.eligible_tasks, 1);
+
+        let live_opts = BackfillOptions {
+            dry_run: false,
+            ..dry_opts.clone()
+        };
+        let live_report = backfill_from_engine_db_with_distiller(&live_opts, |cand| {
+            let entry = append_entry(
+                &mem_root,
+                cand.target_project.as_deref(),
+                "research",
+                &cand.host,
+                Some(&cand.task_ref),
+                "orion-hft OOS 回放验证通过：延迟 1.9ms 收益稳定",
+            )?;
+            Ok(vec![entry])
+        })
+        .unwrap();
+        assert_eq!(live_report.distilled_tasks, 1);
+        assert_eq!(live_report.entries_added_total, 1);
+        assert_eq!(live_report.by_project["orion-hft"].research, 1);
+        assert_eq!(live_report.by_project["orion-hft"].decisions, 0);
+
+        // Second run must skip both tasks idempotently without invoking distiller.
+        let rerun = backfill_from_engine_db_with_distiller(&live_opts, |_| {
+            panic!("idempotent rerun must skip already-backfilled task_ref")
+        })
+        .unwrap();
+        assert_eq!(rerun.scanned_tasks, 2);
+        assert_eq!(rerun.skipped_existing, 2);
+        assert_eq!(rerun.eligible_tasks, 0);
+        assert_eq!(rerun.distilled_tasks, 0);
     }
 }
