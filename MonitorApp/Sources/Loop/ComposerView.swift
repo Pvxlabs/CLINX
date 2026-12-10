@@ -177,6 +177,34 @@ struct TaskComposerCard: View {
         canSend || isEditorFocused || hasContentToSend
     }
 
+    private var activeFollowUpTask: ObservedTask? {
+        guard case .followUp(let task, _) = mode else { return nil }
+        return task
+    }
+
+    private var isCancellingActiveTask: Bool {
+        guard let task = activeFollowUpTask else { return false }
+        return dispatch.isCancelling(task.taskRef)
+    }
+
+    /// True only while the active agent turn is genuinely running & connected.
+    /// Immediately stops if the observer disconnects, authority is non-LIVE, or the
+    /// agent pauses for user input / completes / cancels.
+    private var isAgentActivelyThinking: Bool {
+        guard isFollowUpTurnBusy, let task = activeFollowUpTask else { return false }
+        guard store.errorCategory == nil else { return false }
+        if let liveness = store.health?.authorityLiveness, liveness.uppercased() != "LIVE" {
+            return false
+        }
+        if task.stage == "WAITING_INPUT" || task.pendingQuestion != nil {
+            return false
+        }
+        if isCancellingActiveTask {
+            return false
+        }
+        return true
+    }
+
     var body: some View {
         Group {
             switch mode {
@@ -184,6 +212,15 @@ struct TaskComposerCard: View {
                 newTaskCard
             case .followUp(let task, let threadID):
                 followUpPill(for: task, threadIdentity: threadID)
+            }
+        }
+        .background {
+            if isFollowUpTurnBusy && !isCancellingActiveTask {
+                Button("") { cancelActiveTask() }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
             }
         }
         .onChange(of: activeThreadKey) { _ in
@@ -259,7 +296,12 @@ struct TaskComposerCard: View {
                         minHeight: 28,
                         maxHeight: 168,
                         verticalInset: 5,
-                        onSubmit: { triggerSubmit() }
+                        onSubmit: { triggerSubmit() },
+                        onEscape: {
+                            if isFollowUpTurnBusy && !isCancellingActiveTask {
+                                cancelActiveTask()
+                            }
+                        }
                     )
                     .frame(height: editorHeight)
 
@@ -267,7 +309,8 @@ struct TaskComposerCard: View {
                         dispatch: dispatch,
                         fixedProvider: normalizedProviderID(for: task),
                         taskContext: ComposerTaskModelContext(task: task, threadIdentity: threadIdentity),
-                        compact: true
+                        compact: true,
+                        isThinkingActive: isAgentActivelyThinking
                     )
                     .padding(.bottom, isMultiline ? 2 : 0)
 
@@ -353,27 +396,43 @@ struct TaskComposerCard: View {
     }
 
     private var sendButton: some View {
-        Button {
-            triggerSubmit()
+        let stopMode = isFollowUpTurnBusy
+        let buttonDisabled = stopMode ? isCancellingActiveTask : !canSend
+
+        return Button {
+            if stopMode {
+                cancelActiveTask()
+            } else {
+                triggerSubmit()
+            }
         } label: {
             ZStack {
                 Circle()
                     .fill(
-                        isSendHighlighted
-                            ? DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.85)
-                            : (sendButtonHovering ? DS.Palette.hover : DS.Palette.surfaceSecondary)
+                        stopMode
+                            ? (sendButtonHovering ? DS.Palette.accent : DS.Palette.accent.opacity(0.9))
+                            : (
+                                isSendHighlighted
+                                    ? DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.85)
+                                    : (sendButtonHovering ? DS.Palette.hover : DS.Palette.surfaceSecondary)
+                            )
                     )
                     .frame(width: 28, height: 28)
                     .overlay(
                         Circle().strokeBorder(
-                            !isSendHighlighted && sendButtonHovering ? DS.Palette.border : Color.clear,
+                            !stopMode && !isSendHighlighted && sendButtonHovering ? DS.Palette.border : Color.clear,
                             lineWidth: 1
                         )
                     )
-                if dispatch.isSubmitting {
+                if dispatch.isSubmitting || isCancellingActiveTask {
                     ProgressView()
                         .controlSize(.small)
                         .scaleEffect(0.65)
+                } else if stopMode {
+                    Image(systemName: sendButtonHovering ? "play.fill" : "stop.fill")
+                        .font(.system(size: sendButtonHovering ? 10 : 9.5, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .offset(x: sendButtonHovering ? 0.5 : 0)
                 } else {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 12, weight: .semibold))
@@ -386,12 +445,21 @@ struct TaskComposerCard: View {
             }
             .animation(.easeOut(duration: 0.14), value: isSendHighlighted)
             .animation(.easeOut(duration: 0.14), value: canSend)
+            .animation(.easeOut(duration: 0.14), value: stopMode)
+            .animation(.easeOut(duration: 0.14), value: sendButtonHovering)
         }
         .buttonStyle(.plain)
         .focusable(false)
         .onHover { sendButtonHovering = $0 }
-        .disabled(!canSend)
-        .help(isFollowUpTurnBusy ? "等待当前轮次回复完成后发送" : "发送（Enter · Shift+Enter 换行）")
+        .disabled(buttonDisabled)
+        .help(stopMode ? "点击停止当前任务（或按 Esc 取消）" : "发送（Enter · Shift+Enter 换行）")
+    }
+
+    private func cancelActiveTask() {
+        guard let task = activeFollowUpTask, isFollowUpTurnBusy, !isCancellingActiveTask else { return }
+        Task {
+            _ = await dispatch.cancelTask(task, monitor: store)
+        }
     }
 
     private var contextStrip: some View {
@@ -844,7 +912,7 @@ struct PaneComposerView: View {
     private var isAgentActivelyThinking: Bool {
         guard isFollowUpTurnBusy, let task = targetTask else { return false }
         guard store.errorCategory == nil else { return false }
-        if let liveness = store.health?.authorityLiveness, liveness != "LIVE" {
+        if let liveness = store.health?.authorityLiveness, liveness.uppercased() != "LIVE" {
             return false
         }
         if task.stage == "WAITING_INPUT" || task.pendingQuestion != nil {
@@ -1264,7 +1332,6 @@ struct ModelEffortSelectorButton: View {
 
     @State private var hovering = false
     @State private var popoverOpen = false
-    @State private var shimmerAngle: Double = 0
 
     private var providerID: String {
         (fixedProvider ?? dispatch.selectedCLI).lowercased()
@@ -1319,22 +1386,29 @@ struct ModelEffortSelectorButton: View {
                     Capsule()
                         .strokeBorder(Color.primary.opacity(active ? 0.14 : 0.07), lineWidth: 1)
                     if isThinkingActive {
-                        Capsule()
-                            .strokeBorder(
-                                AngularGradient(
-                                    gradient: Gradient(colors: [
-                                        DS.Palette.accent.opacity(0.05),
-                                        DS.Palette.accent.opacity(0.65),
-                                        DS.Palette.accent.opacity(0.05),
-                                        Color.clear,
-                                    ]),
-                                    center: .center,
-                                    angle: .degrees(shimmerAngle)
-                                ),
-                                lineWidth: 1.25
-                            )
+                        SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isThinkingActive)) { timeline in
+                            let angle = (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.2) / 2.2) * 360.0
+                            Capsule()
+                                .strokeBorder(
+                                    AngularGradient(
+                                        gradient: Gradient(stops: [
+                                            .init(color: Color.clear, location: 0.0),
+                                            .init(color: DS.Palette.accent.opacity(0.18), location: 0.52),
+                                            .init(color: DS.Palette.accent.opacity(0.92), location: 0.88),
+                                            .init(color: Color.white.opacity(0.75), location: 0.96),
+                                            .init(color: Color.clear, location: 1.0),
+                                        ]),
+                                        center: .center,
+                                        angle: .degrees(angle)
+                                    ),
+                                    lineWidth: 1.5
+                                )
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
                     }
                 }
+                .animation(.easeOut(duration: 0.18), value: isThinkingActive)
             )
             .contentShape(Capsule())
         }
@@ -1343,26 +1417,6 @@ struct ModelEffortSelectorButton: View {
         .fixedSize()
         .onHover { hovering = $0 }
         .help(isThinkingActive ? "\(helpText) · 运行正常（思考中）" : helpText)
-        .onAppear {
-            if isThinkingActive {
-                shimmerAngle = 0
-                withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) {
-                    shimmerAngle = 360
-                }
-            }
-        }
-        .onChange(of: isThinkingActive) { thinking in
-            if thinking {
-                shimmerAngle = 0
-                withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) {
-                    shimmerAngle = 360
-                }
-            } else {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    shimmerAngle = 0
-                }
-            }
-        }
         .nativeFloatingPopover(isPresented: $popoverOpen, preferredEdge: .maxY) {
             CodexModelEffortPopoverView(
                 dispatch: dispatch,
