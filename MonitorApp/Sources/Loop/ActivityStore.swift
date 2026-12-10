@@ -49,6 +49,7 @@ final class ActivityStore: ObservableObject {
     private var lastRefreshSucceeded = false
     private var generation = 0
     private var requestInFlight = false
+    private var sseCooldownUntil: Date = .distantPast
     /// Merged, revision-deduplicated messages. Never published directly: the
     /// transcript only observes `messages`.
     private var retained: [ActivityMessage] = []
@@ -124,15 +125,45 @@ final class ActivityStore: ObservableObject {
     func run() async {
         generation += 1
         let runGeneration = generation
+        var needsInitialRefresh = true
         while !Task.isCancelled && runGeneration == generation {
-            await refresh()
-            guard runGeneration == generation else { return }
-            if terminal && hasTerminalMessage { return }
-            if terminal && lastRefreshSucceeded && terminalPollsRemaining > 0 {
-                terminalPollsRemaining -= 1
-                if terminalPollsRemaining == 0 {
-                    terminalTailIncomplete = true
-                    notice = "Final activity is still being indexed; retrying in the background."
+            if needsInitialRefresh || terminal || executionRef.isEmpty || Date() < sseCooldownUntil {
+                await refresh()
+                needsInitialRefresh = false
+                guard runGeneration == generation else { return }
+                if terminal && hasTerminalMessage { return }
+                if terminal && lastRefreshSucceeded && terminalPollsRemaining > 0 {
+                    terminalPollsRemaining -= 1
+                    if terminalPollsRemaining == 0 {
+                        terminalTailIncomplete = true
+                        notice = "Final activity is still being indexed; retrying in the background."
+                    }
+                }
+            }
+            if !terminal && !hasTerminalMessage && !executionRef.isEmpty && Date() >= sseCooldownUntil,
+               let stream = await service?.activityStream(taskRef, execution: executionRef, after: cursor) {
+                do {
+                    for try await page in stream {
+                        guard !Task.isCancelled && runGeneration == generation else { return }
+                        try accept(page, older: false, initial: cursor == nil && retained.isEmpty)
+                        lastRefreshSucceeded = page.availability == "AVAILABLE"
+                        if terminal && hasTerminalMessage { return }
+                    }
+                    guard !Task.isCancelled && runGeneration == generation else { return }
+                    if terminal && hasTerminalMessage { return }
+                    do { try await sleep(150_000_000) } catch { return }
+                    continue
+                } catch {
+                    guard !Task.isCancelled && runGeneration == generation else { return }
+                    if case MonitorError.server(409) = error {
+                        resetWindow(); cursor = nil; olderCursor = nil
+                        notice = "Activity changed. Reloading the current execution…"
+                        needsInitialRefresh = true
+                        continue
+                    }
+                    // Silently fall back to HTTP polling during transient SSE errors or older servers.
+                    sseCooldownUntil = Date().addingTimeInterval(5)
+                    needsInitialRefresh = true
                 }
             }
             do {
@@ -142,6 +173,7 @@ final class ActivityStore: ObservableObject {
                 try await sleep(delay)
             }
             catch { return }
+            needsInitialRefresh = true
         }
     }
 

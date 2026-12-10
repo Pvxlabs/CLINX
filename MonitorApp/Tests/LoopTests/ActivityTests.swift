@@ -639,3 +639,128 @@ final class StructuredActivityContractTests: XCTestCase {
         XCTAssertFalse(ChatTranscriptBuilder.isEphemeralExecutionMessage(toolErr, includePlan: true))
     }
 }
+
+final class ActivityStreamTests: XCTestCase {
+    private actor MockStreamingActivityService: ActivityServing {
+        var pollCalls = 0
+        var streamCursors: [String?] = []
+        let failStream: Bool
+
+        init(failStream: Bool = false) {
+            self.failStream = failStream
+        }
+
+        func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage {
+            pollCalls += 1
+            if pollCalls == 1 {
+                return ActivityPage(
+                    schemaVersion: "1", taskRef: ref, executionRef: execution, observedAt: "2026-12-10T00:00:00Z",
+                    source: "CODEX_NATIVE_HISTORY", availability: "AVAILABLE", reason: nil,
+                    items: [
+                        ActivityMessage(id: "m1", ordinal: 1, revision: 1, timestampMs: 1000,
+                                        kind: "feedback", text: "Initial prose", truncated: false)
+                    ],
+                    nextCursor: "cur_1", olderCursor: nil, hasMore: false
+                )
+            }
+            return ActivityPage(
+                schemaVersion: "1", taskRef: ref, executionRef: execution, observedAt: "2026-12-10T00:00:00Z",
+                source: "CODEX_NATIVE_HISTORY", availability: "AVAILABLE", reason: nil,
+                items: [
+                    ActivityMessage(id: "m_poll", ordinal: 2, revision: 2, timestampMs: 2000,
+                                    kind: "result", text: "Polled fallback result", truncated: false)
+                ],
+                nextCursor: "cur_poll", olderCursor: nil, hasMore: false
+            )
+        }
+
+        func activityStream(_ ref: String, execution: String, after: String?) async -> AsyncThrowingStream<ActivityPage, Error>? {
+            streamCursors.append(after)
+            let attempt = streamCursors.count
+            let shouldFail = failStream
+            return AsyncThrowingStream { continuation in
+                if shouldFail {
+                    continuation.finish(throwing: MonitorError.server(503))
+                    return
+                }
+                if attempt == 1 {
+                    continuation.yield(ActivityPage(
+                        schemaVersion: "1", taskRef: ref, executionRef: execution, observedAt: "2026-12-10T00:00:00Z",
+                        source: "CODEX_NATIVE_HISTORY", availability: "AVAILABLE", reason: nil,
+                        items: [
+                            ActivityMessage(id: "m2", ordinal: 2, revision: 2, timestampMs: 2000,
+                                            kind: "feedback", text: "Streamed chunk 1", truncated: false)
+                        ],
+                        nextCursor: "cur_2", olderCursor: nil, hasMore: false
+                    ))
+                    continuation.finish()
+                } else {
+                    continuation.yield(ActivityPage(
+                        schemaVersion: "1", taskRef: ref, executionRef: execution, observedAt: "2026-12-10T00:00:00Z",
+                        source: "CODEX_NATIVE_HISTORY", availability: "AVAILABLE", reason: nil,
+                        items: [
+                            ActivityMessage(id: "m3", ordinal: 3, revision: 3, timestampMs: 3000,
+                                            kind: "feedback", text: "Streamed final result", truncated: false)
+                        ],
+                        nextCursor: "cur_3", olderCursor: nil, hasMore: false
+                    ))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testRunConsumesSSEStreamAndReconnectsWithCursor() async {
+        let mock = MockStreamingActivityService(failStream: false)
+        let store = ActivityStore(
+            taskRef: "tsk_sse_1",
+            executionRef: "exe_sse_1",
+            service: mock,
+            terminal: false,
+            sleep: { _ in }
+        )
+        let runner = Task { await store.run() }
+        for _ in 0..<40 {
+            if store.messages.contains(where: { $0.id == "m3" }) { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        store.stop()
+        runner.cancel()
+        await runner.value
+
+        let cursors = await mock.streamCursors
+        let polls = await mock.pollCalls
+        XCTAssertEqual(polls, 1, "Initial refresh should run once, then SSE takes over")
+        XCTAssertGreaterThanOrEqual(cursors.count, 2)
+        XCTAssertEqual(cursors[0], "cur_1")
+        XCTAssertEqual(cursors[1], "cur_2")
+        XCTAssertTrue(store.messages.contains(where: { $0.text == "Streamed chunk 1" }))
+        XCTAssertTrue(store.messages.contains(where: { $0.text == "Streamed final result" }))
+    }
+
+    @MainActor
+    func testRunFallsBackToPollingWhenSSEThrows() async {
+        let mock = MockStreamingActivityService(failStream: true)
+        let store = ActivityStore(
+            taskRef: "tsk_sse_2",
+            executionRef: "exe_sse_2",
+            service: mock,
+            terminal: false,
+            sleep: { _ in }
+        )
+        let runner = Task { await store.run() }
+        for _ in 0..<40 {
+            if store.messages.contains(where: { $0.id == "m_poll" }) { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        store.stop()
+        runner.cancel()
+        await runner.value
+
+        let polls = await mock.pollCalls
+        XCTAssertGreaterThanOrEqual(polls, 2, "SSE error must trigger silent fallback to HTTP polling")
+        XCTAssertTrue(store.messages.contains(where: { $0.text == "Polled fallback result" }))
+        XCTAssertNil(store.notice, "Silent SSE fallback should not show an error notice when polling succeeds")
+    }
+}

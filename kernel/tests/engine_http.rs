@@ -3,16 +3,17 @@
 
 use loop_decision_kernel::{
     engine::{
-        EngineConfig, Store, http, model,
+        http, model,
         store::{Finish, SubmitRequest},
+        EngineConfig, Store,
     },
     observer_http,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{atomic::AtomicU64, Arc},
     time::Duration,
 };
 
@@ -115,12 +116,10 @@ fn observer_http_matches_monitor_contract() {
     assert_eq!(row["state"], "DISPATCHING");
     assert_eq!(row["stage"], "SUBMITTED");
     assert_eq!(row["mutation_boundary"]["observer_read_only"], true);
-    assert!(
-        row["mutation_boundary"]["allowed_actions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(row["mutation_boundary"]["allowed_actions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(row["recent_events"]["next_cursor"].is_string());
 
     let path = format!("/v1/tasks/{}", task.task_ref);
@@ -269,16 +268,12 @@ fn activity_projects_running_events_and_paginates() {
     // task.started + execution.started + thinking + tool_use + tool_result
     // + assistant message + result.
     assert_eq!(items.len(), 7);
-    assert!(
-        items
-            .iter()
-            .all(|item| matches!(item["kind"].as_str(), Some("feedback" | "result")))
-    );
-    assert!(
-        items
-            .iter()
-            .all(|item| item["text"].as_str().unwrap().len() <= 16_384)
-    );
+    assert!(items
+        .iter()
+        .all(|item| matches!(item["kind"].as_str(), Some("feedback" | "result"))));
+    assert!(items
+        .iter()
+        .all(|item| item["text"].as_str().unwrap().len() <= 16_384));
     let texts = items
         .iter()
         .map(|item| item["text"].as_str().unwrap())
@@ -286,11 +281,9 @@ fn activity_projects_running_events_and_paginates() {
     assert!(texts.iter().any(|text| text.contains("Thinking")));
     assert!(texts.iter().any(|text| text.contains("Read")));
     assert!(texts.iter().any(|text| text.contains("Tool result")));
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("Implemented the fix."))
-    );
+    assert!(texts
+        .iter()
+        .any(|text| text.contains("Implemented the fix.")));
     assert_eq!(items.last().unwrap()["kind"], "result");
     assert_eq!(items.last().unwrap()["text"], "Done.");
     // Phase 1 structured contract fields are emitted alongside legacy v1 fields.
@@ -298,26 +291,21 @@ fn activity_projects_running_events_and_paginates() {
     assert_eq!(items.last().unwrap()["item_type"], "result");
     assert_eq!(items.last().unwrap()["event_kind"], "provider.result");
     assert_eq!(items.last().unwrap()["ephemeral"], false);
-    assert!(
-        items
-            .iter()
-            .any(|item| item["item_type"] == "tool_call" && item["tool_name"] == "Read")
-    );
-    assert!(
-        items
-            .iter()
-            .any(|item| item["item_type"] == "reasoning" && item["ephemeral"] == true)
-    );
+    assert!(items
+        .iter()
+        .any(|item| item["item_type"] == "tool_call" && item["tool_name"] == "Read"));
+    assert!(items
+        .iter()
+        .any(|item| item["item_type"] == "reasoning" && item["ephemeral"] == true));
     assert!(items.iter().any(|item| item["item_type"] == "message"
         && item["role"] == "assistant"
         && item["ephemeral"] == false));
 
     // Activity cursors are opaque and match MonitorApp's URL-safe shape.
     let next = page["next_cursor"].as_str().unwrap();
-    assert!(
-        next.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-    );
+    assert!(next
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'));
     let after_path = format!("{base}?execution_ref={execution_ref}&after={next}");
     let (status, body) = request(port, "GET", &after_path, Some(TOKEN));
     assert_eq!(status, 200, "{body}");
@@ -368,11 +356,9 @@ fn activity_projects_running_events_and_paginates() {
     assert!(!compact_texts.iter().any(|t| t.contains("Thinking")));
     assert!(!compact_texts.iter().any(|t| t.contains("Read")));
     assert!(!compact_texts.iter().any(|t| t.contains("Tool result")));
-    assert!(
-        compact_texts
-            .iter()
-            .any(|t| t.contains("Implemented the fix."))
-    );
+    assert!(compact_texts
+        .iter()
+        .any(|t| t.contains("Implemented the fix.")));
     assert_eq!(compact_items.last().unwrap()["text"], "Done.");
 
     store
@@ -573,6 +559,217 @@ fn activity_trims_large_tool_outputs_but_keeps_agent_prose() {
     assert!(texts.contains(&prose.trim()));
     assert_eq!(items.last().unwrap()["kind"], "result");
     assert_eq!(items.last().unwrap()["text"], prose.trim());
+
+    runtime
+        .invoke("observer_http.close", &bound, make())
+        .unwrap();
+}
+
+#[test]
+fn activity_stream_pushes_initial_and_incremental_sse_pages() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = EngineConfig::for_tests(
+        dir.path().join("engine.sqlite3"),
+        TOKEN,
+        "claude".into(),
+        "agy".into(),
+    );
+    let store = Arc::new(Store::open(&config.db_path).unwrap());
+    let task = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "stream test prompt".into(),
+            title: None,
+            project: None,
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
+            continue_session: false,
+        })
+        .unwrap();
+    let claimed = store.claim_next().unwrap().unwrap();
+    let execution_ref = claimed.execution.execution_ref.clone();
+    store
+        .record_event(
+            &task.task_id,
+            &claimed.execution.execution_id,
+            "provider.assistant.text",
+            &json!({
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "initial streaming chunk"}]}
+            }),
+        )
+        .unwrap();
+
+    let runtime = observer_http::Runtime::default();
+    let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+    let make = || http::callback(store.clone(), TOKEN.into(), heartbeat.clone());
+    let bound = runtime
+        .invoke(
+            "observer_http.bind",
+            &json!({"port": 0, "audit_methods": false}),
+            make(),
+        )
+        .unwrap();
+    runtime
+        .invoke("observer_http.start", &bound, make())
+        .unwrap();
+    let port = bound["address"][1].as_u64().unwrap() as u16;
+    let stream_path = format!(
+        "/v1/tasks/{}/activity/stream?execution_ref={execution_ref}&limit=600&compact=1",
+        task.task_ref
+    );
+
+    // 1. Unauthorized must be rejected before SSE headers.
+    let (status, _) = request(port, "GET", &stream_path, None);
+    assert_eq!(status, 401);
+
+    // 2. Reject `before` on forward-only stream endpoint.
+    let (status, _) = request(
+        port,
+        "GET",
+        &format!("{stream_path}&before=abc"),
+        Some(TOKEN),
+    );
+    assert_eq!(status, 400);
+
+    // 3. Open SSE stream and spawn background writer that appends a second event + finishes task.
+    let store_bg = store.clone();
+    let task_id = task.task_id.clone();
+    let exec_id = claimed.execution.execution_id.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        store_bg
+            .record_event(
+                &task_id,
+                &exec_id,
+                "provider.assistant.text",
+                &json!({
+                    "type": "assistant",
+                    "message": {"content": [{"type": "text", "text": "second live chunk"}]}
+                }),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        store_bg
+            .finish(Finish {
+                task_id: &task_id,
+                execution_id: &exec_id,
+                state: "COMPLETED",
+                stage: "DONE",
+                summary: Some("final streamed answer"),
+                result_text: Some("final streamed answer"),
+                error_code: None,
+                error_message: None,
+                exit_code: Some(0),
+                provider_session_id: None,
+                input_tokens: None,
+                output_tokens: None,
+                cost_usd: None,
+            })
+            .unwrap();
+    });
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let req = format!(
+        "GET {stream_path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).unwrap();
+    assert!(
+        status_line.starts_with("HTTP/1.1 200 OK"),
+        "unexpected status: {status_line}"
+    );
+    let mut content_type = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line == "\n" || line.is_empty() {
+            break;
+        }
+        if line.to_ascii_lowercase().starts_with("content-type:") {
+            content_type = line;
+        }
+    }
+    assert!(
+        content_type.contains("text/event-stream"),
+        "expected text/event-stream, got: {content_type}"
+    );
+
+    let mut events: Vec<(String, Value)> = Vec::new();
+    let mut current_event = String::new();
+    let mut current_data = String::new();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            if !current_data.is_empty() {
+                let parsed: Value = serde_json::from_str(&current_data).unwrap();
+                let ev = if current_event.is_empty() {
+                    "message".to_owned()
+                } else {
+                    std::mem::take(&mut current_event)
+                };
+                current_data.clear();
+                let is_done = ev == "done";
+                events.push((ev, parsed));
+                if is_done {
+                    break;
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with(':') {
+            continue;
+        }
+        if let Some(ev) = trimmed.strip_prefix("event:") {
+            current_event = ev.trim().to_owned();
+        } else if let Some(data) = trimmed.strip_prefix("data:") {
+            if !current_data.is_empty() {
+                current_data.push('\n');
+            }
+            current_data.push_str(data.trim_start());
+        }
+    }
+    writer.join().unwrap();
+
+    let pages: Vec<&Value> = events
+        .iter()
+        .filter(|(ev, _)| ev == "page")
+        .map(|(_, v)| v)
+        .collect();
+    assert!(
+        pages.len() >= 2,
+        "expected initial + incremental SSE pages, got {} events: {events:?}",
+        events.len()
+    );
+    let all_texts: Vec<&str> = pages
+        .iter()
+        .flat_map(|p| p["items"].as_array().unwrap().iter())
+        .filter_map(|item| item["text"].as_str())
+        .collect();
+    assert!(all_texts
+        .iter()
+        .any(|t| t.contains("initial streaming chunk")));
+    assert!(all_texts.iter().any(|t| t.contains("second live chunk")));
+    assert!(all_texts
+        .iter()
+        .any(|t| t.contains("final streamed answer")));
+    assert!(events.iter().any(|(ev, _)| ev == "done"));
 
     runtime
         .invoke("observer_http.close", &bound, make())

@@ -300,6 +300,13 @@ public struct ActivityPage: Codable, Sendable {
 /// Optional read capability: synthetic/status-only sources explicitly lack a native feed.
 public protocol ActivityServing: Sendable {
     func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage
+    func activityStream(_ ref: String, execution: String, after: String?) async -> AsyncThrowingStream<ActivityPage, Error>?
+}
+
+public extension ActivityServing {
+    func activityStream(_ ref: String, execution: String, after: String?) async -> AsyncThrowingStream<ActivityPage, Error>? {
+        nil
+    }
 }
 
 // MARK: - Task Plan & Step Progress (agy CLI / TodoWrite model)

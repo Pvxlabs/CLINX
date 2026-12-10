@@ -537,6 +537,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
                             NetworkObservationServing, AppUpdateServing {
     private let baseURL: URL
     private let session: URLSession
+    private let streamSession: URLSession
     private let credential: @Sendable () throws -> String
     private let credentialAccount: String?
     private let enableHostBridge: Bool
@@ -548,6 +549,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         try self.init(
             baseURL: baseURL,
             session: Self.makeSession(),
+            streamSession: Self.makeStreamSession(),
             credentialAccount: credentialAccount,
             enableHostBridge: true,
             credential: { try ObserverKeychain.read(account: credentialAccount) }
@@ -557,6 +559,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         try self.init(
             baseURL: baseURL,
             session: Self.makeSession(),
+            streamSession: Self.makeStreamSession(),
             credentialAccount: nil,
             enableHostBridge: false,
             credential: { candidateCredential }
@@ -567,6 +570,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         try self.init(
             baseURL: baseURL,
             session: session,
+            streamSession: session,
             credentialAccount: nil,
             enableHostBridge: false,
             credential: credential
@@ -575,6 +579,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
     private init(
         baseURL: URL,
         session: URLSession,
+        streamSession: URLSession,
         credentialAccount: String?,
         enableHostBridge: Bool,
         credential: @escaping @Sendable () throws -> String
@@ -584,6 +589,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         self.baseURL = baseURL
         self.activeBaseURL = baseURL
         self.session = session
+        self.streamSession = streamSession
         self.credentialAccount = credentialAccount
         self.enableHostBridge = enableHostBridge
         self.credential = credential
@@ -603,6 +609,18 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
     }
     /// App bundles are up to 100 MiB; the JSON session's 15 s resource cap is
     /// intentionally not applied to the streaming download.
+    private static func makeStreamSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [:]
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForResource = 35
+        configuration.waitsForConnectivity = false
+        configuration.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }
     private static func makeDownloadSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]
@@ -870,6 +888,11 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
     }
     public static let activityPageLimit = 600
     private var compactActivityUnsupported = false
+    private var activityStreamUnsupported = false
+
+    private func markActivityStreamUnsupported() {
+        activityStreamUnsupported = true
+    }
 
     public func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage {
         guard after == nil || before == nil else { throw MonitorError.invalidEndpoint }
@@ -905,6 +928,112 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
                   ["feedback", "result", "user"].contains($0.kind) && $0.text.utf8.count <= 16384
               }) else { throw MonitorError.incompatibleSchema }
         return page
+    }
+
+    public func activityStream(_ ref: String, execution: String, after: String?) async -> AsyncThrowingStream<ActivityPage, Error>? {
+        guard !preferLoopbackUnifiedEngine, !activityStreamUnsupported else { return nil }
+        guard let checkedTaskRef = try? checkedRef(ref),
+              let checkedExecRef = try? checkedRef(execution) else { return nil }
+        var query = [
+            URLQueryItem(name: "execution_ref", value: checkedExecRef),
+            URLQueryItem(name: "limit", value: String(Self.activityPageLimit)),
+        ]
+        if !compactActivityUnsupported {
+            query.append(URLQueryItem(name: "compact", value: "1"))
+        }
+        if let after {
+            guard !after.isEmpty, after.count <= 1024,
+                  after.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { return nil }
+            query.append(URLQueryItem(name: "after", value: after))
+        }
+        guard let token = bridgedToken ?? (try? credential()), !token.isEmpty else { return nil }
+        guard var components = URLComponents(url: activeBaseURL, resolvingAgainstBaseURL: false) else { return nil }
+        components.path = "/v1/tasks/" + checkedTaskRef + "/activity/stream"
+        components.queryItems = query
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let session = self.streamSession
+        let pageLimit = Self.activityPageLimit
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: request)
+                    guard let httpResponse = response as? HTTPURLResponse else {
+                        continuation.finish(throwing: MonitorError.invalidResponse)
+                        return
+                    }
+                    if httpResponse.statusCode == 404 || httpResponse.statusCode == 405 {
+                        self.markActivityStreamUnsupported()
+                        continuation.finish(throwing: MonitorError.server(httpResponse.statusCode))
+                        return
+                    }
+                    guard httpResponse.statusCode == 200 else {
+                        continuation.finish(throwing: MonitorError.server(httpResponse.statusCode))
+                        return
+                    }
+                    guard httpResponse.mimeType == "text/event-stream" else {
+                        continuation.finish(throwing: MonitorError.invalidResponse)
+                        return
+                    }
+                    var currentEvent = ""
+                    for try await rawLine in bytes.lines {
+                        if Task.isCancelled { break }
+                        if rawLine.hasPrefix(":") { continue }
+                        if rawLine.hasPrefix("event:") {
+                            currentEvent = rawLine.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                            continue
+                        }
+                        if rawLine.hasPrefix("data:") {
+                            let payload = rawLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                            let eventName = currentEvent.isEmpty ? "page" : currentEvent
+                            currentEvent = ""
+                            if eventName == "done" {
+                                continuation.finish()
+                                return
+                            }
+                            if eventName == "error" {
+                                if let data = payload.data(using: .utf8),
+                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                                   let status = obj["status"] as? Int {
+                                    continuation.finish(throwing: MonitorError.server(status))
+                                } else {
+                                    continuation.finish(throwing: MonitorError.invalidResponse)
+                                }
+                                return
+                            }
+                            if eventName == "page", let data = payload.data(using: .utf8) {
+                                let page = try Self.decodeJSON(ActivityPage.self, from: data)
+                                guard page.schemaVersion == "1", page.taskRef == ref, page.executionRef == execution,
+                                      page.source == "CODEX_NATIVE_HISTORY",
+                                      ["AVAILABLE", "UNAVAILABLE"].contains(page.availability),
+                                      page.items.count <= pageLimit, page.items.allSatisfy({
+                                          ["feedback", "result", "user"].contains($0.kind) && $0.text.utf8.count <= 16384
+                                      }) else {
+                                    continuation.finish(throwing: MonitorError.incompatibleSchema)
+                                    return
+                                }
+                                continuation.yield(page)
+                            }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     // MARK: - Server-side archives
@@ -1218,6 +1347,11 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
             }
         }
         throw firstError ?? MonitorError.server(404)
+    }
+
+    func activityStream(_ ref: String, execution: String, after: String?) async -> AsyncThrowingStream<ActivityPage, Error>? {
+        guard let owner = taskOwners[ref], owner < clients.count else { return nil }
+        return await clients[owner].activityStream(ref, execution: execution, after: after)
     }
 
     // MARK: - Server-side archives

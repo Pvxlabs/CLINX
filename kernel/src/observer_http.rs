@@ -16,7 +16,7 @@ fn truth(v: &Value) -> bool {
     }
 }
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -24,15 +24,19 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, LazyLock, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 const LINE_LIMIT: usize = 65536;
 const CLIENT_LIMIT: usize = 16;
+const SSE_CLIENT_LIMIT: usize = 8;
+const SSE_MAX_DURATION: Duration = Duration::from_secs(25);
+const SSE_POLL_INTERVAL: Duration = Duration::from_millis(150);
+const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// Archive POST bodies are small JSON documents; everything else stays bodyless.
 const BODY_LIMIT: usize = 64 * 1024;
 const ARCHIVE_BATCH_LIMIT: usize = 500;
@@ -69,6 +73,8 @@ static OBSERVATION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ACTIVITY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/v1/tasks/([A-Za-z0-9_-]{1,128})/activity$").unwrap());
+static ACTIVITY_STREAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/v1/tasks/([A-Za-z0-9_-]{1,128})/activity/stream$").unwrap());
 static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap());
 static TASK: LazyLock<Regex> =
@@ -133,6 +139,10 @@ enum RouteBody {
         content_type: &'static str,
         bytes: Vec<u8>,
         disposition: Option<&'static str>,
+    },
+    ActivityStream {
+        args: Value,
+        initial: Value,
     },
 }
 type Response = std::result::Result<RouteBody, Failure>;
@@ -600,6 +610,35 @@ fn request(a: &Value, call: &Callback) -> Response {
         }
         return read(call, "store", "task_activity", args);
     }
+    if let Some(c) = ACTIVITY_STREAM.captures(&path) {
+        let eref = arg(&query, "execution_ref", json!(""));
+        if !allowed(&query, crate::engine::projection::ACTIVITY_QUERY_KEYS)
+            || query.contains_key("before")
+            || !IDENTIFIER.is_match(text(&eref))
+            || query.get("after").is_some_and(|v| !truth(v))
+        {
+            return Err(Failure::api(400, "INVALID_QUERY"));
+        }
+        let mut args = json!({
+            "task_ref": &c[1],
+            "execution_ref": eref,
+            "after": arg(&query, "after", Value::Null),
+            "before": Value::Null,
+        });
+        if let Some(raw) = query.get("limit") {
+            args["limit"] = integer(raw)?;
+        }
+        if let Some(raw) = query.get("compact") {
+            let flag = crate::engine::projection::ActivityQueryArgs::parse_bool_flag(text(raw))
+                .ok_or_else(|| Failure::api(400, "INVALID_QUERY"))?;
+            args["compact"] = json!(flag);
+        }
+        let initial = match read(call, "store", "task_activity", args.clone())? {
+            RouteBody::Json(v) => v,
+            _ => return Err(Failure::other()),
+        };
+        return Ok(RouteBody::ActivityStream { args, initial });
+    }
     let task = &TASK;
     if let Some(c) = task.captures(&path) {
         if c.get(2).is_some() && allowed(&query, &["after"]) {
@@ -669,7 +708,7 @@ fn response(result: Response, token: &Value) -> HttpResponse {
     }
     let (mut status, payload) = match result {
         Ok(RouteBody::Json(v)) => (200, v),
-        Ok(RouteBody::Binary { .. }) => unreachable!(),
+        Ok(RouteBody::Binary { .. } | RouteBody::ActivityStream { .. }) => unreachable!(),
         Err(e) => {
             let (status, code) = match e.kind.as_str() {
                 "api" => (e.status, e.code),
@@ -807,7 +846,123 @@ fn parse(reader: &mut BufReader<TcpStream>) -> std::result::Result<Option<HttpRe
         body,
     }))
 }
-fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
+fn write_sse_frame(socket: &mut TcpStream, event: &str, payload: &Value, token: &Value) -> bool {
+    let mut body = ascii_json(payload);
+    if let Some(secret) = token.as_str().filter(|s| !s.is_empty()) {
+        body = body.replace(secret, "[REDACTED]");
+    }
+    if body.len() > RESPONSE_LIMIT {
+        return false;
+    }
+    let frame = format!("event: {event}\ndata: {body}\n\n");
+    socket.write_all(frame.as_bytes()).is_ok() && socket.flush().is_ok()
+}
+fn page_has_result(page: &Value) -> bool {
+    page["items"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["kind"].as_str() == Some("result"))
+    })
+}
+fn serve_activity_stream(
+    socket: &mut TcpStream,
+    server: &Server,
+    call: &Callback,
+    args: Value,
+    initial: Value,
+    token: &Value,
+    audit: bool,
+    method: &str,
+) {
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+    let date = now.format("%a, %d %b %Y %H:%M:%S GMT");
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nServer: LOOPObserver/1 \r\nDate: {date}\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n"
+    );
+    if socket.write_all(headers.as_bytes()).is_err() || socket.flush().is_err() {
+        return;
+    }
+    if audit {
+        let audit_method = if matches!(
+            method,
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+        ) {
+            method
+        } else {
+            "OTHER"
+        };
+        let _ = callback(
+            call,
+            "observer_http.audit",
+            json!({"observer_http_method": audit_method, "status": 200}),
+        );
+    }
+    if method == "HEAD" {
+        return;
+    }
+    if !write_sse_frame(socket, "page", &initial, token) {
+        return;
+    }
+    if page_has_result(&initial) {
+        let _ = write_sse_frame(socket, "done", &json!({}), token);
+        return;
+    }
+    let mut cursor = initial["next_cursor"].as_str().map(str::to_owned);
+    let started = Instant::now();
+    let mut last_write = Instant::now();
+    while started.elapsed() < SSE_MAX_DURATION && !server.stopped.load(Ordering::Acquire) {
+        thread::sleep(SSE_POLL_INTERVAL);
+        if server.stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let mut next_args = args.clone();
+        next_args["after"] = cursor.as_ref().map(|c| json!(c)).unwrap_or(Value::Null);
+        next_args["before"] = Value::Null;
+        match read(call, "store", "task_activity", next_args) {
+            Ok(RouteBody::Json(page)) => {
+                let has_items = page["items"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty());
+                let next_cursor = page["next_cursor"].as_str().map(str::to_owned);
+                if has_items {
+                    if !write_sse_frame(socket, "page", &page, token) {
+                        break;
+                    }
+                    last_write = Instant::now();
+                    if next_cursor.is_some() {
+                        cursor = next_cursor;
+                    }
+                    if page_has_result(&page) {
+                        let _ = write_sse_frame(socket, "done", &json!({}), token);
+                        break;
+                    }
+                } else if next_cursor.is_some() && cursor.is_none() {
+                    cursor = next_cursor;
+                }
+            }
+            Ok(_) => break,
+            Err(e) => {
+                if e.status == 409 || e.status == 404 {
+                    let _ = write_sse_frame(
+                        socket,
+                        "error",
+                        &json!({"status": e.status, "error": e.code}),
+                        token,
+                    );
+                }
+                break;
+            }
+        }
+        if last_write.elapsed() >= SSE_KEEPALIVE_INTERVAL {
+            if socket.write_all(b": keepalive\n\n").is_err() || socket.flush().is_err() {
+                break;
+            }
+            last_write = Instant::now();
+        }
+    }
+}
+fn serve_client(mut socket: TcpStream, guard: ActiveClient, call: Callback) {
+    let audit = guard.0.audit;
     let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
     let Ok(copy) = socket.try_clone() else { return };
@@ -847,6 +1002,35 @@ fn serve_client(mut socket: TcpStream, audit: bool, call: Callback) {
     };
     let Ok(token) = callback(&call, "observer_http.credential", json!({})) else {
         return;
+    };
+    let result = match result {
+        Ok(RouteBody::ActivityStream { args, initial }) => {
+            if guard
+                .0
+                .sse_active
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < SSE_CLIENT_LIMIT).then_some(n + 1)
+                })
+                .is_ok()
+            {
+                let sse_guard = ActiveSse(guard.0.clone());
+                drop(guard);
+                serve_activity_stream(
+                    &mut socket,
+                    &sse_guard.0,
+                    &call,
+                    args,
+                    initial,
+                    &token,
+                    audit,
+                    &method,
+                );
+                return;
+            } else {
+                Err(Failure::api(503, "SSE_CAPACITY_REACHED"))
+            }
+        }
+        other => other,
     };
     let response = response(result, &token);
     let status = response.status;
@@ -907,6 +1091,7 @@ struct Server {
     listener: Mutex<Option<TcpListener>>,
     stopped: AtomicBool,
     active: AtomicUsize,
+    sse_active: AtomicUsize,
     done: Mutex<bool>,
     changed: Condvar,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
@@ -916,6 +1101,12 @@ struct ActiveClient(Arc<Server>);
 impl Drop for ActiveClient {
     fn drop(&mut self) {
         self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+struct ActiveSse(Arc<Server>);
+impl Drop for ActiveSse {
+    fn drop(&mut self) {
+        self.0.sse_active.fetch_sub(1, Ordering::AcqRel);
     }
 }
 #[derive(Default)]
@@ -943,7 +1134,9 @@ impl Runtime {
             "observer_http.request" => {
                 return Ok(match request(a, &call) {
                     Ok(RouteBody::Json(value)) => json!({"value":value}),
-                    Ok(RouteBody::Binary { .. }) => json!({"fault":Failure::other().wire()}),
+                    Ok(RouteBody::Binary { .. } | RouteBody::ActivityStream { .. }) => {
+                        json!({"fault":Failure::other().wire()})
+                    }
                     Err(e) => json!({"fault":e.wire()}),
                 });
             }
@@ -1001,6 +1194,7 @@ impl Runtime {
                             listener: Mutex::new(Some(listener)),
                             stopped: AtomicBool::new(false),
                             active: AtomicUsize::new(0),
+                            sse_active: AtomicUsize::new(0),
                             done: Mutex::new(false),
                             changed: Condvar::new(),
                             thread: Mutex::new(None),
@@ -1052,7 +1246,7 @@ impl Runtime {
                                 let callback = call.clone();
                                 thread::spawn(move || {
                                     let guard = ActiveClient(owner);
-                                    serve_client(socket, guard.0.audit, callback);
+                                    serve_client(socket, guard, callback);
                                 });
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
