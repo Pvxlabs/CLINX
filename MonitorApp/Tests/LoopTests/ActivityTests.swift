@@ -307,20 +307,43 @@ final class ActivityTests: XCTestCase {
 
     func testLiveAppendsKeepABoundedVisibleWindow() throws {
         let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test", service: nil)
-        let initial = (0..<40).map { message("m\($0)", Int64($0), 1, "x") }
+        let initial = (0..<50).map { message("m\($0)", Int64($0), 1, "x") }
         try store.accept(page(initial), initial: true)
-        XCTAssertEqual(store.messages.count, 40)
+        XCTAssertEqual(store.messages.count, 50)
 
-        for batch in 1...5 {
-            let start = 40 * batch
-            let live = (start..<(start + 40)).map { message("m\($0)", Int64($0), 1, "x") }
+        for batch in 1...14 {
+            let start = 50 * batch
+            let live = (start..<(start + 50)).map { message("m\($0)", Int64($0), 1, "x") }
             try store.accept(page(live))
         }
 
         XCTAssertEqual(store.messages.count, ActivityStore.liveWindowLimit)
-        XCTAssertEqual(store.messages.first?.id, "m90",
+        XCTAssertEqual(store.messages.first?.id, "m150",
             "Only the newest window stays in the render tree")
-        XCTAssertEqual(store.messages.last?.id, "m239")
+        XCTAssertEqual(store.messages.last?.id, "m749")
+        XCTAssertTrue(store.canLoadEarlier, "Hidden retained live messages remain expandable locally")
+    }
+
+    func testRefreshOlderDrainsMultipleSmallPagesInOneClickAndClearsCursor() async {
+        let service = ScriptedActivityService(steps: [
+            .success(page((100..<140).map { message("m\($0)", Int64($0), 1, "tail") },
+                          cursor: "c140", older: "b100")),
+            .success(page((60..<100).map { message("m\($0)", Int64($0), 1, "mid") },
+                          cursor: "c100", older: "b60")),
+            .success(page((0..<60).map { message("m\($0)", Int64($0), 1, "head") },
+                          cursor: "c60", older: nil)),
+        ])
+        let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test", service: service)
+        await store.refresh()
+        XCTAssertEqual(store.messages.count, 40)
+        XCTAssertTrue(store.canLoadEarlier)
+
+        await store.refresh(older: true)
+        XCTAssertEqual(store.messages.count, 140)
+        XCTAssertEqual(store.messages.first?.id, "m0")
+        XCTAssertEqual(store.messages.last?.id, "m139")
+        XCTAssertNil(store.olderCursor)
+        XCTAssertFalse(store.canLoadEarlier)
     }
 
     func testLoadingOlderExpandsTheWindowWithoutDroppingNewestFeedback() throws {

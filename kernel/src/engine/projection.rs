@@ -15,7 +15,12 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// MonitorApp's `ActivityPage.items` cap; keep the projection inside it.
+/// Default page size when `limit` is omitted (preserves backwards compatibility
+/// with older `ObserverClient` builds that enforce `items.count <= 40`).
 pub const ACTIVITY_PAGE: usize = 40;
+/// Maximum page size when `limit` is explicitly requested by newer clients so
+/// full single-turn transcripts load in one round-trip without spurious paging.
+pub const MAX_ACTIVITY_PAGE: usize = 600;
 /// `ActivityMessage.text` must stay below the client's 16 KiB inspection cap.
 const ACTIVITY_TEXT_BYTES: usize = 16_000;
 /// A tool call collapses to a short structured line; unknown tools keep a
@@ -447,7 +452,7 @@ pub fn activity_page(
         events
             .iter()
             .filter_map(|event| activity_item(event, &tools, Some(workspace)))
-            .take(ACTIVITY_PAGE)
+            .take(MAX_ACTIVITY_PAGE)
             .collect::<Vec<_>>()
     } else {
         Vec::new()

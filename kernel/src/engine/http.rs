@@ -278,7 +278,7 @@ fn activity(
         .as_u64()
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(projection::ACTIVITY_PAGE)
-        .clamp(1, projection::ACTIVITY_PAGE);
+        .clamp(1, projection::MAX_ACTIVITY_PAGE);
     let started = execution.is_some() || task.started_at.is_some();
     if execution.is_none() {
         return Ok(projection::activity_page(

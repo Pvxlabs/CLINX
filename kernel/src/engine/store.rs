@@ -1137,7 +1137,7 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         after_seq: i64,
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
-        let limit = limit.clamp(1, 40);
+        let limit = limit.clamp(1, crate::engine::projection::MAX_ACTIVITY_PAGE);
         let managed = {
             let connection = self.lock()?;
             let mut statement = db(connection.prepare(&format!(
@@ -1176,7 +1176,7 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         before_seq: i64,
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
-        let limit = limit.clamp(1, 40);
+        let limit = limit.clamp(1, crate::engine::projection::MAX_ACTIVITY_PAGE);
         let managed = {
             let connection = self.lock()?;
             let mut statement = db(connection.prepare(&format!(
@@ -1215,7 +1215,7 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         execution_ref: &str,
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
-        let limit = limit.clamp(1, 40);
+        let limit = limit.clamp(1, crate::engine::projection::MAX_ACTIVITY_PAGE);
         let managed = {
             let connection = self.lock()?;
             let mut statement = db(connection.prepare(&format!(
@@ -1253,24 +1253,30 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
             ActivityQuery::After(_) => (
                 "SELECT {EVENT_COLUMNS} FROM external_events \
                  WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
+                   AND {FILTER} \
                  ORDER BY seq ASC LIMIT ?4",
                 false,
             ),
             ActivityQuery::Before(_) => (
                 "SELECT {EVENT_COLUMNS} FROM external_events \
                  WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
+                   AND {FILTER} \
                  ORDER BY seq DESC LIMIT ?4",
                 true,
             ),
             ActivityQuery::Latest => (
                 "SELECT {EVENT_COLUMNS} FROM external_events \
                  WHERE task_ref = ?1 AND execution_ref = ?2 \
+                   AND {FILTER} \
                  ORDER BY seq DESC LIMIT ?4",
                 true,
             ),
         };
         let connection = self.lock()?;
-        let mut statement = db(connection.prepare(&sql.replace("{EVENT_COLUMNS}", EVENT_COLUMNS)))?;
+        let rendered_sql = sql
+            .replace("{EVENT_COLUMNS}", EVENT_COLUMNS)
+            .replace("{FILTER}", Self::ACTIVITY_EVENT_KIND_FILTER);
+        let mut statement = db(connection.prepare(&rendered_sql))?;
         let rows = match query {
             ActivityQuery::Latest => db(statement.query_map(
                 params![task_ref, execution_ref, 0i64, (limit + 1) as i64],

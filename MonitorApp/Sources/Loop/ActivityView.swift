@@ -148,6 +148,10 @@ private final class ThreadActivityCoordinator: ObservableObject {
         }
     }
 
+    func notifyImmediateUpdate() {
+        updateTick &+= 1
+    }
+
     func stopAll() {
         for (_, task) in runTasks { task.cancel() }
         runTasks.removeAll()
@@ -181,7 +185,7 @@ private struct RenderedTurnSection: Identifiable {
 /// summaries, and footers smoothly instead of mounting entire multi-thousand-pt turns at once.
 private enum FlattenedTranscriptRow: Identifiable {
     case notice(id: String, text: String, isTurnStart: Bool)
-    case loadEarlier(id: String, feed: ActivityStore, firstAnchorID: String?, isTurnStart: Bool)
+    case loadEarlier(id: String, feed: ActivityStore, isTurnStart: Bool)
     case entry(
         id: String,
         section: RenderedTurnSection,
@@ -200,7 +204,7 @@ private enum FlattenedTranscriptRow: Identifiable {
     var id: String {
         switch self {
         case .notice(let id, _, _): return id
-        case .loadEarlier(let id, _, _, _): return id
+        case .loadEarlier(let id, _, _): return id
         case .entry(let id, _, _, _, _, _, _): return id
         case .fallbackSummary(let id, _, _, _): return id
         case .pendingQuestion(let id, _, _, _): return id
@@ -213,7 +217,7 @@ private enum FlattenedTranscriptRow: Identifiable {
     var topTurnGap: CGFloat {
         switch self {
         case .notice(_, _, let start),
-             .loadEarlier(_, _, _, let start),
+             .loadEarlier(_, _, let start),
              .entry(_, _, _, _, _, _, let start),
              .fallbackSummary(_, _, _, let start),
              .pendingQuestion(_, _, _, let start),
@@ -495,11 +499,10 @@ private struct ActivityContentView: View {
                 return id == "turn_prompt"
             }()
 
-            if let feed = section.feed, feed.olderCursor != nil, !insertLoadEarlierAfterSyntheticPrompt {
+            if let feed = section.feed, feed.canLoadEarlier, !insertLoadEarlierAfterSyntheticPrompt {
                 rows.append(.loadEarlier(
                     id: "\(section.id)::load-earlier",
                     feed: feed,
-                    firstAnchorID: entries.first.map { "\(section.id)::\($0.id)" },
                     isTurnStart: consumeTurnGap()
                 ))
             }
@@ -515,12 +518,10 @@ private struct ActivityContentView: View {
                     isTurnStart: consumeTurnGap()
                 ))
                 if index == 0, insertLoadEarlierAfterSyntheticPrompt,
-                   let feed = section.feed, feed.olderCursor != nil {
-                    let nextAnchor = entries.count > 1 ? "\(section.id)::\(entries[1].id)" : nil
+                   let feed = section.feed, feed.canLoadEarlier {
                     rows.append(.loadEarlier(
                         id: "\(section.id)::load-earlier",
                         feed: feed,
-                        firstAnchorID: nextAnchor,
                         isTurnStart: consumeTurnGap()
                     ))
                 }
@@ -724,8 +725,8 @@ private struct ActivityContentView: View {
                 .foregroundStyle(DS.Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-        case .loadEarlier(_, let feed, let firstID, _):
-            loadEarlierButton(feed: feed, firstID: firstID, proxy: proxy)
+        case .loadEarlier(_, let feed, _):
+            loadEarlierButton(feed: feed)
 
         case .entry(_, let section, let entry, let isLastInTurn, let isLastExecutionGroup, let isLastAssistantInTurn, _):
             entryView(
@@ -803,24 +804,53 @@ private struct ActivityContentView: View {
         }
     }
 
-    private func loadEarlierButton(
-        feed: ActivityStore,
-        firstID: String?,
-        proxy: ScrollViewProxy
-    ) -> some View {
-        Button("加载更早对话") {
+    private func loadEarlierButton(feed: ActivityStore) -> some View {
+        Button {
+            guard !feed.loading else { return }
             following = false
             loadingEarlier = true
-            let anchor = firstID
-            Task {
+            Task { @MainActor in
                 await feed.refresh(older: true)
-                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
-                DispatchQueue.main.async { loadingEarlier = false }
+                // Rebuild cached sections synchronously while `loadingEarlier` is still
+                // true so `.onChange(of: signature)` never treats older history as a new
+                // live message, and do NOT call `proxy.scrollTo(..., anchor: .top)` —
+                // everything above this inline button has unchanged height in the flipped
+                // NSScrollView, so leaving scroll origin untouched expands earlier items
+                // smoothly in place with zero downward jump.
+                coordinator.notifyImmediateUpdate()
+                refreshSectionsIfNeeded(force: true)
+                DispatchQueue.main.async {
+                    loadingEarlier = false
+                }
             }
+        } label: {
+            HStack(spacing: 6) {
+                if feed.loading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.8)
+                } else {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                Text(feed.loading ? "正在加载本轮更早记录…" : "加载本轮更早记录")
+                    .font(DS.Font.meta)
+            }
+            .foregroundStyle(DS.Palette.accent)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(DS.Palette.surfaceSecondary.opacity(0.75))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(DS.Palette.border, lineWidth: 0.75)
+            )
         }
         .buttonStyle(.plain)
-        .foregroundStyle(DS.Palette.accent)
-        .disabled(feed.loading || feed.reachedLimit)
+        .focusable(false)
+        .disabled(feed.loading || !feed.canLoadEarlier)
     }
 
     @ViewBuilder

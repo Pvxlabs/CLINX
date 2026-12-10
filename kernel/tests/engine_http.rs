@@ -327,6 +327,15 @@ fn activity_projects_running_events_and_paginates() {
     assert_eq!(older_items[0]["ordinal"], tool_use);
     assert_eq!(older_page["has_more"], true);
 
+    // Explicit `limit=600` returns the entire execution in one page with `has_more == false`.
+    let full_path = format!("{base}?execution_ref={execution_ref}&limit=600");
+    let (status, body) = request(port, "GET", &full_path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let full_page = body_json(&body);
+    assert_eq!(full_page["items"].as_array().unwrap().len(), 7);
+    assert_eq!(full_page["has_more"], false);
+    assert!(full_page["older_cursor"].is_null());
+
     store
         .finish(
             &task.task_ref,

@@ -868,9 +868,14 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         guard value.schemaVersion == "1", value.taskRef == ref else { throw MonitorError.incompatibleSchema }
         return value
     }
+    public static let activityPageLimit = 600
+
     public func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage {
         guard after == nil || before == nil else { throw MonitorError.invalidEndpoint }
-        var query = [URLQueryItem(name: "execution_ref", value: try checkedRef(execution))]
+        var query = [
+            URLQueryItem(name: "execution_ref", value: try checkedRef(execution)),
+            URLQueryItem(name: "limit", value: String(Self.activityPageLimit)),
+        ]
         for (key, value) in [("after", after), ("before", before)] {
             if let value {
                 guard !value.isEmpty, value.count <= 1024,
@@ -882,7 +887,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         let page: ActivityPage = try await get("v1/tasks/" + checkedRef(ref) + "/activity", query: query)
         guard page.schemaVersion == "1", page.taskRef == ref, page.executionRef == execution,
               page.source == "CODEX_NATIVE_HISTORY", ["AVAILABLE", "UNAVAILABLE"].contains(page.availability),
-              page.items.count <= 40, page.items.allSatisfy({
+              page.items.count <= Self.activityPageLimit, page.items.allSatisfy({
                   ["feedback", "result"].contains($0.kind) && $0.text.utf8.count <= 16384
               }) else { throw MonitorError.incompatibleSchema }
         return page

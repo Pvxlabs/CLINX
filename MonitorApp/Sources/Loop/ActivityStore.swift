@@ -11,10 +11,12 @@ final class ActivityStore: ObservableObject {
     /// the latest page is shown, and live appends keep this many rows. Older
     /// feedback is fetched on demand and expands the window up to
     /// `maximumVisibleWindow`.
-    static let liveWindowLimit = 150
-    static let maximumVisibleWindow = 400
+    static let liveWindowLimit = 600
+    static let maximumVisibleWindow = 1000
     static let maximumRetainedMessages = 1000
     static let maximumRetainedBytes = 16 * 1024 * 1024
+    static let olderLoadBatchTarget = 600
+    static let maxOlderPagesPerClick = 16
 
     private struct CachedSnapshot {
         let retained: [ActivityMessage]
@@ -115,9 +117,22 @@ final class ActivityStore: ObservableObject {
 
     func stop() { generation += 1 }
 
+    var canLoadEarlier: Bool {
+        guard !reachedLimit else { return false }
+        if olderCursor != nil && service != nil { return true }
+        return messages.count < retained.count && visibleLimit < Self.maximumVisibleWindow
+    }
+
     func refresh(older: Bool = false) async {
         guard !requestInFlight else { return }
         guard !older || !reachedLimit else { return }
+        if older && olderCursor == nil {
+            if messages.count < retained.count && visibleLimit < Self.maximumVisibleWindow {
+                visibleLimit = min(Self.maximumVisibleWindow, retained.count)
+                replaceRetained(retained)
+            }
+            return
+        }
         guard !executionRef.isEmpty else {
             hasCompletedInitialLoad = true
             notice = "No exact execution is available for this task."
@@ -142,11 +157,38 @@ final class ActivityStore: ObservableObject {
             if !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
         }
         do {
-            let page = try await service.activity(taskRef, execution: executionRef,
-                after: older ? nil : cursor, before: older ? olderCursor : nil)
-            guard !Task.isCancelled, token == generation else { return }
-            try accept(page, older: older, initial: wasInitial)
-            lastRefreshSucceeded = page.availability == "AVAILABLE"
+            if older {
+                var pagesLoaded = 0
+                let startCount = retained.count
+                while let beforeCursor = olderCursor,
+                      !reachedLimit,
+                      pagesLoaded < Self.maxOlderPagesPerClick,
+                      (retained.count - startCount) < Self.olderLoadBatchTarget {
+                    let previousCursor = beforeCursor
+                    let page = try await service.activity(
+                        taskRef, execution: executionRef, after: nil, before: beforeCursor
+                    )
+                    guard !Task.isCancelled, token == generation else { return }
+                    try accept(page, older: true, initial: false)
+                    lastRefreshSucceeded = page.availability == "AVAILABLE"
+                    pagesLoaded += 1
+                    if page.items.isEmpty || olderCursor == previousCursor {
+                        if olderCursor == previousCursor { olderCursor = nil }
+                        break
+                    }
+                }
+                if !reachedLimit, visibleLimit < min(Self.maximumVisibleWindow, retained.count) {
+                    visibleLimit = min(Self.maximumVisibleWindow, retained.count)
+                    replaceRetained(retained)
+                }
+            } else {
+                let page = try await service.activity(
+                    taskRef, execution: executionRef, after: cursor, before: nil
+                )
+                guard !Task.isCancelled, token == generation else { return }
+                try accept(page, older: false, initial: wasInitial)
+                lastRefreshSucceeded = page.availability == "AVAILABLE"
+            }
         } catch {
             guard !Task.isCancelled, token == generation else { return }
             if case MonitorError.server(409) = error {
@@ -182,6 +224,7 @@ final class ActivityStore: ObservableObject {
             let overByteLimit = byteCount > Self.maximumRetainedBytes
             guard !overMessageLimit, !overByteLimit else {
                 reachedLimit = true
+                if olderCursor != nil { olderCursor = nil }
                 if !hasCompletedInitialLoad { hasCompletedInitialLoad = true }
                 notice = overMessageLimit
                     ? "1,000 messages loaded. Earlier feedback is capped; live final results remain available."
