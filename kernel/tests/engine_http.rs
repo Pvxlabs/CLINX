@@ -591,17 +591,19 @@ fn activity_stream_pushes_initial_and_incremental_sse_pages() {
             continue_session: false,
         })
         .unwrap();
-    let claimed = store.claim_next().unwrap().unwrap();
-    let execution_ref = claimed.execution.execution_ref.clone();
+    let execution_ref = model::new_execution_ref().unwrap();
+    assert!(store.claim(&task.task_ref, &execution_ref).unwrap());
     store
-        .record_event(
-            &task.task_id,
-            &claimed.execution.execution_id,
-            "provider.assistant.text",
-            &json!({
-                "type": "assistant",
-                "message": {"content": [{"type": "text", "text": "initial streaming chunk"}]}
-            }),
+        .mark_execution_running(&task.task_ref, &execution_ref, "handle", 1)
+        .unwrap();
+    store
+        .append_event(
+            &task.task_ref,
+            Some(&execution_ref),
+            "provider.assistant.message",
+            "exact",
+            None,
+            &json!({"text": "initial streaming chunk"}),
         )
         .unwrap();
 
@@ -637,40 +639,32 @@ fn activity_stream_pushes_initial_and_incremental_sse_pages() {
     );
     assert_eq!(status, 400);
 
-    // 3. Open SSE stream and spawn background writer that appends a second event + finishes task.
+    // 3. Open SSE stream and spawn background writer that appends a second event + result.
     let store_bg = store.clone();
-    let task_id = task.task_id.clone();
-    let exec_id = claimed.execution.execution_id.clone();
+    let task_ref = task.task_ref.clone();
+    let exec_ref = execution_ref.clone();
     let writer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
         store_bg
-            .record_event(
-                &task_id,
-                &exec_id,
-                "provider.assistant.text",
-                &json!({
-                    "type": "assistant",
-                    "message": {"content": [{"type": "text", "text": "second live chunk"}]}
-                }),
+            .append_event(
+                &task_ref,
+                Some(&exec_ref),
+                "provider.assistant.message",
+                "exact",
+                None,
+                &json!({"text": "second live chunk"}),
             )
             .unwrap();
         std::thread::sleep(Duration::from_millis(250));
         store_bg
-            .finish(Finish {
-                task_id: &task_id,
-                execution_id: &exec_id,
-                state: "COMPLETED",
-                stage: "DONE",
-                summary: Some("final streamed answer"),
-                result_text: Some("final streamed answer"),
-                error_code: None,
-                error_message: None,
-                exit_code: Some(0),
-                provider_session_id: None,
-                input_tokens: None,
-                output_tokens: None,
-                cost_usd: None,
-            })
+            .append_event(
+                &task_ref,
+                Some(&exec_ref),
+                "provider.result",
+                "exact",
+                None,
+                &json!({"result_status": "PASS", "text": "final streamed answer"}),
+            )
             .unwrap();
     });
 
