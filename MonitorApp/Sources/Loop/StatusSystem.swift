@@ -113,6 +113,7 @@ extension ObservedTask {
     /// The stage is checked too because the read projection can carry a stale
     /// `state` with the truthful lifecycle in `stage`.
     private var claimsRunning: Bool {
+        if stage == "IDLE" { return false }
         let liveStates = ["RUNNING", "QUEUED", "STARTING", "CLAIMED", "DISPATCHING",
                           "TURN_STARTED", "CODEX_RUNNING", "FINALIZING",
                           "WAITING_JOBS", "WAITING_INPUT",
@@ -140,6 +141,7 @@ extension ObservedTask {
     /// Multi-turn threads use it to pick a representative that is still running.
     var isLiveTurn: Bool {
         if hasActiveJobs { return true }
+        if stage == "IDLE" { return false }
         if ["COMPLETED", "IN_REVIEW", "FAILED", "CANCELLED", "STOPPED"].contains(state) {
             return false
         }
@@ -176,6 +178,10 @@ extension ObservedTask {
         // check left behind by an older terminal snapshot or the red cross of
         // a superseded attempt.
         if hasAuthoritativeActiveJobs { return .running }
+        // An external session parked at an idle CLI prompt (`stage == "IDLE"`)
+        // keeps wire `state == "RUNNING"` while the process lives, but is not
+        // executing a turn and must never appear as Running in the sidebar.
+        if stage == "IDLE" && state == "RUNNING" { return .completed }
         if [state, executionState].contains(where: {
             ["BLOCKED", "RECOVERY_REQUIRED", "TRANSPORT_UNCERTAIN"].contains($0)
         })
