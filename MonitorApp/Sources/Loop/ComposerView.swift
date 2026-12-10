@@ -1862,7 +1862,7 @@ private struct ComposerUsagePopoverView: View {
                     .foregroundStyle(DS.Palette.textPrimary)
                 Spacer(minLength: 0)
                 Button {
-                    Task { await supervisor.refreshUsage() }
+                    Task { await supervisor.refreshUsage(forceAgy: true) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 10.5, weight: .medium))
@@ -1893,7 +1893,7 @@ private struct ComposerUsagePopoverView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .frame(width: 272)
+        .frame(width: 288)
     }
 
     private func planRow(_ summary: SupervisorStore.PlanUsageSummary) -> some View {
@@ -1908,39 +1908,47 @@ private struct ComposerUsagePopoverView: View {
         }()
         let isFeatured = supervisor.resolvedFeaturedUsagePlan == summary.plan
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(summary.plan.displayName)
-                    .interfaceFont(size: 12, weight: .medium)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                if isFeatured {
-                    Text("横条显示")
-                        .interfaceFont(size: 9.5, weight: .medium)
-                        .foregroundStyle(DS.Palette.textTertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule()
-                                .fill(Color.primary.opacity(0.06))
-                        )
+        return Button {
+            supervisor.featuredUsagePlan = summary.plan
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(summary.plan.displayName)
+                        .interfaceFont(size: 12, weight: .medium)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    if isFeatured {
+                        Text("横条显示")
+                            .interfaceFont(size: 9.5, weight: .medium)
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.primary.opacity(0.06))
+                            )
+                    }
+                    Spacer(minLength: 4)
+                    Text(summary.valueLabel)
+                        .font(DS.Font.mono(11))
+                        .monospacedDigit()
+                        .foregroundStyle(summary.configured ? DS.Palette.textPrimary : DS.Palette.textTertiary)
                 }
-                Spacer(minLength: 4)
-                Text(summary.valueLabel)
-                    .font(DS.Font.mono(11))
-                    .monospacedDigit()
-                    .foregroundStyle(summary.configured ? DS.Palette.textPrimary : DS.Palette.textTertiary)
-            }
 
-            UsageProgressTrack(remainingPercent: summary.remainingPercent ?? 0, tint: tint)
-                .frame(height: 4.5)
+                UsageProgressTrack(remainingPercent: summary.remainingPercent ?? 0, tint: tint)
+                    .frame(height: 4.5)
 
-            if let detail = summary.detailLine {
-                Text(detail)
-                    .font(DS.Font.mono(10))
-                    .foregroundStyle(DS.Palette.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if let detail = summary.detailLine {
+                    Text(detail)
+                        .font(DS.Font.mono(10))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help("点击将 \(summary.plan.displayName) 固定到 + Loop 顶部横条")
     }
 }

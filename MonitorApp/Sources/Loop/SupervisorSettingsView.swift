@@ -56,10 +56,38 @@ struct SupervisorSettingsView: View {
                     disabled: supervisor.isRefreshing,
                     help: "刷新用量与连通状态"
                 ) {
-                    Task { await supervisor.refreshUsage() }
+                    Task { await supervisor.refreshUsage(forceAgy: true) }
                 }
             }
         } content: {
+            // MARK: - Antigravity CLI (agy) Quota
+            LinearSettingsSection("Agy · CLI Quota") {
+                LinearSettingsRow(
+                    title: "Antigravity CLI",
+                    icon: "terminal",
+                    meta: agyStatusMeta,
+                    monoMeta: true,
+                    statusColor: statusColor(configured: supervisor.agyConfigured, online: supervisor.agyOnline)
+                ) {
+                    Text(agyStatusBadge)
+                        .font(DS.Font.mono(11))
+                        .foregroundStyle(statusColor(configured: supervisor.agyConfigured, online: supervisor.agyOnline))
+                }
+
+                if let quota = supervisor.agyQuota {
+                    LinearSettingsDivider(inset: 54)
+                    VStack(spacing: 10) {
+                        ForEach(quota.groups) { group in
+                            ForEach(group.buckets) { bucket in
+                                agyBucketRow(groupName: group.name, bucket: bucket)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+            }
+
             // MARK: - TypeSafe AI JEV (System 1)
             LinearSettingsSection("JEV · System 1") {
                 LinearSettingsActionRow(
@@ -196,7 +224,7 @@ struct SupervisorSettingsView: View {
         }
         .task {
             supervisor.loadFromDisk()
-            await supervisor.refreshUsage()
+            await supervisor.refreshUsage(forceAgy: false)
         }
     }
 
@@ -369,6 +397,44 @@ struct SupervisorSettingsView: View {
             customBudgetInput = "\(current)"
         }
         activeModal = .jevBudget
+    }
+
+    private var agyStatusMeta: String {
+        if let quota = supervisor.agyQuota {
+            if let account = quota.account, !account.isEmpty {
+                return "\(quota.sourceLabel) · \(account)"
+            }
+            return quota.sourceLabel
+        }
+        return supervisor.agyStatusMessage ?? "通过 agy usage / /usage 查询"
+    }
+
+    private var agyStatusBadge: String {
+        if supervisor.agyOnline == true { return "在线" }
+        if let msg = supervisor.agyStatusMessage, msg.contains("未登录") { return "未登录" }
+        if let msg = supervisor.agyStatusMessage, msg.contains("未检测") { return "未安装" }
+        if supervisor.agyOnline == false { return "异常" }
+        return "查询中"
+    }
+
+    private func agyBucketRow(groupName: String, bucket: SupervisorStore.AgyQuotaBucket) -> some View {
+        let shortGroup = groupName.lowercased().contains("gemini") ? "Gemini" : "Claude & GPT"
+        let windowLabel = bucket.window == "5h" ? "5h 滚动窗口" : "周度额度"
+        let remaining = bucket.remainingPercent
+        let resetSuffix = bucket.refreshHint.map { " · \($0) 后刷新" } ?? ""
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("\(shortGroup) · \(windowLabel)")
+                    .interfaceFont(size: 12, weight: .medium)
+                    .foregroundStyle(DS.Palette.textSecondary)
+                Spacer()
+                Text("剩余 \(Int(remaining.rounded()))%\(resetSuffix)")
+                    .font(DS.Font.mono(10.5))
+                    .foregroundStyle(DS.Palette.textTertiary)
+            }
+            UsageProgressTrack(remainingPercent: remaining, tint: barColor(remaining: remaining))
+                .frame(height: 5)
+        }
     }
 
     private func quotaDetailRow(label: String, window: SupervisorStore.QuotaWindow) -> some View {
