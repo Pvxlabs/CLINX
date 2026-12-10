@@ -174,13 +174,13 @@ enum TmuxSessionAccess {
             } else {
                 innerCLI = "claude --resume \(shellQuoted(handle))"
             }
-            let tmuxCmd = "PATH=\"$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:/usr/local/bin:$PATH\"; tmux new -As \(sessionName) \(dirFlag) \"\(innerCLI); exec \\$SHELL -l\""
+            let tmuxCmd = "PATH=\"$HOME/.local/bin:$HOME/.nvm/versions/node/$(ls -1 $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; tmux new -As \(sessionName) \(dirFlag) \"\(innerCLI); exec \\$SHELL -l\""
             return isRemote ? "ssh \(hostArg) -t \(shellQuoted(tmuxCmd))" : tmuxCmd
         }
 
         // 3. Fallback: open a persistent tmux shell in the task's workspace directory.
         let sessionName = "loop-\((dir as NSString).lastPathComponent)"
-        let tmuxCmd = "tmux new -As \(shellQuoted(sessionName)) \(dirFlag)"
+        let tmuxCmd = "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; tmux new -As \(shellQuoted(sessionName)) \(dirFlag)"
         return isRemote ? "ssh \(hostArg) -t \(shellQuoted(tmuxCmd))" : tmuxCmd
     }
 

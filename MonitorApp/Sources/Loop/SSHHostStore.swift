@@ -588,11 +588,38 @@ final class ConversationTurnStore: ObservableObject {
         pendingFollowUp = nil
     }
 
+    nonisolated static func localHostShortName() -> String {
+        let hostName = ProcessInfo.processInfo.hostName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let short = hostName.split(separator: ".").first.map(String.init) ?? hostName
+        if !short.isEmpty { return short.lowercased() }
+        let localized = Host.current().localizedName?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return localized.isEmpty ? "local" : localized.lowercased()
+    }
+
+    nonisolated static func isLocalHostName(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.isEmpty || host == "—" || host == "local" || host == "localhost" || host == "127.0.0.1" {
+            return true
+        }
+        let shortHost = host.split(separator: ".").first.map(String.init) ?? host
+        let candidates = [
+            ProcessInfo.processInfo.hostName.lowercased(),
+            Host.current().localizedName?.lowercased() ?? "",
+        ].filter { !$0.isEmpty }
+        for candidate in candidates {
+            let shortCandidate = candidate.split(separator: ".").first.map(String.init) ?? candidate
+            if host == candidate || shortHost == shortCandidate {
+                return true
+            }
+        }
+        return false
+    }
+
     func resolveTarget(for task: ObservedTask, configuredHosts: [SSHHostProfile] = []) -> ExecutionTarget {
         let host = task.hostText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localName = Host.current().localizedName?.lowercased() ?? ""
-        if host.isEmpty || host == "—" || host.lowercased().contains("imac") ||
-            (!localName.isEmpty && localName.contains(host.lowercased())) {
+        if Self.isLocalHostName(host) {
             return .local
         }
         let resolved = TmuxSessionAccess.resolvedSSHHost(for: host)
@@ -811,7 +838,8 @@ enum DispatchClient {
     private static func probeScript(workspaceRoot: String) -> String {
         let quotedRoot = shellQuote(workspaceRoot)
         return """
-        PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.antigravity/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        nvm_bin="$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | tail -n 1 || true)"
+        PATH="$HOME/.local/bin:${nvm_bin:+$nvm_bin:}$HOME/.npm-global/bin:$HOME/.antigravity/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
         echo "SSH=OK"
         command -v loop-mcp >/dev/null 2>&1 && echo "MCP=OK" || echo "MCP=MISSING"
         command -v loop-engine >/dev/null 2>&1 && echo "ENGINE=OK" || echo "ENGINE=MISSING"
@@ -1831,12 +1859,13 @@ final class DispatchStore: ObservableObject {
             let effectiveProvider: String
             let effectiveModel: String?
             let effectiveEffort: String?
+            let localHost = ConversationTurnStore.localHostShortName()
             if selectedCLI.lowercased() == "auto" {
                 let route = await DispatchClient.resolveAutoRoute(
                     prompt: basePrompt,
                     workspace: workspace.isEmpty ? nil : workspace,
                     project: projectName,
-                    host: selectedTarget.isSSH ? selectedTarget.displayName : "imac"
+                    host: selectedTarget.isSSH ? selectedTarget.displayName : localHost
                 )
                 effectiveProvider = route.provider
                 effectiveModel = route.wireModel
@@ -1863,7 +1892,7 @@ final class DispatchStore: ObservableObject {
                 taskRef: taskRef,
                 prompt: displayPrompt,
                 parentTaskID: nil,
-                host: selectedTarget.isSSH ? selectedTarget.displayName : "imac",
+                host: selectedTarget.isSSH ? selectedTarget.displayName : localHost,
                 createdAt: nowISO
             )
             if !workspace.isEmpty {

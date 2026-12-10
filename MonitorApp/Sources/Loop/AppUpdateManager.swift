@@ -27,7 +27,7 @@ final class AppUpdateManager: ObservableObject {
     private let currentCommit: String?
     private var pollTask: Task<Void, Never>?
     private var installTask: Task<Void, Never>?
-    private let checkInterval: UInt64 = 10 * 60 * 1_000_000_000
+    private let checkInterval: UInt64 = 5 * 60 * 1_000_000_000
 
     init(serviceProvider: @escaping @MainActor () -> (any AppUpdateServing)?,
          currentBuild: Int64? = nil) {

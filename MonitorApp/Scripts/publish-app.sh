@@ -147,6 +147,16 @@ data.append(0x0A)
 try data.write(to: URL(fileURLWithPath: path), options: .atomic)
 SWIFT
 
+if [ "${LOOP_SKIP_LOCAL_RELEASE:-0}" != "1" ]; then
+    LOCAL_RELEASE_DIR="${LOOP_LOCAL_RELEASE_DIR:-$HOME/.local/share/loop/releases}"
+    mkdir -p "$LOCAL_RELEASE_DIR"
+    cp "$TMP_ZIP" "$LOCAL_RELEASE_DIR/.Loop.zip.$$"
+    cp "$LATEST" "$LOCAL_RELEASE_DIR/.latest.json.$$"
+    mv -f "$LOCAL_RELEASE_DIR/.Loop.zip.$$" "$LOCAL_RELEASE_DIR/Loop.zip"
+    mv -f "$LOCAL_RELEASE_DIR/.latest.json.$$" "$LOCAL_RELEASE_DIR/latest.json"
+    echo "==> 已同步到本地发布通道: $LOCAL_RELEASE_DIR/"
+fi
+
 echo "==> 上传到 ${RELEASE_HOST}"
 REMOTE_DIR_EXPR="${RELEASE_DIR/#\~/\$HOME}"
 REMOTE_DIR="$(ssh "$RELEASE_HOST" "mkdir -p \"$REMOTE_DIR_EXPR\" && cd \"$REMOTE_DIR_EXPR\" && pwd" | tail -n 1)"
@@ -170,4 +180,5 @@ echo "  版本:   $VERSION (build $BUILD_NUM)"
 echo "  commit: $SHORT_SHA"
 echo "  大小:   $SIZE_BYTES bytes"
 echo "  SHA256: $SHA256"
+echo "  本地:   ${LOOP_LOCAL_RELEASE_DIR:-$HOME/.local/share/loop/releases}/"
 echo "  远端:   $RELEASE_HOST:$REMOTE_DIR/"

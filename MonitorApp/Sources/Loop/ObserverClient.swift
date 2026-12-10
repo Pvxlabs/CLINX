@@ -443,6 +443,88 @@ enum ObserverHostChannel {
         }
         return data
     }
+
+    /// Streams a binary release archive from the host's loopback engine (`127.0.0.1:18788`)
+    /// directly over SSH / local shell when HTTPS download is unavailable.
+    static func downloadViaLoopback(
+        baseURL: URL,
+        account: String,
+        path: String,
+        to destinationURL: URL
+    ) async throws {
+        guard let target = target(for: baseURL, account: account) else {
+            throw MonitorError.credentialUnavailable
+        }
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = "127.0.0.1"
+        comps.port = 18788
+        comps.path = "/" + path
+        guard let engineURL = comps.url?.absoluteString else {
+            throw MonitorError.invalidEndpoint
+        }
+        comps.port = 8766
+        let observerURL = comps.url?.absoluteString ?? engineURL
+
+        let quotedEngineURL = shellSingleQuote(engineURL)
+        let quotedObserverURL = shellSingleQuote(observerURL)
+        let script = """
+        PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+        tok=""
+        if [ -r "$HOME/.config/loop/engine-token" ]; then
+          tok="$(tr -d '[:space:]' < "$HOME/.config/loop/engine-token" 2>/dev/null || true)"
+        elif [ -r "$HOME/.config/clinx/engine-token" ]; then
+          tok="$(tr -d '[:space:]' < "$HOME/.config/clinx/engine-token" 2>/dev/null || true)"
+        elif command -v loop-engine >/dev/null 2>&1; then
+          tok="$(loop-engine --print-token 2>/dev/null | tr -d '[:space:]' || true)"
+        fi
+        if [ -n "$tok" ]; then
+          curl -fsS --noproxy '*' --max-time 600 -H "Authorization: Bearer $tok" -H "Accept: application/zip" \(quotedEngineURL) 2>/dev/null
+          exit $?
+        fi
+        obs_tok=""
+        if [ -r "$HOME/.config/loop-observer/observer.env" ]; then
+          obs_tok="$(sed -n 's/^LOOP_OBSERVER_TOKEN=//p' "$HOME/.config/loop-observer/observer.env" 2>/dev/null | head -n 1 | tr -d '[:space:]"\\x27')"
+        fi
+        if [ -n "$obs_tok" ] && curl -fsS --noproxy '*' --max-time 600 -H "Authorization: Bearer $obs_tok" -H "Accept: application/zip" \(quotedObserverURL) 2>/dev/null; then
+          exit 0
+        fi
+        exit 22
+        """
+
+        let out = await Task.detached(priority: .userInitiated) {
+            switch target {
+            case .local:
+                return DispatchClient.runProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-lc", script],
+                    stdinData: nil,
+                    captureRawStdout: true
+                )
+            case .ssh(let alias):
+                return DispatchClient.runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: [
+                        "-o", "BatchMode=yes",
+                        "-o", "ConnectTimeout=8",
+                        "-o", "StrictHostKeyChecking=accept-new",
+                        "-T", alias,
+                        script,
+                    ],
+                    stdinData: nil,
+                    captureRawStdout: true
+                )
+            }
+        }.value
+
+        guard out.status == 0, let rawData = out.rawStdout, rawData.count > 1024 else {
+            throw MonitorError.server(503)
+        }
+        let manager = FileManager.default
+        try manager.createDirectory(at: destinationURL.deletingLastPathComponent(),
+                                    withIntermediateDirectories: true)
+        try rawData.write(to: destinationURL, options: .atomic)
+    }
 }
 
 public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServing,
@@ -857,15 +939,19 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         }
     }
 
-    public func downloadLatestApp(to destinationURL: URL) async throws {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+    private func directHTTPSDownload(
+        targetBaseURL: URL,
+        token: String,
+        to destinationURL: URL
+    ) async throws {
+        guard var components = URLComponents(url: targetBaseURL, resolvingAgainstBaseURL: false)
         else { throw MonitorError.invalidEndpoint }
         components.path = "/v1/app/download"
         components.queryItems = nil
         guard let url = components.url else { throw MonitorError.invalidEndpoint }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.setValue("Bearer " + (try credential()), forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/zip", forHTTPHeaderField: "Accept")
         let downloadSession = Self.makeDownloadSession()
         defer { downloadSession.finishTasksAndInvalidate() }
@@ -882,6 +968,62 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
             try manager.removeItem(at: destinationURL)
         }
         try manager.moveItem(at: temporary, to: destinationURL)
+    }
+
+    public func downloadLatestApp(to destinationURL: URL) async throws {
+        if enableHostBridge, preferLoopbackUnifiedEngine, let account = credentialAccount {
+            try await ObserverHostChannel.downloadViaLoopback(
+                baseURL: activeBaseURL,
+                account: account,
+                path: "v1/app/download",
+                to: destinationURL
+            )
+            return
+        }
+
+        var directError: Error?
+        let currentToken: String?
+        if let bridgedToken {
+            currentToken = bridgedToken
+        } else {
+            do {
+                currentToken = try credential()
+            } catch {
+                directError = error
+                currentToken = nil
+            }
+        }
+
+        if let token = currentToken {
+            do {
+                try await directHTTPSDownload(targetBaseURL: activeBaseURL, token: token, to: destinationURL)
+                return
+            } catch {
+                directError = error
+            }
+        }
+
+        guard enableHostBridge, let account = credentialAccount else {
+            throw directError ?? MonitorError.credentialUnavailable
+        }
+
+        let forceBootstrap = (directError as? MonitorError) == .server(401) || bridgedToken == nil
+        if await bootstrapHTTPSViaHostIfNeeded(force: forceBootstrap), let refreshedToken = bridgedToken {
+            if (try? await directHTTPSDownload(targetBaseURL: activeBaseURL, token: refreshedToken, to: destinationURL)) != nil {
+                return
+            }
+        }
+
+        do {
+            try await ObserverHostChannel.downloadViaLoopback(
+                baseURL: activeBaseURL,
+                account: account,
+                path: "v1/app/download",
+                to: destinationURL
+            )
+        } catch {
+            throw directError ?? error
+        }
     }
 
 }
@@ -1194,18 +1336,29 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
     // MARK: - App updates
 
     func latestAppRelease() async throws -> AppReleaseInfo? {
-        var order = Array(clients.indices)
-        if let owner = releaseOwner, owner < clients.count {
-            order.removeAll { $0 == owner }
-            order.insert(owner, at: 0)
-        }
-        // A node without a release (404) or an unreachable node is silent here;
-        // the manager ignores errors and simply keeps no pending update.
-        for index in order {
-            if let release = try? await clients[index].latestAppRelease() {
-                releaseOwner = index
-                return release
+        // Query all configured nodes concurrently and pick the highest build so
+        // clients always track the freshest release across iMac and P620.
+        var best: (index: Int, release: AppReleaseInfo)?
+        await withTaskGroup(of: (Int, AppReleaseInfo?).self) { group in
+            for (index, client) in clients.enumerated() {
+                group.addTask {
+                    (index, try? await client.latestAppRelease())
+                }
             }
+            for await (index, release) in group {
+                guard let release else { continue }
+                if let current = best {
+                    if release.build > current.release.build {
+                        best = (index, release)
+                    }
+                } else {
+                    best = (index, release)
+                }
+            }
+        }
+        if let best {
+            releaseOwner = best.index
+            return best.release
         }
         return nil
     }
