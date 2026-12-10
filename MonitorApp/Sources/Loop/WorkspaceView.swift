@@ -747,6 +747,7 @@ struct WorkspacePaneView: View {
                 GlassEffectContainer(spacing: 8) {
                     ManagedJobsPanelView(
                         jobs: threadJobs,
+                        turns: turns,
                         maxExpandedHeight: ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: paneHeight),
                         onCancel: { job in
                             let target = dispatch.targetForTask(latest)

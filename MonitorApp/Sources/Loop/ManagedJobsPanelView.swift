@@ -11,6 +11,9 @@ import SwiftUI
 /// (by worker/core, symbol, or plan arm), live statistics grid, and auxiliary details.
 struct ManagedJobsPanelView<TrailingControls: View>: View {
     let jobs: [ManagedJob]
+    /// All conversation turns belonging to the current task page, used to compute
+    /// cumulative task runtime across follow-up turns.
+    let turns: [ObservedTask]
     /// Upper bound on the expanded drawer body height; defaults to `maxExpandedListHeight`
     /// and can be tightened dynamically by the hosting pane height.
     let maxExpandedHeight: CGFloat
@@ -32,15 +35,63 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
 
     init(
         jobs: [ManagedJob],
+        turns: [ObservedTask] = [],
         maxExpandedHeight: CGFloat = ManagedJobsPanelView<EmptyView>.maxExpandedListHeight,
         onCancel: (@MainActor (ManagedJob) async -> String?)? = nil,
         @ViewBuilder trailingControls: () -> TrailingControls
     ) {
         self.jobs = jobs
+        self.turns = turns
         self.maxExpandedHeight = max(140, maxExpandedHeight)
         self.onCancel = onCancel
         self.hasTrailingControls = TrailingControls.self != EmptyView.self
         self.trailingControls = trailingControls()
+    }
+
+    /// Cumulative wall-clock running time across all turns on the current task page.
+    /// Finished turns contribute their recorded duration; any active turn continues
+    /// ticking live and accumulates as the agent resumes work.
+    static func cumulativeTaskElapsedSeconds(turns: [ObservedTask], jobs: [ManagedJob] = [], now: Date = Date()) -> Int? {
+        if !turns.isEmpty {
+            var total = 0
+            var hasAny = false
+            for turn in turns {
+                let stateUpper = turn.state.uppercased()
+                let isTurnActive = stateUpper == "RUNNING"
+                    || stateUpper == "QUEUED"
+                    || turn.codexRunning
+                    || turn.jobs.contains(where: \.isActive)
+                if isTurnActive {
+                    let startDate = turn.timestamps.startedAt.flatMap(TimestampParser.date(from:))
+                        ?? turn.timestamps.createdAt.flatMap(TimestampParser.date(from:))
+                    let liveElapsed = startDate.map { max(0, Int(now.timeIntervalSince($0).rounded())) }
+                    let recorded = max(0, turn.elapsedSeconds ?? 0)
+                    let value = max(recorded, liveElapsed ?? 0)
+                    if liveElapsed != nil || turn.elapsedSeconds != nil {
+                        total += value
+                        hasAny = true
+                    }
+                } else if let recorded = turn.elapsedSeconds, recorded >= 0 {
+                    total += recorded
+                    hasAny = true
+                } else if let start = (turn.timestamps.startedAt ?? turn.timestamps.createdAt).flatMap(TimestampParser.date(from:)),
+                          let end = (turn.timestamps.completedAt ?? turn.timestamps.updatedAt).flatMap(TimestampParser.date(from:)) {
+                    total += max(0, Int(end.timeIntervalSince(start).rounded()))
+                    hasAny = true
+                }
+            }
+            if hasAny { return total }
+        }
+        let jobSum = jobs.compactMap(\.elapsedSeconds).reduce(0, +)
+        return jobSum > 0 ? jobSum : nil
+    }
+
+    private var isTaskActive: Bool {
+        if !activeJobs.isEmpty { return true }
+        return turns.contains { turn in
+            let s = turn.state.uppercased()
+            return s == "RUNNING" || s == "QUEUED" || turn.codexRunning
+        }
     }
 
     /// Computes a bounded expanded body height from the hosting pane height.
@@ -194,7 +245,7 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
                     Divider()
                         .overlay(DS.Palette.divider.opacity(0.85))
 
-                    if displayJobs.count > 1 || !stripMetrics.isEmpty {
+                    if displayJobs.count > 1 {
                         expandedSummaryRow
                     }
 
@@ -254,39 +305,20 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
     }
 
     private var expandedSummaryRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                SegmentedProgressTrack(
-                    fraction: overallFraction,
-                    isActive: !activeJobs.isEmpty,
-                    isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
-                    lanes: primaryJob?.progressLanes ?? []
-                )
-                .frame(height: 5)
+        HStack(spacing: 8) {
+            SegmentedProgressTrack(
+                fraction: overallFraction,
+                isActive: !activeJobs.isEmpty,
+                isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
+                lanes: primaryJob?.progressLanes ?? []
+            )
+            .frame(height: 5)
 
-                Text(overallProgressLabel)
-                    .font(DS.Font.mono(9.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .lineLimit(1)
-            }
-
-            if !stripMetrics.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(stripMetrics) { row in
-                        HStack(spacing: 4) {
-                            Text(row.key)
-                                .font(DS.Font.mono(8.5))
-                                .foregroundStyle(DS.Palette.textTertiary)
-                            Text(row.value)
-                                .font(DS.Font.mono(9.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(metricAccent(for: row))
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
+            Text(overallProgressLabel)
+                .font(DS.Font.mono(9.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(DS.Palette.textSecondary)
+                .lineLimit(1)
         }
         .padding(.horizontal, 2)
     }
@@ -372,9 +404,9 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
                 }
             } label: {
                 ViewThatFits(in: .horizontal) {
-                    masterBarContent(showTelemetry: true, showFullTelemetry: true, trackWidth: 84)
-                    masterBarContent(showTelemetry: true, showFullTelemetry: false, trackWidth: 60)
-                    masterBarContent(showTelemetry: false, showFullTelemetry: false, trackWidth: 44)
+                    masterBarContent(showTelemetry: true, showFullTelemetry: true)
+                    masterBarContent(showTelemetry: true, showFullTelemetry: false)
+                    masterBarContent(showTelemetry: false, showFullTelemetry: false)
                 }
                 .padding(.leading, 11)
                 .padding(.trailing, hasTrailingControls ? 8 : 11)
@@ -405,7 +437,7 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
         .frame(height: Self.barHeight)
     }
 
-    private func masterBarContent(showTelemetry: Bool, showFullTelemetry: Bool, trackWidth: CGFloat) -> some View {
+    private func masterBarContent(showTelemetry: Bool, showFullTelemetry: Bool) -> some View {
         HStack(spacing: 7) {
             if masterStatus.isActive {
                 LayerSpinner(color: DS.Palette.running)
@@ -436,8 +468,6 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
                 }
                 if let eta = aggregateEtaText {
                     pillBadge(eta, icon: "hourglass", accent: DS.Palette.running)
-                } else if showFullTelemetry, let elapsed = aggregateElapsedText {
-                    pillBadge(elapsed, icon: "clock")
                 }
             }
 
@@ -458,26 +488,39 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
                     .fixedSize()
             }
 
-            SegmentedProgressTrack(
-                fraction: overallFraction,
-                isActive: !activeJobs.isEmpty,
-                isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
-                lanes: primaryJob?.progressLanes ?? []
-            )
-            .frame(width: trackWidth, height: 4)
-
-            Text(compactProgressLabel)
-                .font(DS.Font.mono(9.5, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(DS.Palette.textSecondary)
-                .lineLimit(1)
-                .fixedSize()
+            cumulativeElapsedLabel
 
             Image(systemName: "chevron.down")
                 .font(.system(size: 8.5, weight: .semibold))
                 .foregroundStyle(DS.Palette.textSecondary)
                 .rotationEffect(.degrees(expanded ? 180 : 0))
         }
+    }
+
+    @ViewBuilder
+    private var cumulativeElapsedLabel: some View {
+        if isTaskActive {
+            SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let seconds = Self.cumulativeTaskElapsedSeconds(turns: turns, jobs: displayJobs, now: context.date) {
+                    elapsedReadout(seconds)
+                }
+            }
+        } else if let seconds = Self.cumulativeTaskElapsedSeconds(turns: turns, jobs: displayJobs) {
+            elapsedReadout(seconds)
+        }
+    }
+
+    private func elapsedReadout(_ seconds: Int) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: "clock")
+                .font(.system(size: 8.5))
+            Text(ManagedJob.formatElapsed(seconds))
+                .font(DS.Font.mono(9.5, weight: .medium))
+                .monospacedDigit()
+        }
+        .foregroundStyle(DS.Palette.textSecondary)
+        .fixedSize()
+        .help("当前任务累计运行时间")
     }
 
     private func pillBadge(_ text: String, icon: String, accent: Color? = nil) -> some View {
@@ -533,10 +576,11 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
 extension ManagedJobsPanelView where TrailingControls == EmptyView {
     init(
         jobs: [ManagedJob],
+        turns: [ObservedTask] = [],
         maxExpandedHeight: CGFloat = ManagedJobsPanelView<EmptyView>.maxExpandedListHeight,
         onCancel: (@MainActor (ManagedJob) async -> String?)? = nil
     ) {
-        self.init(jobs: jobs, maxExpandedHeight: maxExpandedHeight, onCancel: onCancel) {
+        self.init(jobs: jobs, turns: turns, maxExpandedHeight: maxExpandedHeight, onCancel: onCancel) {
             EmptyView()
         }
     }
@@ -648,59 +692,15 @@ private struct ManagedJobDetailCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             header
 
-            // 0. Experiment fingerprint + Baseline / Champion delta strip
-            if job.fingerprint != nil || !job.baselineDeltas.isEmpty {
-                fingerprintAndBaselineStrip
-            }
-
-            // 1. Live statistics strip (always visible when metrics exist — no extra click)
-            if !job.metricRows.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text("LIVE STATS")
-                            .font(DS.Font.mono(8.5, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundStyle(DS.Palette.textTertiary)
-                        if let gate = job.advisoryGate {
-                            advisoryGatePill(gate)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    liveMetricGrid(job.metricRows)
-                }
-            }
-
-            // 1.5. Mini equity sparkline + process anomalies strip
-            if !job.equityCurve.isEmpty || !job.anomalies.isEmpty {
-                equityAndAnomaliesSection
-            }
-
-            // 2. Parallel visualization (Workers / Symbols / Plan Arms + Multi-arm comparison table)
-            if !groups.isEmpty {
+            if job.isActive && !groups.isEmpty {
                 parallelSection
             }
-
-            // 3. Expected artifacts
-            if !job.expectedArtifacts.isEmpty {
-                artifacts
-            }
-
-            // 4. Auxiliary collapsible sections
-            if !job.paramRows.isEmpty {
-                disclosure("Parameters", isOpen: $paramsOpen) {
-                    keyValueGrid(job.paramRows)
-                }
-            }
-            if !job.logTail.isEmpty {
-                disclosure("Log tail", isOpen: $logOpen) {
-                    logTail
-                }
-            }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(DS.Palette.surface.opacity(0.82)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
