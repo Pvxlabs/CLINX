@@ -21,6 +21,14 @@ struct LoopApp: App {
                 .onAppear {
                     appDelegate.installMenu(store: store) { openWindow(id: "monitor") }
                     store.start()
+                    supervisor.fallbackSSHHostProvider = { [weak store] in
+                        guard let store else { return nil }
+                        let host = ObserverHostChannel.inferredSSHHost(
+                            for: store.manualEndpoint,
+                            account: store.credentialAccount
+                        )
+                        return (host.isEmpty || host.lowercased() == "local") ? nil : host
+                    }
                     supervisor.start()
                     CaptureHarness.startIfEnabled(store: store)
                 }

@@ -12,7 +12,7 @@ struct InlineSettingsPaneView: View {
         Group {
             switch section {
             case .instructions:
-                AgentInstructionsSettingsView()
+                AgentInstructionsSettingsView(store: store)
             case .supervisor:
                 SupervisorSettingsView()
             case .connection:
@@ -835,7 +835,9 @@ struct LinearStepperControl: View {
 // MARK: - 1. AGENTS.md & CLAUDE.md Manager
 
 private struct AgentInstructionsSettingsView: View {
+    @ObservedObject var store: MonitorStore
     @EnvironmentObject var dispatch: DispatchStore
+    @AppStorage("monitor.instructions.selectedTarget.v1") private var savedTargetRaw = ""
 
     @State private var selectedTarget: ExecutionTarget = .local
     @State private var docs: [AgentInstructionDoc] = []
@@ -853,14 +855,77 @@ private struct AgentInstructionsSettingsView: View {
     @State private var newDocModalOpen = false
     @State private var newDocPath = ""
 
+    private var inferredPrimaryTarget: ExecutionTarget? {
+        let alias = ObserverHostChannel.inferredSSHHost(
+            for: store.manualEndpoint,
+            account: store.credentialAccount
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !alias.isEmpty else { return nil }
+        let lower = alias.lowercased()
+        if lower == "local" || lower == "localhost" || lower == "127.0.0.1" {
+            return .local
+        }
+        if let matched = dispatch.hosts.first(where: { $0.alias.caseInsensitiveCompare(alias) == .orderedSame }) {
+            return .ssh(alias: matched.alias)
+        }
+        return .ssh(alias: alias)
+    }
+
     private var availableTargets: [ExecutionTarget] {
         var list: [ExecutionTarget] = []
+        if let primary = inferredPrimaryTarget, primary.isSSH, !list.contains(primary) {
+            list.append(primary)
+        }
         for host in dispatch.hosts {
             let t = ExecutionTarget.ssh(alias: host.alias)
             if !list.contains(t) { list.append(t) }
         }
+        if selectedTarget.isSSH && !list.contains(selectedTarget) {
+            list.append(selectedTarget)
+        }
         list.append(.local)
         return list
+    }
+
+    private func resolveInitialTarget() -> ExecutionTarget {
+        if savedTargetRaw == "local" {
+            return .local
+        }
+        if savedTargetRaw.hasPrefix("ssh:") {
+            let alias = String(savedTargetRaw.dropFirst(4))
+            if let matched = dispatch.hosts.first(where: { $0.alias.caseInsensitiveCompare(alias) == .orderedSame }) {
+                return .ssh(alias: matched.alias)
+            }
+            if let primary = inferredPrimaryTarget, case .ssh(let pAlias) = primary,
+               pAlias.caseInsensitiveCompare(alias) == .orderedSame {
+                return primary
+            }
+        }
+        if let primary = inferredPrimaryTarget {
+            return primary
+        }
+        switch dispatch.selectedTarget {
+        case .local:
+            return .local
+        case .ssh(let alias):
+            if let host = dispatch.hosts.first(where: { $0.alias.caseInsensitiveCompare(alias) == .orderedSame }),
+               host.isReachable != false {
+                return .ssh(alias: host.alias)
+            }
+        }
+        if let reachable = dispatch.hosts.first(where: { $0.isReachable == true }) {
+            return .ssh(alias: reachable.alias)
+        }
+        return .local
+    }
+
+    private func persistTarget(_ target: ExecutionTarget) {
+        switch target {
+        case .local:
+            savedTargetRaw = "local"
+        case .ssh(let alias):
+            savedTargetRaw = "ssh:\(alias)"
+        }
     }
 
     private var globalDocs: [AgentInstructionDoc] {
@@ -909,6 +974,7 @@ private struct AgentInstructionsSettingsView: View {
                     ForEach(availableTargets, id: \.self) { target in
                         Button {
                             selectedTarget = target
+                            persistTarget(target)
                             Task { await loadDocs() }
                         } label: {
                             Label(target.displayName,
@@ -938,9 +1004,27 @@ private struct AgentInstructionsSettingsView: View {
             }
         } content: {
             if let loadError {
-                Text(loadError)
-                    .font(DS.Font.meta)
-                    .foregroundStyle(DS.Palette.error)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(loadError)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.error)
+                    if selectedTarget.isSSH {
+                        HStack(spacing: 8) {
+                            if let primary = inferredPrimaryTarget, primary != selectedTarget {
+                                LinearPillButton(title: "切换到 \(primary.displayName)") {
+                                    selectedTarget = primary
+                                    persistTarget(primary)
+                                    Task { await loadDocs() }
+                                }
+                            }
+                            LinearPillButton(title: "切换到本机") {
+                                selectedTarget = .local
+                                persistTarget(.local)
+                                Task { await loadDocs() }
+                            }
+                        }
+                    }
+                }
             }
 
             if isLoading && docs.isEmpty {
@@ -1021,11 +1105,7 @@ private struct AgentInstructionsSettingsView: View {
             }
         }
         .task {
-            if let firstSSH = dispatch.hosts.first(where: { $0.isReachable == true }) ?? dispatch.hosts.first {
-                selectedTarget = .ssh(alias: firstSSH.alias)
-            } else {
-                selectedTarget = .local
-            }
+            selectedTarget = resolveInitialTarget()
             await loadDocs()
         }
     }
