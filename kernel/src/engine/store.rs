@@ -2149,38 +2149,46 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         last_text: Option<&str>,
     ) -> Result<()> {
         let now = model::now();
-        let mut connection = self.lock()?;
-        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        if running {
-            db(transaction.execute(
-                "UPDATE tasks SET state = 'RUNNING', stage = 'RUNNING', \
-                 completed_at = NULL, error_code = NULL, error_message = NULL, \
-                 retry_required = 0, result_status = NULL, \
-                 updated_at = ?1, last_progress_at = ?1 \
-                 WHERE task_ref = ?2",
-                params![now, task_ref],
-            ))?;
-            // A manual turn typed into the live pane is new work on the same
-            // task. Clear any historical `FAILED` on the newest attempt so the
-            // read projection cannot paint the running task red.
-            db(transaction.execute(
-                "UPDATE executions SET state = 'COMPLETED', error_code = NULL \
-                 WHERE task_ref = ?1 AND state = 'FAILED' \
-                   AND attempt = (SELECT MAX(attempt) FROM executions WHERE task_ref = ?1)",
-                params![task_ref],
-            ))?;
-        } else {
-            db(transaction.execute(
-                "UPDATE tasks SET state = 'COMPLETED', stage = 'COMPLETED', \
-                 completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
-                 error_code = NULL, error_message = NULL, retry_required = 0, \
-                 result_status = COALESCE(result_status, 'PASS'), \
-                 result_text = COALESCE(?2, result_text) \
-                 WHERE task_ref = ?3 AND state = 'RUNNING'",
-                params![now, last_text, task_ref],
-            ))?;
+        let mut finished_running = false;
+        {
+            let mut connection = self.lock()?;
+            let transaction =
+                db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+            if running {
+                db(transaction.execute(
+                    "UPDATE tasks SET state = 'RUNNING', stage = 'RUNNING', \
+                     completed_at = NULL, error_code = NULL, error_message = NULL, \
+                     retry_required = 0, result_status = NULL, \
+                     updated_at = ?1, last_progress_at = ?1 \
+                     WHERE task_ref = ?2",
+                    params![now, task_ref],
+                ))?;
+                // A manual turn typed into the live pane is new work on the same
+                // task. Clear any historical `FAILED` on the newest attempt so the
+                // read projection cannot paint the running task red.
+                db(transaction.execute(
+                    "UPDATE executions SET state = 'COMPLETED', error_code = NULL \
+                     WHERE task_ref = ?1 AND state = 'FAILED' \
+                       AND attempt = (SELECT MAX(attempt) FROM executions WHERE task_ref = ?1)",
+                    params![task_ref],
+                ))?;
+            } else {
+                let changed = db(transaction.execute(
+                    "UPDATE tasks SET state = 'COMPLETED', stage = 'COMPLETED', \
+                     completed_at = ?1, updated_at = ?1, last_progress_at = ?1, \
+                     error_code = NULL, error_message = NULL, retry_required = 0, \
+                     result_status = COALESCE(result_status, 'PASS'), \
+                     result_text = COALESCE(?2, result_text) \
+                     WHERE task_ref = ?3 AND state = 'RUNNING'",
+                    params![now, last_text, task_ref],
+                ))?;
+                finished_running = changed > 0;
+            }
+            db(transaction.commit())?;
         }
-        db(transaction.commit())?;
+        if finished_running {
+            let _ = crate::engine::campaigns::on_task_finished(self, task_ref);
+        }
         Ok(())
     }
 
@@ -4349,6 +4357,8 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
             )?;
         }
         db(transaction.commit())?;
+        drop(connection);
+        let _ = crate::engine::campaigns::reconcile_active_campaigns(self);
         Ok(interrupted.len())
     }
 

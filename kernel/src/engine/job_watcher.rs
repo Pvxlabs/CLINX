@@ -485,12 +485,32 @@ fn is_sidecar_process(exe_base: &str, argv: &[String]) -> bool {
     {
         return true;
     }
+    // Provider CLI internal UI / statusline / hook scripts (e.g.
+    // `~/.gemini/antigravity-cli/statusline.py`, `~/.gemini/hooks/*`, `~/.claude/*`)
+    // spawn transiently around `SessionStart`/`Stop` and must never hijack `WAITING_JOBS`.
+    if argv.iter().any(|arg| {
+        let lower = arg.to_ascii_lowercase().replace('\\', "/");
+        lower.contains("/.gemini/antigravity-cli/")
+            || lower.contains("/.gemini/hooks/")
+            || lower.contains("/.claude/hooks/")
+    }) {
+        return true;
+    }
     // node/python servers: `node .../pyright-langserver --stdio`,
     // `node .../.bin/playwright-mcp`, `node .../mcp-server-foo/index.js`.
     if let Some(script) = interpreter_script(&exe, argv) {
-        let lower = script.to_ascii_lowercase();
+        let lower = script.to_ascii_lowercase().replace('\\', "/");
         let base = token_basename(&lower);
-        if is_lsp_server_name(&base) || is_mcp_token(&base) || path_has_mcp_marker(&lower) {
+        if is_lsp_server_name(&base)
+            || is_mcp_token(&base)
+            || path_has_mcp_marker(&lower)
+            || lower.contains("/.gemini/antigravity-cli/")
+            || lower.contains("/.gemini/hooks/")
+            || lower.contains("/.claude/")
+            || base == "statusline.py"
+            || base == "statusline.sh"
+            || base.starts_with("loop-hook")
+        {
             return true;
         }
         if argv.iter().any(|arg| arg == "--stdio")
@@ -1611,5 +1631,25 @@ mod tests {
                 && model::job_active(&job.state)),
             "adopted jobs: {jobs:?}"
         );
+    }
+
+    #[test]
+    fn excludes_provider_statusline_and_cli_hook_scripts() {
+        assert!(command_is_sidecar(
+            "python3 /home/pvxlabs/.gemini/antigravity-cli/statusline.py"
+        ));
+        assert!(command_is_sidecar(
+            "python3 /Users/dev/.claude/statusline.py --json"
+        ));
+        assert!(is_excluded_wrapper_or_provider(
+            "python3",
+            &[
+                "python3".into(),
+                "/home/pvxlabs/.gemini/antigravity-cli/statusline.py".into(),
+            ]
+        ));
+        assert!(!command_is_sidecar(
+            "python3 runs/20261210_outer_r2/build_and_train_r2.py"
+        ));
     }
 }

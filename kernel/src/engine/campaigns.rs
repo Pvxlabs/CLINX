@@ -504,6 +504,9 @@ pub fn on_task_finished(store: &Store, task_ref: &str) -> Result<()> {
     let Some(round) = store.get_campaign_round_by_task(task_ref)? else {
         return Ok(());
     };
+    if round.completed_at.is_some() {
+        return Ok(());
+    }
     let Some(campaign) = store.get_campaign(&round.campaign_ref)? else {
         return Ok(());
     };
@@ -513,11 +516,75 @@ pub fn on_task_finished(store: &Store, task_ref: &str) -> Result<()> {
     let Some(task) = store.get_task(task_ref)? else {
         return Ok(());
     };
+    if !matches!(
+        task.state.as_str(),
+        model::TASK_COMPLETED | model::TASK_FAILED | model::TASK_CANCELLED
+    ) {
+        return Ok(());
+    }
     if round.role == model::CAMPAIGN_ROLE_CRITIC {
         handle_critic_finished(store, &campaign, &round, &task)
     } else {
         handle_researcher_finished(store, &campaign, &round, &task)
     }
+}
+
+/// Reconcile a single campaign if any uncompleted round's task already reached
+/// a terminal state (`COMPLETED`, `FAILED`, or `CANCELLED`) without firing
+/// `on_task_finished` (e.g. via `set_manual_tmux_state` or an engine restart).
+pub fn reconcile_campaign(store: &Store, campaign_ref: &str) -> Result<CampaignRow> {
+    let campaign = store
+        .get_campaign(campaign_ref)?
+        .ok_or_else(|| "CAMPAIGN_NOT_FOUND".to_owned())?;
+    if model::campaign_terminal(&campaign.state) {
+        return Ok(campaign);
+    }
+    let rounds = store.list_campaign_rounds(&campaign.campaign_ref)?;
+    for round in rounds.iter().filter(|r| r.completed_at.is_none()) {
+        if let Some(task) = store.get_task(&round.task_ref)?
+            && matches!(
+                task.state.as_str(),
+                model::TASK_COMPLETED | model::TASK_FAILED | model::TASK_CANCELLED
+            )
+        {
+            on_task_finished(store, &round.task_ref)?;
+        }
+    }
+    store
+        .get_campaign(campaign_ref)?
+        .ok_or_else(|| "CAMPAIGN_NOT_FOUND".to_owned())
+}
+
+/// Reconcile all active (`RUNNING` / `WAITING_CRITIC`) campaigns on startup.
+pub fn reconcile_active_campaigns(store: &Store) -> Result<usize> {
+    let mut reconciled = 0usize;
+    for state in [model::CAMPAIGN_RUNNING, model::CAMPAIGN_WAITING_CRITIC] {
+        let active = store.list_campaigns(& crate::engine::store::CampaignFilter {
+            state: Some(state.into()),
+            workspace: None,
+            limit: 64,
+        })?;
+        for cmp in active {
+            let rounds = store.list_campaign_rounds(&cmp.campaign_ref)?;
+            let has_stalled = rounds.iter().filter(|r| r.completed_at.is_none()).any(|r| {
+                store
+                    .get_task(&r.task_ref)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| {
+                        matches!(
+                            t.state.as_str(),
+                            model::TASK_COMPLETED | model::TASK_FAILED | model::TASK_CANCELLED
+                        )
+                    })
+            });
+            if has_stalled {
+                let _ = reconcile_campaign(store, &cmp.campaign_ref)?;
+                reconciled += 1;
+            }
+        }
+    }
+    Ok(reconciled)
 }
 
 fn handle_researcher_finished(
@@ -1891,5 +1958,61 @@ Analysis complete.
         assert_eq!(cancelled.state, model::CAMPAIGN_CANCELLED);
         assert!(!Path::new(wt0).exists());
         assert!(!Path::new(wt1).exists());
+    }
+
+    #[test]
+    fn manual_tmux_completion_advances_campaign_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let ws = dir.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let (cmp, t1) = start_campaign(
+            &store,
+            CampaignCreate {
+                workspace: ws.display().to_string(),
+                title: Some("outer-loop-race".into()),
+                goal: "verify manual tmux completion hook".into(),
+                strategy_tag: Some("toxshield".into()),
+                provider: "agy".into(),
+                model: None,
+                critic_provider: None,
+                critic_model: None,
+                execution_mode: Some("tmux".into()),
+                max_rounds: 4,
+                max_wall_time_s: 3600,
+                max_no_improve_streak: 2,
+                funnel_stages_json: None,
+                primary_metric: Some("mean_oos_net_usd".into()),
+            },
+        )
+        .unwrap();
+
+        assert!(store.claim(&t1.task_ref, "exe_r1").unwrap());
+        assert!(store.set_waiting_jobs(&t1.task_ref, "exe_r1").unwrap());
+        store
+            .set_manual_tmux_state(
+                &t1.task_ref,
+                false,
+                Some(
+                    r#"Round 1 summary
+```loop-decision
+{"action":"RUN_NEXT","metric_value":0.1778,"next_prompt":"run round 2"}
+```"#,
+                ),
+            )
+            .unwrap();
+
+        let after = store.get_campaign(&cmp.campaign_ref).unwrap().unwrap();
+        assert_eq!(after.current_round, 2);
+        assert_eq!(after.best_metric, Some(0.1778));
+        let rounds = store.list_campaign_rounds(&cmp.campaign_ref).unwrap();
+        assert_eq!(rounds.len(), 2);
+
+        // Calling reconcile_campaign or on_task_finished again must be a strict no-op.
+        on_task_finished(&store, &t1.task_ref).unwrap();
+        let reconciled = reconcile_campaign(&store, &cmp.campaign_ref).unwrap();
+        assert_eq!(reconciled.current_round, 2);
+        assert_eq!(store.list_campaign_rounds(&cmp.campaign_ref).unwrap().len(), 2);
     }
 }

@@ -1552,7 +1552,7 @@ mod tests {
                 bytes,
                 disposition,
             }) => (200, content_type, bytes, disposition),
-            Ok(RouteBody::Json(_)) => panic!("expected binary body"),
+            Ok(RouteBody::Json(_) | RouteBody::ActivityStream { .. }) => panic!("expected binary body"),
             Err(failure) => (failure.status, "", Vec::new(), None),
         }
     }

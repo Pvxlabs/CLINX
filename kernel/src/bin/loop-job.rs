@@ -1037,6 +1037,7 @@ Usage:
   loop-job campaign start --workspace <dir> --goal <text> [options]
   loop-job campaign list [--state <state>] [--workspace <substr>] [--limit <n>] [--db <path>] [--json]
   loop-job campaign show <campaign_ref> [--db <path>] [--json]
+  loop-job campaign reconcile <campaign_ref> [--db <path>] [--json]
   loop-job campaign approve <campaign_ref> [--note <text>] [--db <path>] [--json]
   loop-job campaign reject <campaign_ref> [--note <text>] [--continue] [--db <path>] [--json]
   loop-job campaign cancel <campaign_ref> [--keep-worktrees] [--db <path>] [--json]
@@ -1291,6 +1292,20 @@ fn run_campaign(args: Vec<String>) -> Result<i32> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&campaigns::campaign_json(&updated, &[]))
+                    .unwrap_or_default()
+            );
+            Ok(0)
+        }
+        "reconcile" => {
+            let reference = opts
+                .positional
+                .first()
+                .ok_or_else(|| "CAMPAIGN_REF_REQUIRED".to_owned())?;
+            let updated = campaigns::reconcile_campaign(&store, reference)?;
+            let rounds = store.list_campaign_rounds(&updated.campaign_ref)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&campaigns::campaign_json(&updated, &rounds))
                     .unwrap_or_default()
             );
             Ok(0)

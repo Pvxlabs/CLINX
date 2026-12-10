@@ -426,9 +426,12 @@ fn observe_post_completion_tmux(
             if row.state != model::TASK_RUNNING {
                 store.set_manual_tmux_state(&row.task_ref, true, poll.last_text.as_deref())?;
             }
-            // Never erase a pending operator question: `WAITING_INPUT` is the
-            // stage that keeps the task parked on a human.
-            if row.stage != model::STAGE_WAITING_INPUT {
+            // Never erase a pending operator question (`WAITING_INPUT`), and never
+            // clobber `WAITING_JOBS` back to `RUNNING` while background jobs remain
+            // active and no new interactive transcript turn grew (`!poll.grew`).
+            let preserve_waiting_jobs =
+                row.stage == model::STAGE_WAITING_JOBS && has_live_work && !poll.grew;
+            if row.stage != model::STAGE_WAITING_INPUT && !preserve_waiting_jobs {
                 let stage = if is_running {
                     "RUNNING"
                 } else {

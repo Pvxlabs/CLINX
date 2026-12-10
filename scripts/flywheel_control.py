@@ -539,8 +539,41 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
         report_md_path = run_path / "ARENA_REPORT.md"
         evidence_md_path = run_path / "EVIDENCE.md"
 
-        oos_batch = read_json(run_path / "results" / "arena_strict_oos_1209_batch.json")
-        m4d_batch = read_json(run_path / "results" / "arena_multiday_1206_1209_batch.json")
+        results_dir = run_path / "results"
+        oos_batch = read_json(results_dir / "arena_strict_oos_1209_batch.json")
+        oos_batch_mtime: float | None = (
+            (results_dir / "arena_strict_oos_1209_batch.json").stat().st_mtime
+            if oos_batch and (results_dir / "arena_strict_oos_1209_batch.json").is_file()
+            else None
+        )
+        if not oos_batch and results_dir.is_dir():
+            oos_files = sorted(results_dir.glob("*strict_oos*_batch.json"), key=lambda p: p.stat().st_mtime)
+            merged_oos: list[dict[str, Any]] = []
+            for fp in oos_files:
+                doc = read_json(fp)
+                if doc and isinstance(doc.get("results"), list):
+                    merged_oos.extend(r for r in doc["results"] if isinstance(r, dict))
+                    oos_batch_mtime = fp.stat().st_mtime
+            if merged_oos:
+                oos_batch = {"results": merged_oos}
+
+        m4d_batch = read_json(results_dir / "arena_multiday_1206_1209_batch.json")
+        if not m4d_batch and results_dir.is_dir():
+            m4d_files = sorted(results_dir.glob("*multiday*_batch.json"), key=lambda p: p.stat().st_mtime)
+            merged_m4d: list[dict[str, Any]] = []
+            for fp in m4d_files:
+                doc = read_json(fp)
+                if doc and isinstance(doc.get("results"), list):
+                    merged_m4d.extend(r for r in doc["results"] if isinstance(r, dict))
+            if merged_m4d:
+                m4d_batch = {"results": merged_m4d}
+
+        g2_fallback: dict[str, Any] = {}
+        if results_dir.is_dir():
+            for fp in sorted(results_dir.glob("gate2*_summary.json"), key=lambda p: p.stat().st_mtime):
+                doc = read_json(fp)
+                if isinstance(doc, dict):
+                    g2_fallback.update(doc)
 
         raw_steps = status_doc.get("steps") or {}
         steps = []
@@ -742,7 +775,7 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                     latest_report_path = report_md_path
 
         elif oos_batch and isinstance(oos_batch.get("results"), list):
-            mtime = (run_path / "results" / "arena_strict_oos_1209_batch.json").stat().st_mtime
+            mtime = oos_batch_mtime or run_path.stat().st_mtime
             gen_utc = datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             by_arm_lat: dict[str, dict[str, Any]] = defaultdict(dict)
             for r in oos_batch["results"]:
@@ -776,11 +809,12 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
             verdict_str = "CANDIDATE_READY"
             g1_pass, g1_total = 2, 2
             if winner_arm:
-                m_dir = root / "models" / winner_arm
-                for sym in live_cfg["symbols"]:
-                    d = sha256_file(m_dir / f"{sym}_toxshield_model.json")
-                    if d:
-                        winner_shas[sym] = d
+                for m_dir in (root / "models" / winner_arm, run_path / "models" / winner_arm):
+                    for sym in live_cfg["symbols"]:
+                        if sym not in winner_shas:
+                            d = sha256_file(m_dir / f"{sym}_toxshield_model.json")
+                            if d:
+                                winner_shas[sym] = d
 
             for arm_name in sorted(by_arm_lat.keys(), key=lambda a: (a != live_arm, a != winner_arm, a)):
                 lmap = by_arm_lat[arm_name]
@@ -824,9 +858,32 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
                     "multiday_mean_net_usd": round(sum(mvals) / len(mvals), 4) if mvals else None,
                     "max_dd_usd": round(max(float(r12.get("max_dd_usd") or 0.0), float(r25.get("max_dd_usd") or 0.0)), 4),
                     "stops_total": int(r12.get("stop_triggers") or 0) + int(r25.get("stop_triggers") or 0),
-                    "events_rescued": None,
-                    "events_total": None,
-                    "usd_saved": None,
+                    "events_rescued": (
+                        int(
+                            g2_fallback[arm_name].get("events_joint_cancel_or_maker_escaped")
+                            if g2_fallback[arm_name].get("events_joint_cancel_or_maker_escaped") is not None
+                            else (g2_fallback[arm_name].get("events_cancelled") or 0)
+                        )
+                        if isinstance(g2_fallback.get(arm_name), dict)
+                        else None
+                    ),
+                    "events_total": (
+                        int(g2_fallback[arm_name].get("events_total") or 7)
+                        if isinstance(g2_fallback.get(arm_name), dict)
+                        else None
+                    ),
+                    "usd_saved": (
+                        round(
+                            float(
+                                g2_fallback[arm_name].get("stop_loss_usd_saved_joint_cancel_plus_maker_escape")
+                                if g2_fallback[arm_name].get("stop_loss_usd_saved_joint_cancel_plus_maker_escape") is not None
+                                else (g2_fallback[arm_name].get("stop_loss_usd_covered_by_cancel") or 0.0)
+                            ),
+                            4,
+                        )
+                        if isinstance(g2_fallback.get(arm_name), dict)
+                        else None
+                    ),
                     "per_symbol": per_sym_out,
                 })
 
@@ -843,6 +900,8 @@ def collect_runs(root: Path, live_cfg: dict[str, Any]) -> tuple[list[dict[str, A
         delta_vs_live_usd = None
         if live_row and win_row and live_row["arm"] != win_row["arm"]:
             delta_vs_live_usd = round(win_row["mean_oos_net_usd"] - live_row["mean_oos_net_usd"], 4)
+        elif win_row and champion_replay_ref and win_row["arm"] != live_arm:
+            delta_vs_live_usd = round(win_row["mean_oos_net_usd"] - float(champion_replay_ref["mean_oos_net_usd"]), 4)
 
         sort_ts = parse_iso_ts(gen_utc) or run_path.stat().st_mtime
         overall_state = "DONE" if (verdict_doc or oos_batch) else "IDLE"
