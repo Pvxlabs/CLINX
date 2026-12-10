@@ -103,6 +103,31 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
         .retain(|job_ref, _| live_refs.iter().any(|live| live == job_ref));
 
     for job in active {
+        // Self-heal rows adopted before the sidecar filter existed: an
+        // auto-adopted MCP/LSP/browser sidecar must not hold a RUNNING slot.
+        // The process itself is never signalled; it may still be serving a
+        // live agent session, so only the ledger row is retired.
+        if is_adopted_job(job.params_json.as_deref()) && command_is_sidecar(&job.command) {
+            store.cancel_job(&job.job_ref)?;
+            state.dead_since.remove(&job.job_ref);
+            state.cpu.remove(&job.job_ref);
+            state.progress_at.remove(&job.job_ref);
+            let _ = store.append_event(
+                &job.task_ref,
+                job.execution_ref.as_deref(),
+                "job.sidecar_reaped",
+                "exact",
+                None,
+                &json!({
+                    "job_ref": job.job_ref,
+                    "name": job.name,
+                    "command": job.command,
+                    "reason": "SIDECAR_EXCLUDED_FROM_AUTO_ADOPT",
+                }),
+            );
+            continue;
+        }
+
         let mut cpu_pct = None;
         let mut rss_bytes = None;
         let mut observed_alive = None;
@@ -292,6 +317,154 @@ struct ProcCandidate {
     stdout_log: Option<String>,
 }
 
+/// Long-lived language-server binaries that Claude Code / Agy spawn as LSP
+/// sidecars. They speak a protocol on stdin/stdout, never a business workload.
+const LSP_SERVER_BINARIES: &[&str] = &[
+    "pyright-langserver",
+    "rust-analyzer",
+    "typescript-language-server",
+    "sourcekit-lsp",
+    "clangd",
+    "language_server",
+    "language-server",
+];
+
+/// Package/binary markers of MCP sidecars. Matched against whole command-line
+/// tokens and full interpreter script paths, so `npm exec <pkg>@<ver>` and
+/// `node .../node_modules/<pkg>/...` are both caught.
+const MCP_MARKERS: &[&str] = &[
+    "@modelcontextprotocol/",
+    "@playwright/mcp",
+    "chrome-devtools-mcp",
+    "playwright-mcp",
+    "mcp-server",
+    "mcp@latest",
+];
+
+fn token_basename(token: &str) -> String {
+    std::path::Path::new(token)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(token)
+        .to_ascii_lowercase()
+}
+
+fn is_lsp_server_name(name: &str) -> bool {
+    let name = name.trim();
+    LSP_SERVER_BINARIES.contains(&name)
+        || name.ends_with("-langserver")
+        || name.ends_with("_langserver")
+        || name.ends_with("-language-server")
+        || name.ends_with("_language-server")
+        || name.ends_with("-language_server")
+}
+
+fn is_mcp_token(token: &str) -> bool {
+    let token = token.trim();
+    if token.is_empty() {
+        return false;
+    }
+    if token.ends_with("-mcp") || token.contains("_mcp") {
+        return true;
+    }
+    MCP_MARKERS.iter().any(|marker| token.contains(marker))
+}
+
+fn path_has_mcp_marker(path: &str) -> bool {
+    MCP_MARKERS.iter().any(|marker| path.contains(marker))
+}
+
+fn is_browser_child(exe: &str, argv: &[String]) -> bool {
+    let browser = exe.starts_with("chrome")
+        || exe.starts_with("chromium")
+        || exe.starts_with("google-chrome")
+        || exe == "msedge";
+    browser
+        && argv.iter().any(|arg| {
+            let arg = arg.to_ascii_lowercase();
+            arg.starts_with("--headless")
+                || arg.starts_with("--type=")
+                || arg.starts_with("--remote-debugging")
+        })
+}
+
+/// The script a `node`/`python` interpreter runs, if the process is one.
+fn interpreter_script<'a>(exe: &str, argv: &'a [String]) -> Option<&'a str> {
+    let interpreter = exe == "node"
+        || exe == "nodejs"
+        || exe == "python"
+        || exe == "python3"
+        || exe.starts_with("python3.");
+    if !interpreter {
+        return None;
+    }
+    argv.iter().skip(1).find(|arg| !arg.starts_with('-')).map(String::as_str)
+}
+
+/// True when the process is a resident MCP/LSP/browser sidecar launched by an
+/// agent harness rather than a managed workload. Auto-adoption must skip these
+/// so OAuth/protocol servers never show up as RUNNING jobs.
+fn is_sidecar_process(exe_base: &str, argv: &[String]) -> bool {
+    let exe = exe_base.to_ascii_lowercase();
+    if exe.is_empty() {
+        return false;
+    }
+    if is_lsp_server_name(&exe) || is_mcp_token(&exe) {
+        return true;
+    }
+    if is_browser_child(&exe, argv) {
+        return true;
+    }
+    // Compiler-cache daemons spawned by agent builds stay resident between
+    // compilations; they are infrastructure, not a workload.
+    if exe == "sccache" && argv.len() <= 1 {
+        return true;
+    }
+    // npm/npx/pnpm/yarn wrappers: `npm exec chrome-devtools-mcp@1.9.0`,
+    // `npx @playwright/mcp`, `npx @modelcontextprotocol/server-*`.
+    if matches!(exe.as_str(), "npm" | "npx" | "pnpm" | "yarn" | "bunx")
+        && argv.iter().skip(1).any(|arg| {
+            let lower = arg.to_ascii_lowercase();
+            let base = token_basename(&lower);
+            is_lsp_server_name(&base) || is_mcp_token(&base) || is_mcp_token(&lower)
+        })
+    {
+        return true;
+    }
+    // node/python servers: `node .../pyright-langserver --stdio`,
+    // `node .../.bin/playwright-mcp`, `node .../mcp-server-foo/index.js`.
+    if let Some(script) = interpreter_script(&exe, argv) {
+        let lower = script.to_ascii_lowercase();
+        let base = token_basename(&lower);
+        if is_lsp_server_name(&base) || is_mcp_token(&base) || path_has_mcp_marker(&lower) {
+            return true;
+        }
+        if argv.iter().any(|arg| arg == "--stdio")
+            && (lower.contains("mcp")
+                || lower.contains("lsp")
+                || lower.contains("langserver")
+                || lower.contains("language-server"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Same classification applied to an already-recorded job command line, which
+/// is a lossy `argv.join(" ")` but keeps every token the rules look at.
+fn command_is_sidecar(command: &str) -> bool {
+    let mut tokens = command.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let exe = token_basename(first);
+    let argv = std::iter::once(first.to_owned())
+        .chain(tokens.map(str::to_owned))
+        .collect::<Vec<_>>();
+    is_sidecar_process(&exe, &argv)
+}
+
 fn is_excluded_wrapper_or_provider(exe_base: &str, argv: &[String]) -> bool {
     let lower = exe_base.to_ascii_lowercase();
     if matches!(
@@ -303,6 +476,9 @@ fn is_excluded_wrapper_or_provider(exe_base: &str, argv: &[String]) -> bool {
             | "more" | "sqlite3" | "curl" | "loop-engine" | "loop-job" | "loop-exp"
             | "loop-ask" | "loop-mcp" | "loop-supervisor"
     ) {
+        return true;
+    }
+    if is_sidecar_process(&lower, argv) {
         return true;
     }
     if lower.ends_with("-mcp")
@@ -950,5 +1126,134 @@ mod tests {
         assert_eq!(finished.state, model::JOB_COMPLETED);
         assert_eq!(finished.exit_code, Some(0));
         assert_eq!(store.get_task(&task.task_ref).unwrap().unwrap().state, model::TASK_RUNNING);
+    }
+
+    fn argv_of(command: &str) -> Vec<String> {
+        command.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn excluded_from_adoption(command: &str) -> bool {
+        let argv = argv_of(command);
+        let exe = token_basename(&argv[0]);
+        is_excluded_wrapper_or_provider(&exe, &argv)
+    }
+
+    #[test]
+    fn resident_mcp_and_lsp_sidecars_are_excluded() {
+        // Real command lines observed on P620 for agent-launched sidecars.
+        let sidecars = [
+            "npm exec chrome-devtools-mcp@1.9.0 --headless --isolated --executablePath /home/pvxlabs/.local/share/codex-browser/browsers/chromium-1243/chrome-linux64/chrome --viewport 1536x1100",
+            "npm exec @playwright/mcp@latest",
+            "node /lab/cache/npm/_npx/9833c18b2d85bc59/node_modules/.bin/playwright-mcp",
+            "node /home/pvxlabs/.nvm/versions/node/v24.19.0/bin/pyright-langserver --stdio",
+            "npx @modelcontextprotocol/server-filesystem /tmp",
+            "node /x/node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js",
+            "typescript-language-server --stdio",
+            "rust-analyzer",
+            "clangd --background-index",
+            "chromium --headless --type=renderer --remote-debugging-pipe",
+            "chrome --headless=new --isolated",
+            "loop-mcp --stdio",
+            "/work/cache/sccache/bin/sccache",
+        ];
+        for command in sidecars {
+            assert!(excluded_from_adoption(command), "not excluded from adoption: {command}");
+        }
+        // The self-heal rule used on already-adopted rows must catch every
+        // resident sidecar it can see as a full command line.
+        for command in sidecars {
+            assert!(command_is_sidecar(command), "self-heal missed sidecar: {command}");
+        }
+        assert!(excluded_from_adoption("sh -c 'playwright-mcp'"));
+    }
+
+    #[test]
+    fn real_workloads_still_qualify_for_adoption() {
+        let workloads = [
+            "hft-replay run --strategy pulse --root /hot/orion-data --start 20261201 --end 20261209 --threads 12",
+            "cargo build --release --bin loop-engine",
+            "/work/cache/venv-tox-20261208/bin/python3 /hot/orion-research/toxshield-flywheel/flywheel_cli.py run --date 20261209 --run-id 20261210_phase3 --skip-sync",
+            "python3 flywheel_cli.py run --run-id 20261210_phase3",
+            "npm run build",
+            "node /work/dev/some-service/server.js --port 8080",
+        ];
+        for command in workloads {
+            assert!(!excluded_from_adoption(command), "business job wrongly excluded: {command}");
+            assert!(!command_is_sidecar(command), "business job wrongly reaped: {command}");
+        }
+    }
+
+    #[test]
+    fn adopted_sidecar_rows_are_reaped_without_touching_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+
+        let adopted_rows = [
+            ("job_auto_mcp", "npm exec @playwright/mcp@latest"),
+            (
+                "job_auto_lsp",
+                "node /home/pvxlabs/.nvm/versions/node/v24.19.0/bin/pyright-langserver --stdio",
+            ),
+        ];
+        for (job_ref, command) in adopted_rows {
+            store
+                .register_job(&JobRegistration {
+                    job_ref: job_ref.into(),
+                    task_ref: task.task_ref.clone(),
+                    execution_ref: Some("exe_1".into()),
+                    name: "sidecar".into(),
+                    command: command.into(),
+                    cwd: "/tmp".into(),
+                    // The heal must fire on the recorded command alone, long
+                    // before the process exits; no pid means no sampling.
+                    pid: None,
+                    pgid: None,
+                    state: model::JOB_RUNNING.into(),
+                    log_path: None,
+                    params_json: Some(r#"{"adopted":true,"source":"auto_adopt"}"#.into()),
+                    progress_file: None,
+                    metrics_file: None,
+                    expected_artifacts_json: None,
+                    on_complete_prompt: None,
+                    started_at: model::now(),
+                })
+                .unwrap();
+        }
+        // A row registered explicitly through loop-job is not an adoption and
+        // must never be reaped by the sidecar rule.
+        store
+            .register_job(&JobRegistration {
+                job_ref: "job_manual_mcp".into(),
+                task_ref: task.task_ref.clone(),
+                execution_ref: Some("exe_1".into()),
+                name: "manual".into(),
+                command: "npm exec @playwright/mcp@latest".into(),
+                cwd: "/tmp".into(),
+                pid: None,
+                pgid: None,
+                state: model::JOB_RUNNING.into(),
+                log_path: None,
+                params_json: None,
+                progress_file: None,
+                metrics_file: None,
+                expected_artifacts_json: None,
+                on_complete_prompt: None,
+                started_at: model::now(),
+            })
+            .unwrap();
+
+        let mut state = WatchState::default();
+        tick(&store, &mut state).unwrap();
+
+        for (job_ref, _) in adopted_rows {
+            let row = store.get_job(job_ref).unwrap().unwrap();
+            assert_eq!(row.state, model::JOB_CANCELLED, "{job_ref} was not reaped");
+        }
+        assert_eq!(
+            store.get_job("job_manual_mcp").unwrap().unwrap().state,
+            model::JOB_RUNNING
+        );
     }
 }
