@@ -127,6 +127,8 @@ struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         newChatRow
                             .id("nav::new-chat")
+                        flywheelRow
+                            .id("nav::flywheel")
                         archivedRow
                             .id("nav::archived")
                     }
@@ -217,6 +219,19 @@ struct SidebarView: View {
             let flags = NSEvent.modifierFlags
             withoutAnimation {
                 workspace.openNewChat(placement: flags.contains(.option) ? .rightSplit : .currentPane)
+            }
+        }
+    }
+
+    private var flywheelRow: some View {
+        SidebarNavRow(
+            system: "arrow.triangle.2.circlepath",
+            title: "Flywheel",
+            selected: workspace.isFocusedPaneFlywheel
+        ) {
+            let flags = NSEvent.modifierFlags
+            withoutAnimation {
+                workspace.openFlywheel(placement: flags.contains(.option) ? .rightSplit : .currentPane)
             }
         }
     }

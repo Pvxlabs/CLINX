@@ -52,12 +52,18 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 /// the single execution that happened to be observed when it was opened.
 enum PaneTarget: Equatable, Hashable {
     case newChat
+    case flywheel
     case archives
     case settings(SettingsSection)
     case thread(taskRef: String, executionRef: String?)
 
     var isNewChat: Bool {
         if case .newChat = self { return true }
+        return false
+    }
+
+    var isFlywheel: Bool {
+        if case .flywheel = self { return true }
         return false
     }
 
@@ -216,6 +222,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var isFocusedPaneNewChat: Bool { focusedTarget.isNewChat }
+    var isFocusedPaneFlywheel: Bool { focusedTarget.isFlywheel }
     var isFocusedPaneArchives: Bool { focusedTarget.isArchives }
 
     // MARK: Window layout
@@ -283,6 +290,11 @@ final class WorkspaceStore: ObservableObject {
     func openNewChat(placement: PanePlacement) {
         isSettingsMode = false
         openSystemTarget(.newChat, placement: placement)
+    }
+
+    func openFlywheel(placement: PanePlacement) {
+        isSettingsMode = false
+        openSystemTarget(.flywheel, placement: placement)
     }
 
     func openArchives(placement: PanePlacement) {
@@ -510,6 +522,7 @@ final class WorkspaceStore: ObservableObject {
     func threadTitle(for target: PaneTarget, store: MonitorStore) -> String {
         switch target {
         case .newChat: return "Start a Loop"
+        case .flywheel: return "Flywheel"
         case .archives: return "Archived"
         case .settings(let section): return "Settings › \(section.title)"
         case .thread(let taskRef, _):
@@ -595,7 +608,7 @@ final class WorkspaceStore: ObservableObject {
     /// first so a selection change never replaces a pane that already shows that thread.
     private func syncFromSelection(_ ref: String?, store: MonitorStore) {
         guard let ref else {
-            if focusedTarget.isNewChat || focusedTarget.isArchives || focusedTarget.isSettings { return }
+            if focusedTarget.isNewChat || focusedTarget.isFlywheel || focusedTarget.isArchives || focusedTarget.isSettings { return }
             setFocusedTarget(.newChat)
             return
         }
