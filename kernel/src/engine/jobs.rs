@@ -748,16 +748,63 @@ pub fn synthesize_flywheel_or_dir_telemetry(
         }
     }
 
-    let progress_out = explicit_progress.or_else(|| {
-        if total_stages == 0 && lanes.is_empty() { return None; }
-        let mut p = json!({ "done": done_stages, "total": total_stages.max(1), "lanes": lanes });
-        if let Some(cur) = current_label { p["current"] = json!(cur); }
-        Some(p.to_string())
-    });
+    let progress_out = explicit_progress
+        .map(|raw| sanitize_monotonic_stage_lanes(&raw))
+        .or_else(|| {
+            if total_stages == 0 && lanes.is_empty() { return None; }
+            let mut p = json!({ "done": done_stages, "total": total_stages.max(1), "lanes": lanes });
+            if let Some(cur) = current_label { p["current"] = json!(cur); }
+            Some(p.to_string())
+        });
     let metrics_out = explicit_metrics.or_else(|| {
         (!metrics_map.is_empty()).then(|| Value::Object(metrics_map).to_string())
     });
     (progress_out, metrics_out, has_failed)
+}
+
+
+fn sanitize_monotonic_stage_lanes(raw: &str) -> String {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw) else {
+        return raw.to_owned();
+    };
+    let Some(lanes) = val.get_mut("lanes").and_then(Value::as_array_mut) else {
+        return raw.to_owned();
+    };
+    let mut seen_active_or_failed = false;
+    let mut stage_total = 0usize;
+    let mut stage_done = 0usize;
+    let mut any_running = false;
+    for lane in lanes.iter_mut() {
+        let is_stage = lane.get("group").and_then(Value::as_str).unwrap_or("stage") == "stage";
+        if !is_stage {
+            continue;
+        }
+        stage_total += 1;
+        let st = lane.get("state").and_then(Value::as_str).unwrap_or("queued").to_ascii_lowercase();
+        if seen_active_or_failed && matches!(st.as_str(), "done" | "completed") {
+            lane["state"] = json!("queued");
+            if lane.get("done").is_some() { lane["done"] = json!(0); }
+            if lane.get("pct").is_some() { lane["pct"] = json!(0.0); }
+            if lane.get("fraction").is_some() { lane["fraction"] = json!(0.0); }
+            if lane.get("status").is_some() { lane["status"] = json!("queued"); }
+        } else if matches!(st.as_str(), "running" | "in_progress") {
+            seen_active_or_failed = true;
+            any_running = true;
+        } else if matches!(st.as_str(), "failed" | "error") {
+            seen_active_or_failed = true;
+        } else if matches!(st.as_str(), "done" | "completed") {
+            stage_done += 1;
+        }
+    }
+    if stage_total > 0 {
+        val["done"] = json!(stage_done);
+        val["total"] = json!(stage_total);
+        let pct = (((stage_done as f64) + if any_running { 0.5 } else { 0.0 }) / (stage_total as f64) * 100.0).min(100.0);
+        if val.get("pct").is_some() {
+            val["pct"] = json!((pct * 10.0).round() / 10.0);
+        }
+    }
+    val.to_string()
 }
 
 fn resolve_telemetry_run_dir(command: &str, cwd: &str) -> Option<PathBuf> {

@@ -110,7 +110,7 @@ extension ObservedTask {
     var resultPassed: Bool { monitorStatus == .completed && exactResult?.status == "PASS" }
 
     private var claimsRunning: Bool {
-        return ["CLAIMED", "DISPATCHING", "TURN_STARTED", "CODEX_RUNNING", "FINALIZING",
+        return ["RUNNING", "CLAIMED", "DISPATCHING", "TURN_STARTED", "CODEX_RUNNING", "FINALIZING",
          "CANCEL_REQUESTED", "CANCELLATION_PENDING"].contains(state) || codexRunning
     }
 
@@ -140,9 +140,15 @@ extension ObservedTask {
             ["BLOCKED", "RECOVERY_REQUIRED", "TRANSPORT_UNCERTAIN"].contains($0)
         })
             || exactResult?.status == "BLOCKED" { return .blocked }
-        // Only canonical task/execution failure outranks retry-required. A failed
-        // child command is evidence, not the final outcome of its parent execution.
-        if state == "FAILED" || executionState == "FAILED" || exactResult?.status == "FAILED" { return .failed }
+        // Authoritative live task state (`state == "RUNNING"` or active managed jobs)
+        // must never be overridden by a stale `executionState == "FAILED"` from an earlier
+        // engine restart or recovered attempt.
+        let authoritativelyRunning = (state == "RUNNING" && stage != "FAILED")
+            || (!hasCanonicalTerminalState && jobs.contains(where: \.isActive))
+        if state == "FAILED"
+            || (!authoritativelyRunning && (executionState == "FAILED" || exactResult?.status == "FAILED")) {
+            return .failed
+        }
         if retryRequired { return .blocked }
         // A canonical terminal state is authoritative even if a stale provider
         // liveness bit still says the native process is running.  The native

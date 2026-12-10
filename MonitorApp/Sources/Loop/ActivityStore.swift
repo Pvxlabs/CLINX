@@ -84,6 +84,9 @@ final class ActivityStore: ObservableObject {
         terminal = value
         terminalPollsRemaining = value ? 3 : 0
         terminalTailIncomplete = false
+        if !value, notice == "Final activity is still being indexed; retrying in the background." {
+            notice = nil
+        }
     }
 
     func run() async {

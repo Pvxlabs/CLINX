@@ -16,6 +16,7 @@ struct ManagedJobsPanelView: View {
     var onCancel: (@MainActor (ManagedJob) async -> String?)?
 
     @State private var expanded = false
+    @State private var showSupersededRetries = false
     @State private var cancelTarget: ManagedJob?
     @State private var cancelling: Set<String> = []
     @State private var cancelError: String?
@@ -25,29 +26,66 @@ struct ManagedJobsPanelView: View {
         self.onCancel = onCancel
     }
 
-    private var activeJobs: [ManagedJob] { jobs.filter(\.isActive) }
-    private var completedJobs: [ManagedJob] { jobs.filter { $0.status == .completed } }
-    private var failedJobs: [ManagedJob] { jobs.filter { $0.status == .failed } }
-    private var primaryJob: ManagedJob? { activeJobs.first ?? jobs.first }
+    private static func normalizedRetryKey(_ job: ManagedJob) -> String {
+        job.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 
-    /// Overall progress fraction across all jobs (weighted by job count or single job fraction).
+    /// Earlier failed/cancelled attempts that have already been superseded by a newer retry
+    /// of the exact same job name within the task/thread.
+    private var supersededRetryIDs: Set<String> {
+        var latestIndexByKey: [String: Int] = [:]
+        for (idx, job) in jobs.enumerated() {
+            let key = Self.normalizedRetryKey(job)
+            if !key.isEmpty { latestIndexByKey[key] = idx }
+        }
+        var hidden: Set<String> = []
+        for (idx, job) in jobs.enumerated() {
+            guard job.status == .failed || job.status == .cancelled else { continue }
+            let key = Self.normalizedRetryKey(job)
+            if let latest = latestIndexByKey[key], latest > idx {
+                hidden.insert(job.jobRef)
+            }
+        }
+        return hidden
+    }
+
+    /// Active & latest canonical jobs (excluding superseded failed retries), sorted with running jobs first.
+    private var displayJobs: [ManagedJob] {
+        let hidden = supersededRetryIDs
+        let filtered = jobs.filter { !hidden.contains($0.jobRef) }
+        let active = filtered.filter(\.isActive)
+        let inactive = filtered.filter { !$0.isActive }
+        return active + inactive
+    }
+
+    private var supersededJobs: [ManagedJob] {
+        let hidden = supersededRetryIDs
+        return jobs.filter { hidden.contains($0.jobRef) }
+    }
+
+    private var activeJobs: [ManagedJob] { displayJobs.filter(\.isActive) }
+    private var completedJobs: [ManagedJob] { displayJobs.filter { $0.status == .completed } }
+    private var failedJobs: [ManagedJob] { displayJobs.filter { $0.status == .failed } }
+    private var primaryJob: ManagedJob? { activeJobs.first ?? displayJobs.first }
+
+    /// Overall progress fraction across canonical jobs (weighted by job count or single job fraction).
     private var overallFraction: Double? {
-        if jobs.count == 1 { return jobs[0].progressFraction }
-        guard !jobs.isEmpty else { return nil }
-        let total = jobs.reduce(0.0) { acc, job in
+        if displayJobs.count == 1 { return displayJobs[0].progressFraction }
+        guard !displayJobs.isEmpty else { return nil }
+        let total = displayJobs.reduce(0.0) { acc, job in
             if job.status == .completed { return acc + 1.0 }
             return acc + (job.progressFraction ?? 0.0)
         }
-        return min(1.0, max(0.0, total / Double(jobs.count)))
+        return min(1.0, max(0.0, total / Double(displayJobs.count)))
     }
 
     private var overallProgressLabel: String {
-        if jobs.count == 1, let job = jobs.first {
+        if displayJobs.count == 1, let job = displayJobs.first {
             if let text = job.progressText { return text }
             return job.isActive ? "Running…" : job.status.label
         }
         let done = completedJobs.count
-        var parts = ["\(done)/\(jobs.count) jobs"]
+        var parts = ["\(done)/\(displayJobs.count) jobs"]
         if !activeJobs.isEmpty { parts.append("\(activeJobs.count) running") }
         if !failedJobs.isEmpty { parts.append("\(failedJobs.count) failed") }
         if let f = overallFraction { parts.append("\(Int((f * 100).rounded()))%") }
@@ -74,7 +112,7 @@ struct ManagedJobsPanelView: View {
     }
 
     private var aggregateElapsedText: String? {
-        let maxElapsed = jobs.compactMap(\.elapsedSeconds).max()
+        let maxElapsed = displayJobs.compactMap(\.elapsedSeconds).max()
         return maxElapsed.map(ManagedJob.formatElapsed)
     }
 
@@ -94,16 +132,16 @@ struct ManagedJobsPanelView: View {
     }
 
     private var masterTitle: String {
-        if jobs.count == 1, let job = jobs.first { return job.name }
-        if !activeJobs.isEmpty { return "\(activeJobs.count) running · \(jobs.count) jobs" }
-        if !failedJobs.isEmpty { return "\(failedJobs.count) failed · \(jobs.count) jobs" }
-        return "\(jobs.count) jobs completed"
+        if displayJobs.count == 1, let job = displayJobs.first { return job.name }
+        if !activeJobs.isEmpty { return "\(activeJobs.count) running · \(displayJobs.count) jobs" }
+        if !failedJobs.isEmpty { return "\(failedJobs.count) failed · \(displayJobs.count) jobs" }
+        return "\(displayJobs.count) jobs completed"
     }
 
     private var masterStatus: ManagedJobStatus {
         if !activeJobs.isEmpty { return .running }
         if !failedJobs.isEmpty { return .failed }
-        if let first = jobs.first { return first.status }
+        if let first = displayJobs.first { return first.status }
         return .unknown
     }
 
@@ -117,12 +155,43 @@ struct ManagedJobsPanelView: View {
                     .padding(.vertical, 8)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(jobs) { job in
+                    ForEach(displayJobs) { job in
                         ManagedJobDetailCardView(
                             job: job,
                             isCancelling: cancelling.contains(job.jobRef),
                             onStop: (onCancel != nil && job.isActive) ? { cancelTarget = job } : nil
                         )
+                    }
+
+                    if !supersededJobs.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                showSupersededRetries.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .rotationEffect(.degrees(showSupersededRetries ? 90 : 0))
+                                Text("历史重试记录 (\(supersededJobs.count))")
+                                    .font(DS.Font.micro)
+                            }
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .padding(.top, 2)
+
+                        if showSupersededRetries {
+                            ForEach(supersededJobs) { job in
+                                ManagedJobDetailCardView(
+                                    job: job,
+                                    isCancelling: false,
+                                    onStop: nil
+                                )
+                                .opacity(0.72)
+                            }
+                        }
                     }
                 }
             }
@@ -218,7 +287,7 @@ struct ManagedJobsPanelView: View {
                             pillBadge("\(anomalies.count)", icon: "exclamationmark.triangle.fill", accent: DS.Palette.warning)
                         }
 
-                        if jobs.count == 1, let job = primaryJob, job.isTerminal, let exit = job.exitCode {
+                        if displayJobs.count == 1, let job = primaryJob, job.isTerminal, let exit = job.exitCode {
                             Text("exit \(exit)")
                                 .font(DS.Font.mono(9.5, weight: .medium))
                                 .monospacedDigit()
@@ -239,7 +308,7 @@ struct ManagedJobsPanelView: View {
                 .buttonStyle(.plain)
                 .focusable(false)
 
-                if let onCancel, jobs.count == 1, let job = activeJobs.first {
+                if onCancel != nil, displayJobs.count == 1, let job = activeJobs.first {
                     stopButton(job: job, action: { cancelTarget = job })
                 }
             }
