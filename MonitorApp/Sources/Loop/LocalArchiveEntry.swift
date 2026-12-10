@@ -5,7 +5,7 @@ import Foundation
 /// `remote == true` marks an entry that mirrors the P620 archive snapshot; local
 /// entries keep the historical `UserDefaults` behaviour and are uploaded on the
 /// first successful sync.
-struct LocalArchiveEntry: Codable, Identifiable {
+struct LocalArchiveEntry: Codable, Identifiable, Equatable {
     let id: UUID
     let source: String
     let taskRef: String

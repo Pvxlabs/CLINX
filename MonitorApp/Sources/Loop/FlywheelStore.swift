@@ -299,6 +299,9 @@ final class FlywheelStore: ObservableObject {
                 arguments: [
                     "-o", "BatchMode=yes",
                     "-o", "ConnectTimeout=5",
+                    "-o", "ControlMaster=auto",
+                    "-o", "ControlPath=~/.ssh/cm-loop-%C",
+                    "-o", "ControlPersist=120",
                     "-T", alias,
                     "python3 - \(alias)"
                 ],
@@ -308,15 +311,24 @@ final class FlywheelStore: ObservableObject {
 
         guard output.status == 0, let data = output.stdout.data(using: .utf8) else {
             let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = err.isEmpty ? "无法连接 \(alias)（exit \(output.status)）" : err
+            if errorMessage != (err.isEmpty ? "无法连接 \(alias)（exit \(output.status)）" : err) {
+                errorMessage = err.isEmpty ? "无法连接 \(alias)（exit \(output.status)）" : err
+            }
             return
         }
 
         do {
             let decoded = try JSONDecoder().decode(FlywheelSnapshot.self, from: data)
-            self.snapshot = decoded
-            self.errorMessage = nil
-            self.lastUpdated = Date()
+            let contentChanged = self.snapshot == nil ||
+                self.snapshot?.hostAlias != decoded.hostAlias ||
+                self.snapshot?.runs != decoded.runs ||
+                self.snapshot?.liveFeedback != decoded.liveFeedback ||
+                self.snapshot?.experiments != decoded.experiments
+            if !silent || contentChanged {
+                self.snapshot = decoded
+                self.lastUpdated = Date()
+            }
+            if self.errorMessage != nil { self.errorMessage = nil }
             if self.selectedRunID == nil || !decoded.runs.contains(where: { $0.runID == self.selectedRunID }) {
                 self.selectedRunID = decoded.runs.first?.runID
             }
@@ -337,6 +349,9 @@ final class FlywheelStore: ObservableObject {
                 arguments: [
                     "-o", "BatchMode=yes",
                     "-o", "ConnectTimeout=5",
+                    "-o", "ControlMaster=auto",
+                    "-o", "ControlPath=~/.ssh/cm-loop-%C",
+                    "-o", "ControlPersist=120",
                     "-T", alias,
                     "timeout 10 ~/.local/bin/colab status 2>&1 || true"
                 ],
@@ -371,6 +386,9 @@ final class FlywheelStore: ObservableObject {
                 arguments: [
                     "-o", "BatchMode=yes",
                     "-o", "ConnectTimeout=5",
+                    "-o", "ControlMaster=auto",
+                    "-o", "ControlPath=~/.ssh/cm-loop-%C",
+                    "-o", "ControlPersist=120",
                     "-T", alias,
                     "timeout 15 ~/.local/bin/colab stop --all 2>&1 || true"
                 ],

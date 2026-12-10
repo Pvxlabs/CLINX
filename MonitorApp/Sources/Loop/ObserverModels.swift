@@ -392,7 +392,7 @@ public struct EventPage: Codable, Sendable {
     public let hasMore: Bool
     public let coverage: String
 }
-public struct ObserverEvent: Codable, Identifiable, Sendable {
+public struct ObserverEvent: Codable, Identifiable, Sendable, Equatable {
     public var id: String { eventRef }
     public let cursor: String
     public let eventRef: String

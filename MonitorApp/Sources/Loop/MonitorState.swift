@@ -100,8 +100,8 @@ private struct ConversationThreadRecord {
 @MainActor
 final class MonitorStore: ObservableObject {
     // Canonical pages
-    @Published private(set) var active: [ObservedTask] = []
-    @Published private(set) var recent: [ObservedTask] = []
+    @Published private(set) var active: [ObservedTask] = [] { didSet { bumpDataRevision() } }
+    @Published private(set) var recent: [ObservedTask] = [] { didSet { bumpDataRevision() } }
     @Published private(set) var selected: ObservedTask?
     @Published private(set) var events: [ObserverEvent] = []
     @Published private(set) var eventCoverage = "UNKNOWN"
@@ -109,16 +109,17 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var activeNextOffset: Int?
     @Published private(set) var recentNextOffset: Int?
     @Published private(set) var health: ObserverHealth?
-    @Published private(set) var lastSuccessfulFetch: Date?
-    @Published private(set) var lastObservedAt: String?
+    /// Non-`@Published` heartbeat timestamps so silent 2s polls never force full-window redraws.
+    private(set) var lastSuccessfulFetch: Date?
+    private(set) var lastObservedAt: String?
     @Published private(set) var errorCategory: String?
-    @Published private(set) var isRefreshing = false
-    @Published private(set) var endpointText: String
+    private(set) var isRefreshing = false
+    @Published private(set) var endpointText: String { didSet { bumpDataRevision() } }
     @Published private(set) var linkedDeviceID: String?
     @Published private(set) var linkedDeviceName: String?
     @Published private(set) var additionalNodes: [ManualObserverNode] = []
     var credentialAccount: String { linkedDeviceID.map { "device:\($0)" } ?? "p620-observer" }
-    @Published private(set) var syntheticScenario: SyntheticScenario?
+    @Published private(set) var syntheticScenario: SyntheticScenario? { didSet { bumpDataRevision() } }
 
     // Presentation state
     @Published var view: MonitorView = .recent
@@ -131,17 +132,17 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var selectedRef: String?
     @Published private(set) var selectedExecutionRef: String?
     @Published private(set) var selectedDetailIncomplete = false
-    @Published private(set) var localArchives: [LocalArchiveEntry]
+    @Published private(set) var localArchives: [LocalArchiveEntry] { didSet { bumpDataRevision() } }
     /// Server-side archive snapshot; empty until a newer Observer answers.
-    @Published private(set) var remoteArchives: [RemoteArchiveEntry] = []
+    @Published private(set) var remoteArchives: [RemoteArchiveEntry] = [] { didSet { bumpDataRevision() } }
     /// True when the connected Observer persists archives (`/v1/archives`).
-    @Published private(set) var archiveSyncActive = false
+    @Published private(set) var archiveSyncActive = false { didSet { bumpDataRevision() } }
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
     /// Distilled concise titles (~10 CJK chars) extracted from P620 task transcripts.
-    @Published private(set) var derivedTitles: [String: String] = [:]
+    @Published private(set) var derivedTitles: [String: String] = [:] { didSet { bumpDataRevision() } }
     /// Permanently dismissed archived entries (hidden from both Archived list and sidebar).
-    @Published private(set) var dismissedArchiveKeys: Set<String> = []
+    @Published private(set) var dismissedArchiveKeys: Set<String> = [] { didSet { bumpDataRevision() } }
 
     private let now: () -> Date
     private let lowPowerMode: () -> Bool
@@ -161,12 +162,16 @@ final class MonitorStore: ObservableObject {
 
     private var service: (any ObserverServing)?
     private var networkService: (any NetworkObservationServing)?
-    private var networkObservations: [NetworkObservation] = []
+    private var networkObservations: [NetworkObservation] = [] { didSet { bumpDataRevision() } }
     private var observationRows: [ObservedTask] = []
     private var pollTask: Task<Void, Never>?
     private var pollSleepTask: Task<Void, Never>?
     private var activeRefreshTask: Task<Void, Never>?
     private var needsAnotherRefresh = false
+    private var pendingExplicitRefresh = false
+    private var forceFullNextRefresh = true
+    private var lastFullRefreshAt: Date?
+    private var lastActivePollIdentities: Set<String> = []
     private var titleExtractionTask: Task<Void, Never>?
     private var titleExtractionInFlight: Set<String> = []
     private var titleExtractionAttempts: [String: Date] = [:]
@@ -178,6 +183,23 @@ final class MonitorStore: ObservableObject {
     private var authFailed = false
     private var failureCount = 0
     private var failed = false
+
+    // Memoized O(1) derived graph cache
+    private var dataRevision: UInt64 = 1
+    private var cachedDerivedKey: String = ""
+    private var cachedAllTasks: [ObservedTask] = []
+    private var cachedArchivedWildcardRefs: Set<String> = []
+    private var cachedArchivedExactKeys: Set<String> = []
+    private var cachedThreadIndex: (
+        threads: [ConversationThreadRecord],
+        byIdentity: [String: ConversationThreadRecord],
+        byTaskRef: [String: ConversationThreadRecord]
+    ) = ([], [:], [:])
+    private var cachedSidebarSnapshot: [SidebarThreadSnapshot] = []
+
+    private func bumpDataRevision() {
+        dataRevision &+= 1
+    }
 
     init(service: (any ObserverServing)? = nil, defaults: UserDefaults = .standard,
          networkService: (any NetworkObservationServing)? = nil,
@@ -225,15 +247,81 @@ final class MonitorStore: ObservableObject {
             }
     }
 
-    // MARK: - Derived state
+    // MARK: - Derived state (Memoized O(1) per revision)
+
+    private func ensureDerivedCache() {
+        let currentFreshness = freshness
+        let turnRev = ConversationTurnStore.shared.revision
+        let key = "\(dataRevision):\(turnRev):\(currentFreshness)"
+        guard cachedDerivedKey != key else { return }
+
+        let src = archiveSource
+        var wildcardRefs = Set<String>()
+        var exactKeys = Set<String>()
+        var nilExecLocalRefs = Set<String>()
+
+        let prefix = "\(src)\u{0}"
+        for dismissed in dismissedArchiveKeys where dismissed.hasPrefix(prefix) {
+            wildcardRefs.insert(String(dismissed.dropFirst(prefix.count)))
+        }
+        for entry in localArchives where entry.source == src {
+            if let exec = entry.executionRef {
+                exactKeys.insert("\(entry.taskRef)\u{1F}\(exec)")
+            } else {
+                nilExecLocalRefs.insert(entry.taskRef)
+            }
+        }
+        if archiveSyncActive {
+            for entry in remoteArchives {
+                if let exec = entry.executionRef {
+                    exactKeys.insert("\(entry.taskRef)\u{1F}\(exec)")
+                } else {
+                    wildcardRefs.insert(entry.taskRef)
+                }
+            }
+        }
+
+        let mergedAll = Self.merge(active + recent).filter {
+            !NetworkObservationAdapter.supersedesAdoption($0, observations: networkObservations)
+        }
+
+        func archivedFast(_ task: ObservedTask) -> Bool {
+            if task.status(freshness: currentFreshness) == .running && task.stage != "IDLE" {
+                return false
+            }
+            if wildcardRefs.contains(task.taskRef) { return true }
+            if let exec = task.executionRef {
+                return exactKeys.contains("\(task.taskRef)\u{1F}\(exec)")
+            }
+            return nilExecLocalRefs.contains(task.taskRef)
+        }
+
+        let unarchived = mergedAll.filter { !archivedFast($0) }
+        let threadIdx = Self.buildConversationThreads(from: unarchived)
+
+        cachedArchivedWildcardRefs = wildcardRefs
+        cachedArchivedExactKeys = exactKeys.union(nilExecLocalRefs.map { "\($0)\u{1F}" })
+        cachedAllTasks = mergedAll
+        cachedThreadIndex = threadIdx
+        cachedDerivedKey = key
+        cachedSidebarSnapshot = threadIdx.threads.compactMap { record -> SidebarThreadSnapshot? in
+            let representative = record.latestTurn
+            guard !archivedFast(representative) else { return nil }
+            let root = record.turns.first ?? representative
+            return SidebarThreadSnapshot(
+                id: record.id,
+                title: resolvedTitle(for: root, latest: representative),
+                task: representative
+            )
+        }
+    }
 
     /// Rows are executions, not just task names. A task can have a historical terminal
     /// execution in the recent page while a newer execution is active. Merge exact
     /// identities by observation freshness and keep different executions separate.
     var allTasks: [ObservedTask] {
-        Self.merge(active + recent).filter {
-            !NetworkObservationAdapter.supersedesAdoption($0, observations: networkObservations)
-        }
+        ensureDerivedCache()
+        return cachedAllTasks
     }
 
     private var archiveSource: String {
@@ -252,18 +340,10 @@ final class MonitorStore: ObservableObject {
     }
 
     func isLocallyArchived(_ task: ObservedTask) -> Bool {
-        // A live execution must never disappear into the archive: a remote
-        // archive recorded while the task was idle stops applying once it runs.
         if status(of: task) == .running && task.stage != "IDLE" { return false }
-        if dismissedArchiveKeys.contains(Self.dismissedKey(source: archiveSource, taskRef: task.taskRef)) {
-            return true
-        }
-        if localArchives.contains(where: { $0.matches(task, source: archiveSource) }) {
-            return true
-        }
-        return archiveSyncActive && remoteArchives.contains {
-            $0.taskRef == task.taskRef && ($0.executionRef == nil || $0.executionRef == task.executionRef)
-        }
+        ensureDerivedCache()
+        if cachedArchivedWildcardRefs.contains(task.taskRef) { return true }
+        return cachedArchivedExactKeys.contains("\(task.taskRef)\u{1F}\(task.executionRef ?? "")")
     }
 
     func canArchive(_ task: ObservedTask) -> Bool {
@@ -335,38 +415,38 @@ final class MonitorStore: ObservableObject {
     private func syncArchives(using service: any ObserverServing) async {
         guard syntheticScenario == nil,
               let sync = service as? any ArchiveSyncServing else {
-            // Synthetic snapshots and legacy servers keep the UserDefaults path.
             return
         }
         do {
             let page = try await sync.archives()
-            remoteArchives = page.items
-            archiveSyncActive = true
+            if remoteArchives != page.items { remoteArchives = page.items }
+            if !archiveSyncActive { archiveSyncActive = true }
             mergeRemoteArchives(page.items)
             await migrateLocalArchivesIfNeeded(using: sync)
         } catch MonitorError.server(404), MonitorError.server(405) {
-            archiveSyncActive = false
-            remoteArchives = []
+            if archiveSyncActive { archiveSyncActive = false }
+            if !remoteArchives.isEmpty { remoteArchives = [] }
         } catch {
             // Archive sync must never fail the task list refresh.
         }
     }
 
     /// Rebuild the remote-origin half of `localArchives` from the server truth
-    /// while keeping entries this Mac created before the server answered.
+    /// in a single diffed transaction so unchanged polls fire 0 `@Published` events.
     private func mergeRemoteArchives(_ items: [RemoteArchiveEntry]) {
-        localArchives.removeAll { $0.remote == true }
+        let src = archiveSource
+        var updated = localArchives.filter { $0.remote != true }
         for item in items {
-            guard !dismissedArchiveKeys.contains(Self.dismissedKey(source: archiveSource, taskRef: item.taskRef)) else {
+            guard !dismissedArchiveKeys.contains(Self.dismissedKey(source: src, taskRef: item.taskRef)) else {
                 continue
             }
-            guard !localArchives.contains(where: {
-                $0.source == archiveSource && $0.taskRef == item.taskRef
+            guard !updated.contains(where: {
+                $0.source == src && $0.taskRef == item.taskRef
                     && $0.executionRef == item.executionRef
             }) else { continue }
-            localArchives.append(LocalArchiveEntry(
-                id: Self.stableArchiveID(source: archiveSource, taskRef: item.taskRef),
-                source: archiveSource,
+            updated.append(LocalArchiveEntry(
+                id: Self.stableArchiveID(source: src, taskRef: item.taskRef),
+                source: src,
                 taskRef: item.taskRef,
                 executionRef: item.executionRef,
                 title: item.title,
@@ -374,6 +454,8 @@ final class MonitorStore: ObservableObject {
                 remote: true
             ))
         }
+        guard updated != localArchives else { return }
+        localArchives = updated
         persistArchives()
     }
 
@@ -468,7 +550,8 @@ final class MonitorStore: ObservableObject {
         byIdentity: [String: ConversationThreadRecord],
         byTaskRef: [String: ConversationThreadRecord]
     ) {
-        Self.buildConversationThreads(from: unarchivedTasks)
+        ensureDerivedCache()
+        return cachedThreadIndex
     }
 
     private static func buildConversationThreads(from tasks: [ObservedTask]) -> (
@@ -652,16 +735,10 @@ final class MonitorStore: ObservableObject {
     }
 
     /// Linear-style sidebar snapshot: one row per unarchived conversation thread.
-    /// Computed in a single pass so the sidebar does not re-thread the list per row.
+    /// Memoized per data revision so multiple sidebar/tab queries do zero redundant work.
     var sidebarSnapshot: [SidebarThreadSnapshot] {
-        threadIndexSnapshot.threads.compactMap { record -> SidebarThreadSnapshot? in
-            let representative = record.latestTurn
-            guard !isLocallyArchived(representative) else { return nil }
-            let root = record.turns.first ?? representative
-            return SidebarThreadSnapshot(id: record.id,
-                                         title: resolvedTitle(for: root, latest: representative),
-                                         task: representative)
-        }
+        ensureDerivedCache()
+        return cachedSidebarSnapshot
     }
 
     // MARK: - Background Title Extraction from P620 Activity
@@ -1115,11 +1192,13 @@ final class MonitorStore: ObservableObject {
                 $0.executionIdentity == detail.executionIdentity
             } + allTasks.filter { $0.executionIdentity == detail.executionIdentity } + [detail]
             let resolved = Self.merge(snapshots)[0]
-            selected = resolved
+            if !(selected?.isRenderEquivalent(to: resolved) ?? false) {
+                selected = resolved
+            }
             if selectedRef == ref && selectedExecutionRef == nil && resolved.executionRef != nil {
                 selectedExecutionRef = resolved.executionRef
             }
-            selectedDetailIncomplete = false
+            if selectedDetailIncomplete { selectedDetailIncomplete = false }
             // Detail can be newer than the list snapshot (including promoting a freshly
             // submitted QUEUED row whose `executionRef` was `nil` to its claimed execution).
             func refreshed(_ row: ObservedTask) -> ObservedTask {
@@ -1131,8 +1210,14 @@ final class MonitorStore: ObservableObject {
                 }
                 return row
             }
-            active = Self.merge(active.map(refreshed))
-            recent = Self.merge(recent.map(refreshed))
+            let nextActive = Self.merge(active.map(refreshed))
+            if !nextActive.isRenderEquivalent(to: active) {
+                active = nextActive
+            }
+            let nextRecent = Self.merge(recent.map(refreshed))
+            if !nextRecent.isRenderEquivalent(to: recent) {
+                recent = nextRecent
+            }
             let page = try await service.events(ref, after: nil)
             guard token == selectionToken else { return }
             try acceptEvents(page, ref: ref, reset: true)
@@ -1322,6 +1407,10 @@ final class MonitorStore: ObservableObject {
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
         needsAnotherRefresh = false
+        pendingExplicitRefresh = false
+        forceFullNextRefresh = true
+        lastFullRefreshAt = nil
+        lastActivePollIdentities.removeAll()
         isRefreshing = false
         navigationHistory = []
         navigationIndex = nil
@@ -1356,7 +1445,7 @@ final class MonitorStore: ObservableObject {
         guard service != nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refresh()
+                await self?.refresh(backgroundPoll: true)
                 guard let self, !Task.isCancelled else { return }
                 let delay = self.retryDelay
                 let sleepTask = Task<Void, Never> {
@@ -1374,6 +1463,7 @@ final class MonitorStore: ObservableObject {
     /// Immediately interrupts a 15-second idle poll sleep so newly submitted tasks
     /// or follow-up turns enter the 2-second active polling cadence without delay.
     func wakePolling() {
+        forceFullNextRefresh = true
         pollSleepTask?.cancel()
         pollSleepTask = nil
         if pollTask == nil && service != nil {
@@ -1388,27 +1478,54 @@ final class MonitorStore: ObservableObject {
         pollTask = nil
     }
 
+    private var hasActivelyProgressingTasks: Bool {
+        guard !active.isEmpty else { return false }
+        let current = now()
+        return active.contains { task in
+            if !task.isExternalSession { return true }
+            if task.stage.uppercased() == "IDLE" { return false }
+            if let last = task.lastProgressDate, current.timeIntervalSince(last) < 180 {
+                return true
+            }
+            return false
+        }
+    }
+
     private var retryDelay: Double {
         if authFailed { return 60 }
         if failed { return min(60, Double(1 << min(failureCount, 6))) }
-        return MonitorPollingPolicy.interval(hasActiveTasks: !active.isEmpty, lowPowerMode: lowPowerMode())
+        if lowPowerMode() || active.isEmpty {
+            return MonitorPollingPolicy.interval(hasActiveTasks: false, lowPowerMode: lowPowerMode())
+        }
+        // Calm 6s cadence when only long-running external CLI panes exist with no active managed task.
+        if !hasActivelyProgressingTasks { return 6 }
+        return MonitorPollingPolicy.interval(hasActiveTasks: true, lowPowerMode: false)
     }
 
     // MARK: - Refresh
 
-    func refresh() async {
+    func refresh(backgroundPoll: Bool = false) async {
         guard service != nil else { return }
+        if !backgroundPoll { forceFullNextRefresh = true }
         if let existing = activeRefreshTask {
             needsAnotherRefresh = true
+            if !backgroundPoll { pendingExplicitRefresh = true }
             await existing.value
             return
         }
         let token = sourceToken
+        let initialExplicit = !backgroundPoll
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            var runAsExplicit = initialExplicit
             repeat {
                 self.needsAnotherRefresh = false
-                await self.performRefreshOnce()
+                if self.pendingExplicitRefresh {
+                    runAsExplicit = true
+                    self.pendingExplicitRefresh = false
+                }
+                await self.performRefreshOnce(backgroundPoll: !runAsExplicit)
+                runAsExplicit = false
             } while self.needsAnotherRefresh && self.service != nil && self.sourceToken == token && !Task.isCancelled
         }
         activeRefreshTask = task
@@ -1418,83 +1535,145 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    private func performRefreshOnce() async {
+    private func performRefreshOnce(backgroundPoll: Bool = false) async {
         guard let service, !isRefreshing else { return }
         let token = sourceToken
         listRequestGeneration += 1
         let requestGeneration = listRequestGeneration
         isRefreshing = true
         defer { if token == sourceToken { isRefreshing = false } }
+        let previousConnection = connection
         do {
             let newHealth = try await service.health()
             guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
             guard newHealth.schemaVersion == "1", newHealth.readOnly else { throw MonitorError.incompatibleSchema }
+
             let activePage = try await service.tasks(active: true, offset: 0)
-            let recentPage = try await service.tasks(active: false, offset: 0)
             guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
             try validate(activePage)
-            try validate(recentPage)
             let canonicalActive = Self.merge(activePage.items +
                 (activePage.hasMore ? Array(active.filter { $0.observationId == nil }.dropFirst(50)) : []))
-            let canonicalRecent = Self.merge(recentPage.items +
-                (recentPage.hasMore ? Array(recent.filter { $0.observationId == nil }.dropFirst(50)) : []))
+
+            let currentActiveIdentities = Set(canonicalActive.map(\.executionIdentity))
+            let activeSetChanged = currentActiveIdentities != lastActivePollIdentities
+            let currentTime = now()
+            let fullRefreshDue: Bool = {
+                if !backgroundPoll || forceFullNextRefresh || syntheticScenario != nil { return true }
+                if activeSetChanged { return true }
+                guard let lastFull = lastFullRefreshAt else { return true }
+                return currentTime.timeIntervalSince(lastFull) >= 25.0
+            }()
+
+            let canonicalRecent: [ObservedTask]
+            let nextRecentOffset: Int?
             var observationFailure: Error?
-            if let networkService {
-                do {
-                    let observations = try await Self.fetchObservations(using: networkService,
-                        canonical: Self.merge(canonicalActive + canonicalRecent))
-                    guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
-                    networkObservations = observations
-                    observationRows = NetworkObservationAdapter.project(networkObservations,
-                        canonical: Self.merge(canonicalActive + canonicalRecent))
-                } catch {
-                    guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
-                    // A failed read is not an authoritative empty session list.
-                    // Retain the last snapshot and report it as last known below.
-                    observationFailure = error
-                    observationRows = NetworkObservationAdapter.project(networkObservations,
-                        canonical: Self.merge(canonicalActive + canonicalRecent))
+
+            if fullRefreshDue {
+                let recentPage = try await service.tasks(active: false, offset: 0)
+                guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
+                try validate(recentPage)
+                let mergedRecent = Self.merge(recentPage.items +
+                    (recentPage.hasMore ? Array(recent.filter { $0.observationId == nil }.dropFirst(50)) : []))
+                canonicalRecent = mergedRecent
+                nextRecentOffset = mergedRecent.count > 50 ? recentNextOffset : recentPage.nextOffset
+
+                if let networkService {
+                    do {
+                        let observations = try await Self.fetchObservations(using: networkService,
+                            canonical: Self.merge(canonicalActive + mergedRecent))
+                        guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
+                        if networkObservations != observations { networkObservations = observations }
+                        observationRows = NetworkObservationAdapter.project(networkObservations,
+                            canonical: Self.merge(canonicalActive + mergedRecent))
+                    } catch {
+                        guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
+                        observationFailure = error
+                        observationRows = NetworkObservationAdapter.project(networkObservations,
+                            canonical: Self.merge(canonicalActive + mergedRecent))
+                    }
+                } else {
+                    if !networkObservations.isEmpty { networkObservations = [] }
+                    observationRows = []
                 }
-            } else { networkObservations = []; observationRows = [] }
+                forceFullNextRefresh = false
+                lastFullRefreshAt = currentTime
+            } else {
+                canonicalRecent = recent.filter { $0.observationId == nil }
+                nextRecentOffset = recentNextOffset
+            }
+
+            lastActivePollIdentities = currentActiveIdentities
             let wasActiveEmpty = active.isEmpty
-            health = newHealth
-            active = reconcile(canonicalActive + observationRows.filter { $0.monitorStatus == .running })
-            recent = reconcile(canonicalRecent + observationRows.filter { $0.monitorStatus != .running })
+
+            if !newHealth.isRenderEquivalent(to: health) {
+                health = newHealth
+            }
+            let nextActive = reconcile(canonicalActive + observationRows.filter { $0.monitorStatus == .running })
+            if !nextActive.isRenderEquivalent(to: active) {
+                active = nextActive
+            }
+            if fullRefreshDue {
+                let nextRecent = reconcile(canonicalRecent + observationRows.filter { $0.monitorStatus != .running })
+                if !nextRecent.isRenderEquivalent(to: recent) {
+                    recent = nextRecent
+                }
+                if recentNextOffset != nextRecentOffset {
+                    recentNextOffset = nextRecentOffset
+                }
+            }
             if wasActiveEmpty && !active.isEmpty {
                 pollSleepTask?.cancel()
                 pollSleepTask = nil
             }
-            activeNextOffset = canonicalActive.count > 50 ? activeNextOffset : activePage.nextOffset
-            recentNextOffset = canonicalRecent.count > 50 ? recentNextOffset : recentPage.nextOffset
+            let nextActiveOffset = canonicalActive.count > 50 ? activeNextOffset : activePage.nextOffset
+            if activeNextOffset != nextActiveOffset {
+                activeNextOffset = nextActiveOffset
+            }
             lastObservedAt = activePage.observedAt
             if let observationFailure {
                 failed = true
                 authFailed = observationFailure as? MonitorError == .server(401)
                 failureCount += 1
-                errorCategory = "Session updates unavailable: \(Self.category(observationFailure))"
+                let msg = "Session updates unavailable: \(Self.category(observationFailure))"
+                if errorCategory != msg { errorCategory = msg }
             } else {
-                lastSuccessfulFetch = now()
-                failed = false; authFailed = false; failureCount = 0; errorCategory = nil
+                lastSuccessfulFetch = currentTime
+                failed = false; authFailed = false; failureCount = 0
+                if errorCategory != nil { errorCategory = nil }
             }
-            await syncArchives(using: service)
-            guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
-            if syntheticScenario == nil && !endpointText.isEmpty {
+            if connection != previousConnection {
+                objectWillChange.send()
+            }
+
+            if fullRefreshDue {
+                await syncArchives(using: service)
+                guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
+            }
+            if syntheticScenario == nil && !endpointText.isEmpty && (fullRefreshDue || activeSetChanged) {
                 ConversationTurnStore.shared.clearPendingFollowUpIfAppeared(in: allTasks)
                 ConversationTurnStore.shared.backfillTurnsIfNeeded(allTasks)
             }
-            scheduleTitleExtractionIfNeeded()
-            if selectedRef != nil { await reloadSelected(using: service) }
+            if fullRefreshDue || activeSetChanged {
+                scheduleTitleExtractionIfNeeded()
+            }
+            if selectedRef != nil {
+                await reloadSelected(using: service, backgroundPoll: backgroundPoll)
+            }
         } catch {
             guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
             failed = true
             failureCount += 1
             if case MonitorError.server(401) = error { authFailed = true }
-            errorCategory = Self.category(error)
+            let cat = Self.category(error)
+            if errorCategory != cat { errorCategory = cat }
+            if connection != previousConnection {
+                objectWillChange.send()
+            }
             reprojectObservations()
         }
     }
 
-    private func reloadSelected(using service: any ObserverServing) async {
+    private func reloadSelected(using service: any ObserverServing, backgroundPoll: Bool = false) async {
         guard var ref = selectedRef else { return }
         if let task = selected, NetworkObservationAdapter.supersedesAdoption(task, observations: networkObservations),
            let identity = task.nativeConversation,
@@ -1505,8 +1684,11 @@ final class MonitorStore: ObservableObject {
             return
         }
         if NetworkObservationAdapter.isPresentationRef(ref) || selected?.observationId != nil {
-            if let row = observationRows.first(where: { $0.taskRef == ref }) { seedSelection(row) }
-            else { clearSelection() }
+            if let row = observationRows.first(where: { $0.taskRef == ref }) {
+                if !(selected?.isRenderEquivalent(to: row) ?? false) { seedSelection(row) }
+            } else {
+                clearSelection()
+            }
             return
         }
         // If a newer follow-up turn joined the selected managed conversation thread
@@ -1522,6 +1704,14 @@ final class MonitorStore: ObservableObject {
             selectedRef = ref
             selectedExecutionRef = targetExecution
             seedSelection(latestTurn)
+        } else if backgroundPoll,
+                  let current = selected,
+                  current.taskRef == ref,
+                  current.hasCanonicalTerminalState,
+                  !selectedDetailIncomplete {
+            // Completed terminal turns do not mutate on 2s heartbeats; skip redundant
+            // `GET /v1/tasks/{ref}` + `GET /v1/tasks/{ref}/events` network & UI churn.
+            return
         }
         selectionToken += 1
         await loadSelection(ref: ref, expectedExecutionRef: targetExecution, token: selectionToken)
@@ -1545,16 +1735,19 @@ final class MonitorStore: ObservableObject {
 
     private func acceptEvents(_ page: EventPage, ref: String, reset: Bool) throws {
         guard page.schemaVersion == "1", page.taskRef == ref else { throw MonitorError.incompatibleSchema }
-        eventCoverage = page.coverage
+        if eventCoverage != page.coverage { eventCoverage = page.coverage }
         let scopedItems = page.items.filter { event in
             event.executionRef == nil || event.executionRef == selectedExecutionRef
         }
-        events = Self.uniqueEvents((reset ? [] : events) + scopedItems)
+        let nextEvents = Self.uniqueEvents((reset ? [] : events) + scopedItems)
+        if nextEvents != events { events = nextEvents }
         eventCursor = page.nextCursor
-        eventHasMore = page.hasMore
+        if eventHasMore != page.hasMore { eventHasMore = page.hasMore }
         if var task = selected, task.taskRef == ref {
-            task = task.withEvents(events, coverage: page.coverage, hasMore: page.hasMore)
-            selected = task
+            task = task.withEvents(nextEvents, coverage: page.coverage, hasMore: page.hasMore)
+            if !(selected?.isRenderEquivalent(to: task) ?? false) {
+                selected = task
+            }
         }
     }
 
@@ -1794,5 +1987,76 @@ extension ObservedTask {
                      attachCommand: attachCommand, attachNewCommand: attachNewCommand,
                      parentTaskId: parentTaskId, pendingQuestion: pendingQuestion,
                      jobs: newJobs)
+    }
+
+    /// Semantic equality ignoring server wall-clock `observedAt` and unused `elapsedSeconds`
+    /// so silent background heartbeats produce zero `@Published` SwiftUI invalidations.
+    func isRenderEquivalent(to other: ObservedTask) -> Bool {
+        taskRef == other.taskRef &&
+            executionRef == other.executionRef &&
+            state == other.state &&
+            stage == other.stage &&
+            executionState == other.executionState &&
+            executionStage == other.executionStage &&
+            title == other.title &&
+            project == other.project &&
+            host == other.host &&
+            model.logical == other.model.logical &&
+            model.resolved == other.model.resolved &&
+            reasoning == other.reasoning &&
+            currentActivity.kind == other.currentActivity.kind &&
+            currentActivity.label == other.currentActivity.label &&
+            blocker?.code == other.blocker?.code &&
+            blocker?.message == other.blocker?.message &&
+            timestamps.createdAt == other.timestamps.createdAt &&
+            timestamps.updatedAt == other.timestamps.updatedAt &&
+            timestamps.lastProgressAt == other.timestamps.lastProgressAt &&
+            timestamps.startedAt == other.timestamps.startedAt &&
+            timestamps.completedAt == other.timestamps.completedAt &&
+            codexRunning == other.codexRunning &&
+            retryRequired == other.retryRequired &&
+            progressPercent == other.progressPercent &&
+            progressBasis == other.progressBasis &&
+            recentEvents.nextCursor == other.recentEvents.nextCursor &&
+            recentEvents.items.count == other.recentEvents.items.count &&
+            recentEvents.hasMore == other.recentEvents.hasMore &&
+            recentEvents.coverage == other.recentEvents.coverage &&
+            hostOperations == other.hostOperations &&
+            hostOperationsHasMore == other.hostOperationsHasMore &&
+            finalResult == other.finalResult &&
+            artifacts.count == other.artifacts.count &&
+            artifactsStatus == other.artifactsStatus &&
+            menuState == other.menuState &&
+            observationId == other.observationId &&
+            observationFreshness == other.observationFreshness &&
+            executionMode == other.executionMode &&
+            tmuxSession == other.tmuxSession &&
+            parentTaskId == other.parentTaskId &&
+            pendingQuestion == other.pendingQuestion &&
+            jobs == other.jobs
+    }
+}
+
+private extension Array where Element == ObservedTask {
+    func isRenderEquivalent(to other: [ObservedTask]) -> Bool {
+        guard count == other.count else { return false }
+        for (lhs, rhs) in zip(self, other) where !lhs.isRenderEquivalent(to: rhs) {
+            return false
+        }
+        return true
+    }
+}
+
+private extension ObserverHealth {
+    func isRenderEquivalent(to other: ObserverHealth?) -> Bool {
+        guard let other else { return false }
+        return schemaVersion == other.schemaVersion &&
+            status == other.status &&
+            readOnly == other.readOnly &&
+            authorityLiveness == other.authorityLiveness &&
+            authMode == other.authMode &&
+            eventsTransport == other.eventsTransport &&
+            authority == other.authority &&
+            observationSource == other.observationSource
     }
 }

@@ -121,6 +121,12 @@ enum RelativeTime {
 enum TaskTitleFormatter {
     static let maxVisualUnits = 20
 
+    private static let distillCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 2048
+        return cache
+    }()
+
     private static let leadingFillerPrefixes: [String] = [
         "请帮我", "请你帮我", "帮我", "请帮", "麻烦帮我", "麻烦你", "麻烦",
         "请你", "请问", "我想让你", "我想", "我需要", "我们需要", "需要你", "需要",
@@ -164,6 +170,11 @@ enum TaskTitleFormatter {
     static func distill(_ raw: String?, maxUnits: Int = maxVisualUnits) -> String? {
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return nil }
+        let cacheKey = "\(maxUnits)|\(text.prefix(512))" as NSString
+        if let cached = distillCache.object(forKey: cacheKey) {
+            let str = cached as String
+            return str.isEmpty ? nil : str
+        }
 
         // Strip trailing `[Attachments]` or `📎` metadata block before distilling the topic
         if let attRange = text.range(of: "\n[Attachments]") ?? text.range(of: "[Attachments]") {
@@ -224,11 +235,18 @@ enum TaskTitleFormatter {
 
         // 8. Trim boundary punctuation and clamp to visual width (~10 CJK chars)
         candidate = trimEdgePunctuation(candidate)
-        guard !candidate.isEmpty, !isPlaceholder(candidate) else { return nil }
+        guard !candidate.isEmpty, !isPlaceholder(candidate) else {
+            distillCache.setObject("" as NSString, forKey: cacheKey)
+            return nil
+        }
 
         let clipped = clipToVisualUnits(candidate, maxUnits: maxUnits)
         let final = trimEdgePunctuation(clipped)
-        guard visualUnits(of: final) >= 2 else { return nil }
+        guard visualUnits(of: final) >= 2 else {
+            distillCache.setObject("" as NSString, forKey: cacheKey)
+            return nil
+        }
+        distillCache.setObject(final as NSString, forKey: cacheKey)
         return final
     }
 

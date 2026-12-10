@@ -291,6 +291,9 @@ enum ObserverHostChannel {
                     arguments: [
                         "-o", "BatchMode=yes",
                         "-o", "ConnectTimeout=6",
+                        "-o", "ControlMaster=auto",
+                        "-o", "ControlPath=~/.ssh/cm-loop-%C",
+                        "-o", "ControlPersist=120",
                         "-o", "StrictHostKeyChecking=accept-new",
                         "-T", alias,
                         script,
@@ -507,6 +510,9 @@ enum ObserverHostChannel {
                     arguments: [
                         "-o", "BatchMode=yes",
                         "-o", "ConnectTimeout=8",
+                        "-o", "ControlMaster=auto",
+                        "-o", "ControlPath=~/.ssh/cm-loop-%C",
+                        "-o", "ControlPersist=120",
                         "-o", "StrictHostKeyChecking=accept-new",
                         "-T", alias,
                         script,
@@ -643,6 +649,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         return data
     }
     private var preferLoopbackUnifiedEngine = false
+    private var loopbackFallbackSince: Date?
     private var checkedUnifiedUpgrade = false
     private var hasSeenUnifiedEngine = false
 
@@ -672,6 +679,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
                         activeBaseURL = candidateURL
                         bridgedToken = candidateToken
                         preferLoopbackUnifiedEngine = false
+                        loopbackFallbackSince = nil
                         hasSeenUnifiedEngine = true
                         try? ObserverKeychain.replace(candidateToken, account: account)
                         return true
@@ -694,6 +702,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         let loopbackHealth = try? Self.decodeJSON(ObserverHealth.self, from: rawLoopback),
         loopbackHealth.authority == "UNIFIED_ENGINE" {
             preferLoopbackUnifiedEngine = true
+            loopbackFallbackSince = Date()
             hasSeenUnifiedEngine = true
             return false
         }
@@ -717,15 +726,26 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
                                                query: [URLQueryItem] = [],
                                                body: Data? = nil) async throws -> T {
         if enableHostBridge, preferLoopbackUnifiedEngine, let account = credentialAccount {
-            let loopbackData = try await ObserverHostChannel.requestViaLoopback(
-                baseURL: activeBaseURL,
-                account: account,
-                method: method,
-                path: path,
-                query: query,
-                body: body
-            )
-            return try Self.decodeJSON(T.self, from: loopbackData)
+            // Periodically self-heal back to direct Tailnet HTTPS so a transient network hiccup
+            // never permanently pins `preferLoopbackUnifiedEngine = true` on SSH subprocesses.
+            if let since = loopbackFallbackSince, Date().timeIntervalSince(since) >= 45 {
+                if await bootstrapHTTPSViaHostIfNeeded(force: true), !preferLoopbackUnifiedEngine {
+                    // Direct Tailnet HTTPS recovered; fall through to URLSession fast path.
+                } else {
+                    loopbackFallbackSince = Date()
+                }
+            }
+            if preferLoopbackUnifiedEngine {
+                let loopbackData = try await ObserverHostChannel.requestViaLoopback(
+                    baseURL: activeBaseURL,
+                    account: account,
+                    method: method,
+                    path: path,
+                    query: query,
+                    body: body
+                )
+                return try Self.decodeJSON(T.self, from: loopbackData)
+            }
         }
 
         // 1. Fast path: direct Tailnet HTTPS with stored or auto-bridged token.

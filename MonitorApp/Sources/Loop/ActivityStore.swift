@@ -211,7 +211,7 @@ final class ActivityStore: ObservableObject {
         persistSnapshotToCache()
         if hasTerminalMessage {
             terminalTailIncomplete = false
-            notice = nil
+            if notice != nil { notice = nil }
         } else if !terminalTailIncomplete, notice != nil {
             notice = nil
         }

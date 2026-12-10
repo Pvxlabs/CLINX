@@ -831,6 +831,16 @@ enum DispatchError: LocalizedError {
 }
 
 enum DispatchClient {
+    private static let sshControlArgs = [
+        "-o", "ControlMaster=auto",
+        "-o", "ControlPath=~/.ssh/cm-loop-%C",
+        "-o", "ControlPersist=120",
+    ]
+
+    private static func sshArgs(timeout: Int, alias: String, command: String) -> [String] {
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(timeout)"] + sshControlArgs + ["-T", alias, command]
+    }
+
     private static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
@@ -870,7 +880,7 @@ enum DispatchClient {
             case .ssh(let alias):
                 output = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-T", alias, script],
+                    arguments: sshArgs(timeout: 6, alias: alias, command: script),
                     stdinData: nil
                 )
             }
@@ -986,7 +996,7 @@ enum DispatchClient {
             case .ssh(let alias):
                 output = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-T", alias, command],
+                    arguments: sshArgs(timeout: 6, alias: alias, command: command),
                     stdinData: stdinPayload
                 )
             }
@@ -1051,7 +1061,7 @@ enum DispatchClient {
             case .ssh(let alias):
                 output = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-T", alias, cmd],
+                    arguments: sshArgs(timeout: 6, alias: alias, command: cmd),
                     stdinData: payload
                 )
             }
@@ -1115,7 +1125,7 @@ enum DispatchClient {
             case .ssh(let alias):
                 output = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-T", alias, cmd],
+                    arguments: sshArgs(timeout: 8, alias: alias, command: cmd),
                     stdinData: payload
                 )
             }
@@ -1202,7 +1212,7 @@ enum DispatchClient {
                 let remoteCmd = "set -e; dir=\"$HOME/.cache/loop-attachments/\(batchID)\"; mkdir -p \"$dir\"; tar -xf - -C \"$dir\"; printf 'REMOTE_DIR=%s\\n' \"$dir\""
                 let sshOut = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-T", alias, remoteCmd],
+                    arguments: sshArgs(timeout: 10, alias: alias, command: remoteCmd),
                     stdinData: archiveData
                 )
                 guard sshOut.status == 0 else {
@@ -1345,7 +1355,7 @@ enum DispatchClient {
             case .ssh(let alias):
                 output = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-T", alias, cmd],
+                    arguments: sshArgs(timeout: 8, alias: alias, command: cmd),
                     stdinData: payload
                 )
             }
@@ -1414,7 +1424,7 @@ enum DispatchClient {
             case .ssh(let alias):
                 output = runProcess(
                     executable: "/usr/bin/ssh",
-                    arguments: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-T", alias, cmd],
+                    arguments: sshArgs(timeout: 8, alias: alias, command: cmd),
                     stdinData: payload
                 )
             }
