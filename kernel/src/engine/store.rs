@@ -1122,6 +1122,13 @@ impl Store {
         Ok(handle)
     }
 
+/// SQL predicate restricting activity feed pagination to event kinds that
+/// `projection::activity_item` actually renders. Without this filter, bursts
+/// of non-rendered telemetry (such as `job.progress` ticks emitted while a
+/// background workload finishes after `provider.result`) can fill the entire
+/// `LIMIT 40` window and make a completed conversation appear blank.
+const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking','provider.assistant.message','provider.assistant.content','provider.assistant.tool_use','provider.user.tool_result','provider.user.message','provider.result','provider.error','provider.interrupted','provider.stalled','provider.session.init','provider.turn.accepted','task.started','execution.started','provider.tmux.started','provider.tmux.launch','provider.tmux.resume','provider.resume.fallback','provider.tmux.trust_accepted','provider.tmux.prompt_injected','provider.tmux.cancel_requested','provider.tmux.pane_dead','provider.tmux.unavailable','provider.hook.session_start','provider.hook.stop','engine.cancel.requested')";
+
     /// Newer activity events for an exact execution, oldest first.
     pub fn activity_after(
         &self,
@@ -1136,7 +1143,8 @@ impl Store {
             let mut statement = db(connection.prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM events \
                  WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
-                 ORDER BY seq ASC LIMIT ?4"
+                   AND {filter} \
+                 ORDER BY seq ASC LIMIT ?4", filter = Self::ACTIVITY_EVENT_KIND_FILTER
             )))?;
             let rows = db(statement.query_map(
                 params![task_ref, execution_ref, after_seq, (limit + 1) as i64],
@@ -1174,7 +1182,8 @@ impl Store {
             let mut statement = db(connection.prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM events \
                  WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
-                 ORDER BY seq DESC LIMIT ?4"
+                   AND {filter} \
+                 ORDER BY seq DESC LIMIT ?4", filter = Self::ACTIVITY_EVENT_KIND_FILTER
             )))?;
             let rows = db(statement.query_map(
                 params![task_ref, execution_ref, before_seq, (limit + 1) as i64],
@@ -1212,7 +1221,8 @@ impl Store {
             let mut statement = db(connection.prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM events \
                  WHERE task_ref = ?1 AND execution_ref = ?2 \
-                 ORDER BY seq DESC LIMIT ?3"
+                   AND {filter} \
+                 ORDER BY seq DESC LIMIT ?3", filter = Self::ACTIVITY_EVENT_KIND_FILTER
             )))?;
             let rows = db(statement.query_map(
                 params![task_ref, execution_ref, (limit + 1) as i64],
