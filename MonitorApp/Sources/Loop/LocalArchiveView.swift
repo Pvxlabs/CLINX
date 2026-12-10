@@ -23,7 +23,7 @@ struct LocalArchiveView: View {
                     .frame(maxWidth: .infinity, minHeight: 88)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 2) {
                         ForEach(store.currentArchives.reversed()) { entry in
                             ArchiveRestoreRow(entry: entry) { store.restoreLocalArchive(entry.id) }
                         }

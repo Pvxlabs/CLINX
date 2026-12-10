@@ -145,6 +145,113 @@ final class ActivityLayoutTests: XCTestCase {
             }
         }
     }
+
+    func testFastScrollAcrossMultiTurnVariableHeightActivityViewNeverHangs() async throws {
+        let store = MonitorStore(service: SyntheticObserverService(scenario: .blocked))
+        await store.refresh()
+        let base = try XCTUnwrap(store.allTasks.first)
+        let longBody = (0..<4).map { idx in
+            "## 第 \(idx + 1) 阶段深度分析报告\n\n" + report
+        }.joined(separator: "\n\n")
+        let turns: [ObservedTask] = (0..<8).map { idx in
+            let ref = "tsk_fastscroll_\(idx)"
+            let exec = "exec_fastscroll_\(idx)"
+            ConversationTurnStore.shared.record(
+                taskRef: ref,
+                prompt: "请检查第 \(idx + 1) 阶段量化回测与延迟分布指标",
+                parentTaskID: idx == 0 ? nil : "tsk_fastscroll_\(idx - 1)",
+                host: "p620"
+            )
+            return ObservedTask(
+                schemaVersion: base.schemaVersion,
+                taskRef: ref,
+                executionRef: exec,
+                project: base.project,
+                title: "Fast Scroll Turn \(idx)",
+                host: base.host,
+                state: "COMPLETED",
+                stage: "COMPLETED",
+                executionState: "COMPLETED",
+                executionStage: "COMPLETED",
+                model: base.model,
+                reasoning: base.reasoning,
+                currentActivity: base.currentActivity,
+                blocker: nil,
+                timestamps: base.timestamps,
+                elapsedSeconds: 12,
+                codexRunning: false,
+                retryRequired: false,
+                mutationBoundary: base.mutationBoundary,
+                routing: base.routing,
+                phases: base.phases,
+                progressPercent: 100,
+                progressBasis: base.progressBasis,
+                recentEvents: base.recentEvents,
+                hostOperations: base.hostOperations,
+                hostOperationsHasMore: false,
+                finalResult: FinalResult(
+                    executionRef: exec,
+                    status: "PASS",
+                    summary: idx.isMultiple(of: 2) ? longBody : "简短确认：阶段 \(idx) 已收敛。",
+                    validation: nil,
+                    blockers: nil,
+                    nextState: nil,
+                    receivedAt: base.timestamps.observedAt,
+                    changedFiles: nil,
+                    textTruncated: false,
+                    redaction: "NONE"
+                ),
+                artifacts: [],
+                artifactsStatus: base.artifactsStatus,
+                menuState: base.menuState
+            )
+        }
+
+        let activityView = ActivityView(
+            turns: turns,
+            threadIdentity: "tmux:p620:fastscroll",
+            service: nil
+        )
+        let hosting = NSHostingView(rootView: activityView)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.contentView = nil }
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findScrollView(in root: NSView) -> NSScrollView? {
+            if let sv = root as? NSScrollView { return sv }
+            for sub in root.subviews {
+                if let found = findScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let scrollView = try XCTUnwrap(findScrollView(in: hosting))
+        let docView = try XCTUnwrap(scrollView.documentView)
+        let maxY = max(0, docView.bounds.height - scrollView.contentView.bounds.height)
+        XCTAssertGreaterThan(maxY, 1000)
+
+        let start = ContinuousClock.now
+        let targets: [CGFloat] = [maxY, 0, maxY * 0.75, maxY * 0.15, maxY, 0, maxY * 0.5, maxY, 0]
+        for i in 0..<45 {
+            let y = targets[i % targets.count]
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scrollView)
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        }
+        let elapsed = start.duration(to: .now)
+        print("FAST_SCROLL_45_JUMPS_METRIC elapsed=\(elapsed) docHeight=\(docView.bounds.height)")
+        XCTAssertLessThan(elapsed, .seconds(1.2), "Fast scrolling must never enter a transaction flush loop")
+    }
 }
 
 private struct TranscriptFrames: PreferenceKey {

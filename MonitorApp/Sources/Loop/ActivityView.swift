@@ -237,13 +237,17 @@ private struct ActivityContentView: View {
     @StateObject private var coordinator = ThreadActivityCoordinator()
     @ObservedObject private var turnMetaStore = ConversationTurnStore.shared
 
+    private static let initialVisibleRowLimit = 36
+    private static let visibleRowStep = 36
+
     @State private var following = true
     @State private var newActivity = false
     @State private var loadingEarlier = false
     @State private var scrollScheduled = false
     @State private var bottomScrollSignal = 0
-    /// Held at the thread level (outside `LazyVStack`) so expanding a raw log,
-    /// unfolded middle actions, or completed plan checklist never resets on live stream ticks.
+    @State private var visibleRowLimit = ActivityContentView.initialVisibleRowLimit
+    /// Held at the thread level so expanding a raw log, unfolded middle actions,
+    /// or completed plan checklist never resets on live stream ticks.
     @State private var expandedGroupIDs: Set<String> = []
     @State private var unfoldedGroupIDs: Set<String> = []
     @State private var expandedThoughtIDs: Set<String> = []
@@ -381,12 +385,17 @@ private struct ActivityContentView: View {
         GeometryReader { viewport in
             let detailMaxHeight = max(130, min(250, floor(viewport.size.height * 0.25)))
             let paneWidth = max(220, viewport.size.width)
+            let paneHeight = max(1, viewport.size.height)
             scrollRegion(
                 sections: sections,
                 signature: signature,
                 detailMaxHeight: detailMaxHeight,
-                paneWidth: paneWidth
+                paneWidth: paneWidth,
+                paneHeight: paneHeight
             )
+        }
+        .onChange(of: threadIdentity) { _ in
+            visibleRowLimit = Self.initialVisibleRowLimit
         }
         .task(id: sectionsBuildKey) {
             syncTurnsAndRefresh()
@@ -400,7 +409,8 @@ private struct ActivityContentView: View {
         sections: [RenderedTurnSection],
         signature: String,
         detailMaxHeight: CGFloat,
-        paneWidth: CGFloat
+        paneWidth: CGFloat,
+        paneHeight: CGFloat
     ) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -411,6 +421,7 @@ private struct ActivityContentView: View {
                     proxy: proxy
                 )
             }
+            .frame(width: max(1, paneWidth), height: paneHeight)
             .contextMenu {
                 Button("复制全部对话") {
                     let fullText = copyableThreadText(sections: sections)
@@ -598,9 +609,60 @@ private struct ActivityContentView: View {
             160,
             min(ActivityMarkdownView.readingWidth, floor(paneWidth - horizontalPadding * 2))
         )
-        let rows = flattenRows(from: sections)
+        let allRows = flattenRows(from: sections)
+        let hiddenRowCount = max(0, allRows.count - visibleRowLimit)
+        let rows = hiddenRowCount > 0 ? Array(allRows.suffix(visibleRowLimit)) : allRows
+        let anchorID = rows.first?.id
 
-        return LazyVStack(alignment: .leading, spacing: 14) {
+        // Deterministic `VStack` (instead of `LazyVStack`) paired with static GPU-cached
+        // `IntrinsicTextHostView` layers completely eliminates macOS 26 `LazySubviewPlacements`
+        // <-> `LazyLayoutCacheItem.AllItemsPhaseMutation` fast-scroll transaction deadlocks.
+        return VStack(alignment: .leading, spacing: 14) {
+            if hiddenRowCount > 0 {
+                Button {
+                    following = false
+                    loadingEarlier = true
+                    let targetAnchor = anchorID
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    tx.animation = nil
+                    withTransaction(tx) {
+                        visibleRowLimit += Self.visibleRowStep
+                    }
+                    DispatchQueue.main.async {
+                        if let targetAnchor {
+                            var scrollTx = Transaction()
+                            scrollTx.disablesAnimations = true
+                            scrollTx.animation = nil
+                            withTransaction(scrollTx) {
+                                proxy.scrollTo(targetAnchor, anchor: .top)
+                            }
+                        }
+                        loadingEarlier = false
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("展开更早的 \(hiddenRowCount) 条对话内容")
+                            .font(DS.Font.meta)
+                    }
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(DS.Palette.surfaceSecondary.opacity(0.75))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(DS.Palette.border, lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            }
+
             ForEach(rows) { row in
                 flattenedRowView(
                     row,
@@ -622,7 +684,7 @@ private struct ActivityContentView: View {
         .transaction { $0.animation = nil }
         .background(ActivityScrollObserver(bottomSignal: bottomScrollSignal) { atBottom in
             if following != atBottom { following = atBottom }
-            if atBottom { newActivity = false }
+            if atBottom && newActivity { newActivity = false }
         })
     }
 
@@ -2173,6 +2235,8 @@ private struct ActivityScrollObserver: NSViewRepresentable {
         var changed: ((Bool) -> Void)?
         private var observer: NSObjectProtocol?
         private var transition = ActivityScrollTransition()
+        private var pendingValue: Bool?
+        private var deliveryScheduled = false
         private var lastBottomSignal: Int?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -2186,7 +2250,18 @@ private struct ActivityScrollObserver: NSViewRepresentable {
                 object: scroll, queue: .main) { [weak self, weak scroll] _ in
                     guard let self, let scroll, let document = scroll.documentView else { return }
                     let bottom = document.bounds.maxY - scroll.contentView.bounds.maxY < 72
-                    if let value = self.transition.update(bottom) { self.changed?(value) }
+                    guard let value = self.transition.update(bottom) else { return }
+                    self.pendingValue = value
+                    guard !self.deliveryScheduled else { return }
+                    self.deliveryScheduled = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.deliveryScheduled = false
+                        if let latest = self.pendingValue {
+                            self.pendingValue = nil
+                            self.changed?(latest)
+                        }
+                    }
                 }
             if lastBottomSignal != nil { scrollToBottomImmediate() }
         }

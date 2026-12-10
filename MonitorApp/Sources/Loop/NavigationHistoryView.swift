@@ -24,7 +24,7 @@ struct NavigationHistoryView: View {
                     .padding(12)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(visits, id: \.element.id) { index, entry in
                             let task = store.allTasks.first { $0.taskRef == entry.taskRef }
                             HistoryRow(entry: entry, title: task.map { store.threadTitle(for: $0) } ?? entry.title,

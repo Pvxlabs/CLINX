@@ -876,7 +876,7 @@ private struct ArchivedPaneView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 2) {
                         ForEach(archives) { entry in
                             ArchivedListRow(
                                 entry: entry,

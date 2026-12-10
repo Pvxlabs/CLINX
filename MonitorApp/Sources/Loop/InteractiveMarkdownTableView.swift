@@ -748,15 +748,9 @@ private struct InteractiveTableDataCell: View {
                     }
                     if let num = cell.numericValue, column.showDataBar, column.maxAbs > 0 {
                         let fraction = min(1.0, max(0.03, abs(num) / column.maxAbs))
-                        GeometryReader { proxy in
-                            HStack(spacing: 0) {
-                                Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(barColor(for: num))
-                                    .frame(width: max(3, (proxy.size.width - 12) * fraction))
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
+                        TrailingDataBarLayout(fraction: fraction) {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(barColor(for: num))
                         }
                         .allowsHitTesting(false)
                     }
@@ -994,5 +988,29 @@ private struct InteractiveTableChartView: View {
             return String(format: "%.1f", value)
         }
         return String(format: "%.2f", value)
+    }
+}
+
+/// Zero-`GeometryReader` value-type layout placing a trailing proportional data bar
+/// inside a table cell without creating child geometry subgraphs.
+private struct TrailingDataBarLayout: Layout {
+    let fraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let bar = subviews.first else { return }
+        let horizontalInset: CGFloat = 6
+        let verticalInset: CGFloat = 4
+        let availableWidth = max(0, bounds.width - horizontalInset * 2)
+        let barWidth = min(availableWidth, max(3, floor(availableWidth * fraction)))
+        let barHeight = max(0, bounds.height - verticalInset * 2)
+        bar.place(
+            at: CGPoint(x: bounds.maxX - horizontalInset - barWidth, y: bounds.minY + verticalInset),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: barWidth, height: barHeight)
+        )
     }
 }

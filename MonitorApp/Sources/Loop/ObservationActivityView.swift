@@ -8,7 +8,7 @@ struct ObservationActivityView: View {
     /// Only the newest updates are materialised by default. A ten-hour
     /// session's history is paged in on demand instead of building one
     /// MarkdownUI row per event when the section is expanded.
-    @State private var visibleUpdates = 80
+    @State private var visibleUpdates = 25
 
     init(observationID: String, service: (any NetworkObservationServing)?) {
         self.observationID = observationID
@@ -32,7 +32,7 @@ struct ObservationActivityView: View {
                 let horizontalPadding: CGFloat = geo.size.width < 640 ? 20 : 32
                 let contentWidth = max(160, min(ActivityMarkdownView.readingWidth, floor(geo.size.width - horizontalPadding * 2)))
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 24) {
                         if let error = feed.error {
                             Text(error).foregroundStyle(DS.Palette.textSecondary)
                         }
@@ -63,15 +63,13 @@ struct ObservationActivityView: View {
                             .buttonStyle(.plain)
                             .accessibilityValue(updatesExpanded ? "Expanded" : "Collapsed")
                             if updatesExpanded {
-                                // Direct lazy children: a nested eager stack would lay out
-                                // every Markdown table even when it is off screen.
                                 ForEach(feed.renderedHistory.updates.suffix(visibleUpdates)) { entry in
                                     RecordedObservationUpdateView(entry: entry).equatable()
                                 }
                                 if feed.renderedHistory.updates.count > visibleUpdates ||
                                     feed.activityCursor != nil {
                                     Button("Load earlier updates") {
-                                        visibleUpdates = min(400, visibleUpdates + 50)
+                                        visibleUpdates = min(400, visibleUpdates + 30)
                                         Task { await feed.loadActivity() }
                                     }
                                     .buttonStyle(.plain).foregroundStyle(DS.Palette.accent)
@@ -91,6 +89,7 @@ struct ObservationActivityView: View {
                     .padding(.horizontal, horizontalPadding).padding(.top, 20).padding(.bottom, 32)
                     .frame(maxWidth: .infinity)
                 }
+                .frame(width: max(1, geo.size.width), height: max(1, geo.size.height))
             }
         }
         .task {
