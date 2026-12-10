@@ -74,5 +74,25 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 900), 360)
         XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 600), 288)
         XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 240), 160)
+
+        // Short lists hug their measured content height without dead vertical space.
+        XCTAssertEqual(
+            ManagedJobsPanelView<EmptyView>.resolvedExpandedHeight(contentHeight: 154, jobCount: 4, maxHeight: 360),
+            154
+        )
+        // Long lists cap cleanly at maxHeight and scroll.
+        XCTAssertEqual(
+            ManagedJobsPanelView<EmptyView>.resolvedExpandedHeight(contentHeight: 540, jobCount: 14, maxHeight: 360),
+            360
+        )
+        // Pre-measurement first-frame estimate stays compact for small lists and capped for large lists.
+        XCTAssertEqual(
+            ManagedJobsPanelView<EmptyView>.resolvedExpandedHeight(contentHeight: 0, jobCount: 4, maxHeight: 360),
+            154
+        )
+        XCTAssertEqual(
+            ManagedJobsPanelView<EmptyView>.resolvedExpandedHeight(contentHeight: 0, jobCount: 15, maxHeight: 360),
+            360
+        )
     }
 }

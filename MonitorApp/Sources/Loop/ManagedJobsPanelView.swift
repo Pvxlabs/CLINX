@@ -29,6 +29,7 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
 
     @State private var expanded = false
     @State private var showSupersededRetries = false
+    @State private var expandedContentHeight: CGFloat = 0
     @State private var cancelTarget: ManagedJob?
     @State private var cancelling: Set<String> = []
     @State private var cancelError: String?
@@ -98,6 +99,22 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
     static func clampedExpandedHeight(forPaneHeight paneHeight: CGFloat) -> CGFloat {
         guard paneHeight > 0 else { return maxExpandedListHeight }
         return min(maxExpandedListHeight, max(160, floor(paneHeight * 0.48)))
+    }
+
+    /// Resolves the actual expanded job list height so short lists fit tightly
+    /// without dead vertical space while long lists cap at `maxHeight` and scroll.
+    static func resolvedExpandedHeight(
+        contentHeight: CGFloat,
+        jobCount: Int,
+        maxHeight: CGFloat
+    ) -> CGFloat {
+        let cap = max(44, maxHeight)
+        if contentHeight > 0 {
+            return min(ceil(contentHeight), cap)
+        }
+        let rows = max(1, jobCount)
+        let estimated = CGFloat(rows) * 34 + CGFloat(max(0, rows - 1)) * 6
+        return min(estimated, cap)
     }
 
     private static func normalizedRetryKey(_ job: ManagedJob) -> String {
@@ -323,32 +340,41 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
         .padding(.horizontal, 2)
     }
 
+    private var resolvedExpandedListHeight: CGFloat {
+        Self.resolvedExpandedHeight(
+            contentHeight: expandedContentHeight,
+            jobCount: displayJobs.count,
+            maxHeight: maxExpandedHeight
+        )
+    }
+
+    private var expandedNeedsScroll: Bool {
+        expandedContentHeight > maxExpandedHeight + 1
+    }
+
     @ViewBuilder
     private var expandedJobsContainer: some View {
-        // Adapt naturally to the height needed by the current jobs while capping
-        // the drawer height so the conversation underneath stays reachable.
-        if displayJobs.count > 6 {
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    expandedJobsRows
-                }
-                .padding(.trailing, 4)
+        // Measure the intrinsic job list height and size the scroll container to match
+        // tightly (zero top/bottom dead space), capping at `maxExpandedHeight` so long
+        // lists scroll without taking over the pane.
+        ScrollView(.vertical, showsIndicators: expandedNeedsScroll) {
+            VStack(alignment: .leading, spacing: 6) {
+                expandedJobsRows
             }
-            .frame(height: maxExpandedHeight)
-        } else {
-            ViewThatFits(in: .vertical) {
-                VStack(alignment: .leading, spacing: 8) {
-                    expandedJobsRows
+            .padding(.trailing, expandedNeedsScroll ? 4 : 0)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                ceil(proxy.size.height)
+            } action: { newHeight in
+                if newHeight > 0, abs(expandedContentHeight - newHeight) > 0.5 {
+                    expandedContentHeight = newHeight
                 }
-                ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        expandedJobsRows
-                    }
-                    .padding(.trailing, 4)
-                }
-                .frame(height: maxExpandedHeight)
             }
-            .frame(maxHeight: maxExpandedHeight)
+        }
+        .scrollDisabled(!expandedNeedsScroll)
+        .frame(height: resolvedExpandedListHeight, alignment: .top)
+        .onChange(of: expanded) { _, isExpanded in
+            if !isExpanded { expandedContentHeight = 0 }
         }
     }
 
