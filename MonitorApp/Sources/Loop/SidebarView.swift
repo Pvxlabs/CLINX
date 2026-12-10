@@ -571,7 +571,7 @@ private struct SidebarThreadRow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, indent)
-                .padding(.trailing, hovering && canArchive ? 2 : 8)
+                .padding(.trailing, canArchive ? 2 : 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: DS.Metric.sidebarRowHeight)
                 .contentShape(Rectangle())
@@ -579,22 +579,28 @@ private struct SidebarThreadRow: View {
             .buttonStyle(.plain)
             .focusable(false)
 
-            if hovering && canArchive {
-                Button(action: onArchive) {
-                    Image(systemName: "archivebox")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(archiveHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+            if canArchive {
+                if hovering {
+                    Button(action: onArchive) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(archiveHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                            .frame(width: 20, height: 20)
+                            .background(RoundedRectangle(cornerRadius: 4)
+                                .fill(archiveHovering ? DS.Palette.surfaceSecondary : Color.clear))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .onHover { archiveHovering = $0 }
+                    .padding(.trailing, 4)
+                    .help("归档会话")
+                    .accessibilityLabel("归档会话")
+                } else {
+                    Color.clear
                         .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 4)
-                            .fill(archiveHovering ? DS.Palette.surfaceSecondary : Color.clear))
-                        .contentShape(Rectangle())
+                        .padding(.trailing, 4)
                 }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .onHover { archiveHovering = $0 }
-                .padding(.trailing, 4)
-                .help("归档会话")
-                .accessibilityLabel("归档会话")
             }
         }
         .frame(height: DS.Metric.sidebarRowHeight)

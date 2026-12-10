@@ -157,7 +157,7 @@ final class MonitorStore: ObservableObject {
     private static let dismissedArchivesKey = "monitor.dismissedArchives.v1"
     private static let archiveMigrationKey = "monitor.archives.migrated.v1."
     private static let additionalNodesKey = "monitor.additionalNodes.v1"
-    private static let derivedTitlesKey = "monitor.derivedTitles.v1"
+    private static let derivedTitlesKey = "monitor.derivedTitles.v2"
     private static let maxDerivedTitles = 300
 
     var activityService: (any ActivityServing)? { service as? any ActivityServing }

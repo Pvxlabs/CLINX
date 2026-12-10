@@ -152,11 +152,13 @@ struct MonitorRootView: View {
             }
             .frame(width: pinnedSidebar ? DS.Metric.workspaceSidebarWidth : nil, alignment: .leading)
 
-            // Main content zone: tabs start strictly at the main canvas left edge.
+            // Main content zone: Chrome-style tabs flush with toolbar active buttons (y = 9pt)
+            // and seamlessly joining the workspace canvas below.
             HStack(spacing: 0) {
                 WorkspaceTabStrip(store: store, workspace: workspace)
+                    .padding(.top, 9)
+                    .padding(.leading, 6)
                     .frame(maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 3)
 
                 WindowDragRegion()
                     .frame(minWidth: 36, maxWidth: .infinity, maxHeight: .infinity)

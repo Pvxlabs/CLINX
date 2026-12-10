@@ -1392,20 +1392,53 @@ struct UserMessageBubbleView: View {
 
     private var displayedText: String {
         guard shouldFoldByDefault && !isExpanded else { return text }
-        let slicedLines = Array(allLines.prefix(10)).joined(separator: "\n")
-        if slicedLines.count > 700 {
-            return String(slicedLines.prefix(700)) + "…"
+        return Self.previewText(for: text)
+    }
+
+    /// Slices a long Markdown prompt cleanly for the collapsed bubble state, closing any
+    /// unclosed fenced code block so the Markdown parser never swallows trailing content.
+    static func previewText(for text: String, maxLines: Int = 10, maxChars: Int = 700) -> String {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var sliced = Array(lines.prefix(maxLines)).joined(separator: "\n")
+        if sliced.count > maxChars {
+            sliced = String(sliced.prefix(maxChars))
         }
-        return slicedLines + "…"
+        let fenceCount = sliced.components(separatedBy: "\n").filter {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("```")
+        }.count
+        if fenceCount % 2 == 1 {
+            return sliced + "\n```\n…"
+        }
+        return sliced + "…"
+    }
+
+    static func hasMarkdownStructure(_ text: String) -> Bool {
+        if text.contains("**") || text.contains("`") || text.contains("```") {
+            return true
+        }
+        for rawLine in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("# ") || trimmed.hasPrefix("## ") || trimmed.hasPrefix("### ")
+                || trimmed.hasPrefix("> ") || trimmed.hasPrefix("|")
+                || SelectableMarkdownRenderer.parseListItem(rawLine) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     private var bubbleContentWidth: CGFloat {
+        let isRichOrMultiLine = displayedText.contains("\n") || Self.hasMarkdownStructure(displayedText)
         let font = SelectableMarkdownRenderer.baseFont(for: preferences.style)
         let widestLine = displayedText.components(separatedBy: .newlines)
             .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
             .max() ?? 40
-        let trailingReserve: CGFloat = maxContainerWidth < 560 ? 14 : 44
-        let maxAllowedInnerWidth = max(110, min(600, floor(maxContainerWidth - 28 - trailingReserve)))
+        let maxBubbleCap: CGFloat = isRichOrMultiLine ? 680 : 600
+        let trailingReserve: CGFloat = maxContainerWidth < 560 ? 14 : (isRichOrMultiLine ? 24 : 44)
+        let maxAllowedInnerWidth = max(110, min(maxBubbleCap, floor(maxContainerWidth - 28 - trailingReserve)))
+        if isRichOrMultiLine {
+            return min(maxAllowedInnerWidth, max(120, widestLine + 24))
+        }
         return min(maxAllowedInnerWidth, max(44, widestLine + 8))
     }
 
@@ -1426,13 +1459,10 @@ struct UserMessageBubbleView: View {
 
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
-                    SelectableInlineTextView(
-                        text: displayedText,
-                        style: preferences.style,
-                        monospaced: false
-                    )
-                    .frame(width: bubbleContentWidth, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                    ActivityMarkdownView(text: displayedText, compact: true)
+                        .equatable()
+                        .frame(width: bubbleContentWidth, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if shouldFoldByDefault {
                         HStack(spacing: 10) {

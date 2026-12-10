@@ -13,24 +13,26 @@ import MarkdownUI
 struct ActivityMarkdownView: View, Equatable {
     let text: String
     let prepared: MarkdownContent?
+    let compact: Bool
     private var preferences = TypographyPreferences()
 
-    init(text: String, prepared: MarkdownContent? = nil) {
+    init(text: String, prepared: MarkdownContent? = nil, compact: Bool = false) {
         self.text = text
         self.prepared = prepared
+        self.compact = compact
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.preferences.style == rhs.preferences.style
+        lhs.text == rhs.text && lhs.compact == rhs.compact && lhs.preferences.style == rhs.preferences.style
     }
 
     var body: some View {
         let blocks = ActivityMarkdownBlockParser.cachedBlocks(for: text)
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: compact ? 8 : 14) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .prose(let markdown):
-                    SelectableRichMarkdownView(text: markdown, style: preferences.style)
+                    SelectableRichMarkdownView(text: markdown, style: preferences.style, compact: compact)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .codeBlock(let language, let code):
                     if language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "loop-viz" {
@@ -1145,6 +1147,7 @@ struct SelectableInlineTextView: NSViewRepresentable {
 struct SelectableRichMarkdownView: NSViewRepresentable {
     let text: String
     let style: TypographyStyle
+    var compact: Bool = false
 
     func makeNSView(context: Context) -> IntrinsicTextHostView {
         let host = IntrinsicTextHostView()
@@ -1168,9 +1171,9 @@ struct SelectableRichMarkdownView: NSViewRepresentable {
     }
 
     private func apply(to host: IntrinsicTextHostView) {
-        let sig = "md3|\(style.rawSignature)|\(text)"
+        let sig = "md3|\(compact ? "c" : "n")|\(style.rawSignature)|\(text)"
         guard host.renderSignature != sig else { return }
-        let attributed = SelectableMarkdownRenderer.render(text, style: style)
+        let attributed = SelectableMarkdownRenderer.render(text, style: style, compact: compact)
         host.setAttributedText(attributed, signature: sig)
     }
 }
@@ -1328,17 +1331,17 @@ enum SelectableMarkdownRenderer {
         )
     }
 
-    static func render(_ markdown: String, style: TypographyStyle) -> NSAttributedString {
-        let cacheKey = "\(style.rawSignature)|\(markdown)" as NSString
+    static func render(_ markdown: String, style: TypographyStyle, compact: Bool = false) -> NSAttributedString {
+        let cacheKey = "\(compact ? "c" : "n")|\(style.rawSignature)|\(markdown)" as NSString
         if let cached = renderCache.object(forKey: cacheKey) {
             return cached
         }
-        let built = renderUncached(markdown, style: style)
+        let built = renderUncached(markdown, style: style, compact: compact)
         renderCache.setObject(built, forKey: cacheKey)
         return built
     }
 
-    private static func renderUncached(_ markdown: String, style: TypographyStyle) -> NSAttributedString {
+    private static func renderUncached(_ markdown: String, style: TypographyStyle, compact: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var idx = 0
@@ -1382,12 +1385,12 @@ enum SelectableMarkdownRenderer {
                 appendBlockSeparator()
                 let codeText = codeLines.joined(separator: "\n")
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.lineSpacing = 3.5
+                pStyle.lineSpacing = compact ? 3.0 : 3.5
                 pStyle.firstLineHeadIndent = 10
                 pStyle.headIndent = 10
                 pStyle.tailIndent = -10
-                pStyle.paragraphSpacingBefore = 6
-                pStyle.paragraphSpacing = 10
+                pStyle.paragraphSpacingBefore = compact ? 4 : 6
+                pStyle.paragraphSpacing = compact ? 6 : 10
                 let codeFont = NSFont.monospacedSystemFont(ofSize: max(10.5, style.monoSize - 2.0), weight: .regular)
                 let attr = NSAttributedString(string: codeText, attributes: [
                     .font: codeFont,
@@ -1408,17 +1411,31 @@ enum SelectableMarkdownRenderer {
             if let (level, headingText) = parseHeading(trimmed) {
                 idx += 1
                 appendBlockSeparator()
-                let scale: CGFloat = switch level {
-                case 1: 1.56
-                case 2: 1.40
-                case 3: 1.25
-                default: 1.16
+                let scale: CGFloat = if compact {
+                    switch level {
+                    case 1: 1.24
+                    case 2: 1.15
+                    case 3: 1.08
+                    default: 1.04
+                    }
+                } else {
+                    switch level {
+                    case 1: 1.56
+                    case 2: 1.40
+                    case 3: 1.25
+                    default: 1.16
+                    }
                 }
                 let weight: NSFont.Weight = level <= 2 ? .bold : .semibold
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.lineSpacing = 4
-                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : (level == 1 ? 24 : (level == 2 ? 22 : 18))
-                pStyle.paragraphSpacing = level <= 2 ? 10 : 8
+                pStyle.lineSpacing = compact ? 3 : 4
+                let beforeSpace: CGFloat = if compact {
+                    level == 1 ? 12 : (level == 2 ? 10 : 8)
+                } else {
+                    level == 1 ? 24 : (level == 2 ? 22 : 18)
+                }
+                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : beforeSpace
+                pStyle.paragraphSpacing = compact ? (level <= 2 ? 5 : 4) : (level <= 2 ? 10 : 8)
                 let attr = formatInline(
                     headingText,
                     style: style,
@@ -1441,13 +1458,13 @@ enum SelectableMarkdownRenderer {
                 idx += 1
                 appendBlockSeparator()
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.lineSpacing = 4
-                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : 18
-                pStyle.paragraphSpacing = 8
+                pStyle.lineSpacing = compact ? 3 : 4
+                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : (compact ? 10 : 18)
+                pStyle.paragraphSpacing = compact ? 4 : 8
                 let attr = formatInline(
                     "\(marker) \(boldHeading)",
                     style: style,
-                    fontSize: round(style.bodySize * 1.20),
+                    fontSize: round(style.bodySize * (compact ? 1.08 : 1.20)),
                     baseWeight: .semibold,
                     color: headingColor,
                     boldColor: headingColor,
@@ -1496,8 +1513,8 @@ enum SelectableMarkdownRenderer {
                 pStyle.firstLineHeadIndent = markerStart
                 pStyle.headIndent = textStart
                 pStyle.tabStops = [NSTextTab(textAlignment: .left, location: textStart, options: [:])]
-                pStyle.lineSpacing = max(4.5, style.paragraphSpacing + 0.8)
-                pStyle.paragraphSpacing = 7
+                pStyle.lineSpacing = compact ? max(3.5, style.paragraphSpacing * 0.75) : max(4.5, style.paragraphSpacing + 0.8)
+                pStyle.paragraphSpacing = compact ? 4 : 7
 
                 let prefixAttr = NSAttributedString(string: "\(marker)\t", attributes: [
                     .font: markerFont,
@@ -1536,7 +1553,7 @@ enum SelectableMarkdownRenderer {
                 pStyle.firstLineHeadIndent = 12
                 pStyle.headIndent = 12
                 pStyle.lineSpacing = max(3.5, style.paragraphSpacing)
-                pStyle.paragraphSpacing = 10
+                pStyle.paragraphSpacing = compact ? 6 : 10
                 let attr = formatInline(
                     quoteBody,
                     style: style,
@@ -1556,13 +1573,13 @@ enum SelectableMarkdownRenderer {
                 idx += 1
                 appendBlockSeparator()
                 let pStyle = NSMutableParagraphStyle()
-                pStyle.lineSpacing = 4
-                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : 18
-                pStyle.paragraphSpacing = 7
+                pStyle.lineSpacing = compact ? 3 : 4
+                pStyle.paragraphSpacingBefore = result.length == 0 ? 0 : (compact ? 10 : 18)
+                pStyle.paragraphSpacing = compact ? 4 : 7
                 let attr = formatInline(
                     standaloneTitle,
                     style: style,
-                    fontSize: round(style.bodySize * 1.18),
+                    fontSize: round(style.bodySize * (compact ? 1.08 : 1.18)),
                     baseWeight: .semibold,
                     color: headingColor,
                     boldColor: headingColor,
@@ -1593,8 +1610,8 @@ enum SelectableMarkdownRenderer {
             }
             appendBlockSeparator()
             let pStyle = NSMutableParagraphStyle()
-            pStyle.lineSpacing = max(4.5, style.paragraphSpacing + 1.0)
-            pStyle.paragraphSpacing = 11
+            pStyle.lineSpacing = compact ? max(3.5, style.paragraphSpacing * 0.80) : max(4.5, style.paragraphSpacing + 1.0)
+            pStyle.paragraphSpacing = compact ? 6 : 11
             let attr = formatInline(
                 paraLines.joined(separator: "\n"),
                 style: style,

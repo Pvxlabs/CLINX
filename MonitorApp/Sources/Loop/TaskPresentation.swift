@@ -116,10 +116,10 @@ enum RelativeTime {
 }
 
 /// Distills verbose prompts, summaries, and P620 external session placeholders
-/// (e.g. `pvxlabs「/dev/pts/8 · Claude」`) into concise, readable sidebar titles
-/// (~10 Chinese characters / 20 half-width visual units max).
+/// (e.g. `pvxlabs「/dev/pts/8 · Claude」`) into concise, semantic titles while letting
+/// the sidebar's actual width handle pixel-accurate tail truncation.
 enum TaskTitleFormatter {
-    static let maxVisualUnits = 20
+    static let maxVisualUnits = 44
 
     private static let distillCache: NSCache<NSString, NSString> = {
         let cache = NSCache<NSString, NSString>()
@@ -128,8 +128,13 @@ enum TaskTitleFormatter {
     }()
 
     private static let leadingFillerPrefixes: [String] = [
-        "请帮我", "请你帮我", "帮我", "请帮", "麻烦帮我", "麻烦你", "麻烦",
-        "请你", "请问", "我想让你", "我想", "我需要", "我们需要", "需要你", "需要",
+        "任务：", "任务:", "task:", "task：",
+        "目标：", "目标:", "主题：", "主题:", "标题：", "标题:",
+        "需求：", "需求:", "项目：", "项目:", "课题：", "课题:", "工单：", "工单:",
+        "请帮我", "请你帮我", "帮我看看", "帮我看下", "看看我们", "看一下", "看看", "帮我", "请帮",
+        "麻烦帮我", "麻烦你", "麻烦", "请你", "请问",
+        "我想让你", "我想", "我需要", "我们需要", "需要你", "需要",
+        "并且给出", "并且", "另外", "还有", "顺便", "以及",
         "接下来我们", "接下来", "现在我们", "现在", "继续", "好的，", "好的,", "好了，", "好了,",
         "please help me ", "help me ", "can you ", "could you ", "please ", "let's ", "lets ", "i want to ", "we need to "
     ]
@@ -316,8 +321,13 @@ enum TaskTitleFormatter {
         if lower.hasPrefix("---") || lower.hasPrefix("===") || lower.hasPrefix("```") { return true }
         if lower.hasPrefix("tool ·") || lower.hasPrefix("tool:") || lower.hasPrefix("tool result")
             || lower.hasPrefix("thinking") { return true }
-        let trivial = ["hi", "hello", "hey", "ok", "okay", "你好", "您好", "在吗", "继续", "执行", "好的"]
-        return trivial.contains(lower.trimmingCharacters(in: CharacterSet(charactersIn: " !！。.,，?？")))
+        let stripped = lower.trimmingCharacters(in: CharacterSet(charactersIn: " !！。.,，?？:："))
+        let trivial: Set<String> = [
+            "hi", "hello", "hey", "ok", "okay", "你好", "您好", "在吗", "继续", "执行", "好的",
+            "目标", "背景", "需求", "任务", "上下文", "说明", "概述", "范围", "背景与目标",
+            "goal", "objective", "background", "context", "task", "summary", "overview", "scope"
+        ]
+        return trivial.contains(stripped)
     }
 
     private static func stripLeadingFillers(_ text: String) -> String {
@@ -342,6 +352,16 @@ enum TaskTitleFormatter {
     }
 
     private static func extractCoreClause(_ text: String, maxUnits: Int) -> String {
+        // Always prefer the concise headline before an explicit title/subtitle separator
+        // (e.g. `Orion-MicroFM Stage 1 — 初始化研发主线...` -> `Orion-MicroFM Stage 1`).
+        for sep in [" — ", " —— ", "—", "——", " – ", " | ", " :: "] {
+            if let range = text.range(of: sep) {
+                let head = text[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+                if visualUnits(of: head) >= 4 {
+                    return head
+                }
+            }
+        }
         if visualUnits(of: text) <= maxUnits { return text }
         let sentenceSeps = CharacterSet(charactersIn: "。！？!?;；")
         if let firstSentence = text.components(separatedBy: sentenceSeps)
@@ -350,7 +370,7 @@ enum TaskTitleFormatter {
             if visualUnits(of: firstSentence) <= maxUnits {
                 return firstSentence
             }
-            // Try first comma clause inside a long sentence
+            // Try first comma/colon clause inside a long sentence
             let clauseSeps = CharacterSet(charactersIn: "，,：:")
             if let firstClause = firstSentence.components(separatedBy: clauseSeps)
                 .map({ $0.trimmingCharacters(in: .whitespaces) })

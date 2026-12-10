@@ -3,10 +3,12 @@ import SwiftUI
 
 // MARK: - Workspace tab strip
 
-/// Linear-style tab strip that lives in the window header, aligned with the canvas edge.
+/// Chrome-style tab strip living in the window header, top-aligned flush with the
+/// toolbar active buttons and seamlessly merging its active tab into the canvas below.
 struct WorkspaceTabStrip: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
+    @State private var hoveredTabID: UUID?
 
     init(store: MonitorStore, workspace: WorkspaceStore) {
         _store = ObservedObject(wrappedValue: store)
@@ -24,18 +26,141 @@ struct WorkspaceTabStrip: View {
     }
 
     private var tabRow: some View {
-        HStack(spacing: 5) {
-            ForEach(workspace.tabs) { tab in
+        let tabs = workspace.tabs
+        return HStack(spacing: -8) {
+            ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                let isActive = tab.id == workspace.activeTabID
+                let isHovered = tab.id == hoveredTabID
+                let nextTab = index + 1 < tabs.count ? tabs[index + 1] : nil
+                let showTrailingDivider: Bool = {
+                    guard let next = nextTab else { return false }
+                    if isActive || isHovered { return false }
+                    if next.id == workspace.activeTabID || next.id == hoveredTabID { return false }
+                    return true
+                }()
+
                 WorkspaceTabChip(
                     title: workspace.tabTitle(tab, store: store),
-                    isActive: tab.id == workspace.activeTabID,
+                    isActive: isActive,
                     hasSplit: tab.hasSplit,
-                    canClose: workspace.tabs.count > 1 || !tab.left.target.isNewChat || tab.hasSplit,
+                    canClose: tabs.count > 1 || !tab.left.target.isNewChat || tab.hasSplit,
+                    showTrailingDivider: showTrailingDivider,
                     onSelect: { workspace.selectTabAndSyncSettings(tab.id) },
-                    onClose: { workspace.closeTab(tab.id) }
+                    onClose: { workspace.closeTab(tab.id) },
+                    onHoverChanged: { inside in
+                        if inside {
+                            hoveredTabID = tab.id
+                        } else if hoveredTabID == tab.id {
+                            hoveredTabID = nil
+                        }
+                    }
                 )
+                .zIndex(isActive ? 2 : (isHovered ? 1 : 0))
             }
         }
+    }
+}
+
+/// Chrome-inspired tab silhouette: rounded top corners (`topRadius`) + outward concave
+/// bottom fillets (`bottomRadius`) that merge smoothly into the workspace canvas below.
+private struct ChromeTabShape: Shape {
+    var topRadius: CGFloat = 9
+    var bottomRadius: CGFloat = 8
+
+    func path(in rect: CGRect) -> Path {
+        let br = min(bottomRadius, rect.width / 4, rect.height / 2)
+        let tr = min(topRadius, (rect.width - 2 * br) / 2, rect.height - br)
+
+        var path = Path()
+        // Start at bottom-left wing tip
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        // Concave bottom-left fillet curving up into left side
+        path.addArc(
+            center: CGPoint(x: rect.minX, y: rect.maxY - br),
+            radius: br,
+            startAngle: .degrees(90),
+            endAngle: .degrees(0),
+            clockwise: true
+        )
+        // Left vertical edge up to top-left corner
+        path.addLine(to: CGPoint(x: rect.minX + br, y: rect.minY + tr))
+        // Top-left rounded corner
+        path.addArc(
+            center: CGPoint(x: rect.minX + br + tr, y: rect.minY + tr),
+            radius: tr,
+            startAngle: .degrees(180),
+            endAngle: .degrees(270),
+            clockwise: false
+        )
+        // Top edge
+        path.addLine(to: CGPoint(x: rect.maxX - br - tr, y: rect.minY))
+        // Top-right rounded corner
+        path.addArc(
+            center: CGPoint(x: rect.maxX - br - tr, y: rect.minY + tr),
+            radius: tr,
+            startAngle: .degrees(270),
+            endAngle: .degrees(0),
+            clockwise: false
+        )
+        // Right vertical edge down to bottom-right fillet
+        path.addLine(to: CGPoint(x: rect.maxX - br, y: rect.maxY - br))
+        // Concave bottom-right fillet curving out to bottom-right wing tip
+        path.addArc(
+            center: CGPoint(x: rect.maxX, y: rect.maxY - br),
+            radius: br,
+            startAngle: .degrees(180),
+            endAngle: .degrees(90),
+            clockwise: true
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Open-bottom outline tracing only the top, sides, and concave fillets of `ChromeTabShape`
+/// so the active tab joins the canvas surface without a horizontal seam line.
+private struct ChromeTabOutlineShape: Shape {
+    var topRadius: CGFloat = 9
+    var bottomRadius: CGFloat = 8
+
+    func path(in rect: CGRect) -> Path {
+        let br = min(bottomRadius, rect.width / 4, rect.height / 2)
+        let tr = min(topRadius, (rect.width - 2 * br) / 2, rect.height - br)
+
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addArc(
+            center: CGPoint(x: rect.minX, y: rect.maxY - br),
+            radius: br,
+            startAngle: .degrees(90),
+            endAngle: .degrees(0),
+            clockwise: true
+        )
+        path.addLine(to: CGPoint(x: rect.minX + br, y: rect.minY + tr))
+        path.addArc(
+            center: CGPoint(x: rect.minX + br + tr, y: rect.minY + tr),
+            radius: tr,
+            startAngle: .degrees(180),
+            endAngle: .degrees(270),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - br - tr, y: rect.minY))
+        path.addArc(
+            center: CGPoint(x: rect.maxX - br - tr, y: rect.minY + tr),
+            radius: tr,
+            startAngle: .degrees(270),
+            endAngle: .degrees(0),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - br, y: rect.maxY - br))
+        path.addArc(
+            center: CGPoint(x: rect.maxX, y: rect.maxY - br),
+            radius: br,
+            startAngle: .degrees(180),
+            endAngle: .degrees(90),
+            clockwise: true
+        )
+        return path
     }
 }
 
@@ -44,59 +169,86 @@ private struct WorkspaceTabChip: View {
     let isActive: Bool
     let hasSplit: Bool
     let canClose: Bool
+    let showTrailingDivider: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
+    let onHoverChanged: (Bool) -> Void
 
     @State private var hovering = false
     @State private var closeHovering = false
+    @Environment(\.displayScale) private var displayScale
+
+    private static let fixedWidth: CGFloat = 210
+    private static let tabHeight: CGFloat = 35
+    private var hairlineWidth: CGFloat { 1 / max(displayScale, 1) }
 
     var body: some View {
-        HStack(spacing: 6) {
-            if hasSplit {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(DS.Palette.textTertiary)
+        ZStack {
+            if isActive {
+                ChromeTabShape(topRadius: 9, bottomRadius: 8)
+                    .fill(DS.Palette.surface)
+                    .padding(.bottom, -1)
+                ChromeTabOutlineShape(topRadius: 9, bottomRadius: 8)
+                    .stroke(DS.Palette.border, lineWidth: hairlineWidth)
+            } else if hovering {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .padding(.horizontal, 9)
+                    .padding(.top, 1)
+                    .padding(.bottom, 5)
             }
-            Text(title)
-                .interfaceFont(size: 12.5, weight: isActive ? .medium : .regular)
-                .foregroundStyle(isActive ? DS.Palette.textPrimary : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 188, alignment: .leading)
-            if hovering && canClose {
+
+            HStack(spacing: 5) {
+                if hasSplit {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                Text(title)
+                    .interfaceFont(size: 12.5, weight: isActive ? .medium : .regular)
+                    .foregroundStyle(isActive ? DS.Palette.textPrimary : (hovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, isActive ? 1 : 3)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .overlay(alignment: .trailing) {
+            if (isActive || hovering) && canClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(closeHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
-                        .frame(width: 15, height: 15)
+                        .frame(width: 16, height: 16)
                         .background(
                             Circle()
-                                .fill(closeHovering ? Color.primary.opacity(0.08) : Color.clear)
+                                .fill(closeHovering ? Color.primary.opacity(0.10) : Color.clear)
                         )
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
                 .onHover { closeHovering = $0 }
+                .padding(.trailing, 14)
+                .padding(.bottom, isActive ? 1 : 3)
                 .help("关闭标签页")
+            } else if showTrailingDivider {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(width: 1, height: 15)
+                    .padding(.trailing, 4)
+                    .padding(.bottom, 3)
+                    .allowsHitTesting(false)
             }
         }
-        .padding(.horizontal, 11)
-        .frame(height: 31)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isActive ? DS.Palette.surface
-                               : Color.primary.opacity(hovering ? 0.055 : 0.02))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isActive ? DS.Palette.border : (hovering ? DS.Palette.border.opacity(0.6) : Color.clear), lineWidth: 1)
-        )
+        .frame(width: Self.fixedWidth, height: Self.tabHeight)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .onHover { inside in
             hovering = inside
             if !inside { closeHovering = false }
+            onHoverChanged(inside)
         }
         .help(title)
     }
