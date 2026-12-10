@@ -279,10 +279,7 @@ struct WorkspacePaneView: View {
                     )
                 )
 
-            if let latest = resolvedTask {
-                floatingTopControls(latest: latest)
-                    .opacity(isDimmed ? 0.78 : 1.0)
-            } else if isSplit {
+            if resolvedTask == nil && isSplit {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     GlassEffectContainer(spacing: 8) {
@@ -323,49 +320,44 @@ struct WorkspacePaneView: View {
         .glassEffect(.regular, in: .capsule)
     }
 
-    private func floatingTopControls(latest: ObservedTask) -> some View {
+    private func topControlCluster(latest: ObservedTask) -> some View {
         let turns = store.conversationTurns(for: latest)
         let root = turns.first ?? latest
         let threadID = store.threadIdentity(for: latest)
 
-        return HStack(spacing: 8) {
-            Spacer(minLength: 0)
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if let originTitle = turnMetaStore.geminiOrigin(for: threadID) {
+                    geminiButton(latest: latest, root: root, threadID: threadID,
+                                 turnCount: turns.count, originTitle: originTitle)
+                }
 
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    if let originTitle = turnMetaStore.geminiOrigin(for: threadID) {
-                        geminiButton(latest: latest, root: root, threadID: threadID,
-                                     turnCount: turns.count, originTitle: originTitle)
+                frostedControlPill {
+                    PaneFloatingIconButton(
+                        systemName: "list.bullet",
+                        iconSize: 12,
+                        active: infoOpen,
+                        help: "摘要 · Git 与 Worktree"
+                    ) {
+                        focusWithoutAnimation()
+                        originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
+                        infoOpen.toggle()
+                    }
+                    .nativeFloatingPopover(isPresented: $infoOpen, preferredEdge: .minY) {
+                        TaskSummaryPopoverView(
+                            latest: latest,
+                            threadID: threadID,
+                            originDraft: $originDraft,
+                            onSaveOrigin: { turnMetaStore.setGeminiOrigin($0, for: threadID) },
+                            onCopy: { copyToPasteboard($0) }
+                        )
                     }
 
-                    frostedControlPill {
-                        PaneFloatingIconButton(
-                            systemName: "list.bullet",
-                            iconSize: 12,
-                            active: infoOpen,
-                            help: "摘要 · Git 与 Worktree"
-                        ) {
-                            focusWithoutAnimation()
-                            originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
-                            infoOpen.toggle()
-                        }
-                        .nativeFloatingPopover(isPresented: $infoOpen, preferredEdge: .minY) {
-                            TaskSummaryPopoverView(
-                                latest: latest,
-                                threadID: threadID,
-                                originDraft: $originDraft,
-                                onSaveOrigin: { turnMetaStore.setGeminiOrigin($0, for: threadID) },
-                                onCopy: { copyToPasteboard($0) }
-                            )
-                        }
-
-                        splitControlButtons
-                    }
+                    splitControlButtons
                 }
             }
         }
-        .padding(.top, 10)
-        .padding(.trailing, 14)
+        .opacity(isDimmed ? 0.78 : 1.0)
     }
 
     @ViewBuilder
@@ -489,34 +481,44 @@ struct WorkspacePaneView: View {
             return order.compactMap { byRef[$0] }
         }()
 
-        return VStack(spacing: 0) {
-            if let blocker = latest.blocker {
-                BlockerPanelView(task: latest, status: latest.monitorStatus, blocker: blocker)
-                    .padding(.horizontal, 16)
+        let hasTopBanners = latest.blocker != nil || !threadJobs.isEmpty
+
+        return ZStack(alignment: .topTrailing) {
+            VStack(spacing: 0) {
+                if hasTopBanners {
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(spacing: 8) {
+                            if let blocker = latest.blocker {
+                                BlockerPanelView(task: latest, status: latest.monitorStatus, blocker: blocker)
+                                    .saturation(isDimmed ? 0.35 : 1.0)
+                                    .opacity(isDimmed ? 0.50 : 1.0)
+                            }
+
+                            if !threadJobs.isEmpty {
+                                ManagedJobsPanelView(jobs: threadJobs, onCancel: { job in
+                                    let target = dispatch.targetForTask(latest)
+                                    let message = await ManagedJobCancellation.cancel(job, on: target)
+                                    await store.refresh()
+                                    return message
+                                })
+                                .saturation(isDimmed ? 0.35 : 1.0)
+                                .opacity(isDimmed ? 0.50 : 1.0)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        topControlCluster(latest: latest)
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 14)
                     .padding(.top, 10)
                     .padding(.bottom, 4)
-                    .saturation(isDimmed ? 0.35 : 1.0)
-                    .opacity(isDimmed ? 0.50 : 1.0)
-            }
+                }
 
-            if !threadJobs.isEmpty {
-                ManagedJobsPanelView(jobs: threadJobs, onCancel: { job in
-                    let target = dispatch.targetForTask(latest)
-                    let message = await ManagedJobCancellation.cancel(job, on: target)
-                    await store.refresh()
-                    return message
-                })
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 4)
-                .saturation(isDimmed ? 0.35 : 1.0)
-                .opacity(isDimmed ? 0.50 : 1.0)
-            }
-
-            if let id = latest.observationId {
-                ObservationActivityView(observationID: id, service: store.observationService)
-                    .id(store.activitySource + id)
-            } else {
+                if let id = latest.observationId {
+                    ObservationActivityView(observationID: id, service: store.observationService)
+                        .id(store.activitySource + id)
+                } else {
                 ActivityView(
                     turns: turns,
                     threadIdentity: threadID,
@@ -560,6 +562,13 @@ struct WorkspacePaneView: View {
                 onFocus: { workspace.focus(side) }
             )
             .id(threadID)
+            }
+
+            if !hasTopBanners {
+                topControlCluster(latest: latest)
+                    .padding(.top, 10)
+                    .padding(.trailing, 14)
+            }
         }
     }
 
