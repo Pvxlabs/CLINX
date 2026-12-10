@@ -250,6 +250,202 @@ enum MemoryNodeIdentity {
 
 enum MemoryMarkdownCodec {
     static let defaultMaxPromptChars = 3200
+    static let maxActiveEntriesPerFile = 160
+    static let promptHeader = "[Loop Shared Memory — cross-host decisions & research]"
+
+    static func sanitizeProject(_ raw: String) -> String {
+        let trimmedInput = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var mapped = ""
+        mapped.reserveCapacity(trimmedInput.count)
+        for scalar in trimmedInput.unicodeScalars {
+            if isASCIIAlphaNumeric(scalar) || scalar == "-" || scalar == "_" || scalar == "." {
+                mapped.unicodeScalars.append(scalar)
+            } else {
+                mapped.append("_")
+            }
+        }
+        let trimChars = CharacterSet(charactersIn: "._")
+        let trimmed = mapped.trimmingCharacters(in: trimChars)
+        if trimmed.isEmpty {
+            return "global"
+        }
+        return String(trimmed.unicodeScalars.prefix(64))
+    }
+
+    static func extractKeywords(_ prompt: String) -> [String] {
+        let stopWords: Set<String> = [
+            "the", "and", "for", "with", "that", "this", "from", "into", "have", "will", "just",
+            "check", "please", "help", "make", "need", "want", "look", "show", "run", "test", "code",
+            "file", "files", "update", "fix", "add", "remove", "change", "build"
+        ]
+        var out: [String] = []
+        var seen: Set<String> = []
+        var current = ""
+
+        func flush() {
+            let trimSet = CharacterSet(charactersIn: "-_.")
+            let token = current.trimmingCharacters(in: trimSet)
+            if !token.isEmpty {
+                let isCJK = token.unicodeScalars.contains(where: isCJKScalar)
+                let scalarLen = token.unicodeScalars.count
+                let lower = token.lowercased()
+                let valid = isCJK
+                    ? (2...12).contains(scalarLen)
+                    : ((3...32).contains(scalarLen) && !stopWords.contains(lower))
+                if valid && seen.insert(lower).inserted {
+                    out.append(token)
+                }
+            }
+            current.removeAll(keepingCapacity: true)
+        }
+
+        for scalar in prompt.unicodeScalars.prefix(600) {
+            if isASCIIAlphaNumeric(scalar) || scalar == "-" || scalar == "_" {
+                if current.unicodeScalars.contains(where: isCJKScalar) {
+                    flush()
+                }
+                current.unicodeScalars.append(scalar)
+            } else if isCJKScalar(scalar) {
+                if !current.isEmpty && !current.unicodeScalars.contains(where: isCJKScalar) {
+                    flush()
+                }
+                current.unicodeScalars.append(scalar)
+                if current.unicodeScalars.count >= 6 {
+                    flush()
+                }
+            } else {
+                flush()
+            }
+            if out.count >= 18 {
+                break
+            }
+        }
+        flush()
+        return out
+    }
+
+    static func renderPromptPreview(
+        entries: [MemoryEntryItem],
+        scope: MemoryScope,
+        query: String? = nil,
+        maxChars: Int = defaultMaxPromptChars
+    ) -> MemoryPromptPreview {
+        renderPromptPreview(
+            entries: entries,
+            project: scope.cliProjectArgument,
+            query: query,
+            maxChars: maxChars
+        )
+    }
+
+    static func renderPromptPreview(
+        entries: [MemoryEntryItem],
+        project: String?,
+        query: String? = nil,
+        maxChars: Int = defaultMaxPromptChars
+    ) -> MemoryPromptPreview {
+        let normalizedProject: String? = {
+            guard let raw = project?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  raw.caseInsensitiveCompare("global") != .orderedSame else {
+                return nil
+            }
+            return sanitizeProject(raw)
+        }()
+
+        var byID: [String: MemoryEntryItem] = [:]
+        for entry in entries where !entry.isArchived {
+            let matchesScope = entry.project == "global"
+                || (normalizedProject != nil && entry.project.caseInsensitiveCompare(normalizedProject!) == .orderedSame)
+            guard matchesScope else { continue }
+            if let existing = byID[entry.id] {
+                if compareLWW(entry, existing) == .orderedDescending {
+                    byID[entry.id] = entry
+                }
+            } else {
+                byID[entry.id] = entry
+            }
+        }
+
+        let queryTokens = query.map(extractKeywords)?.map { $0.lowercased() } ?? []
+        let ranked = byID.values
+            .filter { !$0.deleted }
+            .sorted { lhs, rhs in
+                let sl = relevanceScore(lhs, normalizedProject: normalizedProject, queryTokens: queryTokens)
+                let sr = relevanceScore(rhs, normalizedProject: normalizedProject, queryTokens: queryTokens)
+                if sl != sr { return sl > sr }
+                let updOrder = compareTimestamps(rhs.effectiveUpdatedAt, lhs.effectiveUpdatedAt)
+                if updOrder != .orderedSame { return updOrder == .orderedAscending }
+                let tsOrder = compareTimestamps(rhs.timestamp, lhs.timestamp)
+                if tsOrder != .orderedSame { return tsOrder == .orderedAscending }
+                return lhs.id < rhs.id
+            }
+
+        let activeCount = ranked.count
+        if ranked.isEmpty {
+            return MemoryPromptPreview(
+                renderedText: "",
+                usedChars: 0,
+                maxChars: maxChars,
+                activeCount: 0,
+                maxActiveEntries: maxActiveEntriesPerFile,
+                truncatedCount: 0,
+                includedIDs: [],
+                truncatedIDs: []
+            )
+        }
+
+        let headerChars = promptHeader.unicodeScalars.count
+        var lines = [promptHeader]
+        var used = headerChars
+        var includedIDs: [String] = []
+        var truncatedIDs: [String] = []
+        var saturated = maxChars <= headerChars
+
+        for entry in ranked {
+            if saturated || includedIDs.count >= maxActiveEntriesPerFile {
+                saturated = true
+                truncatedIDs.append(entry.id)
+                continue
+            }
+            let scopeLabel = entry.project == "global" ? "global" : "\(entry.project)/\(entry.bucket.rawValue)"
+            let line = "- [\(entry.shortDay) · \(entry.host) · \(scopeLabel)] \(entry.text)"
+            let lineChars = line.unicodeScalars.count
+            if used + 1 + lineChars > maxChars {
+                saturated = true
+                truncatedIDs.append(entry.id)
+                continue
+            }
+            used += 1 + lineChars
+            lines.append(line)
+            includedIDs.append(entry.id)
+        }
+
+        if includedIDs.isEmpty {
+            return MemoryPromptPreview(
+                renderedText: "",
+                usedChars: 0,
+                maxChars: maxChars,
+                activeCount: activeCount,
+                maxActiveEntries: maxActiveEntriesPerFile,
+                truncatedCount: truncatedIDs.count,
+                includedIDs: [],
+                truncatedIDs: truncatedIDs
+            )
+        }
+
+        let renderedText = lines.joined(separator: "\n")
+        return MemoryPromptPreview(
+            renderedText: renderedText,
+            usedChars: renderedText.unicodeScalars.count,
+            maxChars: maxChars,
+            activeCount: activeCount,
+            maxActiveEntries: maxActiveEntriesPerFile,
+            truncatedCount: truncatedIDs.count,
+            includedIDs: includedIDs,
+            truncatedIDs: truncatedIDs
+        )
+    }
 
     static func defaultMemoryRoot(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -519,6 +715,48 @@ enum MemoryMarkdownCodec {
         return s
     }
 
+    private static func compareTimestamps(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        if let ld = TimestampParser.date(from: lhs),
+           let rd = TimestampParser.date(from: rhs) {
+            if ld < rd { return .orderedAscending }
+            if ld > rd { return .orderedDescending }
+            return .orderedSame
+        }
+        if lhs < rhs { return .orderedAscending }
+        if lhs > rhs { return .orderedDescending }
+        return .orderedSame
+    }
+
+    private static func relevanceScore(
+        _ entry: MemoryEntryItem,
+        normalizedProject: String?,
+        queryTokens: [String]
+    ) -> Int {
+        var score = 0
+        if let normalizedProject,
+           entry.project.caseInsensitiveCompare(normalizedProject) == .orderedSame {
+            score += 20
+        }
+        if !queryTokens.isEmpty {
+            let hay = entry.text.lowercased()
+            let hits = queryTokens.filter { hay.contains($0) }.count
+            score += hits * 15
+        }
+        return score
+    }
+
+    private static func isASCIIAlphaNumeric(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (v >= 0x30 && v <= 0x39)
+            || (v >= 0x41 && v <= 0x5A)
+            || (v >= 0x61 && v <= 0x7A)
+    }
+
+    private static func isCJKScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF)
+    }
+
     private static func compareLWW(_ lhs: MemoryEntryItem, _ rhs: MemoryEntryItem) -> ComparisonResult {
         let ld = lhs.effectiveDate
         let rd = rhs.effectiveDate
@@ -616,6 +854,8 @@ enum MemoryInstructionMountService {
 
 @MainActor
 final class MemoryStore: ObservableObject {
+    typealias ProcessRunner = @Sendable (_ executable: String, _ arguments: [String], _ stdinData: Data?) -> (status: Int32, stdout: String, stderr: String)
+
     static let shared = MemoryStore()
 
     @Published private(set) var entries: [MemoryEntryItem] = []
@@ -624,29 +864,53 @@ final class MemoryStore: ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var isSyncing = false
     @Published private(set) var isMutating = false
-    @Published private(set) var isLoadingPreview = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var mountItems: [InstructionMountItem] = []
     @Published private(set) var localBinaryPath: String?
+    @Published private(set) var usingSSHRelayFallback = false
     @Published private(set) var localNodeLabel: String
     @Published private(set) var pendingUndoEntry: MemoryEntryItem?
 
+    private let customMemoryRootURL: URL?
+    private let mountHomeDirectory: URL
+    private let localBinaryResolver: @MainActor () -> String?
+    private let processRunner: ProcessRunner
+
+    private var activeScope: MemoryScope = .all
+    private var activeQuery: String = ""
     private var pollTask: Task<Void, Never>?
     private var undoClearTask: Task<Void, Never>?
 
-    init() {
-        self.localNodeLabel = MemoryNodeIdentity.detectLocalNodeLabel()
-        self.localBinaryPath = Self.resolveLocalSupervisorBinary()
-        self.mountItems = MemoryInstructionMountService.checkMounts()
-        self.entries = MemoryMarkdownCodec.scanEntries(root: MemoryMarkdownCodec.defaultMemoryRoot())
+    init(
+        memoryRoot: URL? = nil,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        localNodeLabel: String? = nil,
+        localBinaryResolver: (@MainActor () -> String?)? = nil,
+        processRunner: @escaping ProcessRunner = { DispatchClient.runProcess(executable: $0, arguments: $1, stdinData: $2) }
+    ) {
+        let resolvedBinaryFn = localBinaryResolver ?? { Self.resolveLocalSupervisorBinary() }
+        self.customMemoryRootURL = memoryRoot
+        self.mountHomeDirectory = homeDirectory
+        self.localBinaryResolver = resolvedBinaryFn
+        self.processRunner = processRunner
+        self.localNodeLabel = localNodeLabel ?? MemoryNodeIdentity.detectLocalNodeLabel()
+        self.localBinaryPath = resolvedBinaryFn()
+        self.mountItems = MemoryInstructionMountService.checkMounts(homeDirectory: homeDirectory)
+        let scanned = MemoryMarkdownCodec.scanEntries(root: memoryRoot ?? MemoryMarkdownCodec.defaultMemoryRoot())
+        self.entries = scanned
+        self.promptPreview = MemoryMarkdownCodec.renderPromptPreview(entries: scanned, scope: .all, query: "")
     }
 
     var memoryRootURL: URL {
-        MemoryMarkdownCodec.defaultMemoryRoot()
+        customMemoryRootURL ?? MemoryMarkdownCodec.defaultMemoryRoot()
     }
 
     var hasLocalSupervisor: Bool {
         localBinaryPath != nil
+    }
+
+    var isUsingLocalKernel: Bool {
+        hasLocalSupervisor && !usingSSHRelayFallback
     }
 
     var allMountsHealthy: Bool {
@@ -702,14 +966,16 @@ final class MemoryStore: ObservableObject {
 
     func startPolling(sshAlias: String, scope: MemoryScope, query: String) {
         stopPolling()
-        reloadFromDisk()
+        activeScope = scope
+        activeQuery = query
+        reloadFromDisk(scope: scope, query: query)
         pollTask = Task { [weak self] in
             guard let self else { return }
-            await self.syncNow(sshAlias: sshAlias, scope: scope, query: query)
+            await self.syncNow(sshAlias: sshAlias, scope: self.activeScope, query: self.activeQuery)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
                 if Task.isCancelled { break }
-                await self.syncNow(sshAlias: sshAlias, scope: scope, query: query, silent: true)
+                await self.syncNow(sshAlias: sshAlias, scope: self.activeScope, query: self.activeQuery, silent: true)
             }
         }
     }
@@ -719,15 +985,30 @@ final class MemoryStore: ObservableObject {
         pollTask = nil
     }
 
-    func reloadFromDisk() {
-        localBinaryPath = Self.resolveLocalSupervisorBinary()
-        mountItems = MemoryInstructionMountService.checkMounts()
-        entries = MemoryMarkdownCodec.scanEntries(root: memoryRootURL)
+    func reloadFromDisk(scope: MemoryScope? = nil, query: String? = nil) {
+        let resolvedScope = scope ?? activeScope
+        let resolvedQuery = query ?? activeQuery
+        activeScope = resolvedScope
+        activeQuery = resolvedQuery
+
+        let bin = localBinaryResolver()
+        let mounts = MemoryInstructionMountService.checkMounts(homeDirectory: mountHomeDirectory)
+        let scanned = MemoryMarkdownCodec.scanEntries(root: memoryRootURL)
+        let preview = MemoryMarkdownCodec.renderPromptPreview(
+            entries: scanned,
+            scope: resolvedScope,
+            query: resolvedQuery
+        )
+
+        localBinaryPath = bin
+        mountItems = mounts
+        entries = scanned
+        promptPreview = preview
     }
 
     func repairInstructionMounts() {
         do {
-            mountItems = try MemoryInstructionMountService.repairMounts()
+            mountItems = try MemoryInstructionMountService.repairMounts(homeDirectory: mountHomeDirectory)
             errorMessage = nil
         } catch {
             errorMessage = "挂载指令文件失败：\(error.localizedDescription)"
@@ -743,69 +1024,86 @@ final class MemoryStore: ObservableObject {
     // MARK: - Sync & Preview
 
     func syncNow(sshAlias: String, scope: MemoryScope, query: String, silent: Bool = false) async {
+        activeScope = scope
+        activeQuery = query
         guard !isSyncing else { return }
         if !silent { isSyncing = true }
         defer { if !silent { isSyncing = false } }
 
-        localBinaryPath = Self.resolveLocalSupervisorBinary()
+        let bin = localBinaryResolver()
         let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
 
         do {
-            if let bin = localBinaryPath {
+            var report: MemorySyncReport?
+            var usedFallback = (bin == nil)
+
+            if let bin {
+                let runner = processRunner
                 let output = await Task.detached(priority: .userInitiated) {
-                    DispatchClient.runProcess(
-                        executable: bin,
-                        arguments: ["memory-sync", "--peer", peer],
-                        stdinData: nil
-                    )
+                    runner(bin, ["memory-sync", "--peer", peer], nil)
                 }.value
-                guard output.status == 0 else {
+                if output.status == 0 {
+                    if let data = output.stdout.data(using: .utf8),
+                       let decoded = try? JSONDecoder().decode(MemorySyncReport.self, from: data) {
+                        report = decoded
+                    }
+                    usedFallback = false
+                } else if Self.isUnknownSubcommandError(stderr: output.stderr, stdout: output.stdout) {
+                    report = try await syncViaMergeStdin(sshAlias: peer)
+                    usedFallback = true
+                } else {
                     throw MemoryStoreError.commandFailed(output.stderr, output.status)
                 }
-                if let data = output.stdout.data(using: .utf8),
-                   let report = try? JSONDecoder().decode(MemorySyncReport.self, from: data) {
-                    lastSyncReport = report
-                }
             } else {
-                let report = try await syncViaMergeStdin(sshAlias: peer)
+                report = try await syncViaMergeStdin(sshAlias: peer)
+            }
+
+            let mounts = MemoryInstructionMountService.checkMounts(homeDirectory: mountHomeDirectory)
+            let scanned = MemoryMarkdownCodec.scanEntries(root: memoryRootURL)
+            let preview = MemoryMarkdownCodec.renderPromptPreview(
+                entries: scanned,
+                scope: activeScope,
+                query: activeQuery
+            )
+
+            // Apply all published state atomically after completion to prevent layout flicker.
+            localBinaryPath = bin
+            usingSSHRelayFallback = usedFallback
+            mountItems = mounts
+            entries = scanned
+            promptPreview = preview
+            if let report {
                 lastSyncReport = report
             }
             lastSyncDate = Date()
             errorMessage = nil
-            reloadFromDisk()
-            await refreshPromptPreview(scope: scope, query: query, sshAlias: peer)
         } catch {
+            let mounts = MemoryInstructionMountService.checkMounts(homeDirectory: mountHomeDirectory)
+            let scanned = MemoryMarkdownCodec.scanEntries(root: memoryRootURL)
+            let preview = MemoryMarkdownCodec.renderPromptPreview(
+                entries: scanned,
+                scope: activeScope,
+                query: activeQuery
+            )
+
+            localBinaryPath = bin
+            mountItems = mounts
+            entries = scanned
+            promptPreview = preview
             if !silent || lastSyncDate == nil {
                 errorMessage = error.localizedDescription
             }
-            reloadFromDisk()
         }
     }
 
-    func refreshPromptPreview(scope: MemoryScope, query: String, sshAlias: String) async {
-        isLoadingPreview = true
-        defer { isLoadingPreview = false }
-
-        let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
-        var args = ["memory-prompt-preview", "--max-chars", "\(MemoryMarkdownCodec.defaultMaxPromptChars)"]
-        if let proj = scope.cliProjectArgument {
-            args.append(contentsOf: ["--project", proj])
-        }
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedQuery.isEmpty {
-            args.append(contentsOf: ["--text", trimmedQuery])
-        }
-
-        do {
-            let output = try await runSupervisorCommand(args, sshAlias: peer)
-            guard let data = output.data(using: .utf8) else { return }
-            promptPreview = try JSONDecoder().decode(MemoryPromptPreview.self, from: data)
-        } catch {
-            // Keep existing preview if transient error occurs during background refresh.
-            if promptPreview == nil {
-                errorMessage = error.localizedDescription
-            }
-        }
+    func refreshPromptPreview(scope: MemoryScope, query: String) {
+        activeScope = scope
+        activeQuery = query
+        promptPreview = MemoryMarkdownCodec.renderPromptPreview(
+            entries: entries,
+            scope: scope,
+            query: query
+        )
     }
 
     // MARK: - Mutations (Local Binary or Air SSH Hub Fallback)
@@ -819,6 +1117,8 @@ final class MemoryStore: ObservableObject {
         activeScope: MemoryScope,
         query: String
     ) async -> Bool {
+        self.activeScope = activeScope
+        self.activeQuery = query
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else { return false }
 
@@ -827,29 +1127,21 @@ final class MemoryStore: ObservableObject {
 
         let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
         let normalizedProj = project?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var args = ["memory-write", "--bucket", bucket.rawValue, "--host", localNodeLabel]
+        var baseArgs = ["memory-write", "--bucket", bucket.rawValue, "--host", localNodeLabel]
         if let normalizedProj, !normalizedProj.isEmpty, normalizedProj.lowercased() != "global" {
-            args.append(contentsOf: ["--project", normalizedProj])
+            baseArgs.append(contentsOf: ["--project", normalizedProj])
         }
 
+        let localArgs = baseArgs + ["--peer", peer, "--text", trimmedText]
+        let remoteArgs = baseArgs + ["--no-sync", "--text", trimmedText]
+
         do {
-            if let bin = localBinaryPath {
-                args.append(contentsOf: ["--peer", peer, "--text", trimmedText])
-                let result = await Task.detached(priority: .userInitiated) {
-                    DispatchClient.runProcess(executable: bin, arguments: args, stdinData: nil)
-                }.value
-                guard result.status == 0 else {
-                    throw MemoryStoreError.commandFailed(result.stderr, result.status)
-                }
-            } else {
-                args.append(contentsOf: ["--no-sync", "--text", trimmedText])
-                _ = try await runRemoteSupervisor(args, sshAlias: peer)
-                lastSyncReport = try await syncViaMergeStdin(sshAlias: peer)
-            }
-            lastSyncDate = Date()
-            errorMessage = nil
-            reloadFromDisk()
-            await refreshPromptPreview(scope: activeScope, query: query, sshAlias: peer)
+            let outcome = try await executeMutationWithFallback(
+                localArgs: localArgs,
+                remoteArgs: remoteArgs,
+                sshAlias: peer
+            )
+            applyMutationSuccess(outcome: outcome, scope: activeScope, query: query)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -865,6 +1157,8 @@ final class MemoryStore: ObservableObject {
         activeScope: MemoryScope,
         query: String
     ) async -> Bool {
+        self.activeScope = activeScope
+        self.activeQuery = query
         let trimmedText = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else { return false }
 
@@ -872,26 +1166,17 @@ final class MemoryStore: ObservableObject {
         defer { isMutating = false }
 
         let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
-        var args = ["memory-edit", "--id", entry.id, "--host", localNodeLabel]
+        let baseArgs = ["memory-edit", "--id", entry.id, "--host", localNodeLabel]
+        let localArgs = baseArgs + ["--peer", peer, "--text", trimmedText]
+        let remoteArgs = baseArgs + ["--no-sync", "--text", trimmedText]
 
         do {
-            if let bin = localBinaryPath {
-                args.append(contentsOf: ["--peer", peer, "--text", trimmedText])
-                let result = await Task.detached(priority: .userInitiated) {
-                    DispatchClient.runProcess(executable: bin, arguments: args, stdinData: nil)
-                }.value
-                guard result.status == 0 else {
-                    throw MemoryStoreError.commandFailed(result.stderr, result.status)
-                }
-            } else {
-                args.append(contentsOf: ["--no-sync", "--text", trimmedText])
-                _ = try await runRemoteSupervisor(args, sshAlias: peer)
-                lastSyncReport = try await syncViaMergeStdin(sshAlias: peer)
-            }
-            lastSyncDate = Date()
-            errorMessage = nil
-            reloadFromDisk()
-            await refreshPromptPreview(scope: activeScope, query: query, sshAlias: peer)
+            let outcome = try await executeMutationWithFallback(
+                localArgs: localArgs,
+                remoteArgs: remoteArgs,
+                sshAlias: peer
+            )
+            applyMutationSuccess(outcome: outcome, scope: activeScope, query: query)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -906,31 +1191,24 @@ final class MemoryStore: ObservableObject {
         activeScope: MemoryScope,
         query: String
     ) async -> Bool {
+        self.activeScope = activeScope
+        self.activeQuery = query
         isMutating = true
         defer { isMutating = false }
 
         let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
-        var args = ["memory-delete", "--id", entry.id]
+        let baseArgs = ["memory-delete", "--id", entry.id]
+        let localArgs = baseArgs + ["--peer", peer]
+        let remoteArgs = baseArgs + ["--no-sync"]
 
         do {
-            if let bin = localBinaryPath {
-                args.append(contentsOf: ["--peer", peer])
-                let result = await Task.detached(priority: .userInitiated) {
-                    DispatchClient.runProcess(executable: bin, arguments: args, stdinData: nil)
-                }.value
-                guard result.status == 0 else {
-                    throw MemoryStoreError.commandFailed(result.stderr, result.status)
-                }
-            } else {
-                args.append("--no-sync")
-                _ = try await runRemoteSupervisor(args, sshAlias: peer)
-                lastSyncReport = try await syncViaMergeStdin(sshAlias: peer)
-            }
-            lastSyncDate = Date()
-            errorMessage = nil
+            let outcome = try await executeMutationWithFallback(
+                localArgs: localArgs,
+                remoteArgs: remoteArgs,
+                sshAlias: peer
+            )
             scheduleUndoBanner(for: entry)
-            reloadFromDisk()
-            await refreshPromptPreview(scope: activeScope, query: query, sshAlias: peer)
+            applyMutationSuccess(outcome: outcome, scope: activeScope, query: query)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -945,33 +1223,26 @@ final class MemoryStore: ObservableObject {
         activeScope: MemoryScope,
         query: String
     ) async -> Bool {
+        self.activeScope = activeScope
+        self.activeQuery = query
         isMutating = true
         defer { isMutating = false }
 
         let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
-        var args = ["memory-restore", "--id", entry.id]
+        let baseArgs = ["memory-restore", "--id", entry.id]
+        let localArgs = baseArgs + ["--peer", peer]
+        let remoteArgs = baseArgs + ["--no-sync"]
 
         do {
-            if let bin = localBinaryPath {
-                args.append(contentsOf: ["--peer", peer])
-                let result = await Task.detached(priority: .userInitiated) {
-                    DispatchClient.runProcess(executable: bin, arguments: args, stdinData: nil)
-                }.value
-                guard result.status == 0 else {
-                    throw MemoryStoreError.commandFailed(result.stderr, result.status)
-                }
-            } else {
-                args.append("--no-sync")
-                _ = try await runRemoteSupervisor(args, sshAlias: peer)
-                lastSyncReport = try await syncViaMergeStdin(sshAlias: peer)
-            }
+            let outcome = try await executeMutationWithFallback(
+                localArgs: localArgs,
+                remoteArgs: remoteArgs,
+                sshAlias: peer
+            )
             if pendingUndoEntry?.id == entry.id {
                 dismissUndoBanner()
             }
-            lastSyncDate = Date()
-            errorMessage = nil
-            reloadFromDisk()
-            await refreshPromptPreview(scope: activeScope, query: query, sshAlias: peer)
+            applyMutationSuccess(outcome: outcome, scope: activeScope, query: query)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -980,6 +1251,76 @@ final class MemoryStore: ObservableObject {
     }
 
     // MARK: - Subprocess & SSH Plumbing
+
+    private struct MutationExecutionOutcome {
+        let syncReport: MemorySyncReport?
+        let usedSSHFallback: Bool
+        let resolvedBinary: String?
+    }
+
+    private func executeMutationWithFallback(
+        localArgs: [String],
+        remoteArgs: [String],
+        sshAlias peer: String
+    ) async throws -> MutationExecutionOutcome {
+        let bin = localBinaryResolver()
+        if let bin {
+            let runner = processRunner
+            let result = await Task.detached(priority: .userInitiated) {
+                runner(bin, localArgs, nil)
+            }.value
+            if result.status == 0 {
+                return MutationExecutionOutcome(
+                    syncReport: nil,
+                    usedSSHFallback: false,
+                    resolvedBinary: bin
+                )
+            }
+            if Self.isUnknownSubcommandError(stderr: result.stderr, stdout: result.stdout) {
+                _ = try await runRemoteSupervisor(remoteArgs, sshAlias: peer)
+                let report = try await syncViaMergeStdin(sshAlias: peer)
+                return MutationExecutionOutcome(
+                    syncReport: report,
+                    usedSSHFallback: true,
+                    resolvedBinary: bin
+                )
+            }
+            throw MemoryStoreError.commandFailed(result.stderr, result.status)
+        }
+
+        _ = try await runRemoteSupervisor(remoteArgs, sshAlias: peer)
+        let report = try await syncViaMergeStdin(sshAlias: peer)
+        return MutationExecutionOutcome(
+            syncReport: report,
+            usedSSHFallback: true,
+            resolvedBinary: nil
+        )
+    }
+
+    private func applyMutationSuccess(
+        outcome: MutationExecutionOutcome,
+        scope: MemoryScope,
+        query: String
+    ) {
+        let mounts = MemoryInstructionMountService.checkMounts(homeDirectory: mountHomeDirectory)
+        let scanned = MemoryMarkdownCodec.scanEntries(root: memoryRootURL)
+        let preview = MemoryMarkdownCodec.renderPromptPreview(
+            entries: scanned,
+            scope: scope,
+            query: query
+        )
+
+        localBinaryPath = outcome.resolvedBinary
+        usingSSHRelayFallback = outcome.usedSSHFallback
+        mountItems = mounts
+        entries = scanned
+        promptPreview = preview
+        if let report = outcome.syncReport {
+            lastSyncReport = report
+        }
+        lastSyncDate = Date()
+        errorMessage = nil
+    }
 
     private func scheduleUndoBanner(for entry: MemoryEntryItem) {
         undoClearTask?.cancel()
@@ -993,29 +1334,13 @@ final class MemoryStore: ObservableObject {
         }
     }
 
-    private func runSupervisorCommand(_ args: [String], sshAlias: String) async throws -> String {
-        if let bin = localBinaryPath {
-            let output = await Task.detached(priority: .userInitiated) {
-                DispatchClient.runProcess(executable: bin, arguments: args, stdinData: nil)
-            }.value
-            guard output.status == 0 else {
-                throw MemoryStoreError.commandFailed(output.stderr, output.status)
-            }
-            return output.stdout
-        }
-        return try await runRemoteSupervisor(args, sshAlias: sshAlias)
-    }
-
     private func runRemoteSupervisor(_ args: [String], sshAlias: String, stdinData: Data? = nil) async throws -> String {
         let quotedArgs = args.map(Self.shellQuote).joined(separator: " ")
         let remoteCmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" loop-supervisor \(quotedArgs)"
         let sshArgs = Self.sshBaseArguments(alias: sshAlias) + [remoteCmd]
+        let runner = processRunner
         let output = await Task.detached(priority: .userInitiated) {
-            DispatchClient.runProcess(
-                executable: "/usr/bin/ssh",
-                arguments: sshArgs,
-                stdinData: stdinData
-            )
+            runner("/usr/bin/ssh", sshArgs, stdinData)
         }.value
         guard output.status == 0 else {
             throw MemoryStoreError.commandFailed(output.stderr, output.status)
@@ -1042,6 +1367,11 @@ final class MemoryStore: ObservableObject {
             entriesTotal: activeCount,
             pushedToPeer: true
         )
+    }
+
+    static func isUnknownSubcommandError(stderr: String, stdout: String = "") -> Bool {
+        let combined = "\(stderr)\n\(stdout)"
+        return combined.range(of: "UNKNOWN_SUBCOMMAND", options: [.caseInsensitive]) != nil
     }
 
     static func resolveLocalSupervisorBinary(

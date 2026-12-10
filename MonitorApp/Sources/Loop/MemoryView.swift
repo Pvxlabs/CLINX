@@ -39,6 +39,7 @@ struct MemoryView: View {
     @State private var meshAnchorHover = false
     @State private var meshPopoverHover = false
     @State private var meshDismissTask: Task<Void, Never>?
+    @State private var cmdNMonitor: Any?
 
     @FocusState private var searchFocused: Bool
     @FocusState private var composerFocused: Bool
@@ -147,11 +148,13 @@ struct MemoryView: View {
         .background(DS.Palette.surface)
         .onAppear {
             syncComposerScopeWithSelection()
+            installCmdNMonitor()
             memoryStore.startPolling(sshAlias: p620Alias, scope: selectedScope, query: searchText)
         }
         .onDisappear {
             memoryStore.stopPolling()
             meshDismissTask?.cancel()
+            removeCmdNMonitor()
         }
         .onReceive(NotificationCenter.default.publisher(for: .loopFocusMemorySearch)) { _ in
             showPromptPreview = false
@@ -160,15 +163,11 @@ struct MemoryView: View {
         .onChange(of: selectedScope) {
             syncComposerScopeWithSelection()
             visibleLimit = 120
-            Task {
-                await memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText, sshAlias: p620Alias)
-            }
+            memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText)
         }
         .onChange(of: searchText) {
             visibleLimit = 120
-            Task {
-                await memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText, sshAlias: p620Alias)
-            }
+            memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText)
         }
     }
 
@@ -206,7 +205,7 @@ struct MemoryView: View {
 
                 MemoryMeshStatusCapsule(
                     localNode: memoryStore.localNodeLabel,
-                    hasLocalBinary: memoryStore.hasLocalSupervisor,
+                    isUsingLocalKernel: memoryStore.isUsingLocalKernel,
                     lastSyncDate: memoryStore.lastSyncDate,
                     allMountsHealthy: memoryStore.allMountsHealthy,
                     isPresented: $meshPopoverPresented,
@@ -216,36 +215,6 @@ struct MemoryView: View {
                 .nativeFloatingPopover(isPresented: $meshPopoverPresented, preferredEdge: .minY) {
                     meshStatusPopover
                 }
-
-                headerActionButton(
-                    title: "Sync",
-                    icon: "arrow.clockwise",
-                    spinning: memoryStore.isSyncing
-                ) {
-                    Task {
-                        await memoryStore.syncNow(sshAlias: p620Alias, scope: selectedScope, query: searchText)
-                    }
-                }
-
-                Button {
-                    showPromptPreview = false
-                    DispatchQueue.main.async {
-                        composerFocused = true
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("New")
-                            .font(DS.Font.metaEmphasis)
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.accent))
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
             }
         }
         .padding(.horizontal, 24)
@@ -388,9 +357,7 @@ struct MemoryView: View {
             Button {
                 showPromptPreview.toggle()
                 if showPromptPreview {
-                    Task {
-                        await memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText, sshAlias: p620Alias)
-                    }
+                    memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText)
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -629,7 +596,7 @@ struct MemoryView: View {
                 .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(DS.Palette.surfaceSecondary))
                 .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
 
-                TextField("写入一条跨节点决策或研究结论…（⌘↵ 落盘并同步）", text: $draftText)
+                TextField("写入一条跨节点决策或研究结论…（⌘N 聚焦 · ⌘↵ 落盘并同步）", text: $draftText)
                     .textFieldStyle(.plain)
                     .font(DS.Font.body)
                     .foregroundStyle(DS.Palette.textPrimary)
@@ -740,12 +707,9 @@ struct MemoryView: View {
 
                 headerActionButton(
                     title: "刷新",
-                    icon: "arrow.clockwise",
-                    spinning: memoryStore.isLoadingPreview
+                    icon: "arrow.clockwise"
                 ) {
-                    Task {
-                        await memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText, sshAlias: p620Alias)
-                    }
+                    memoryStore.reloadFromDisk(scope: selectedScope, query: searchText)
                 }
             }
 
@@ -776,10 +740,33 @@ struct MemoryView: View {
                     .font(DS.Font.mono(9, weight: .semibold))
                     .tracking(0.6)
                     .foregroundStyle(DS.Palette.textTertiary)
-                Spacer(minLength: 0)
-                Text(memoryStore.hasLocalSupervisor ? "Local Kernel" : "Air SSH Relay")
+                Text(memoryStore.isUsingLocalKernel ? "Local" : "SSH Relay")
                     .font(DS.Font.mono(9, weight: .medium))
                     .foregroundStyle(DS.Palette.textSecondary)
+                Spacer(minLength: 0)
+                Button {
+                    Task {
+                        await memoryStore.syncNow(sshAlias: p620Alias, scope: selectedScope, query: searchText)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if memoryStore.isSyncing {
+                            ProgressView().controlSize(.mini).scaleEffect(0.65)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        Text("立即同步")
+                            .font(DS.Font.mono(9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.accent.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .disabled(memoryStore.isSyncing)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -1030,6 +1017,35 @@ struct MemoryView: View {
         }
     }
 
+    private func focusComposer() {
+        showPromptPreview = false
+        DispatchQueue.main.async {
+            composerFocused = true
+        }
+    }
+
+    private func installCmdNMonitor() {
+        guard cmdNMonitor == nil else { return }
+        cmdNMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "n",
+                  !workspace.isSettingsMode,
+                  workspace.isFocusedPaneMemory else {
+                return event
+            }
+            focusComposer()
+            return nil
+        }
+    }
+
+    private func removeCmdNMonitor() {
+        if let monitor = cmdNMonitor {
+            NSEvent.removeMonitor(monitor)
+            cmdNMonitor = nil
+        }
+    }
+
     private func formatCharsK(_ count: Int) -> String {
         if count >= 1000 {
             return String(format: "%.1fk", Double(count) / 1000.0)
@@ -1042,7 +1058,7 @@ struct MemoryView: View {
 
 private struct MemoryMeshStatusCapsule: View {
     let localNode: String
-    let hasLocalBinary: Bool
+    let isUsingLocalKernel: Bool
     let lastSyncDate: Date?
     let allMountsHealthy: Bool
     @Binding var isPresented: Bool
@@ -1076,7 +1092,7 @@ private struct MemoryMeshStatusCapsule: View {
             .buttonStyle(.plain)
             .focusable(false)
             .onHover(perform: onHoverChanged)
-            .help(hasLocalBinary ? "三端同步状态与本机指令挂载" : "Air 轻量 SSH 模式 · 经 P620 Hub 同步")
+            .help(isUsingLocalKernel ? "三端同步状态与本机指令挂载" : "Air 轻量 SSH 模式 · 经 P620 Hub 同步")
         }
     }
 }
