@@ -19,8 +19,6 @@ struct MemoryView: View {
     @State private var last24hOnly = false
     @State private var nodeFilter: MemoryNodeFilter = .all
     @State private var searchText = ""
-    @State private var showArchived = false
-    @State private var showDeleted = false
     @State private var showPromptPreview = false
 
     @State private var draftProject: String = "global"
@@ -72,10 +70,8 @@ struct MemoryView: View {
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         return memoryStore.entries.filter { entry in
-            if entry.deleted {
-                if !showDeleted { return false }
-            } else if entry.isArchived {
-                if !showArchived { return false }
+            if entry.deleted || entry.isArchived {
+                return false
             }
 
             switch selectedScope {
@@ -184,24 +180,16 @@ struct MemoryView: View {
                     .foregroundStyle(DS.Palette.textPrimary)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    scopePill(.all, label: "All", count: memoryStore.totalActiveCount)
-                    scopePill(.global, label: "Global", count: memoryStore.globalActiveCount)
-                    ForEach(memoryStore.projectsWithActiveCounts, id: \.name) { item in
-                        scopePill(.project(item.name), label: item.name, count: item.count)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 10) {
                 if let copied = copiedLabel {
                     Text("已复制 \(copied)")
                         .font(DS.Font.mono(9.5))
                         .foregroundStyle(DS.Palette.success)
                 }
+
+                promptBudgetIndicator
 
                 MemoryMeshStatusCapsule(
                     localNode: memoryStore.localNodeLabel,
@@ -228,28 +216,36 @@ struct MemoryView: View {
         } label: {
             HStack(spacing: 5) {
                 Text(label)
-                    .interfaceFont(size: 11.5, weight: selected ? .semibold : .regular)
+                    .interfaceFont(size: 11.5, weight: selected ? .semibold : .medium)
                     .lineLimit(1)
                 Text("\(count)")
                     .font(DS.Font.mono(9.5, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(selected ? DS.Palette.textSecondary : DS.Palette.textTertiary)
+                    .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textTertiary)
             }
-            .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-            .padding(.horizontal, 8)
+            .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textSecondary)
+            .padding(.horizontal, 10)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(selected ? DS.Palette.selection : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(selected ? DS.Palette.border : Color.clear, lineWidth: 1))
+            .background(Capsule().fill(selected ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary.opacity(0.75)))
+            .overlay(Capsule().strokeBorder(selected ? DS.Palette.accent.opacity(0.45) : DS.Palette.border, lineWidth: 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)
     }
 
-    // MARK: - Secondary Single-Line Toolbar
+    // MARK: - Secondary Two-Row Toolbar
 
     private var secondaryToolbar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            filterToolbarRow
+            scopeCapsulesRow
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+    }
+
+    private var filterToolbarRow: some View {
         HStack(spacing: 8) {
             // Bucket segmented control
             HStack(spacing: 2) {
@@ -350,9 +346,6 @@ struct MemoryView: View {
 
             Spacer(minLength: 4)
 
-            // Prompt budget progress bar
-            promptBudgetIndicator
-
             // Prompt Preview toggle
             Button {
                 showPromptPreview.toggle()
@@ -377,31 +370,20 @@ struct MemoryView: View {
             .buttonStyle(.plain)
             .focusable(false)
             .help("查看 Prompt 注入预览与预算截断")
-
-            // Overflow menu: Archived / Deleted tombstones
-            Menu {
-                Toggle("显示 Archived 归档", isOn: $showArchived)
-                Toggle("显示 Deleted 墓碑", isOn: $showDeleted)
-                Divider()
-                Button("在 Finder 中打开记忆目录") {
-                    NSWorkspace.shared.activateFileViewerSelecting([memoryStore.memoryRootURL])
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle((showArchived || showDeleted) ? DS.Palette.accent : DS.Palette.textSecondary)
-                    .frame(width: 26, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill((showArchived || showDeleted) ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder((showArchived || showDeleted) ? DS.Palette.accent.opacity(0.4) : DS.Palette.border, lineWidth: 1))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("归档与已删除墓碑视图选项")
         }
-        .padding(.horizontal, 24)
-        .frame(height: 38)
+    }
+
+    private var scopeCapsulesRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                scopePill(.all, label: "All", count: memoryStore.totalActiveCount)
+                scopePill(.global, label: "Global", count: memoryStore.globalActiveCount)
+                ForEach(memoryStore.projectsWithActiveCounts, id: \.name) { item in
+                    scopePill(.project(item.name), label: item.name, count: item.count)
+                }
+            }
+            .padding(.vertical, 1)
+        }
     }
 
     private var promptBudgetIndicator: some View {
@@ -425,8 +407,10 @@ struct MemoryView: View {
             Text("\(formatCharsK(used)) / \(formatCharsK(maxChars)) chars")
                 .font(DS.Font.mono(9.5, weight: .medium))
                 .monospacedDigit()
+                .lineLimit(1)
                 .foregroundStyle(truncated > 0 ? DS.Palette.error : DS.Palette.textSecondary)
         }
+        .fixedSize()
         .help("Prompt 注入预算（\(used) / \(maxChars) chars，截断 \(truncated) 条）")
     }
 
@@ -489,16 +473,6 @@ struct MemoryView: View {
                                 onDelete: {
                                     Task {
                                         await memoryStore.deleteEntry(
-                                            entry,
-                                            sshAlias: p620Alias,
-                                            activeScope: selectedScope,
-                                            query: searchText
-                                        )
-                                    }
-                                },
-                                onRestore: {
-                                    Task {
-                                        await memoryStore.restoreEntry(
                                             entry,
                                             sshAlias: p620Alias,
                                             activeScope: selectedScope,
@@ -1082,8 +1056,10 @@ private struct MemoryMeshStatusCapsule: View {
                     Text("\(route) · \(elapsed)")
                         .font(DS.Font.mono(10, weight: .medium))
                         .monospacedDigit()
+                        .lineLimit(1)
                         .foregroundStyle(DS.Palette.textSecondary)
                 }
+                .fixedSize()
                 .padding(.horizontal, 9)
                 .frame(height: 26)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.surfaceSecondary))
@@ -1115,13 +1091,17 @@ private struct MemoryEntryRow: View {
     let onCopyPath: () -> Void
     let onRevealPath: () -> Void
     let onDelete: () -> Void
-    let onRestore: () -> Void
 
     @State private var hovering = false
+    @State private var menuButtonHovering = false
+    @State private var isMenuOpen = false
 
     private var barColor: Color {
-        if entry.deleted { return DS.Palette.textTertiary }
-        return entry.bucket == .decisions ? DS.Palette.accent : DS.Palette.synthetic
+        entry.bucket == .decisions ? DS.Palette.accent : DS.Palette.synthetic
+    }
+
+    private var showActionMenu: Bool {
+        hovering || menuButtonHovering || isMenuOpen
     }
 
     var body: some View {
@@ -1151,18 +1131,13 @@ private struct MemoryEntryRow: View {
                     .padding(.vertical, 2)
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(entry.text.isEmpty ? "（已删除条目）" : entry.text)
+                        Text(entry.text)
                             .font(DS.Font.body)
-                            .foregroundStyle(entry.deleted ? DS.Palette.textTertiary : DS.Palette.textPrimary)
-                            .strikethrough(entry.deleted)
+                            .foregroundStyle(DS.Palette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        if hovering {
-                            hoverActionStrip
-                        } else {
-                            quietTrailingMetadata
-                        }
+                        trailingMetadataAndActionSlot
                     }
                 }
 
@@ -1173,58 +1148,97 @@ private struct MemoryEntryRow: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
         }
-        .background(hovering ? DS.Palette.hover : Color.clear)
+        .background((hovering || isMenuOpen) ? DS.Palette.hover : Color.clear)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            if hovering || menuButtonHovering {
+                isMenuOpen = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            if isMenuOpen {
+                isMenuOpen = false
+            }
+        }
+        .onChange(of: isEditing) {
+            if isEditing {
+                isMenuOpen = false
+            }
+        }
         .onTapGesture {
             guard !isEditing else { return }
             onToggleExpand()
         }
     }
 
-    private var quietTrailingMetadata: some View {
+    private var trailingMetadataAndActionSlot: some View {
         HStack(spacing: 6) {
-            if entry.deleted {
-                tagPill("DELETED", color: DS.Palette.error)
-            } else if entry.isArchived {
-                tagPill("ARCHIVED", color: DS.Palette.textTertiary)
-            }
             if showScopeBadge {
                 Text(entry.scopeLabel)
                     .font(DS.Font.mono(9.5, weight: .medium))
                     .foregroundStyle(DS.Palette.textSecondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                    .overlay(Capsule().strokeBorder(DS.Palette.border.opacity(0.7), lineWidth: 0.5))
             }
             Text(entry.host)
                 .font(DS.Font.mono(9.5))
                 .foregroundStyle(DS.Palette.textTertiary)
-            Text(entry.shortDay)
-                .font(DS.Font.mono(9.5))
-                .monospacedDigit()
-                .foregroundStyle(DS.Palette.textTertiary)
+            trailingDateOrMenuSlot
         }
         .fixedSize()
     }
 
-    private var hoverActionStrip: some View {
-        HStack(spacing: 6) {
-            if entry.deleted {
-                rowActionButton(title: "Restore", icon: "arrow.uturn.backward", tint: DS.Palette.success, action: onRestore)
-                rowActionButton(title: "Copy", icon: "doc.on.doc", tint: DS.Palette.textSecondary, action: onCopy)
-            } else {
-                rowActionButton(title: "Edit", icon: "pencil", tint: DS.Palette.textSecondary, action: onStartEdit)
+    private var trailingDateOrMenuSlot: some View {
+        ZStack(alignment: .trailing) {
+            Text(entry.shortDay)
+                .font(DS.Font.mono(9.5))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(DS.Palette.textTertiary)
+                .opacity(showActionMenu ? 0 : 1)
+                .accessibilityHidden(showActionMenu)
+
+            Menu {
+                Button(action: onStartEdit) {
+                    Label("Edit", systemImage: "pencil")
+                }
                 if let taskRef = entry.taskRef {
-                    rowActionButton(title: "Task", icon: "arrow.up.right.square", tint: DS.Palette.accent) {
+                    Button {
                         onOpenTask(taskRef)
+                    } label: {
+                        Label("Jump to Task", systemImage: "arrow.up.right.square")
                     }
                 }
-                rowActionButton(title: "Copy", icon: "doc.on.doc", tint: DS.Palette.textSecondary, action: onCopy)
-                rowActionButton(title: "Delete", icon: "trash", tint: DS.Palette.error, action: onDelete)
+                Button(action: onCopy) {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+                Divider()
+                Button(role: .destructive, action: onDelete) {
+                    Label("Delete", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(isMenuOpen ? DS.Palette.accent : DS.Palette.textSecondary)
+                    .frame(width: 24, height: 20)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(isMenuOpen ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(isMenuOpen ? DS.Palette.accent.opacity(0.4) : DS.Palette.border, lineWidth: 1))
+                    .contentShape(Rectangle())
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .onHover { menuButtonHovering = $0 }
+            .opacity(showActionMenu ? 1 : 0)
+            .allowsHitTesting(showActionMenu)
+            .help("更多操作")
         }
-        .fixedSize()
+        .frame(width: 72, height: 20, alignment: .trailing)
     }
 
     private var expandedMetadataStrip: some View {
@@ -1267,37 +1281,5 @@ private struct MemoryEntryRow: View {
                 .focusable(false)
         }
         .padding(.top, 2)
-    }
-
-    private func rowActionButton(
-        title: String,
-        icon: String,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .medium))
-                Text(title)
-                    .font(DS.Font.mono(9.5, weight: .medium))
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .frame(height: 20)
-            .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-    }
-
-    private func tagPill(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(DS.Font.mono(8.5, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4).fill(color.opacity(0.12)))
     }
 }
