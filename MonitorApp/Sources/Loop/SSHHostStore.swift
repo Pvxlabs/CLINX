@@ -389,6 +389,104 @@ struct CLIModelPreset: Identifiable, Equatable {
         let fallbackID = initialModelID(for: provider)
         return list.first(where: { $0.id == fallbackID }) ?? list[0]
     }
+
+    /// Resolves the actual model preset and reasoning effort recorded on an existing task.
+    /// Never silently falls back to `gemini-4-neon` when the task ran another model or CLI default.
+    static func resolveForTask(
+        provider: String,
+        resolvedModel: String?,
+        logicalModel: String?,
+        reasoning: String?
+    ) -> TaskModelSelection {
+        let normalizedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let list = allPresets(for: normalizedProvider)
+        let cliDefaultPreset = list.first(where: { $0.id.isEmpty }) ?? list[0]
+
+        var parsedEffort: ReasoningEffortLevel? = reasoning
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .flatMap(ReasoningEffortLevel.init(rawValue:))
+
+        func cleanCandidate(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  trimmed.lowercased() != "unknown" else { return nil }
+            return trimmed
+        }
+
+        let rawModel = cleanCandidate(resolvedModel) ?? cleanCandidate(logicalModel)
+        guard var modelPart = rawModel else {
+            let clamped = parsedEffort.flatMap { cliDefaultPreset.clampedEffort($0) }
+            return TaskModelSelection(preset: cliDefaultPreset, effort: clamped, hasExplicitModel: false)
+        }
+
+        // Handle wire strings that carry `@<effort>` (e.g. `gemini-4-carbon@high`).
+        if let atIdx = modelPart.lastIndex(of: "@") {
+            let effortToken = String(modelPart[modelPart.index(after: atIdx)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if parsedEffort == nil, let tokenEffort = ReasoningEffortLevel(rawValue: effortToken) {
+                parsedEffort = tokenEffort
+            }
+            modelPart = String(modelPart[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let lowerModel = modelPart.lowercased()
+        if lowerModel.isEmpty || lowerModel == normalizedProvider || lowerModel == "agy" || lowerModel == "claude" || lowerModel == "codex" {
+            let clamped = parsedEffort.flatMap { cliDefaultPreset.clampedEffort($0) }
+            return TaskModelSelection(preset: cliDefaultPreset, effort: clamped, hasExplicitModel: false)
+        }
+
+        let crossCatalogs = [list, allPresets(for: normalizedProvider == "agy" ? "claude" : "agy")]
+        for catalog in crossCatalogs {
+            if let exact = catalog.first(where: { !$0.id.isEmpty && $0.id.lowercased() == lowerModel }) {
+                let clamped = parsedEffort.flatMap { exact.clampedEffort($0) }
+                return TaskModelSelection(preset: exact, effort: clamped, hasExplicitModel: true)
+            }
+            for suffixEffort in ReasoningEffortLevel.allCases {
+                let suffix = "-\(suffixEffort.rawValue)"
+                if lowerModel.hasSuffix(suffix) {
+                    let base = String(lowerModel.dropLast(suffix.count))
+                    if let matched = catalog.first(where: { !$0.id.isEmpty && $0.id.lowercased() == base }) {
+                        let effectiveEffort = parsedEffort ?? suffixEffort
+                        let clamped = matched.clampedEffort(effectiveEffort)
+                        return TaskModelSelection(preset: matched, effort: clamped, hasExplicitModel: true)
+                    }
+                }
+            }
+        }
+
+        // Uncataloged / newer model ID: strip trailing effort suffix if present and surface it verbatim.
+        var displayID = modelPart
+        for suffixEffort in ReasoningEffortLevel.allCases {
+            let suffix = "-\(suffixEffort.rawValue)"
+            if lowerModel.hasSuffix(suffix) && modelPart.count > suffix.count {
+                displayID = String(modelPart.dropLast(suffix.count))
+                if parsedEffort == nil { parsedEffort = suffixEffort }
+                break
+            }
+        }
+        let dynamicPreset = CLIModelPreset(
+            id: displayID,
+            label: displayID,
+            shortBadge: displayID,
+            compactBadge: displayID,
+            supportedEfforts: parsedEffort != nil ? ReasoningEffortLevel.allCases : [],
+            usesAgyEffortSuffix: false,
+            group: 99
+        )
+        return TaskModelSelection(preset: dynamicPreset, effort: parsedEffort, hasExplicitModel: true)
+    }
+}
+
+struct TaskModelSelection: Equatable {
+    let preset: CLIModelPreset
+    let effort: ReasoningEffortLevel?
+    let hasExplicitModel: Bool
+}
+
+struct ThreadModelOverride: Equatable {
+    var modelID: String?
+    var effort: ReasoningEffortLevel?
 }
 
 struct SSHHostProfile: Identifiable, Codable, Equatable {
@@ -1539,6 +1637,9 @@ final class DispatchStore: ObservableObject {
     @Published var selectedEffortsByCLI: [String: String] = [:] {
         didSet { saveSelection() }
     }
+    /// Per-thread explicit overrides chosen in a conversation's follow-up composer.
+    /// When absent for a thread, the composer reflects and inherits the task's actual model & effort.
+    @Published var threadModelOverrides: [String: ThreadModelOverride] = [:]
 
     @Published var isSubmitting = false
     @Published var submitError: String?
@@ -1654,6 +1755,79 @@ final class DispatchStore: ObservableObject {
         let key = provider.lowercased()
         selectedModelsByCLI[key] = CLIModelPreset.initialModelID(for: key)
         selectedEffortsByCLI[key] = ReasoningEffortLevel.high.rawValue
+    }
+
+    // MARK: - Per-thread task-inherited model & effort
+
+    func taskBaseSelection(for task: ObservedTask) -> TaskModelSelection {
+        CLIModelPreset.resolveForTask(
+            provider: normalizedProvider(for: task),
+            resolvedModel: task.model.resolved,
+            logicalModel: task.model.logical,
+            reasoning: task.reasoning
+        )
+    }
+
+    func effectiveModelPreset(for task: ObservedTask, threadIdentity: String) -> CLIModelPreset {
+        if let overrideModelID = threadModelOverrides[threadIdentity]?.modelID {
+            return CLIModelPreset.resolvePreset(for: normalizedProvider(for: task), modelID: overrideModelID)
+        }
+        return taskBaseSelection(for: task).preset
+    }
+
+    func effectiveEffort(for task: ObservedTask, threadIdentity: String) -> ReasoningEffortLevel? {
+        let preset = effectiveModelPreset(for: task, threadIdentity: threadIdentity)
+        guard preset.supportsEffort else { return nil }
+        if let overrideEffort = threadModelOverrides[threadIdentity]?.effort {
+            return preset.clampedEffort(overrideEffort)
+        }
+        let baseEffort = taskBaseSelection(for: task).effort
+        if threadModelOverrides[threadIdentity]?.modelID != nil {
+            return preset.clampedEffort(baseEffort ?? .high)
+        }
+        return baseEffort.flatMap { preset.clampedEffort($0) }
+    }
+
+    func effectiveSelectedModelID(for task: ObservedTask, threadIdentity: String) -> String {
+        effectiveModelPreset(for: task, threadIdentity: threadIdentity).id
+    }
+
+    func setThreadModelID(_ id: String, for task: ObservedTask, threadIdentity: String) {
+        let provider = normalizedProvider(for: task)
+        let preset = CLIModelPreset.resolvePreset(for: provider, modelID: id)
+        var entry = threadModelOverrides[threadIdentity] ?? ThreadModelOverride()
+        entry.modelID = id
+        if preset.supportsEffort {
+            let desired = entry.effort ?? taskBaseSelection(for: task).effort ?? .high
+            entry.effort = preset.clampedEffort(desired)
+        } else {
+            entry.effort = nil
+        }
+        threadModelOverrides[threadIdentity] = entry
+    }
+
+    func setThreadEffort(_ effort: ReasoningEffortLevel, for task: ObservedTask, threadIdentity: String) {
+        let preset = effectiveModelPreset(for: task, threadIdentity: threadIdentity)
+        var entry = threadModelOverrides[threadIdentity] ?? ThreadModelOverride()
+        entry.effort = preset.clampedEffort(effort) ?? effort
+        threadModelOverrides[threadIdentity] = entry
+    }
+
+    func hasThreadOverride(for threadIdentity: String) -> Bool {
+        threadModelOverrides[threadIdentity] != nil
+    }
+
+    func resetThreadOverride(for threadIdentity: String) {
+        threadModelOverrides.removeValue(forKey: threadIdentity)
+    }
+
+    func resolvedFollowUpDispatchConfig(for task: ObservedTask, threadIdentity: String) -> (model: String?, effort: String?) {
+        let preset = effectiveModelPreset(for: task, threadIdentity: threadIdentity)
+        if let effort = effectiveEffort(for: task, threadIdentity: threadIdentity) {
+            return preset.resolvedDispatch(desiredEffort: effort)
+        }
+        let wireModel = preset.id.isEmpty ? nil : preset.id
+        return (wireModel, nil)
     }
 
     func mergeDiscoveredSSHConfig() {
@@ -1996,7 +2170,7 @@ final class DispatchStore: ObservableObject {
             let staged = try await DispatchClient.stageAttachments(attachments, target: target)
             let wirePrompt = ComposerAttachment.composeWirePrompt(text: basePrompt, staged: staged)
             let rootTitle = monitor.threadTitle(for: task)
-            let resolved = resolvedDispatchConfig(for: provider)
+            let resolved = resolvedFollowUpDispatchConfig(for: task, threadIdentity: resolvedThreadID)
             let taskRef: String
             do {
                 taskRef = try await DispatchClient.submitTask(

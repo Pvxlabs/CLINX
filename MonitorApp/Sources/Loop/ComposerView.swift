@@ -182,8 +182,8 @@ struct TaskComposerCard: View {
             switch mode {
             case .newTask:
                 newTaskCard
-            case .followUp(let task, _):
-                followUpPill(for: task)
+            case .followUp(let task, let threadID):
+                followUpPill(for: task, threadIdentity: threadID)
             }
         }
         .onChange(of: activeThreadKey) { _ in
@@ -226,7 +226,7 @@ struct TaskComposerCard: View {
 
     // MARK: ChatGPT-style ultra-clean single-line follow-up composer (grows upward with content)
 
-    private func followUpPill(for task: ObservedTask) -> some View {
+    private func followUpPill(for task: ObservedTask, threadIdentity: String) -> some View {
         let isMultiline = editorHeight > 36
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -266,6 +266,7 @@ struct TaskComposerCard: View {
                     ModelEffortSelectorButton(
                         dispatch: dispatch,
                         fixedProvider: normalizedProviderID(for: task),
+                        taskContext: ComposerTaskModelContext(task: task, threadIdentity: threadIdentity),
                         compact: true
                     )
                     .padding(.bottom, isMultiline ? 2 : 0)
@@ -905,6 +906,7 @@ struct PaneComposerView: View {
                 ModelEffortSelectorButton(
                     dispatch: dispatch,
                     fixedProvider: followUpProviderID,
+                    taskContext: targetTask.map { ComposerTaskModelContext(task: $0, threadIdentity: store.threadIdentity(for: $0)) },
                     compact: true
                 )
                 .padding(.bottom, isMultiline ? 1 : 0)
@@ -1171,11 +1173,19 @@ final class ComposerNSTextView: NSTextView {
 
 // MARK: - Codex Desktop-style Translucent Model & Reasoning Effort Selector
 
+struct ComposerTaskModelContext {
+    let task: ObservedTask
+    let threadIdentity: String
+}
+
 struct ModelEffortSelectorButton: View {
     @ObservedObject var dispatch: DispatchStore
     /// When non-nil (e.g. inside an existing `agy` or `claude` conversation),
     /// pins the popover to that provider so follow-up turns configure it directly.
     let fixedProvider: String?
+    /// When non-nil, binds the selector to the viewed task's actual model & effort
+    /// (with optional per-thread overrides) instead of the global new-task default.
+    var taskContext: ComposerTaskModelContext? = nil
     var compact: Bool = false
 
     @State private var hovering = false
@@ -1186,11 +1196,22 @@ struct ModelEffortSelectorButton: View {
     }
 
     var body: some View {
-        let isAuto = providerID == "auto"
-        let preset = dispatch.activeModelPreset(for: providerID)
-        let effort = dispatch.selectedEffort(for: providerID)
+        let isAuto = taskContext == nil && providerID == "auto"
+        let preset: CLIModelPreset = taskContext.map {
+            dispatch.effectiveModelPreset(for: $0.task, threadIdentity: $0.threadIdentity)
+        } ?? dispatch.activeModelPreset(for: providerID)
+        let effort: ReasoningEffortLevel? = taskContext.map {
+            dispatch.effectiveEffort(for: $0.task, threadIdentity: $0.threadIdentity)
+        } ?? (preset.supportsEffort ? dispatch.selectedEffort(for: providerID) : nil)
         let modelLabel = isAuto ? "Auto" : (compact ? preset.compactBadge : preset.shortBadge)
-        let secondaryLabel: String? = isAuto ? "JEV" : (preset.supportsEffort ? effort.displayName : nil)
+        let secondaryLabel: String? = isAuto ? "JEV" : (preset.supportsEffort ? effort?.displayName : nil)
+        let helpText: String = {
+            if taskContext != nil {
+                let suffix = effort.map { " · \($0.displayName)" } ?? ""
+                return "当前会话模型：\(preset.label)\(suffix) · 点击可切换下轮模型与强度"
+            }
+            return "选择模型与推理强度"
+        }()
         let active = hovering || popoverOpen
 
         Button {
@@ -1224,11 +1245,12 @@ struct ModelEffortSelectorButton: View {
         .focusable(false)
         .fixedSize()
         .onHover { hovering = $0 }
-        .help("选择模型与推理强度")
+        .help(helpText)
         .nativeFloatingPopover(isPresented: $popoverOpen, preferredEdge: .maxY) {
             CodexModelEffortPopoverView(
                 dispatch: dispatch,
-                fixedProvider: fixedProvider
+                fixedProvider: fixedProvider,
+                taskContext: taskContext
             )
         }
     }
@@ -1242,6 +1264,7 @@ private struct CodexModelEffortPopoverView: View {
 
     @ObservedObject var dispatch: DispatchStore
     let fixedProvider: String?
+    var taskContext: ComposerTaskModelContext? = nil
 
     @State private var page: Page = .overview
     @State private var resetHovering = false
@@ -1268,10 +1291,16 @@ private struct CodexModelEffortPopoverView: View {
     // MARK: Overview Page (Codex Desktop frosted layout)
 
     private var overviewPage: some View {
-        let isAuto = providerID == "auto"
-        let preset = dispatch.activeModelPreset(for: providerID)
-        let effort = dispatch.selectedEffort(for: providerID)
-        let canReset = dispatch.hasNonDefaultModelOrEffort(for: providerID)
+        let isAuto = taskContext == nil && providerID == "auto"
+        let preset: CLIModelPreset = taskContext.map {
+            dispatch.effectiveModelPreset(for: $0.task, threadIdentity: $0.threadIdentity)
+        } ?? dispatch.activeModelPreset(for: providerID)
+        let effort: ReasoningEffortLevel? = taskContext.map {
+            dispatch.effectiveEffort(for: $0.task, threadIdentity: $0.threadIdentity)
+        } ?? (preset.supportsEffort ? dispatch.selectedEffort(for: providerID) : nil)
+        let canReset: Bool = taskContext.map {
+            dispatch.hasThreadOverride(for: $0.threadIdentity)
+        } ?? dispatch.hasNonDefaultModelOrEffort(for: providerID)
         let modelTitle = preset.isCLIDefault
             ? "\(CLIProviderOption.displayName(for: providerID)) 默认"
             : preset.label
@@ -1305,14 +1334,18 @@ private struct CodexModelEffortPopoverView: View {
 
             VStack(spacing: 2) {
                 ZStack {
-                    Text(preset.supportsEffort ? effort.displayName : "多智能体编排")
+                    Text(preset.supportsEffort ? (effort?.displayName ?? "默认强度") : "多智能体编排")
                         .interfaceFont(size: 14, weight: .regular)
                         .foregroundStyle(preset.supportsEffort ? DS.Palette.accent : DS.Palette.textSecondary)
 
                     HStack {
                         Spacer()
                         Button {
-                            dispatch.resetModelAndEffort(for: providerID)
+                            if let ctx = taskContext {
+                                dispatch.resetThreadOverride(for: ctx.threadIdentity)
+                            } else {
+                                dispatch.resetModelAndEffort(for: providerID)
+                            }
                         } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11.5, weight: .regular))
@@ -1331,7 +1364,7 @@ private struct CodexModelEffortPopoverView: View {
                         .buttonStyle(.plain)
                         .focusable(false)
                         .onHover { resetHovering = $0 }
-                        .help("恢复默认模型与强度")
+                        .help(taskContext != nil ? "恢复为当前会话原模型" : "恢复默认模型与强度")
                     }
                 }
 
@@ -1364,8 +1397,19 @@ private struct CodexModelEffortPopoverView: View {
                 CodexEffortCapsuleSlider(
                     levels: preset.supportedEfforts,
                     selection: Binding(
-                        get: { dispatch.selectedEffort(for: providerID) },
-                        set: { dispatch.setSelectedEffort($0, for: providerID) }
+                        get: {
+                            if let ctx = taskContext {
+                                return dispatch.effectiveEffort(for: ctx.task, threadIdentity: ctx.threadIdentity) ?? .high
+                            }
+                            return dispatch.selectedEffort(for: providerID)
+                        },
+                        set: {
+                            if let ctx = taskContext {
+                                dispatch.setThreadEffort($0, for: ctx.task, threadIdentity: ctx.threadIdentity)
+                            } else {
+                                dispatch.setSelectedEffort($0, for: providerID)
+                            }
+                        }
                     )
                 )
                 .padding(.top, 2)
@@ -1415,7 +1459,9 @@ private struct CodexModelEffortPopoverView: View {
 
     private var modelPickerPage: some View {
         let presets = CLIModelPreset.allPresets(for: providerID)
-        let currentID = dispatch.selectedModelID(for: providerID)
+        let currentID: String = taskContext.map {
+            dispatch.effectiveSelectedModelID(for: $0.task, threadIdentity: $0.threadIdentity)
+        } ?? dispatch.selectedModelID(for: providerID)
         let groups = groupedPresets(presets)
 
         return VStack(alignment: .leading, spacing: 4) {
@@ -1488,7 +1534,11 @@ private struct CodexModelEffortPopoverView: View {
                                     preset: item,
                                     selected: currentID == item.id
                                 ) {
-                                    dispatch.setSelectedModelID(item.id, for: providerID)
+                                    if let ctx = taskContext {
+                                        dispatch.setThreadModelID(item.id, for: ctx.task, threadIdentity: ctx.threadIdentity)
+                                    } else {
+                                        dispatch.setSelectedModelID(item.id, for: providerID)
+                                    }
                                     page = .overview
                                 }
                             }
