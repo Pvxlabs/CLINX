@@ -15,6 +15,8 @@ struct ManagedJobsPanelView: View {
     /// the Stop control; the view stays a pure reader when no action is wired.
     var onCancel: (@MainActor (ManagedJob) async -> String?)?
 
+    static let maxExpandedListHeight: CGFloat = 380
+
     @State private var expanded = false
     @State private var showSupersededRetries = false
     @State private var cancelTarget: ManagedJob?
@@ -154,46 +156,7 @@ struct ManagedJobsPanelView: View {
                     .overlay(DS.Palette.divider)
                     .padding(.vertical, 8)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(displayJobs) { job in
-                        ManagedJobDetailCardView(
-                            job: job,
-                            isCancelling: cancelling.contains(job.jobRef),
-                            onStop: (onCancel != nil && job.isActive) ? { cancelTarget = job } : nil
-                        )
-                    }
-
-                    if !supersededJobs.isEmpty {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.14)) {
-                                showSupersededRetries.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .rotationEffect(.degrees(showSupersededRetries ? 90 : 0))
-                                Text("历史重试记录 (\(supersededJobs.count))")
-                                    .font(DS.Font.micro)
-                            }
-                            .foregroundStyle(DS.Palette.textTertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .focusable(false)
-                        .padding(.top, 2)
-
-                        if showSupersededRetries {
-                            ForEach(supersededJobs) { job in
-                                ManagedJobDetailCardView(
-                                    job: job,
-                                    isCancelling: false,
-                                    onStop: nil
-                                )
-                                .opacity(0.72)
-                            }
-                        }
-                    }
-                }
+                expandedJobsContainer
             }
 
             if let cancelError {
@@ -234,6 +197,78 @@ struct ManagedJobsPanelView: View {
         } message: { job in
             Text("Send SIGTERM/SIGKILL to “\(job.name)” (\(job.jobRef)) on the task host? "
                  + "The agent resumes once the job is cancelled.")
+        }
+    }
+
+    @ViewBuilder
+    private var expandedJobsContainer: some View {
+        // Bound the expanded detail list so the master bar (with its collapse
+        // button) always stays pinned at the top and long job lists scroll
+        // cleanly without pushing the header or transcript out of view.
+        if displayJobs.count > 4 {
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    expandedJobsRows
+                }
+                .padding(.trailing, 4)
+            }
+            .frame(height: Self.maxExpandedListHeight)
+        } else {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 8) {
+                    expandedJobsRows
+                }
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        expandedJobsRows
+                    }
+                    .padding(.trailing, 4)
+                }
+                .frame(height: Self.maxExpandedListHeight)
+            }
+            .frame(maxHeight: Self.maxExpandedListHeight)
+        }
+    }
+
+    @ViewBuilder
+    private var expandedJobsRows: some View {
+        ForEach(displayJobs) { job in
+            ManagedJobDetailCardView(
+                job: job,
+                isCancelling: cancelling.contains(job.jobRef),
+                onStop: (onCancel != nil && job.isActive) ? { cancelTarget = job } : nil
+            )
+        }
+
+        if !supersededJobs.isEmpty {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    showSupersededRetries.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .rotationEffect(.degrees(showSupersededRetries ? 90 : 0))
+                    Text("历史重试记录 (\(supersededJobs.count))")
+                        .font(DS.Font.micro)
+                }
+                .foregroundStyle(DS.Palette.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .padding(.top, 2)
+
+            if showSupersededRetries {
+                ForEach(supersededJobs) { job in
+                    ManagedJobDetailCardView(
+                        job: job,
+                        isCancelling: false,
+                        onStop: nil
+                    )
+                    .opacity(0.72)
+                }
+            }
         }
     }
 
