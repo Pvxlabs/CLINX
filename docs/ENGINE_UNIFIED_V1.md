@@ -141,8 +141,10 @@ result:
 注册到 Claude Code：
 
 ```sh
-claude mcp add loop -- "$HOME/dev/loop/kernel/target/release/loop-mcp" --stdio
+claude mcp add loop -- "$HOME/.local/bin/loop-mcp" --stdio
 ```
+
+MCP 注册使用已安装的固定路径，不要指向 `kernel/target` 等可清理的构建目录。
 
 `--db` 可显式指定数据库；默认读取 `LOOP_ENGINE_DB` 或 XDG 路径。
 
