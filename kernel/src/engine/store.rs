@@ -2903,6 +2903,43 @@ impl Store {
         Ok(())
     }
 
+    /// Every row written by auto-adoption (`params_json.adopted = true`),
+    /// active or terminal. Backs the one-shot sidecar purge.
+    pub fn list_adopted_jobs(&self) -> Result<Vec<model::JobRow>> {
+        let connection = self.lock()?;
+        let mut statement = db(connection.prepare(&format!(
+            "SELECT {} FROM task_jobs \
+             WHERE params_json LIKE '%\"adopted\":true%' \
+                OR params_json LIKE '%\"adopted\": true%' \
+             ORDER BY started_at ASC, rowid ASC",
+            model::JOB_COLUMNS
+        )))?;
+        let rows = db(statement.query_map([], model::job_from_row))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Physically remove one job row and its passive experiment projection.
+    ///
+    /// Only the auto-adoption sidecar purge uses this: such a row records no
+    /// business intent, so retiring it as `CANCELLED` would leave a phantom
+    /// `0s exit -15` card on the task panel. Business cancellation keeps using
+    /// [`Self::cancel_job`] so its audit trail survives.
+    pub fn delete_job(&self, job_ref: &str) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "DELETE FROM experiments WHERE job_ref = ?1",
+            params![job_ref],
+        ))?;
+        db(transaction.execute(
+            "DELETE FROM task_jobs WHERE job_ref = ?1",
+            params![job_ref],
+        ))?;
+        db(transaction.commit())?;
+        Ok(())
+    }
+
     /// Write the terminal job state. An already terminal row (a cancel that
     /// raced the supervisor, or a watcher failure) keeps its state but still
     /// records the exit code when one is supplied.

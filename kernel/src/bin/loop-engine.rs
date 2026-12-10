@@ -64,6 +64,10 @@ fn run() -> Result<()> {
     );
 
     let store = Arc::new(Store::open(&config.db_path)?.with_host(config.host.clone()));
+    // Drop phantoms auto-adoption wrote for resident MCP/LSP/browser sidecars
+    // before recovery reasons about live jobs, so a sidecar row can never be
+    // preserved as a workload or fail its task with ENGINE_RESTARTED.
+    let reaped_sidecars = job_watcher::purge_adopted_sidecar_rows(&store).unwrap_or(0);
     let recovered = store.recover_interrupted_with_tmux(&config.tmux_bin)?;
     let pruned = store.prune_managed_events().unwrap_or(0);
     let discovered = workspace_memory::discover_and_sync(
@@ -72,10 +76,11 @@ fn run() -> Result<()> {
     )
     .unwrap_or(0);
     eprintln!(
-        "loop-engine: db={} schema={} recovered={} pruned_events={} workspaces={}",
+        "loop-engine: db={} schema={} recovered={} reaped_sidecars={} pruned_events={} workspaces={}",
         config.db_path.display(),
         store.schema_version()?,
         recovered,
+        reaped_sidecars,
         pruned,
         discovered
     );

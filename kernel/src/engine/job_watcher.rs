@@ -41,6 +41,8 @@ pub struct WatchState {
     cpu: HashMap<String, (u64, Instant)>,
     dead_since: HashMap<String, Instant>,
     progress_at: HashMap<String, Instant>,
+    /// One-shot sweep of adoption rows written before the sidecar filter.
+    purged_adopted_sidecars: bool,
 }
 
 pub fn start(store: Arc<Store>) -> Handle {
@@ -79,10 +81,48 @@ fn run(store: Arc<Store>, stop: Arc<AtomicBool>) {
 /// One sampler pass. Public so tests can drive the transition deterministically
 /// without waiting on the two-second loop.
 pub fn tick(store: &Store, state: &mut WatchState) -> Result<()> {
+    // Auto-adoption used to record resident MCP/LSP/browser sidecars as jobs.
+    // Purge those rows (including terminal `CANCELLED exit -15` leftovers from
+    // the old cancel-based heal) once per watcher lifetime, before sampling.
+    if !state.purged_adopted_sidecars {
+        purge_adopted_sidecar_rows(store)?;
+        state.purged_adopted_sidecars = true;
+    }
     let _ = adopt_untracked_workloads(store);
     sample_active(store, state)?;
     resume_waiting(store)?;
     Ok(())
+}
+
+/// Physically remove ledger rows that auto-adoption created from a resident
+/// agent sidecar (MCP/LSP/browser). Such a row records no business intent;
+/// retiring it as `CANCELLED` is what left a phantom `0s exit -15` card at the
+/// top of every task panel. The process itself is never signalled — it may
+/// still be serving a live agent session.
+pub fn purge_adopted_sidecar_rows(store: &Store) -> Result<usize> {
+    let mut deleted = 0usize;
+    for job in store.list_adopted_jobs()? {
+        if !command_is_sidecar(&job.command) {
+            continue;
+        }
+        store.delete_job(&job.job_ref)?;
+        let _ = store.append_event(
+            &job.task_ref,
+            job.execution_ref.as_deref(),
+            "job.sidecar_reaped",
+            "exact",
+            None,
+            &json!({
+                "job_ref": job.job_ref,
+                "name": job.name,
+                "command": job.command,
+                "reason": "SIDECAR_EXCLUDED_FROM_AUTO_ADOPT",
+                "deleted": true,
+            }),
+        );
+        deleted += 1;
+    }
+    Ok(deleted)
 }
 
 fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
@@ -105,10 +145,12 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
     for job in active {
         // Self-heal rows adopted before the sidecar filter existed: an
         // auto-adopted MCP/LSP/browser sidecar must not hold a RUNNING slot.
-        // The process itself is never signalled; it may still be serving a
-        // live agent session, so only the ledger row is retired.
+        // The row is deleted outright — a `CANCELLED exit -15` row would be
+        // indistinguishable from a real cancelled job on the task panel. The
+        // process itself is never signalled; it may still be serving a live
+        // agent session, so only the ledger row is retired.
         if is_adopted_job(job.params_json.as_deref()) && command_is_sidecar(&job.command) {
-            store.cancel_job(&job.job_ref)?;
+            store.delete_job(&job.job_ref)?;
             state.dead_since.remove(&job.job_ref);
             state.cpu.remove(&job.job_ref);
             state.progress_at.remove(&job.job_ref);
@@ -123,6 +165,7 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
                     "name": job.name,
                     "command": job.command,
                     "reason": "SIDECAR_EXCLUDED_FROM_AUTO_ADOPT",
+                    "deleted": true,
                 }),
             );
             continue;
@@ -462,18 +505,39 @@ fn is_sidecar_process(exe_base: &str, argv: &[String]) -> bool {
     false
 }
 
+/// Linux collapses `/proc/<pid>/cmdline` into a single NUL-terminated element
+/// holding the whole command line when a process rewrites `process.title`
+/// (`npm` does this for `npm exec`). Split that element back into real tokens
+/// before taking a basename: otherwise the last `/` inside
+/// `--executablePath .../chrome-linux64/chrome --viewport ...` becomes the
+/// "executable", which hides the `npm` wrapper and its MCP package token.
+/// A genuine executable whose name embeds whitespace exists on disk and is
+/// left untouched.
+fn normalize_argv(raw: Vec<String>) -> Vec<String> {
+    let Some(first) = raw.first() else {
+        return raw;
+    };
+    if !first.contains(char::is_whitespace) || std::path::Path::new(first).is_file() {
+        return raw;
+    }
+    let mut normalized = first
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    normalized.extend(raw.into_iter().skip(1));
+    normalized
+}
+
 /// Same classification applied to an already-recorded job command line, which
-/// is a lossy `argv.join(" ")` but keeps every token the rules look at.
+/// is a lossy `argv.join(" ")`. It goes through the same normalization as a
+/// live `/proc` read so the adoption filter and the self-heal can never
+/// disagree about one command line.
 fn command_is_sidecar(command: &str) -> bool {
-    let mut tokens = command.split_whitespace();
-    let Some(first) = tokens.next() else {
+    let argv = normalize_argv(vec![command.trim().to_owned()]);
+    let Some(first) = argv.first() else {
         return false;
     };
-    let exe = token_basename(first);
-    let argv = std::iter::once(first.to_owned())
-        .chain(tokens.map(str::to_owned))
-        .collect::<Vec<_>>();
-    is_sidecar_process(&exe, &argv)
+    is_sidecar_process(&token_basename(first), &argv)
 }
 
 fn is_excluded_wrapper_or_provider(exe_base: &str, argv: &[String]) -> bool {
@@ -543,10 +607,13 @@ fn read_proc_environ_vars(pid: i64) -> Option<(String, Option<String>, bool)> {
 fn read_proc_argv(pid: i64) -> Vec<String> {
     std::fs::read(format!("/proc/{pid}/cmdline"))
         .map(|bytes| {
-            bytes.split(|&b| b == 0)
-                .filter(|s| !s.is_empty())
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect()
+            normalize_argv(
+                bytes
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .collect(),
+            )
         })
         .unwrap_or_default()
 }
@@ -626,9 +693,9 @@ fn active_descendant_summary(root_pid: Option<i64>, pgid: Option<i64>) -> Option
     for p in pids {
         let argv = read_proc_argv(p);
         let Some(first) = argv.first() else { continue };
-        let base = std::path::Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or(first);
-        if is_excluded_wrapper_or_provider(base, &argv) { continue; }
-        let mut label = derive_workload_display_name(base, &argv);
+        let base = token_basename(first);
+        if is_excluded_wrapper_or_provider(&base, &argv) { continue; }
+        let mut label = derive_workload_display_name(&base, &argv);
         if let Some(pos) = argv.iter().position(|a| a == "--threads" || a == "-j")
             && let Some(th) = argv.get(pos + 1)
         {
@@ -716,7 +783,7 @@ fn adopt_untracked_workloads_with(
         let Some((ppid, pgrp, starttime)) = parse_proc_stat_full(pid) else { continue };
         let argv = read_proc_argv(pid);
         let Some(first) = argv.first() else { continue };
-        let exe_base = std::path::Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or(first).to_owned();
+        let exe_base = token_basename(first);
         if is_excluded_wrapper_or_provider(&exe_base, &argv) {
             if matches!(exe_base.to_ascii_lowercase().as_str(), "agy" | "agy.real" | "claude" | "claude-go" | "tmux") {
                 provider_pgrps.insert(pgrp);
@@ -1246,6 +1313,62 @@ mod tests {
         }
     }
 
+    /// `npm` rewrites `process.title`, so `/proc/<pid>/cmdline` arrives as ONE
+    /// element holding the whole command line. This is the exact argv a live
+    /// chrome-devtools-mcp adoption saw on P620.
+    #[test]
+    fn title_rewritten_single_element_cmdline_is_normalized() {
+        let raw = vec![
+            "npm exec chrome-devtools-mcp@1.9.0 --headless --isolated --executablePath \
+             /home/pvxlabs/.local/share/codex-browser/browsers/chromium-1243/chrome-linux64/chrome \
+             --viewport 1536x1100 --redactNetworkHeaders --no-usage-statistics \
+             --no-performance-crux"
+                .to_owned(),
+        ];
+        assert_eq!(raw.len(), 1);
+
+        // The old derivation took the last `/` inside `--executablePath` and
+        // produced `chrome --viewport 1536x1100 ...` as the executable.
+        let old_exe = std::path::Path::new(&raw[0])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap()
+            .to_owned();
+        assert!(old_exe.starts_with("chrome --viewport"));
+
+        let argv = normalize_argv(raw);
+        assert!(argv.len() > 1, "single-element cmdline was not split: {argv:?}");
+        assert_eq!(argv[0], "npm");
+        assert!(argv.iter().any(|a| a == "--headless"));
+        let exe = token_basename(&argv[0]);
+        assert_eq!(exe, "npm");
+        assert!(
+            is_excluded_wrapper_or_provider(&exe, &argv),
+            "normalized npm MCP sidecar must be excluded from adoption"
+        );
+        assert!(is_sidecar_process(&exe, &argv));
+    }
+
+    /// A real executable whose path embeds spaces must never be split.
+    #[test]
+    fn real_path_with_spaces_is_not_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my tool");
+        std::fs::write(&path, b"#!/bin/sh\n").unwrap();
+        // Make it executable only where the host allows chmod.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        let raw = vec![path.display().to_string(), "run".into()];
+        let argv = normalize_argv(raw);
+        assert_eq!(argv[0], path.display().to_string());
+        assert_eq!(argv.len(), 2);
+    }
+
     #[test]
     fn adopted_sidecar_rows_are_reaped_without_touching_processes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1311,13 +1434,72 @@ mod tests {
         tick(&store, &mut state).unwrap();
 
         for (job_ref, _) in adopted_rows {
-            let row = store.get_job(job_ref).unwrap().unwrap();
-            assert_eq!(row.state, model::JOB_CANCELLED, "{job_ref} was not reaped");
+            assert!(
+                store.get_job(job_ref).unwrap().is_none(),
+                "{job_ref} must be physically deleted, not left CANCELLED"
+            );
         }
         assert_eq!(
             store.get_job("job_manual_mcp").unwrap().unwrap().state,
             model::JOB_RUNNING
         );
+    }
+
+    /// Rows the old heal retired as `CANCELLED exit -15` still render as a
+    /// phantom card on every task panel. The one-shot sweep (engine startup and
+    /// the first watcher tick) deletes them, while an adopted business job is
+    /// left untouched.
+    #[test]
+    fn historical_cancelled_sidecar_rows_are_purged_on_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+
+        let register_adopted = |job_ref: &str, command: &str| {
+            store
+                .register_job(&JobRegistration {
+                    job_ref: job_ref.into(),
+                    task_ref: task.task_ref.clone(),
+                    execution_ref: Some("exe_1".into()),
+                    name: "adopted".into(),
+                    command: command.into(),
+                    cwd: "/tmp".into(),
+                    pid: None,
+                    pgid: None,
+                    state: model::JOB_RUNNING.into(),
+                    log_path: None,
+                    params_json: Some(r#"{"adopted":true,"source":"auto_adopt"}"#.into()),
+                    progress_file: None,
+                    metrics_file: None,
+                    expected_artifacts_json: None,
+                    on_complete_prompt: None,
+                    started_at: model::now(),
+                })
+                .unwrap();
+        };
+        register_adopted("job_auto_ghost", "npm exec @playwright/mcp@latest");
+        // What the pre-fix watcher left behind: a terminal CANCELLED row.
+        store.cancel_job("job_auto_ghost").unwrap();
+        register_adopted(
+            "job_auto_business",
+            "python3 flywheel_cli.py run --run-id 20261210_phase3",
+        );
+
+        let mut state = WatchState::default();
+        tick(&store, &mut state).unwrap();
+
+        assert!(
+            store.get_job("job_auto_ghost").unwrap().is_none(),
+            "historical CANCELLED sidecar row must be purged"
+        );
+        assert_eq!(
+            store.get_job("job_auto_business").unwrap().unwrap().state,
+            model::JOB_RUNNING,
+            "adopted business job must survive the sweep"
+        );
+        // The sweep is once per watcher; a later pass finds nothing to delete.
+        assert_eq!(purge_adopted_sidecar_rows(&store).unwrap(), 0);
     }
 
     fn tmux_task(store: &Store, dir: &tempfile::TempDir) -> model::TaskRow {
