@@ -129,6 +129,8 @@ struct SidebarView: View {
                             .id("nav::new-chat")
                         flywheelRow
                             .id("nav::flywheel")
+                        memoryRow
+                            .id("nav::memory")
                         archivedRow
                             .id("nav::archived")
                     }
@@ -232,6 +234,36 @@ struct SidebarView: View {
             let flags = NSEvent.modifierFlags
             withoutAnimation {
                 workspace.openFlywheel(placement: flags.contains(.option) ? .rightSplit : .currentPane)
+            }
+        }
+    }
+
+    private var memoryRow: some View {
+        SidebarNavRow(
+            system: "brain",
+            title: "Memory",
+            selected: workspace.isFocusedPaneMemory
+        ) {
+            let flags = NSEvent.modifierFlags
+            withoutAnimation {
+                if flags.contains(.command) {
+                    workspace.openMemory(placement: .newTab)
+                } else if flags.contains(.option) {
+                    workspace.openMemory(placement: .rightSplit)
+                } else {
+                    workspace.openMemory(placement: .currentPane)
+                }
+            }
+        }
+        .contextMenu {
+            Button("在当前窗格打开") {
+                withoutAnimation { workspace.openMemory(placement: .currentPane) }
+            }
+            Button("在右侧分屏打开") {
+                withoutAnimation { workspace.openMemory(placement: .rightSplit) }
+            }
+            Button("在新标签页打开") {
+                withoutAnimation { workspace.openMemory(placement: .newTab) }
             }
         }
     }

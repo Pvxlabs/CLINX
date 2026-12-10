@@ -128,12 +128,16 @@ struct MonitorRootView: View {
                         .accessibilityLabel("筛选与排序")
 
                         ToolbarIconButton(system: "magnifyingglass", size: 13,
-                                          help: "搜索会话  ⌘F",
+                                          help: workspace.isFocusedPaneMemory ? "搜索记忆  ⌘F" : "搜索会话  ⌘F",
                                           active: workspace.searchVisible) {
-                            toggleSidebarSearch()
+                            if workspace.isFocusedPaneMemory {
+                                NotificationCenter.default.post(name: .loopFocusMemorySearch, object: nil)
+                            } else {
+                                toggleSidebarSearch()
+                            }
                         }
                         .keyboardShortcut("f", modifiers: .command)
-                        .accessibilityLabel("搜索会话")
+                        .accessibilityLabel(workspace.isFocusedPaneMemory ? "搜索记忆" : "搜索会话")
                     }
 
                     ToolbarIconButton(system: "sidebar.left", size: 14,

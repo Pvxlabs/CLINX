@@ -1780,6 +1780,12 @@
   "MonitorApp/Sources/Loop/MarkdownTableMetrics.swift": {
    "role": "ui"
   },
+  "MonitorApp/Sources/Loop/MemoryStore.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/MemoryView.swift": {
+   "role": "ui"
+  },
   "MonitorApp/Sources/Loop/MonitorComponents.swift": {
    "role": "ui"
   },
@@ -1895,6 +1901,9 @@
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/MarkdownTableTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/MemoryStoreTests.swift": {
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/MonitorTests.swift": {

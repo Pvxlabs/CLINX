@@ -18,6 +18,15 @@ public enum StructuredOptionParser {
             || combined.contains("推荐）")
     }
 
+    private static let codeFenceBreakSentinel = "\u{001F}LOOP_CODE_FENCE_BREAK\u{001F}"
+
+    private struct CandidateGroup {
+        let header: String?
+        let question: String
+        let options: [PendingQuestionOption]
+        let surroundingContext: String
+    }
+
     /// Parses structured lettered choice groups (`A`, `B`, `C`...) from an assistant reply.
     /// Returns `nil` for ordinary technical summaries, changelogs, or code blocks.
     public static func parse(_ markdown: String) -> PendingQuestion? {
@@ -26,16 +35,21 @@ public enum StructuredOptionParser {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .components(separatedBy: "\n")
 
-        var items: [PendingQuestionItem] = []
+        var candidates: [CandidateGroup] = []
         var pendingHeading: String? = nil
+        var recentProseLines: [String] = []
+        var messageConfirmationLeadIn = false
+
         var currentQuestion: String? = nil
         var currentHeader: String? = nil
+        var currentContextLines: [String] = []
         var currentOptions: [(letter: Character, option: PendingQuestionOption)] = []
 
-        func flushCurrentGroup() {
+        func flushCurrentGroup(trailingLine: String?) {
             defer {
                 currentQuestion = nil
                 currentHeader = nil
+                currentContextLines = []
                 currentOptions = []
             }
             guard currentOptions.count >= 2, currentOptions.count <= 6 else { return }
@@ -46,11 +60,12 @@ public enum StructuredOptionParser {
             }
             let qText = (currentQuestion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let headerText = currentHeader?.trimmingCharacters(in: .whitespacesAndNewlines)
-            items.append(PendingQuestionItem(
-                question: qText.isEmpty ? "请选择一项" : qText,
+            let contextParts = currentContextLines + (trailingLine.map { [$0] } ?? [])
+            candidates.append(CandidateGroup(
                 header: (headerText?.isEmpty == false) ? headerText : nil,
+                question: qText.isEmpty ? "请选择一项" : qText,
                 options: currentOptions.map(\.option),
-                multiSelect: false
+                surroundingContext: contextParts.joined(separator: "\n")
             ))
         }
 
@@ -60,19 +75,30 @@ public enum StructuredOptionParser {
                 continue
             }
 
+            if trimmed == codeFenceBreakSentinel {
+                if !currentOptions.isEmpty {
+                    flushCurrentGroup(trailingLine: nil)
+                }
+                pendingHeading = nil
+                recentProseLines.removeAll()
+                continue
+            }
+
             if let parsedOption = parseLetteredOption(trimmed) {
                 if currentOptions.isEmpty {
                     let heading = pendingHeading ?? ""
                     let (header, question) = splitQuestionHeading(heading)
                     currentHeader = header
                     currentQuestion = question
+                    currentContextLines = Array(recentProseLines.suffix(2))
                 } else if parsedOption.letter == "A" {
                     // Starting a new A/B group immediately without an intervening heading
-                    flushCurrentGroup()
+                    flushCurrentGroup(trailingLine: nil)
                     let heading = pendingHeading ?? ""
                     let (header, question) = splitQuestionHeading(heading)
                     currentHeader = header
                     currentQuestion = question
+                    currentContextLines = Array(recentProseLines.suffix(2))
                 }
                 currentOptions.append(parsedOption)
                 continue
@@ -80,7 +106,15 @@ public enum StructuredOptionParser {
 
             // Any non-option line ends an active option group.
             if !currentOptions.isEmpty {
-                flushCurrentGroup()
+                flushCurrentGroup(trailingLine: trimmed)
+            }
+
+            if hasExplicitLeadInIntent(trimmed) {
+                messageConfirmationLeadIn = true
+            }
+            recentProseLines.append(trimmed)
+            if recentProseLines.count > 4 {
+                recentProseLines.removeFirst(recentProseLines.count - 4)
             }
 
             // Track candidate question heading lines (numbered items, markdown headings, bold lines, or prompt lines).
@@ -88,7 +122,23 @@ public enum StructuredOptionParser {
                 pendingHeading = heading
             }
         }
-        flushCurrentGroup()
+        flushCurrentGroup(trailingLine: nil)
+
+        let items: [PendingQuestionItem] = candidates.compactMap { group in
+            let hasIntent = messageConfirmationLeadIn || hasChoiceIntent(
+                header: group.header,
+                question: group.question,
+                options: group.options,
+                surroundingContext: group.surroundingContext
+            )
+            guard hasIntent else { return nil }
+            return PendingQuestionItem(
+                question: group.question,
+                header: group.header,
+                options: group.options,
+                multiSelect: false
+            )
+        }
 
         guard !items.isEmpty else { return nil }
 
@@ -120,6 +170,9 @@ public enum StructuredOptionParser {
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                if !inFence {
+                    out.append(codeFenceBreakSentinel)
+                }
                 inFence.toggle()
                 continue
             }
@@ -130,16 +183,21 @@ public enum StructuredOptionParser {
         return out.joined(separator: "\n")
     }
 
+    private static func stripInlineEmphasis(_ text: String) -> String {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        s = s.replacingOccurrences(of: "**", with: "")
+        s = s.replacingOccurrences(of: "__", with: "")
+        s = s.replacingOccurrences(of: "`", with: "")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func stripInlineMarkdown(_ text: String) -> String {
         var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while s.hasPrefix("#") {
             s.removeFirst()
             s = s.trimmingCharacters(in: .whitespaces)
         }
-        s = s.replacingOccurrences(of: "**", with: "")
-        s = s.replacingOccurrences(of: "__", with: "")
-        s = s.replacingOccurrences(of: "`", with: "")
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripInlineEmphasis(s)
     }
 
     /// Matches lines such as:
@@ -147,7 +205,9 @@ public enum StructuredOptionParser {
     /// - `* **B**：不检查 p620，直接提交`
     /// - `A. Push to main`
     /// - `C) 暂不删除`
+    /// Markdown headings (`# ...`, `#### A. ...`) are never treated as interactive choices.
     private static func parseLetteredOption(_ trimmedLine: String) -> (letter: Character, option: PendingQuestionOption)? {
+        guard !trimmedLine.hasPrefix("#") else { return nil }
         var s = trimmedLine
         // Strip leading markdown bullet (`- `, `* `, `• `)
         for prefix in ["- ", "* ", "• ", "+ "] {
@@ -156,8 +216,9 @@ public enum StructuredOptionParser {
                 break
             }
         }
-        // Strip leading bold markers around the letter/tag
-        let clean = stripInlineMarkdown(s)
+        guard !s.hasPrefix("#") else { return nil }
+        // Strip leading bold markers around the letter/tag without stripping '#'
+        let clean = stripInlineEmphasis(s)
         guard clean.count >= 3 else { return nil }
 
         // Regex: ^([A-F])\s*(\([^)]{1,20}\)|（[^）]{1,20}）)?\s*[:：.)）]\s*(.+)$
@@ -215,5 +276,41 @@ public enum StructuredOptionParser {
             return ("第 \(num) 项", title)
         }
         return (nil, clean)
+    }
+
+    private static let choiceIntentTokens: [String] = [
+        "?", "？", "推荐", "recommended", "请选择", "请确认", "需要确认", "请回复",
+        "确认", "方案", "选项", "是否", "还是", "选择", "选哪", "哪个", "哪项", "哪种",
+        "choose", "select", "option", "confirm", "prefer", "which "
+    ]
+
+    private static let explicitLeadInTokens: [String] = [
+        "需要确认", "请确认", "请选择", "请回复", "全按推荐",
+        "please confirm", "please choose", "please select"
+    ]
+
+    private static func hasExplicitLeadInIntent(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        return explicitLeadInTokens.contains { lower.contains($0) }
+    }
+
+    private static func hasChoiceIntent(
+        header: String?,
+        question: String,
+        options: [PendingQuestionOption],
+        surroundingContext: String
+    ) -> Bool {
+        if options.contains(where: { isRecommended($0) }) {
+            return true
+        }
+        let headingText = [header, question == "请选择一项" ? nil : question]
+            .compactMap { $0 }
+            .joined(separator: " ")
+            .lowercased()
+        if choiceIntentTokens.contains(where: { headingText.contains($0) }) {
+            return true
+        }
+        let contextLower = surroundingContext.lowercased()
+        return choiceIntentTokens.contains(where: { contextLower.contains($0) })
     }
 }

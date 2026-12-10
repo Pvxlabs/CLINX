@@ -452,6 +452,10 @@ struct WorkspacePaneView: View {
             FlywheelDashboardView(store: store, workspace: workspace)
                 .saturation(isDimmed ? 0.35 : 1.0)
                 .opacity(isDimmed ? 0.50 : 1.0)
+        } else if pane.target.isMemory {
+            MemoryView(store: store, workspace: workspace)
+                .saturation(isDimmed ? 0.35 : 1.0)
+                .opacity(isDimmed ? 0.50 : 1.0)
         } else if pane.target.isArchives {
             ArchivedPaneView(store: store)
                 .saturation(isDimmed ? 0.35 : 1.0)

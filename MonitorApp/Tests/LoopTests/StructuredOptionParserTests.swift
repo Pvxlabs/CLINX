@@ -65,4 +65,70 @@ final class StructuredOptionParserTests: XCTestCase {
 
         XCTAssertNil(StructuredOptionParser.parse(codeDoc))
     }
+
+    func testIgnoresMarkdownHeadingsSeparatedByCodeBlock() {
+        let report = """
+        已完成 Flywheel 与 Supervisor 架构核查，以下为关键方案确认总结：
+
+        #### A. Rust 权威内核与原子合并
+        ```rust
+        pub fn merge_markdown_map_locked() {}
+        ```
+
+        #### B. SwiftUI 单画布投影
+        该部分直接读取本地 `~/.local/share/loop/memory/` 并展示结果。
+        """
+
+        XCTAssertNil(StructuredOptionParser.parse(report))
+    }
+
+    func testIgnoresMarkdownHeadingsWithoutCodeBlock() {
+        let report = """
+        #### A. 第一阶段设计说明
+        已完成状态同步协议梳理。
+
+        #### B. 第二阶段构建验证
+        已完成编译检查。
+        """
+
+        XCTAssertNil(StructuredOptionParser.parse(report))
+    }
+
+    func testDoesNotMergeOptionsAcrossFencedCodeBlock() {
+        let splitAcrossCode = """
+        请选择方案：
+        - A: 方案一
+        ```sh
+        echo "sample"
+        ```
+        - B: 方案二
+        """
+
+        XCTAssertNil(StructuredOptionParser.parse(splitAcrossCode))
+    }
+
+    func testIgnoresPlainLetteredSectionsWithoutChoiceIntent() {
+        let report = """
+        已完成以下修复：
+        A. 修复了缓存失效问题
+        B. 优化了渲染管线延迟
+        """
+
+        XCTAssertNil(StructuredOptionParser.parse(report))
+    }
+
+    func testParsesRealQuestionWithLetteredChoices() {
+        let prompt = """
+        请问接下来怎么处理？
+        - A: 先部署到 P620
+        - B: 先跑本地测试
+        """
+
+        let parsed = StructuredOptionParser.parse(prompt)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.source, StructuredOptionParser.fallbackSource)
+        XCTAssertEqual(parsed?.effectiveQuestions.count, 1)
+        XCTAssertEqual(parsed?.effectiveQuestions.first?.question, "请问接下来怎么处理？")
+        XCTAssertEqual(parsed?.effectiveQuestions.first?.options.count, 2)
+    }
 }
