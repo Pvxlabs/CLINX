@@ -572,3 +572,70 @@ private actor ScriptedActivityService: ActivityServing {
         }
     }
 }
+
+
+final class StructuredActivityContractTests: XCTestCase {
+    func testDecodesStructuredContractFieldsAndProtectsAssistantProseAndTables() throws {
+        let json = #"""
+        {
+          "id": "evt_42",
+          "ordinal": 42,
+          "revision": 42,
+          "timestamp_ms": 1765350000000,
+          "kind": "feedback",
+          "text": "Thinking about the benchmark:\n\n| Metric | Value |\n|---|---|\n| Latency | 12ms |",
+          "truncated": false,
+          "role": "assistant",
+          "item_type": "message",
+          "event_kind": "provider.assistant.message",
+          "is_error": false,
+          "ephemeral": false
+        }
+        """#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let msg = try decoder.decode(ActivityMessage.self, from: Data(json.utf8))
+        XCTAssertEqual(msg.role, "assistant")
+        XCTAssertEqual(msg.itemType, "message")
+        XCTAssertEqual(msg.eventKind, "provider.assistant.message")
+        XCTAssertEqual(msg.isError, false)
+        XCTAssertEqual(msg.ephemeral, false)
+        // Explicit assistant prose must never be hijacked into a collapsed thinking/tool card.
+        XCTAssertNil(msg.toolOutput)
+        XCTAssertTrue(ChatTranscriptBuilder.isAssistantProseMessage(msg))
+        XCTAssertFalse(ChatTranscriptBuilder.isEphemeralExecutionMessage(msg, includePlan: true))
+
+        let transcript = ChatTranscriptBuilder.build(from: [msg])
+        XCTAssertEqual(transcript.entries.count, 1)
+        if case .assistant(_, let text, _, _, _, _) = transcript.entries[0] {
+            XCTAssertTrue(text.contains("| Metric | Value |"))
+            XCTAssertTrue(text.hasPrefix("Thinking about the benchmark:"))
+        } else {
+            XCTFail("Expected assistant entry, got \(transcript.entries[0])")
+        }
+    }
+
+    func testStructuredErrorsAreNeverEvictedWhileReasoningAndToolCallsAreEphemeral() {
+        let thinking = ActivityMessage(
+            id: "e1", ordinal: 1, revision: 1, timestampMs: 1000,
+            kind: "feedback", text: "**Thinking**\n\nChecking...", truncated: false,
+            role: "assistant", itemType: "reasoning", eventKind: "provider.assistant.thinking",
+            isError: false, ephemeral: true
+        )
+        let toolCall = ActivityMessage(
+            id: "e2", ordinal: 2, revision: 2, timestampMs: 2000,
+            kind: "feedback", text: "**Read** `foo.rs`", truncated: false,
+            role: "assistant", itemType: "tool_call", eventKind: "provider.assistant.tool_use",
+            toolName: "Read", toolUseId: "call_1", isError: false, ephemeral: true
+        )
+        let toolErr = ActivityMessage(
+            id: "e3", ordinal: 3, revision: 3, timestampMs: 3000,
+            kind: "feedback", text: "**Tool error**\n\nPermission denied", truncated: false,
+            role: "assistant", itemType: "tool_result", eventKind: "provider.user.tool_result",
+            toolName: "Bash", toolUseId: "call_2", isError: true, ephemeral: false
+        )
+        XCTAssertTrue(ChatTranscriptBuilder.isEphemeralExecutionMessage(thinking, includePlan: false))
+        XCTAssertTrue(ChatTranscriptBuilder.isEphemeralExecutionMessage(toolCall, includePlan: false))
+        XCTAssertFalse(ChatTranscriptBuilder.isEphemeralExecutionMessage(toolErr, includePlan: true))
+    }
+}

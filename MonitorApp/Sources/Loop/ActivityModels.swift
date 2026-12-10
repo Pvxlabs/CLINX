@@ -69,6 +69,15 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
     public let kind: String
     public let text: String
     public let truncated: Bool
+    /// Structured timeline contract fields emitted by Phase 1+ engines.
+    /// Optional for full backwards compatibility with legacy v1 servers/caches.
+    public let role: String?
+    public let itemType: String?
+    public let eventKind: String?
+    public let toolName: String?
+    public let toolUseId: String?
+    public let isError: Bool?
+    public let ephemeral: Bool?
     // Prepared once on ObserverClient's actor during decoding, not when a lazy row
     // enters the viewport. Keep derived presentation out of the wire payload.
     // Thinking blocks, large tool calls, tool returns and oversized bodies stay
@@ -82,14 +91,25 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, ordinal, revision, timestampMs, kind, text, truncated
+        case role, itemType, eventKind, toolName, toolUseId, isError, ephemeral
     }
 
     init(id: String, ordinal: Int64, revision: Int64, timestampMs: Int64?,
-         kind: String, text: String, truncated: Bool) {
+         kind: String, text: String, truncated: Bool,
+         role: String? = nil, itemType: String? = nil, eventKind: String? = nil,
+         toolName: String? = nil, toolUseId: String? = nil,
+         isError: Bool? = nil, ephemeral: Bool? = nil) {
         self.id = id; self.ordinal = ordinal; self.revision = revision
         self.timestampMs = timestampMs; self.kind = kind; self.text = text
         self.truncated = truncated
-        let summary = ToolOutputSummary.parse(text)
+        self.role = role; self.itemType = itemType; self.eventKind = eventKind
+        self.toolName = toolName; self.toolUseId = toolUseId
+        self.isError = isError; self.ephemeral = ephemeral
+        // When the server explicitly classifies this item as a user/assistant
+        // message or final result, never let legacy string heuristics hijack it
+        // into a collapsed tool/thinking card (preserves tables, quotes, forms).
+        let isExplicitProseOrUser = itemType == "message" || itemType == "result"
+        let summary = isExplicitProseOrUser ? nil : ToolOutputSummary.parse(text)
         toolOutput = summary
         // Never parse an oversized body eagerly: it is summarised above and its
         // expanded view uses plain text for large bodies.
@@ -105,13 +125,24 @@ public struct ActivityMessage: Codable, Identifiable, Sendable, Equatable {
                   timestampMs: try value.decodeIfPresent(Int64.self, forKey: .timestampMs),
                   kind: try value.decode(String.self, forKey: .kind),
                   text: try value.decode(String.self, forKey: .text),
-                  truncated: try value.decode(Bool.self, forKey: .truncated))
+                  truncated: try value.decode(Bool.self, forKey: .truncated),
+                  role: try value.decodeIfPresent(String.self, forKey: .role),
+                  itemType: try value.decodeIfPresent(String.self, forKey: .itemType),
+                  eventKind: try value.decodeIfPresent(String.self, forKey: .eventKind),
+                  toolName: try value.decodeIfPresent(String.self, forKey: .toolName),
+                  toolUseId: try value.decodeIfPresent(String.self, forKey: .toolUseId),
+                  isError: try value.decodeIfPresent(Bool.self, forKey: .isError),
+                  ephemeral: try value.decodeIfPresent(Bool.self, forKey: .ephemeral))
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.revision == rhs.revision && lhs.ordinal == rhs.ordinal &&
         lhs.timestampMs == rhs.timestampMs && lhs.kind == rhs.kind &&
-        lhs.text == rhs.text && lhs.truncated == rhs.truncated
+        lhs.text == rhs.text && lhs.truncated == rhs.truncated &&
+        lhs.role == rhs.role && lhs.itemType == rhs.itemType &&
+        lhs.eventKind == rhs.eventKind && lhs.toolName == rhs.toolName &&
+        lhs.toolUseId == rhs.toolUseId && lhs.isError == rhs.isError &&
+        lhs.ephemeral == rhs.ephemeral
     }
 
     var date: Date? { timestampMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
@@ -936,6 +967,27 @@ enum ChatTranscriptBuilder {
     }
 
     static func isEphemeralExecutionMessage(_ msg: ActivityMessage, includePlan: Bool) -> Bool {
+        // Structured contract fast path: errors, user prompts, assistant prose,
+        // and final results are never evicted.
+        if let itemType = msg.itemType {
+            if msg.isError == true { return false }
+            switch itemType {
+            case "message", "result", "error":
+                return false
+            case "reasoning", "tool_result":
+                return true
+            case "tool_call":
+                let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if TaskPlanParser.parse(trimmed) != nil {
+                    return includePlan
+                }
+                return true
+            case "status":
+                return msg.ephemeral ?? true
+            default:
+                return msg.ephemeral ?? false
+            }
+        }
         let lowerKind = msg.kind.lowercased()
         if lowerKind == "result" || lowerKind == "user" || lowerKind == "prompt" {
             return false
@@ -958,6 +1010,11 @@ enum ChatTranscriptBuilder {
     }
 
     static func isAssistantProseMessage(_ msg: ActivityMessage, knownPrompt: String? = nil) -> Bool {
+        if let itemType = msg.itemType {
+            if itemType == "result" { return true }
+            if itemType == "message" && msg.role == "assistant" { return true }
+            return false
+        }
         let lowerKind = msg.kind.lowercased()
         if lowerKind == "result" { return true }
         if lowerKind == "user" || lowerKind == "prompt" { return false }
@@ -1307,6 +1364,63 @@ enum ChatTranscriptBuilder {
         return lines.joined(separator: " ")
     }
 
+    private static func classifyStructured(
+        _ msg: ActivityMessage,
+        trimmed: String,
+        knownPrompt: String?
+    ) -> Role? {
+        guard let itemType = msg.itemType else { return nil }
+        let plainFirstLine = firstNonEmptyLine(trimmed)
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "*", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch itemType {
+        case "status":
+            if msg.isError == true {
+                return .tool(.error, title: plainFirstLine, detail: trimmed)
+            }
+            return .noise(injectedPromptBytes: nil)
+        case "error":
+            return .tool(.error, title: plainFirstLine, detail: trimmed)
+        case "reasoning":
+            return .thinking(extractThinkingSummary(trimmed, summary: msg.toolOutput))
+        case "tool_call":
+            if let planSnapshot = TaskPlanParser.parse(trimmed) {
+                return .plan(planSnapshot)
+            }
+            if let parsed = parseInlineToolLine(plainFirstLine, fullText: trimmed) {
+                return .tool(parsed.kind, title: parsed.title, detail: parsed.detail)
+            }
+            let toolLabel = msg.toolName ?? plainFirstLine
+            let stepKind = inferToolKind(from: toolLabel + " " + plainFirstLine)
+            let detail = msg.toolOutput?.preview ?? (plainFirstLine == toolLabel ? nil : plainFirstLine)
+            return .tool(stepKind, title: toolLabel, detail: detail)
+        case "tool_result":
+            let preview = msg.toolOutput?.preview ?? plainFirstLine
+            if msg.isError == true {
+                let title = msg.toolName.map { "\($0) error" } ?? plainFirstLine
+                return .tool(.error, title: title, detail: preview == "No output" ? plainFirstLine : preview)
+            }
+            return .tool(.result, title: msg.toolName ?? preview, detail: preview)
+        case "message":
+            if msg.role == "user" {
+                let clean = stripInjectedLoopPromptPrefix(unwrapUserEnvelope(trimmed) ?? trimmed)
+                if let knownPrompt, !knownPrompt.isEmpty, clean.isEmpty {
+                    return .user(knownPrompt)
+                }
+                return .user(clean)
+            }
+            // Explicit assistant prose: never misclassified as thinking/tool/user.
+            return .assistant(trimmed, isFinal: false)
+        case "result":
+            return .assistant(trimmed, isFinal: true)
+        default:
+            return nil
+        }
+    }
+
     private static func classify(
         _ msg: ActivityMessage,
         expectUserPrompt: Bool,
@@ -1316,6 +1430,10 @@ enum ChatTranscriptBuilder {
     ) -> Role {
         let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .noise(injectedPromptBytes: nil) }
+
+        if let structured = classifyStructured(msg, trimmed: trimmed, knownPrompt: knownPrompt) {
+            return structured
+        }
 
         let xmlNoiseMarkers = [
             "<command-name>", "<command-message>", "<command-args>",
