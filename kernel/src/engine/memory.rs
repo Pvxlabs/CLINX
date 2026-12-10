@@ -773,7 +773,8 @@ pub fn inject_memory_into_prompt(
     prompt: &str,
     max_chars: usize,
 ) -> String {
-    if prompt.contains("[Loop Shared Memory") || prompt.contains("[Loop Runtime Capabilities]") {
+    let lead = prompt.trim_start();
+    if lead.starts_with("[Loop Shared Memory") || lead.starts_with("[Loop Runtime Capabilities]") {
         return prompt.to_owned();
     }
     match render_prompt_context(root, project, prompt, max_chars) {
@@ -782,20 +783,49 @@ pub fn inject_memory_into_prompt(
     }
 }
 
-/// Ensure fresh provider prompts carry `[Loop Runtime Capabilities]` even when
-/// cross-host shared memory is empty, without mutating `tasks.effective_prompt` at submit time.
 pub fn with_runtime_capabilities(prompt: &str) -> String {
-    if prompt.contains("[Loop Runtime Capabilities]") {
+    let lead = prompt.trim_start();
+    if lead.starts_with("[Loop Runtime Capabilities]")
+        || find_standalone_line_marker(prompt, "[Loop Runtime Capabilities]", 0).is_some()
+    {
         return prompt.to_owned();
     }
-    if prompt.contains("[Loop Shared Memory")
-        && let Some(idx) = prompt.find("[User Task]")
+    if lead.starts_with("[Loop Shared Memory")
+        && let Some((line_start, _)) = find_standalone_line_marker(prompt, "[User Task]", 0)
     {
-        let head = prompt[..idx].trim_end();
-        let tail = &prompt[idx..];
+        let head = prompt[..line_start].trim_end();
+        let tail = &prompt[line_start..];
         return format!("{head}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n{tail}");
     }
     format!("{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}")
+}
+
+fn find_standalone_line_marker(text: &str, marker: &str, start_at: usize) -> Option<(usize, usize)> {
+    let mut offset = start_at.min(text.len());
+    while offset < text.len() {
+        let (line_end, next_offset) = match text[offset..].find('\n') {
+            Some(rel) => (offset + rel, offset + rel + 1),
+            None => (text.len(), text.len()),
+        };
+        if text[offset..line_end].trim() == marker {
+            return Some((offset, next_offset));
+        }
+        offset = next_offset;
+    }
+    None
+}
+
+fn rfind_standalone_line_marker(text: &str, marker: &str) -> Option<(usize, usize)> {
+    let mut found = None;
+    let mut search_from = 0;
+    while let Some((start, end)) = find_standalone_line_marker(text, marker, search_from) {
+        found = Some((start, end));
+        if end <= search_from || end >= text.len() {
+            break;
+        }
+        search_from = end;
+    }
+    found
 }
 
 /// Conflict-free bidirectional LWW merge of two memory Markdown files (`p620` / `imac` / `air`).
@@ -1051,12 +1081,23 @@ pub struct BackfillReport {
 /// Strip any previously injected `[Loop Shared Memory ...]` / `[Loop Runtime Capabilities]`
 /// header before `[User Task]` so System 2 and UI projections see only the actual user request.
 pub fn strip_injected_memory_prefix(prompt: &str) -> &str {
-    if (prompt.contains("[Loop Shared Memory") || prompt.contains("[Loop Runtime Capabilities]"))
-        && let Some(idx) = prompt.find("[User Task]")
-    {
-        return prompt[idx + "[User Task]".len()..].trim();
+    let mut rest = prompt.trim();
+    if rest.starts_with("[Loop Shared Memory") || rest.starts_with("[Loop Runtime Capabilities]") {
+        let after_cap = find_standalone_line_marker(rest, "[Loop Runtime Capabilities]", 0)
+            .map(|(_, end)| end)
+            .unwrap_or(0);
+        if let Some((_, end)) = find_standalone_line_marker(rest, "[User Task]", after_cap) {
+            rest = rest[end..].trim();
+        } else if let Some((_, end)) = find_standalone_line_marker(rest, "[User Task]", 0) {
+            rest = rest[end..].trim();
+        }
     }
-    prompt.trim()
+    if rest.starts_with("[Upstream Task Context")
+        && let Some((_, end)) = rfind_standalone_line_marker(rest, "[Your Task]")
+    {
+        rest = rest[end..].trim();
+    }
+    rest
 }
 
 /// Collect all `task_ref`s already present in any Markdown file under `root` (including active,
@@ -2427,6 +2468,13 @@ mod tests {
             strip_injected_memory_prefix(wrapped),
             "实现 memory-backfill 子命令"
         );
+        let inline_mention = "[Loop Shared Memory — cross-host decisions & research]\n- [2026-12-10 · p620 · loop/decisions] distill_task_completion: strip '[Loop Shared Memory][User Task]' prefix, set max_tokens=1536\n\n[Loop Runtime Capabilities]\n- Unified spine\n\n[User Task]\nLoop「彻底清除 process.title 改写导致的 MCP 幽灵取消卡片」\n\n## 目标\n修复幽灵卡";
+        assert_eq!(
+            strip_injected_memory_prefix(inline_mention),
+            "Loop「彻底清除 process.title 改写导致的 MCP 幽灵取消卡片」\n\n## 目标\n修复幽灵卡"
+        );
+        let nested_upstream = "[Loop Shared Memory — cross-host decisions & research]\n- item\n\n[User Task]\n[Upstream Task Context: tsk_abc]\nstatus: COMPLETED\nresult:\ndone\n\n[Your Task]\n继续推进第二阶段";
+        assert_eq!(strip_injected_memory_prefix(nested_upstream), "继续推进第二阶段");
         assert_eq!(strip_injected_memory_prefix("普通任务提示词"), "普通任务提示词");
     }
 

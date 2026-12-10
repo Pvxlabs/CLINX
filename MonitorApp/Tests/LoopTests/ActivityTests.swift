@@ -459,6 +459,70 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(folded.tailRows.count, 2)
         XCTAssertEqual(folded.hiddenSummary, "… 3 more actions (1 read, 1 command, 1 edit) …")
     }
+
+    func testSubsequentAssistantProseEvictsPrecedingRanAndThoughtSteps() throws {
+        let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test", service: nil)
+        try store.accept(page([
+            ActivityMessage(id: "p0", ordinal: 1, revision: 1, timestampMs: 100_000, kind: "user",
+                            text: "运行回测并汇报", truncated: false),
+            ActivityMessage(id: "a1", ordinal: 2, revision: 1, timestampMs: 101_000, kind: "feedback",
+                            text: "预处理完成。先验证无缓存路径与基线一致。", truncated: false),
+            ActivityMessage(id: "t1", ordinal: 3, revision: 1, timestampMs: 102_000, kind: "feedback",
+                            text: "**Thinking**\n\n53.35s vs baseline 93s.", truncated: false),
+            ActivityMessage(id: "c1", ordinal: 4, revision: 1, timestampMs: 103_000, kind: "feedback",
+                            text: "**Ran** hft-replay --no-cache", truncated: false),
+        ]), initial: true)
+
+        let liveSnap = ChatTranscriptBuilder.build(from: store.messages, knownUserPrompt: "运行回测并汇报", isTerminal: false)
+        XCTAssertTrue(liveSnap.entries.contains { if case .executionGroup = $0 { return true }; return false })
+
+        try store.accept(page([
+            ActivityMessage(id: "a2", ordinal: 5, revision: 1, timestampMs: 110_000, kind: "feedback",
+                            text: "无缓存路径逐字段 BIT-IDENTICAL。以下是最终结论。", truncated: false),
+        ]))
+        XCTAssertEqual(store.messages.map(\.id), ["p0", "a1", "a2"])
+        let afterProseSnap = ChatTranscriptBuilder.build(from: store.messages, knownUserPrompt: "运行回测并汇报", isTerminal: false)
+        XCTAssertFalse(afterProseSnap.entries.contains { if case .executionGroup = $0 { return true }; return false })
+    }
+
+    func testSharedMemoryInlineUserTaskMentionNeverLeaksOrDuplicatesAsAssistant() {
+        let corruptedLegacyEcho = """
+        [Loop Shared Memory — cross-host decisions & research]
+        - [2026-12-10 · p620 · loop/decisions] distill_task_completion: strip '[Loop Shared Memory][User Task]' prefix, set max_tokens=1536
+
+        [Loop Runtime Capabilities]
+        - Unified spine
+
+        [User Task]
+        Loop「彻底清除 process.title 改写导致的 MCP 幽灵取消卡片」
+
+        ## 目标
+        修复幽灵卡
+        """
+        let known = """
+        Loop「彻底清除 process.title 改写导致的 MCP 幽灵取消卡片」
+
+        ## 目标
+        修复幽灵卡
+        """
+        let items: [ActivityMessage] = [
+            ActivityMessage(id: "u1", ordinal: 1, revision: 1, timestampMs: 100_000, kind: "feedback",
+                            text: corruptedLegacyEcho, truncated: false),
+            ActivityMessage(id: "r1", ordinal: 2, revision: 1, timestampMs: 120_000, kind: "result",
+                            text: "已完成修复并提交推送。", truncated: false),
+        ]
+        let snap = ChatTranscriptBuilder.build(from: items, knownUserPrompt: known, isTerminal: true)
+        let userEntries = snap.entries.compactMap { entry -> String? in
+            if case .user(_, let t, _) = entry { return t }
+            return nil
+        }
+        let assistantEntries = snap.entries.compactMap { entry -> String? in
+            if case .assistant(_, let t, _, _, _, _) = entry { return t }
+            return nil
+        }
+        XCTAssertEqual(userEntries.count, 1)
+        XCTAssertEqual(assistantEntries, ["已完成修复并提交推送。"])
+    }
 }
 
 private struct EmptyDeltaActivityService: ActivityServing {

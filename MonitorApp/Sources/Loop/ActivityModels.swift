@@ -935,10 +935,50 @@ enum ChatTranscriptBuilder {
         case assistant(String, isFinal: Bool)
     }
 
+    static func isEphemeralExecutionMessage(_ msg: ActivityMessage, includePlan: Bool) -> Bool {
+        let lowerKind = msg.kind.lowercased()
+        if lowerKind == "result" || lowerKind == "user" || lowerKind == "prompt" {
+            return false
+        }
+        let role = classify(
+            msg,
+            expectUserPrompt: false,
+            expectedInjectedBytes: nil,
+            knownPrompt: nil,
+            normalizedKnownPrompt: nil
+        )
+        switch role {
+        case .thinking, .tool:
+            return true
+        case .plan:
+            return includePlan
+        case .noise, .user, .assistant:
+            return false
+        }
+    }
+
+    static func isAssistantProseMessage(_ msg: ActivityMessage, knownPrompt: String? = nil) -> Bool {
+        let lowerKind = msg.kind.lowercased()
+        if lowerKind == "result" { return true }
+        if lowerKind == "user" || lowerKind == "prompt" { return false }
+        let cleanKnown = knownPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normKnown = cleanKnown.map(normalizeForDedup)
+        let role = classify(
+            msg,
+            expectUserPrompt: false,
+            expectedInjectedBytes: nil,
+            knownPrompt: cleanKnown,
+            normalizedKnownPrompt: normKnown
+        )
+        if case .assistant = role { return true }
+        return false
+    }
+
     static func build(
         from messages: [ActivityMessage],
         knownUserPrompt: String? = nil,
-        defaultPromptDate: Date? = nil
+        defaultPromptDate: Date? = nil,
+        isTerminal: Bool = false
     ) -> ChatTranscriptSnapshot {
         let cleanKnownPrompt = knownUserPrompt?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1134,7 +1174,11 @@ enum ChatTranscriptBuilder {
                         }
                     }
                 }
-                flushGroup()
+                pendingGroup = nil
+                entries.removeAll {
+                    if case .executionGroup = $0 { return true }
+                    return false
+                }
                 if var current = pendingAssistant {
                     let normCurrent = normalizeForDedup(current.text)
                     if normNext == normCurrent || normCurrent.hasSuffix(normNext) || normCurrent.contains(normNext) {
@@ -1149,12 +1193,15 @@ enum ChatTranscriptBuilder {
                         current.truncated = current.truncated || msg.truncated
                         pendingAssistant = current
                     } else {
-                        current.text = current.text + "\n\n" + text
-                        current.prepared = nil
-                        current.date = msg.date ?? current.date
-                        current.isFinal = current.isFinal || isFinal
-                        current.truncated = current.truncated || msg.truncated
-                        pendingAssistant = current
+                        flushAssistant()
+                        pendingAssistant = (
+                            id: msg.id,
+                            text: text,
+                            prepared: msg.formattedText,
+                            date: msg.date,
+                            isFinal: isFinal,
+                            truncated: msg.truncated
+                        )
                     }
                 } else {
                     pendingAssistant = (
@@ -1169,8 +1216,16 @@ enum ChatTranscriptBuilder {
             }
         }
 
-        flushGroup()
-        flushAssistant()
+        if isTerminal || pendingAssistant != nil {
+            pendingGroup = nil
+            entries.removeAll {
+                if case .executionGroup = $0 { return true }
+                return false
+            }
+            flushAssistant()
+        } else {
+            flushGroup()
+        }
 
         // Ensure the turn's known user prompt always leads in a left-aligned user bubble
         // even when the provider (such as Agy hooks or Claude fast-path) does not echo `provider.user.message`.
@@ -1322,7 +1377,17 @@ enum ChatTranscriptBuilder {
         }
 
         if lowerKind == "user" || lowerKind == "prompt" {
-            let clean = unwrapUserEnvelope(trimmed) ?? trimmed
+            let clean = stripInjectedLoopPromptPrefix(unwrapUserEnvelope(trimmed) ?? trimmed)
+            return .user(knownPrompt ?? clean)
+        }
+
+        if lowerKind != "result" && (
+            trimmed.hasPrefix("[Loop Shared Memory") ||
+            trimmed.hasPrefix("[Loop Runtime Capabilities]") ||
+            trimmed.hasPrefix("[Upstream Task Context") ||
+            (trimmed.contains("\n[Loop Runtime Capabilities]\n") && trimmed.contains("\n[User Task]\n"))
+        ) {
+            let clean = stripInjectedLoopPromptPrefix(unwrapUserEnvelope(trimmed) ?? trimmed)
             return .user(knownPrompt ?? clean)
         }
 
@@ -1393,10 +1458,45 @@ enum ChatTranscriptBuilder {
     /// bracketed-paste `<pasted_content id="...">...</pasted_content...>` wrapper
     /// so pasted user prompts are never misclassified as assistant replies.
     private static func unwrapUserEnvelope(_ text: String) -> String? {
-        if let agy = unwrapAgyUserRequest(text) {
-            return agy
+        if let pasted = unwrapPastedContent(text) {
+            if let agy = unwrapAgyUserRequest(pasted) {
+                return stripInjectedLoopPromptPrefix(agy)
+            }
+            return stripInjectedLoopPromptPrefix(pasted)
         }
-        return unwrapPastedContent(text)
+        if let agy = unwrapAgyUserRequest(text) {
+            return stripInjectedLoopPromptPrefix(agy)
+        }
+        return nil
+    }
+
+    static func stripInjectedLoopPromptPrefix(_ raw: String) -> String {
+        var text = raw.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let closeRange = text.range(of: "</USER_REQUEST>") {
+            text = String(text[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for stopTag in ["<ADDITIONAL_METADATA>", "<USER_SETTINGS_CHANGE>"] {
+            if let r = text.range(of: stopTag) {
+                text = String(text[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let lines = text.components(separatedBy: "\n")
+        let hasInjectedHeader = text.hasPrefix("[Loop Shared Memory") ||
+            text.hasPrefix("[Loop Runtime Capabilities]") ||
+            lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "[Loop Runtime Capabilities]" })
+        if hasInjectedHeader {
+            let capIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[Loop Runtime Capabilities]" }) ?? 0
+            if let userTaskIdx = lines[capIdx...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[User Task]" }) {
+                text = lines[(userTaskIdx + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if text.hasPrefix("[Upstream Task Context") {
+            let subLines = text.components(separatedBy: "\n")
+            if let yourTaskIdx = subLines.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[Your Task]" }) {
+                text = subLines[(yourTaskIdx + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return text
     }
 
     private static func unwrapPastedContent(_ text: String) -> String? {

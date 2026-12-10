@@ -1129,7 +1129,80 @@ impl Store {
 /// `LIMIT 40` window and make a completed conversation appear blank.
 const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking','provider.assistant.message','provider.assistant.content','provider.assistant.tool_use','provider.user.tool_result','provider.user.message','provider.result','provider.error','provider.interrupted','provider.stalled','provider.session.init','provider.turn.accepted','task.started','execution.started','provider.tmux.started','provider.tmux.launch','provider.tmux.resume','provider.resume.fallback','provider.tmux.trust_accepted','provider.tmux.prompt_injected','provider.tmux.cancel_requested','provider.tmux.pane_dead','provider.tmux.unavailable','provider.hook.session_start','provider.hook.stop','engine.cancel.requested')";
 
-    /// Newer activity events for an exact execution, oldest first.
+    const EPHEMERAL_EXECUTION_KINDS: &str =
+        "'provider.assistant.thinking','provider.assistant.tool_use','provider.user.tool_result'";
+    const PROSE_ANCHOR_KINDS: &str =
+        "'provider.assistant.message','provider.assistant.content','provider.result'";
+
+    fn managed_ephemeral_cutoff_seq(
+        connection: &Connection,
+        task_ref: &str,
+        execution_ref: &str,
+    ) -> i64 {
+        let state: Option<String> = connection
+            .query_row(
+                "SELECT state FROM tasks WHERE task_ref = ?1",
+                params![task_ref],
+                |row| row.get(0),
+            )
+            .ok();
+        if state.as_deref().is_some_and(model::terminal) {
+            return i64::MAX;
+        }
+        connection
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(MAX(seq), 0) FROM events \
+                     WHERE task_ref = ?1 AND execution_ref = ?2 AND kind IN ({})",
+                    Self::PROSE_ANCHOR_KINDS
+                ),
+                params![task_ref, execution_ref],
+                |row| row.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    fn external_ephemeral_cutoff_seq(
+        connection: &Connection,
+        task_ref: &str,
+        execution_ref: &str,
+    ) -> i64 {
+        let status: Option<(String, String)> = connection
+            .query_row(
+                "SELECT state, stage FROM external_sessions WHERE task_ref = ?1",
+                params![task_ref],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        if let Some((state, stage)) = status
+            && (model::terminal(&state) || stage == "IDLE")
+        {
+            return i64::MAX;
+        }
+        connection
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(MAX(seq), 0) FROM external_events \
+                     WHERE task_ref = ?1 AND execution_ref = ?2 AND kind IN ({})",
+                    Self::PROSE_ANCHOR_KINDS
+                ),
+                params![task_ref, execution_ref],
+                |row| row.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    fn activity_filter_clause(cutoff_seq: Option<i64>) -> String {
+        match cutoff_seq {
+            Some(cutoff) => format!(
+                "{base} AND (kind NOT IN ({ephemeral}) OR seq > {cutoff})",
+                base = Self::ACTIVITY_EVENT_KIND_FILTER,
+                ephemeral = Self::EPHEMERAL_EXECUTION_KINDS,
+            ),
+            None => Self::ACTIVITY_EVENT_KIND_FILTER.to_owned(),
+        }
+    }
+
     pub fn activity_after(
         &self,
         task_ref: &str,
@@ -1137,38 +1210,44 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         after_seq: i64,
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
+        self.activity_after_opts(task_ref, execution_ref, after_seq, limit, false)
+    }
+
+    pub fn activity_after_opts(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        after_seq: i64,
+        limit: usize,
+        compact: bool,
+    ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, crate::engine::projection::MAX_ACTIVITY_PAGE);
-        let managed = {
+        let (managed, is_managed_task) = {
             let connection = self.lock()?;
-            let mut statement = db(connection.prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM events \
-                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
-                   AND {filter} \
-                 ORDER BY seq ASC LIMIT ?4", filter = Self::ACTIVITY_EVENT_KIND_FILTER
-            )))?;
-            let rows = db(statement.query_map(
-                params![task_ref, execution_ref, after_seq, (limit + 1) as i64],
-                model::event_from_row,
-            ))?;
-            let mut events = rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-            let has_more = events.len() > limit;
-            events.truncate(limit);
-            (events, has_more)
+            let exists: bool = connection
+                .query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE task_ref = ?1)", params![task_ref], |r| r.get(0))
+                .unwrap_or(false);
+            if !exists {
+                ((Vec::new(), false), false)
+            } else {
+                let cutoff = compact.then(|| Self::managed_ephemeral_cutoff_seq(&connection, task_ref, execution_ref));
+                let filter = Self::activity_filter_clause(cutoff);
+                let mut statement = db(connection.prepare(&format!(
+                    "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 AND {filter} ORDER BY seq ASC LIMIT ?4"
+                )))?;
+                let rows = db(statement.query_map(params![task_ref, execution_ref, after_seq, (limit + 1) as i64], model::event_from_row))?;
+                let mut events = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+                let has_more = events.len() > limit;
+                events.truncate(limit);
+                ((events, has_more), true)
+            }
         };
-        if managed.0.is_empty() {
-            return self.external_activity(
-                task_ref,
-                execution_ref,
-                ActivityQuery::After(after_seq),
-                limit,
-            );
+        if !is_managed_task {
+            return self.external_activity(task_ref, execution_ref, ActivityQuery::After(after_seq), limit, compact);
         }
         Ok(managed)
     }
 
-    /// Older activity events for an exact execution, oldest first.
     pub fn activity_before(
         &self,
         task_ref: &str,
@@ -1176,68 +1255,85 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         before_seq: i64,
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
+        self.activity_before_opts(task_ref, execution_ref, before_seq, limit, false)
+    }
+
+    pub fn activity_before_opts(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        before_seq: i64,
+        limit: usize,
+        compact: bool,
+    ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, crate::engine::projection::MAX_ACTIVITY_PAGE);
-        let managed = {
+        let (managed, is_managed_task) = {
             let connection = self.lock()?;
-            let mut statement = db(connection.prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM events \
-                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
-                   AND {filter} \
-                 ORDER BY seq DESC LIMIT ?4", filter = Self::ACTIVITY_EVENT_KIND_FILTER
-            )))?;
-            let rows = db(statement.query_map(
-                params![task_ref, execution_ref, before_seq, (limit + 1) as i64],
-                model::event_from_row,
-            ))?;
-            let mut events = rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-            let has_more = events.len() > limit;
-            events.truncate(limit);
-            events.reverse();
-            (events, has_more)
+            let exists: bool = connection
+                .query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE task_ref = ?1)", params![task_ref], |r| r.get(0))
+                .unwrap_or(false);
+            if !exists {
+                ((Vec::new(), false), false)
+            } else {
+                let cutoff = compact.then(|| Self::managed_ephemeral_cutoff_seq(&connection, task_ref, execution_ref));
+                let filter = Self::activity_filter_clause(cutoff);
+                let mut statement = db(connection.prepare(&format!(
+                    "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 AND {filter} ORDER BY seq DESC LIMIT ?4"
+                )))?;
+                let rows = db(statement.query_map(params![task_ref, execution_ref, before_seq, (limit + 1) as i64], model::event_from_row))?;
+                let mut events = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+                let has_more = events.len() > limit;
+                events.truncate(limit);
+                events.reverse();
+                ((events, has_more), true)
+            }
         };
-        if managed.0.is_empty() {
-            return self.external_activity(
-                task_ref,
-                execution_ref,
-                ActivityQuery::Before(before_seq),
-                limit,
-            );
+        if !is_managed_task {
+            return self.external_activity(task_ref, execution_ref, ActivityQuery::Before(before_seq), limit, compact);
         }
         Ok(managed)
     }
 
-    /// Newest activity events for an exact execution, oldest first.
     pub fn activity_latest(
         &self,
         task_ref: &str,
         execution_ref: &str,
         limit: usize,
     ) -> Result<(Vec<EventRow>, bool)> {
+        self.activity_latest_opts(task_ref, execution_ref, limit, false)
+    }
+
+    pub fn activity_latest_opts(
+        &self,
+        task_ref: &str,
+        execution_ref: &str,
+        limit: usize,
+        compact: bool,
+    ) -> Result<(Vec<EventRow>, bool)> {
         let limit = limit.clamp(1, crate::engine::projection::MAX_ACTIVITY_PAGE);
-        let managed = {
+        let (managed, is_managed_task) = {
             let connection = self.lock()?;
-            let mut statement = db(connection.prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM events \
-                 WHERE task_ref = ?1 AND execution_ref = ?2 \
-                   AND {filter} \
-                 ORDER BY seq DESC LIMIT ?3", filter = Self::ACTIVITY_EVENT_KIND_FILTER
-            )))?;
-            let rows = db(statement.query_map(
-                params![task_ref, execution_ref, (limit + 1) as i64],
-                model::event_from_row,
-            ))?;
-            let mut events = rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
-            let has_more = events.len() > limit;
-            events.truncate(limit);
-            events.reverse();
-            (events, has_more)
+            let exists: bool = connection
+                .query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE task_ref = ?1)", params![task_ref], |r| r.get(0))
+                .unwrap_or(false);
+            if !exists {
+                ((Vec::new(), false), false)
+            } else {
+                let cutoff = compact.then(|| Self::managed_ephemeral_cutoff_seq(&connection, task_ref, execution_ref));
+                let filter = Self::activity_filter_clause(cutoff);
+                let mut statement = db(connection.prepare(&format!(
+                    "SELECT {EVENT_COLUMNS} FROM events WHERE task_ref = ?1 AND execution_ref = ?2 AND {filter} ORDER BY seq DESC LIMIT ?3"
+                )))?;
+                let rows = db(statement.query_map(params![task_ref, execution_ref, (limit + 1) as i64], model::event_from_row))?;
+                let mut events = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?;
+                let has_more = events.len() > limit;
+                events.truncate(limit);
+                events.reverse();
+                ((events, has_more), true)
+            }
         };
-        if managed.0.is_empty() {
-            return self.external_activity(task_ref, execution_ref, ActivityQuery::Latest, limit);
+        if !is_managed_task {
+            return self.external_activity(task_ref, execution_ref, ActivityQuery::Latest, limit, compact);
         }
         Ok(managed)
     }
@@ -1248,34 +1344,26 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         execution_ref: &str,
         query: ActivityQuery,
         limit: usize,
+        compact: bool,
     ) -> Result<(Vec<EventRow>, bool)> {
         let (sql, reverse) = match query {
             ActivityQuery::After(_) => (
-                "SELECT {EVENT_COLUMNS} FROM external_events \
-                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 \
-                   AND {FILTER} \
-                 ORDER BY seq ASC LIMIT ?4",
+                "SELECT {EVENT_COLUMNS} FROM external_events WHERE task_ref = ?1 AND execution_ref = ?2 AND seq > ?3 AND {FILTER} ORDER BY seq ASC LIMIT ?4",
                 false,
             ),
             ActivityQuery::Before(_) => (
-                "SELECT {EVENT_COLUMNS} FROM external_events \
-                 WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 \
-                   AND {FILTER} \
-                 ORDER BY seq DESC LIMIT ?4",
+                "SELECT {EVENT_COLUMNS} FROM external_events WHERE task_ref = ?1 AND execution_ref = ?2 AND seq < ?3 AND {FILTER} ORDER BY seq DESC LIMIT ?4",
                 true,
             ),
             ActivityQuery::Latest => (
-                "SELECT {EVENT_COLUMNS} FROM external_events \
-                 WHERE task_ref = ?1 AND execution_ref = ?2 \
-                   AND {FILTER} \
-                 ORDER BY seq DESC LIMIT ?4",
+                "SELECT {EVENT_COLUMNS} FROM external_events WHERE task_ref = ?1 AND execution_ref = ?2 AND {FILTER} ORDER BY seq DESC LIMIT ?4",
                 true,
             ),
         };
         let connection = self.lock()?;
-        let rendered_sql = sql
-            .replace("{EVENT_COLUMNS}", EVENT_COLUMNS)
-            .replace("{FILTER}", Self::ACTIVITY_EVENT_KIND_FILTER);
+        let cutoff = compact.then(|| Self::external_ephemeral_cutoff_seq(&connection, task_ref, execution_ref));
+        let filter = Self::activity_filter_clause(cutoff);
+        let rendered_sql = sql.replace("{EVENT_COLUMNS}", EVENT_COLUMNS).replace("{FILTER}", &filter);
         let mut statement = db(connection.prepare(&rendered_sql))?;
         let rows = match query {
             ActivityQuery::Latest => db(statement.query_map(

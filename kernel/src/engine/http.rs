@@ -279,22 +279,18 @@ fn activity(
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(projection::ACTIVITY_PAGE)
         .clamp(1, projection::MAX_ACTIVITY_PAGE);
+    let compact = matches!(arguments["compact"].as_u64(), Some(1))
+        || arguments["compact"].as_bool() == Some(true)
+        || matches!(arguments["compact"].as_str(), Some("1" | "true"));
     let started = execution.is_some() || task.started_at.is_some();
     if execution.is_none() {
-        return Ok(projection::activity_page(
-            &task,
-            execution_ref,
-            started,
-            &[],
-            now,
-            None,
-            None,
-            false,
+        return Ok(projection::activity_page_opts(
+            &task, execution_ref, started, &[], now, None, None, false, compact,
         ));
     }
     let (events, next_cursor, older_cursor, has_more) = if let Some(after) = after {
         let (rows, has_more) = store
-            .activity_after(&task_ref, execution_ref, after, limit)
+            .activity_after_opts(&task_ref, execution_ref, after, limit, compact)
             .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
         let next = rows
             .last()
@@ -303,39 +299,24 @@ fn activity(
         (rows, Some(next), None, has_more)
     } else if let Some(before) = before {
         let (rows, has_more) = store
-            .activity_before(&task_ref, execution_ref, before, limit)
+            .activity_before_opts(&task_ref, execution_ref, before, limit, compact)
             .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
-        let next = rows
-            .last()
-            .map(|event| projection::activity_cursor(&task_ref, event.seq));
-        let older = (has_more)
-            .then(|| rows.first())
-            .flatten()
-            .map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let next = rows.last().map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let older = (has_more).then(|| rows.first()).flatten().map(|event| projection::activity_cursor(&task_ref, event.seq));
         (rows, next, older, has_more)
     } else {
         let (rows, has_more) = store
-            .activity_latest(&task_ref, execution_ref, limit)
+            .activity_latest_opts(&task_ref, execution_ref, limit, compact)
             .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
         let next = rows
             .last()
             .map(|event| projection::activity_cursor(&task_ref, event.seq))
             .unwrap_or_else(|| projection::activity_cursor(&task_ref, 0));
-        let older = (has_more)
-            .then(|| rows.first())
-            .flatten()
-            .map(|event| projection::activity_cursor(&task_ref, event.seq));
+        let older = (has_more).then(|| rows.first()).flatten().map(|event| projection::activity_cursor(&task_ref, event.seq));
         (rows, Some(next), older, has_more)
     };
-    Ok(projection::activity_page(
-        &task,
-        execution_ref,
-        started,
-        &events,
-        now,
-        next_cursor,
-        older_cursor,
-        has_more,
+    Ok(projection::activity_page_opts(
+        &task, execution_ref, started, &events, now, next_cursor, older_cursor, has_more, compact,
     ))
 }
 

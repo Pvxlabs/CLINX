@@ -89,6 +89,36 @@ final class ActivityStore: ObservableObject {
         if !value, notice == "Final activity is still being indexed; retrying in the background." {
             notice = nil
         }
+        if value && !retained.isEmpty {
+            let pruned = Self.pruneSupersededExecutionMessages(retained, terminal: true)
+            if pruned.count != retained.count {
+                replaceRetained(pruned)
+                persistSnapshotToCache()
+            }
+        }
+    }
+
+    private static func pruneSupersededExecutionMessages(
+        _ ordered: [ActivityMessage],
+        terminal: Bool
+    ) -> [ActivityMessage] {
+        let hasResult = ordered.contains { $0.kind.lowercased() == "result" }
+        if terminal || hasResult {
+            return ordered.filter { !ChatTranscriptBuilder.isEphemeralExecutionMessage($0, includePlan: true) }
+        }
+        guard let maxProseOrdinal = ordered
+            .filter({ ChatTranscriptBuilder.isAssistantProseMessage($0) })
+            .map(\.ordinal)
+            .max() else {
+            return ordered
+        }
+        return ordered.filter { item in
+            if item.ordinal < maxProseOrdinal,
+               ChatTranscriptBuilder.isEphemeralExecutionMessage(item, includePlan: false) {
+                return false
+            }
+            return true
+        }
     }
 
     func run() async {
@@ -219,8 +249,10 @@ final class ActivityStore: ObservableObject {
             for item in page.items where item.revision >= (merged[item.id]?.revision ?? -1) {
                 merged[item.id] = item
             }
-            let overMessageLimit = merged.count > Self.maximumRetainedMessages
-            let byteCount = merged.values.reduce(into: 0) { $0 += $1.text.utf8.count }
+            let rawOrdered = merged.values.sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
+            let ordered = Self.pruneSupersededExecutionMessages(rawOrdered, terminal: terminal)
+            let overMessageLimit = ordered.count > Self.maximumRetainedMessages
+            let byteCount = ordered.reduce(into: 0) { $0 += $1.text.utf8.count }
             let overByteLimit = byteCount > Self.maximumRetainedBytes
             guard !overMessageLimit, !overByteLimit else {
                 reachedLimit = true
@@ -229,17 +261,13 @@ final class ActivityStore: ObservableObject {
                 notice = overMessageLimit
                     ? "1,000 messages loaded. Earlier feedback is capped; live final results remain available."
                     : "Activity reached its 16 MB display limit. Earlier feedback is capped; live final results remain available."
-                // Keep a bounded final-result tail visible even when historical content
-                // reaches the display budget. Live polling remains enabled for recovery.
-                let results = merged.values.filter { $0.kind.lowercased() == "result" }
-                    .sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
+                let results = ordered.filter { $0.kind.lowercased() == "result" }
                 if !results.isEmpty {
                     visibleLimit = Self.liveWindowLimit
                     replaceRetained(results)
                 }
                 return
             }
-            let ordered = merged.values.sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
             // An explicit "Load earlier" expands the window; live appends never
             // grow it beyond the bounded maximum.
             if older {

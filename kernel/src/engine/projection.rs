@@ -445,13 +445,38 @@ pub fn activity_page(
     older_cursor: Option<String>,
     has_more: bool,
 ) -> Value {
+    activity_page_opts(
+        task,
+        execution_ref,
+        execution_started,
+        events,
+        observed_at,
+        next_cursor,
+        older_cursor,
+        has_more,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn activity_page_opts(
+    task: &TaskRow,
+    execution_ref: &str,
+    execution_started: bool,
+    events: &[EventRow],
+    observed_at: &str,
+    next_cursor: Option<String>,
+    older_cursor: Option<String>,
+    has_more: bool,
+    compact: bool,
+) -> Value {
     let available = execution_started || !events.is_empty();
     let tools = ToolIndex::from_events(events);
     let workspace = task.workspace.as_str();
     let items = if available {
         events
             .iter()
-            .filter_map(|event| activity_item(event, &tools, Some(workspace)))
+            .filter_map(|event| activity_item_opts(event, &tools, Some(workspace), compact))
             .take(MAX_ACTIVITY_PAGE)
             .collect::<Vec<_>>()
     } else {
@@ -527,7 +552,12 @@ fn tool_use_id(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn activity_item(event: &EventRow, tools: &ToolIndex, workspace: Option<&str>) -> Option<Value> {
+fn activity_item_opts(
+    event: &EventRow,
+    tools: &ToolIndex,
+    workspace: Option<&str>,
+    compact: bool,
+) -> Option<Value> {
     let payload = serde_json::from_str::<Value>(&event.payload).unwrap_or(Value::Null);
     let (kind, body) = match event.kind.as_str() {
         "provider.assistant.thinking" => ("feedback", thinking_text(&payload)),
@@ -539,7 +569,7 @@ fn activity_item(event: &EventRow, tools: &ToolIndex, workspace: Option<&str>) -
             "feedback",
             tool_result_text(&payload, tools.name_for(&payload)),
         ),
-        "provider.user.message" => ("feedback", user_text(&payload)),
+        "provider.user.message" => (if compact { "user" } else { "feedback" }, user_text(&payload)),
         "provider.result" => ("result", result_text(&payload)),
         "provider.error" => ("feedback", error_text(&payload)),
         "provider.interrupted" => ("feedback", detail_line("interrupted", &payload, &[])),
@@ -719,9 +749,25 @@ fn user_text(payload: &Value) -> String {
             .unwrap_or("")
             .to_owned()
     };
-    let unwrapped = unwrap_pasted_content(&raw);
-    let stripped = strip_task_notification_blocks(&unwrapped);
+    let pasted = unwrap_pasted_content(&raw);
+    let agy = unwrap_agy_user_request(&pasted);
+    let stripped = strip_task_notification_blocks(&agy);
     crate::engine::memory::strip_injected_memory_prefix(&stripped).to_owned()
+}
+
+fn unwrap_agy_user_request(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut body = trimmed.strip_prefix("<USER_REQUEST>").unwrap_or(trimmed);
+    if let Some(close_idx) = body.find("</USER_REQUEST>") {
+        body = &body[..close_idx];
+    } else {
+        for tag in ["<ADDITIONAL_METADATA>", "<USER_SETTINGS_CHANGE>"] {
+            if let Some(idx) = body.find(tag) {
+                body = &body[..idx];
+            }
+        }
+    }
+    body.trim().to_owned()
 }
 
 /// Strip Claude Code synthetic `<task-notification>…</task-notification>`
@@ -1983,6 +2029,10 @@ mod tests {
             "text": "<task-notification>\n<task-id>bvj4fzbsg</task-id>\n<summary>Monitor event</summary>\n<event>[Monitor expired]</event>\n</task-notification>"
         });
         assert_eq!(user_text(&notif), "");
+        let agy_mem = json!({
+            "text": "<USER_REQUEST>\n[Loop Shared Memory — cross-host decisions & research]\n- strip '[Loop Shared Memory][User Task]' prefix\n\n[Loop Runtime Capabilities]\n- spine\n\n[User Task]\n真正的任务标题\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+        });
+        assert_eq!(user_text(&agy_mem), "真正的任务标题");
     }
 
     #[test]

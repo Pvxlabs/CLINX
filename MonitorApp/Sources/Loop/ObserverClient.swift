@@ -875,6 +875,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         var query = [
             URLQueryItem(name: "execution_ref", value: try checkedRef(execution)),
             URLQueryItem(name: "limit", value: String(Self.activityPageLimit)),
+            URLQueryItem(name: "compact", value: "1"),
         ]
         for (key, value) in [("after", after), ("before", before)] {
             if let value {
@@ -888,7 +889,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         guard page.schemaVersion == "1", page.taskRef == ref, page.executionRef == execution,
               page.source == "CODEX_NATIVE_HISTORY", ["AVAILABLE", "UNAVAILABLE"].contains(page.availability),
               page.items.count <= Self.activityPageLimit, page.items.allSatisfy({
-                  ["feedback", "result"].contains($0.kind) && $0.text.utf8.count <= 16384
+                  ["feedback", "result", "user"].contains($0.kind) && $0.text.utf8.count <= 16384
               }) else { throw MonitorError.incompatibleSchema }
         return page
     }

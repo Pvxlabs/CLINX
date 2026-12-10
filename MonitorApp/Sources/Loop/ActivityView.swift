@@ -192,6 +192,7 @@ private enum FlattenedTranscriptRow: Identifiable {
         entry: ChatTranscriptEntry,
         isLastInTurn: Bool,
         isLastExecutionGroup: Bool,
+        isFirstAssistantInRun: Bool,
         isLastAssistantInTurn: Bool,
         isTurnStart: Bool
     )
@@ -205,7 +206,7 @@ private enum FlattenedTranscriptRow: Identifiable {
         switch self {
         case .notice(let id, _, _): return id
         case .loadEarlier(let id, _, _): return id
-        case .entry(let id, _, _, _, _, _, _): return id
+        case .entry(let id, _, _, _, _, _, _, _): return id
         case .fallbackSummary(let id, _, _, _): return id
         case .pendingQuestion(let id, _, _, _): return id
         case .liveStatus(let id, _, _, _): return id
@@ -218,7 +219,7 @@ private enum FlattenedTranscriptRow: Identifiable {
         switch self {
         case .notice(_, _, let start),
              .loadEarlier(_, _, let start),
-             .entry(_, _, _, _, _, _, let start),
+             .entry(_, _, _, _, _, _, _, let start),
              .fallbackSummary(_, _, _, let start),
              .pendingQuestion(_, _, _, let start),
              .liveStatus(_, _, _, let start),
@@ -308,7 +309,8 @@ private struct ActivityContentView: View {
             let transcript = ChatTranscriptBuilder.build(
                 from: feed?.messages ?? [],
                 knownUserPrompt: knownPrompt,
-                defaultPromptDate: turn.startedDate
+                defaultPromptDate: turn.startedDate,
+                isTerminal: !isRunning
             )
             // Hide transient startup notice while a newly claimed execution is waiting for its first event
             let rawNotice = feed?.notice
@@ -508,12 +510,18 @@ private struct ActivityContentView: View {
             }
 
             for (index, entry) in entries.enumerated() {
+                let prevWasAssistant: Bool = {
+                    guard index > 0 else { return false }
+                    if case .assistant = entries[index - 1] { return true }
+                    return false
+                }()
                 rows.append(.entry(
                     id: "\(section.id)::\(entry.id)",
                     section: section,
                     entry: entry,
                     isLastInTurn: entry.id == lastEntryID,
                     isLastExecutionGroup: entry.id == lastGroupID,
+                    isFirstAssistantInRun: !prevWasAssistant,
                     isLastAssistantInTurn: entry.id == lastAssistantID,
                     isTurnStart: consumeTurnGap()
                 ))
@@ -728,12 +736,13 @@ private struct ActivityContentView: View {
         case .loadEarlier(_, let feed, _):
             loadEarlierButton(feed: feed)
 
-        case .entry(_, let section, let entry, let isLastInTurn, let isLastExecutionGroup, let isLastAssistantInTurn, _):
+        case .entry(_, let section, let entry, let isLastInTurn, let isLastExecutionGroup, let isFirstAssistantInRun, let isLastAssistantInTurn, _):
             entryView(
                 for: entry,
                 section: section,
                 isLastInTurn: isLastInTurn,
                 isLastExecutionGroup: isLastExecutionGroup,
+                isFirstAssistantInRun: isFirstAssistantInRun,
                 isLastAssistantInTurn: isLastAssistantInTurn,
                 detailMaxHeight: detailMaxHeight,
                 contentWidth: contentWidth
@@ -859,6 +868,7 @@ private struct ActivityContentView: View {
         section: RenderedTurnSection,
         isLastInTurn: Bool,
         isLastExecutionGroup: Bool,
+        isFirstAssistantInRun: Bool,
         isLastAssistantInTurn: Bool,
         detailMaxHeight: CGFloat,
         contentWidth: CGFloat
@@ -893,6 +903,7 @@ private struct ActivityContentView: View {
                 providerName: turn.providerDisplayName,
                 date: date,
                 truncated: truncated,
+                showHeader: isFirstAssistantInRun,
                 showActions: !section.isRunning && isLastAssistantInTurn,
                 onSendToGemini: {
                     GeminiDesktopBridge.handoff(
@@ -1802,6 +1813,7 @@ private struct AssistantMessageView: View {
     let providerName: String
     let date: Date?
     let truncated: Bool
+    let showHeader: Bool
     let showActions: Bool
     let onSendToGemini: (() -> Void)?
     let onRetry: (() -> Void)?
@@ -1816,6 +1828,7 @@ private struct AssistantMessageView: View {
         providerName: String,
         date: Date?,
         truncated: Bool,
+        showHeader: Bool = true,
         showActions: Bool = true,
         onSendToGemini: (() -> Void)? = nil,
         onRetry: (() -> Void)? = nil
@@ -1825,6 +1838,7 @@ private struct AssistantMessageView: View {
         self.providerName = providerName
         self.date = date
         self.truncated = truncated
+        self.showHeader = showHeader
         self.showActions = showActions
         self.onSendToGemini = onSendToGemini
         self.onRetry = onRetry
@@ -1832,18 +1846,20 @@ private struct AssistantMessageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(providerName)
-                    .font(DS.Font.metaEmphasis)
-                    .foregroundStyle(DS.Palette.textSecondary)
-                if let date {
-                    Text(RelativeTime.clock(date))
-                        .font(DS.Font.mono(10))
-                        .foregroundStyle(DS.Palette.textTertiary)
+            if showHeader {
+                HStack(spacing: 8) {
+                    Text(providerName)
+                        .font(DS.Font.metaEmphasis)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    if let date {
+                        Text(RelativeTime.clock(date))
+                            .font(DS.Font.mono(10))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                    }
+                    Spacer(minLength: 8)
                 }
-                Spacer(minLength: 8)
+                .opacity(isPaneDimmed ? 0.48 : 1.0)
             }
-            .opacity(isPaneDimmed ? 0.48 : 1.0)
             if let prepared {
                 ActivityMarkdownView(text: text, prepared: prepared).equatable()
             } else {
