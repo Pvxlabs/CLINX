@@ -5,9 +5,14 @@
 //!   loop-supervisor usage
 //!   loop-supervisor route [--workspace <dir>] [--project <name>] [--host <name>] "<prompt>"
 //!   loop-supervisor escalate --provider <claude|agy> [--model <m>] [--effort <e>] [--failures <n>] [--broad] [<error>]
-//!   loop-supervisor memory-read [--project <name>] [--bucket <decisions|research>] [--limit <n>] [<query>]
-//!   loop-supervisor memory-write [--project <name>] [--bucket <decisions|research>] [--host <name>] [--task <tsk>] [--no-sync] "<text>"
+//!   loop-supervisor memory-read [--project <name>] [--bucket <decisions|research>] [--limit <n>] [--include-deleted] [<query>]
+//!   loop-supervisor memory-write [--project <name>] [--bucket <decisions|research>] [--host <name>] [--task <tsk>] [--peer <alias>] [--no-sync] "<text>"
+//!   loop-supervisor memory-edit --id <id> [--host <name>] [--peer <alias>] [--no-sync] "<text>"
+//!   loop-supervisor memory-delete [--id] <id> [--peer <alias>] [--no-sync]
+//!   loop-supervisor memory-restore [--id] <id> [--peer <alias>] [--no-sync]
+//!   loop-supervisor memory-prompt-preview [--project <name>] [--max-chars <n>] [<query>]
 //!   loop-supervisor memory-sync [--peer <alias>]
+//!   loop-supervisor memory-merge-stdin
 //!   loop-supervisor triage "<waiting_prompt>"
 //!   loop-supervisor run [--cwd <dir>] "<local_task_prompt>"
 //!   loop-supervisor supervise [--cwd <dir>] "<waiting_prompt>"
@@ -17,6 +22,7 @@ use loop_decision_kernel::engine::shell_exec::{Manager as ShellExecManager, defa
 use loop_decision_kernel::engine::supervisor::router::{EscalationRequest, RouteRequest};
 use loop_decision_kernel::engine::supervisor::{SupervisorConfig, SupervisorHarness};
 use serde_json::json;
+use std::io::Read;
 use std::sync::Arc;
 
 fn main() {
@@ -30,7 +36,7 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         return Err(
-            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-sync|triage|run|supervise> [options] <text>".to_owned(),
+            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|triage|run|supervise> [options] <text>".to_owned(),
         );
     };
 
@@ -47,7 +53,10 @@ fn run() -> Result<(), String> {
     let mut broad = false;
     let mut bucket: Option<String> = None;
     let mut task_ref: Option<String> = None;
+    let mut entry_id: Option<String> = None;
     let mut limit: usize = 20;
+    let mut max_chars: Option<usize> = None;
+    let mut include_deleted = false;
     let mut peer: Option<String> = None;
     let mut no_sync = false;
     let mut rest = Vec::new();
@@ -69,11 +78,20 @@ fn run() -> Result<(), String> {
             "--broad" => broad = true,
             "--bucket" => bucket = Some(next_val(&mut args, "MISSING_BUCKET_VALUE")?),
             "--task" => task_ref = Some(next_val(&mut args, "MISSING_TASK_VALUE")?),
+            "--id" => entry_id = Some(next_val(&mut args, "MISSING_ID_VALUE")?),
             "--limit" => {
                 limit = next_val(&mut args, "MISSING_LIMIT_VALUE")?
                     .parse::<usize>()
                     .map_err(|_| "INVALID_LIMIT_VALUE".to_owned())?;
             }
+            "--max-chars" => {
+                max_chars = Some(
+                    next_val(&mut args, "MISSING_MAX_CHARS_VALUE")?
+                        .parse::<usize>()
+                        .map_err(|_| "INVALID_MAX_CHARS_VALUE".to_owned())?,
+                );
+            }
+            "--include-deleted" => include_deleted = true,
             "--peer" => peer = Some(next_val(&mut args, "MISSING_PEER_VALUE")?),
             "--no-sync" => no_sync = true,
             "--prompt" | "--text" => rest.push(next_val(&mut args, "MISSING_TEXT_VALUE")?),
@@ -82,6 +100,144 @@ fn run() -> Result<(), String> {
     }
 
     let text = rest.join(" ").trim().to_owned();
+
+    match cmd.as_str() {
+        "memory-read" => {
+            let summary = memory::read_summary_json_with_options(
+                &memory::memory_root(),
+                project.as_deref(),
+                bucket.as_deref(),
+                (!text.is_empty()).then_some(text.as_str()),
+                limit.clamp(1, 100),
+                include_deleted,
+            );
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-write" => {
+            if text.is_empty() {
+                return Err("EMPTY_INPUT_TEXT".to_owned());
+            }
+            let root = memory::memory_root();
+            let host_label = host.unwrap_or_else(memory::detect_host_label);
+            let entry = memory::append_entry(
+                &root,
+                project.as_deref(),
+                bucket.as_deref().unwrap_or("decisions"),
+                &host_label,
+                task_ref.as_deref(),
+                &text,
+            )?;
+            let synced = maybe_sync_peer(&root, no_sync, peer);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"entry": entry, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-edit" => {
+            let (target_id, new_text) = match entry_id {
+                Some(id) => (id, text),
+                None => {
+                    let Some(first) = rest.first() else {
+                        return Err("MEMORY_ID_REQUIRED".to_owned());
+                    };
+                    (first.trim().to_owned(), rest[1..].join(" ").trim().to_owned())
+                }
+            };
+            if target_id.trim().is_empty() {
+                return Err("MEMORY_ID_REQUIRED".to_owned());
+            }
+            if new_text.is_empty() {
+                return Err("EMPTY_INPUT_TEXT".to_owned());
+            }
+            let root = memory::memory_root();
+            let host_label = host.unwrap_or_else(memory::detect_host_label);
+            let entry = memory::update_entry(&root, &target_id, &new_text, Some(&host_label))?;
+            let synced = maybe_sync_peer(&root, no_sync, peer);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"entry": entry, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-delete" => {
+            let target_id = entry_id.unwrap_or(text);
+            if target_id.trim().is_empty() {
+                return Err("MEMORY_ID_REQUIRED".to_owned());
+            }
+            let root = memory::memory_root();
+            let entry = memory::delete_entry(&root, &target_id)?;
+            let synced = maybe_sync_peer(&root, no_sync, peer);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"entry": entry, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-restore" => {
+            let target_id = entry_id.unwrap_or(text);
+            if target_id.trim().is_empty() {
+                return Err("MEMORY_ID_REQUIRED".to_owned());
+            }
+            let root = memory::memory_root();
+            let entry = memory::restore_entry(&root, &target_id)?;
+            let synced = maybe_sync_peer(&root, no_sync, peer);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"entry": entry, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-prompt-preview" => {
+            let budget = max_chars.unwrap_or(memory::DEFAULT_PROMPT_MEMORY_CHARS);
+            let root = memory::memory_root();
+            let preview = if text.is_empty() {
+                memory::render_prompt_preview(&root, project.as_deref(), budget)
+            } else {
+                memory::render_prompt_preview_with_query(
+                    &root,
+                    project.as_deref(),
+                    Some(text.as_str()),
+                    budget,
+                )
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-sync" => {
+            let target_peer = peer
+                .or_else(memory::default_sync_peer)
+                .ok_or_else(|| "MEMORY_SYNC_PEER_REQUIRED".to_owned())?;
+            let report = memory::sync_with_peer(&memory::memory_root(), &target_peer)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-merge-stdin" => {
+            let mut stdin_raw = String::new();
+            std::io::stdin()
+                .read_to_string(&mut stdin_raw)
+                .map_err(|e| format!("MEMORY_MERGE_STDIN_READ:{e}"))?;
+            let merged_json = memory::merge_markdown_stdin_json(&memory::memory_root(), &stdin_raw)?;
+            println!("{merged_json}");
+            return Ok(());
+        }
+        _ => {}
+    }
+
     let config = SupervisorConfig::load();
     let shell = Arc::new(ShellExecManager::new(
         default_shell_log_dir(),
@@ -128,61 +284,6 @@ fn run() -> Result<(), String> {
                 serde_json::to_string_pretty(&decision).map_err(|e| e.to_string())?
             );
         }
-        "memory-read" => {
-            let summary = memory::read_summary_json(
-                &memory::memory_root(),
-                project.as_deref(),
-                bucket.as_deref(),
-                (!text.is_empty()).then_some(text.as_str()),
-                limit.clamp(1, 100),
-            );
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
-            );
-        }
-        "memory-write" => {
-            if text.is_empty() {
-                return Err("EMPTY_INPUT_TEXT".to_owned());
-            }
-            let root = memory::memory_root();
-            let host_label = host.unwrap_or_else(|| {
-                if cfg!(target_os = "macos") {
-                    "imac".to_owned()
-                } else {
-                    "p620".to_owned()
-                }
-            });
-            let entry = memory::append_entry(
-                &root,
-                project.as_deref(),
-                bucket.as_deref().unwrap_or("decisions"),
-                &host_label,
-                task_ref.as_deref(),
-                &text,
-            )?;
-            let synced = if no_sync {
-                None
-            } else {
-                peer.or_else(memory::default_sync_peer)
-                    .and_then(|p| memory::sync_with_peer(&root, &p).ok())
-            };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({"entry": entry, "synced": synced}))
-                    .map_err(|e| e.to_string())?
-            );
-        }
-        "memory-sync" => {
-            let target_peer = peer
-                .or_else(memory::default_sync_peer)
-                .ok_or_else(|| "MEMORY_SYNC_PEER_REQUIRED".to_owned())?;
-            let report = memory::sync_with_peer(&memory::memory_root(), &target_peer)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
-            );
-        }
         "triage" => {
             if text.is_empty() {
                 return Err("EMPTY_INPUT_TEXT".to_owned());
@@ -218,6 +319,19 @@ fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn maybe_sync_peer(
+    root: &std::path::Path,
+    no_sync: bool,
+    peer: Option<String>,
+) -> Option<memory::SyncReport> {
+    if no_sync {
+        None
+    } else {
+        peer.or_else(memory::default_sync_peer)
+            .and_then(|p| memory::sync_with_peer(root, &p).ok())
+    }
 }
 
 fn next_val(args: &mut impl Iterator<Item = String>, err: &str) -> Result<String, String> {

@@ -1,4 +1,4 @@
-//! Shared cross-host Markdown memory layer for Loop (iMac <-> P620 <-> CMUX CLI).
+//! Shared cross-host Markdown memory layer for Loop (P620 Hub <-> iMac <-> Air <-> CMUX CLI).
 //!
 //! Layout under `~/.local/share/loop/memory/` (overridable via `LOOP_MEMORY_DIR`):
 //! - `global/decisions.md`              — cross-project conventions, infra notes, global preferences
@@ -7,8 +7,9 @@
 //!
 //! Design invariants:
 //! 1. **Plain Markdown as source of truth**: readable directly by `claude` / `agy` in CMUX fallback.
-//! 2. **Conflict-free cross-host sync (iMac <-> P620)**: every machine entry carries a deterministic
-//!    `<!-- loop-mem:id=<hash> ... -->` marker, enabling lossless bidirectional union merges.
+//! 2. **Conflict-free 3-node star sync (P620 Hub <-> iMac / Air)**: every machine entry carries a
+//!    deterministic `<!-- loop-mem:id=<hash> ts=... updated_at=... [deleted=1] -->` marker, enabling
+//!    lossless `(updated_at, deleted)` LWW atomic merges under `<memory_root>/.sync.lock`.
 //! 3. **Zero AGY quota cost**: post-task distillation uses System 2 (OpenCode Go DeepSeek Flash).
 
 use crate::engine::{
@@ -19,31 +20,49 @@ use crate::engine::{
     },
     workspace_memory,
 };
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Maximum active entries retained per memory file before older entries roll into `archive/`.
-const MAX_ACTIVE_ENTRIES_PER_FILE: usize = 160;
+pub const MAX_ACTIVE_ENTRIES_PER_FILE: usize = 160;
 /// Maximum characters injected into a fresh task's effective prompt (~1,200–1,500 tokens).
 pub const DEFAULT_PROMPT_MEMORY_CHARS: usize = 3200;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub id: String,
     pub timestamp: String,
+    #[serde(default)]
+    pub updated_at: String,
     pub host: String,
     pub project: String,
     pub bucket: String,
     #[serde(default)]
     pub task_ref: Option<String>,
     pub text: String,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+impl MemoryEntry {
+    pub fn effective_updated_at(&self) -> &str {
+        if self.updated_at.trim().is_empty() {
+            &self.timestamp
+        } else {
+            &self.updated_at
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +84,95 @@ pub fn memory_root() -> PathBuf {
     std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join(".local/share/loop/memory"))
         .unwrap_or_else(|| std::env::temp_dir().join("loop-memory"))
+}
+
+/// Normalize a raw node name or hostname into a canonical Loop host label (`air`, `imac`, `p620`,
+/// or a sanitized lowercase short hostname).
+pub fn normalize_host_label(raw: &str) -> Option<String> {
+    let short = raw
+        .trim()
+        .to_ascii_lowercase()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if short.is_empty() || matches!(short.as_str(), "localhost" | "localhost6") {
+        return None;
+    }
+    if short.contains("p620") || short.contains("thinkstation") {
+        return Some("p620".to_owned());
+    }
+    if short.contains("imac") {
+        return Some("imac".to_owned());
+    }
+    if short.contains("macbook")
+        || short
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "air" | "mba"))
+    {
+        return Some("air".to_owned());
+    }
+    let cleaned: String = short
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '-' || c == '_');
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Pure helper resolving node identity from `LOOP_NODE_NAME` first, then local hostname,
+/// and finally OS default (`imac` on macOS, `p620` on Linux).
+pub fn resolve_host_label(env_node_name: Option<&str>, hostname: Option<&str>) -> String {
+    if let Some(label) = env_node_name.and_then(normalize_host_label) {
+        return label;
+    }
+    if let Some(label) = hostname.and_then(normalize_host_label) {
+        return label;
+    }
+    if cfg!(target_os = "macos") {
+        "imac".to_owned()
+    } else {
+        "p620".to_owned()
+    }
+}
+
+/// Detect canonical Loop host label (`air` / `imac` / `p620`), preferring `LOOP_NODE_NAME`
+/// over the local system hostname.
+pub fn detect_host_label() -> String {
+    let env_node = std::env::var("LOOP_NODE_NAME").ok();
+    let sys_host = local_system_hostname();
+    resolve_host_label(env_node.as_deref(), sys_host.as_deref())
+}
+
+fn local_system_hostname() -> Option<String> {
+    let uname_host = rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .trim()
+        .to_owned();
+    if !uname_host.is_empty() {
+        return Some(uname_host);
+    }
+    if let Ok(text) = fs::read_to_string("/proc/sys/kernel/hostname") {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    for bin in ["/bin/hostname", "/usr/bin/hostname", "/opt/homebrew/bin/hostname"] {
+        let p = Path::new(bin);
+        if p.is_file()
+            && let Ok(out) = Command::new(p).output()
+            && out.status.success()
+        {
+            let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
 }
 
 pub fn sanitize_project(raw: &str) -> String {
@@ -97,10 +205,72 @@ pub fn resolve_bucket(raw: &str) -> Result<&'static str> {
 
 pub fn memory_file_path(root: &Path, project: Option<&str>, bucket: &str) -> PathBuf {
     let bucket_file = format!("{bucket}.md");
-    match project.map(str::trim).filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("global")) {
-        Some(proj) => root.join("projects").join(sanitize_project(proj)).join(bucket_file),
+    match project
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("global"))
+    {
+        Some(proj) => root
+            .join("projects")
+            .join(sanitize_project(proj))
+            .join(bucket_file),
         None => root.join("global").join(bucket_file),
     }
+}
+
+/// Acquire an exclusive advisory `flock` on `<memory_root>/.sync.lock`.
+fn acquire_sync_lock(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root).map_err(|e| format!("MEMORY_DIR_CREATE:{e}"))?;
+    let lock_path = root.join(".sync.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("MEMORY_LOCK_OPEN:{e}"))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|e| format!("MEMORY_LOCK_FLOCK:{e}"))?;
+    Ok(file)
+}
+
+/// Advance a timestamp strictly beyond `prev_iso` (monotonic millisecond step) so rapid
+/// causal edits / deletes / restores never tie or lose to an earlier state.
+fn advance_timestamp_after(prev_iso: &str) -> String {
+    let now_dt = DateTime::<Utc>::from(std::time::SystemTime::now());
+    if let Ok(prev_dt) = DateTime::parse_from_rfc3339(prev_iso) {
+        let prev_utc = prev_dt.with_timezone(&Utc);
+        let min_next = prev_utc + ChronoDuration::milliseconds(1);
+        let chosen = if now_dt >= min_next { now_dt } else { min_next };
+        return chosen.to_rfc3339_opts(SecondsFormat::Millis, true);
+    }
+    let now_str = model::now();
+    if now_str.as_str() > prev_iso {
+        now_str
+    } else {
+        format!("{prev_iso}Z")
+    }
+}
+
+fn compare_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
+    match (
+        DateTime::parse_from_rfc3339(a),
+        DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(da), Ok(db)) => da.cmp(&db),
+        _ => a.cmp(b),
+    }
+}
+
+/// Deterministic `(updated_at, deleted)` LWW ordering for merging two versions of the same entry ID.
+/// - Higher `updated_at` wins.
+/// - On exact `updated_at` tie, `deleted = true` wins over `deleted = false` so tombstones never resurrect.
+/// - Remaining ties break deterministically so merges are commutative across all 3 nodes.
+fn compare_entry_lww(a: &MemoryEntry, b: &MemoryEntry) -> std::cmp::Ordering {
+    compare_timestamps(a.effective_updated_at(), b.effective_updated_at())
+        .then_with(|| a.deleted.cmp(&b.deleted))
+        .then_with(|| a.text.cmp(&b.text))
+        .then_with(|| a.host.cmp(&b.host))
+        .then_with(|| a.task_ref.cmp(&b.task_ref))
 }
 
 /// Append a deduplicated entry to a shared Markdown memory file and roll overflow to `archive/`.
@@ -124,11 +294,10 @@ pub fn append_entry(
         .unwrap_or_else(|| "global".to_owned());
     let clean_host = host.trim();
     let host_label = if clean_host.is_empty() {
-        "local"
+        detect_host_label()
     } else {
-        clean_host
+        normalize_host_label(clean_host).unwrap_or_else(|| clean_host.to_owned())
     };
-    let timestamp = model::now();
     let digest = model::sha(
         format!(
             "{}:{}:{}",
@@ -138,30 +307,70 @@ pub fn append_entry(
         )
         .as_bytes(),
     );
-    let entry = MemoryEntry {
-        id: digest[..12].to_owned(),
-        timestamp,
-        host: host_label.to_owned(),
-        project: scope_project.clone(),
-        bucket: bucket.to_owned(),
-        task_ref: task_ref.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
-        text: clean_text,
-    };
+    let entry_id = digest[..12].to_owned();
 
+    let _lock = acquire_sync_lock(root)?;
     let path = memory_file_path(root, Some(&scope_project), bucket);
     let existing_raw = fs::read_to_string(&path).unwrap_or_default();
     let (preamble, mut entries) = parse_markdown_document(&existing_raw, &scope_project, bucket);
 
-    if let Some(pos) = entries.iter().position(|e| e.id == entry.id) {
-        entries[pos] = entry.clone();
+    let now_ts = model::now();
+    let entry = if let Some(pos) = entries.iter().position(|e| e.id == entry_id) {
+        let prev = &entries[pos];
+        let updated_at = advance_timestamp_after(prev.effective_updated_at());
+        let updated = MemoryEntry {
+            id: entry_id,
+            timestamp: prev.timestamp.clone(),
+            updated_at,
+            host: host_label,
+            project: scope_project.clone(),
+            bucket: bucket.to_owned(),
+            task_ref: task_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| prev.task_ref.clone()),
+            text: clean_text,
+            deleted: false,
+        };
+        entries[pos] = updated.clone();
+        updated
     } else {
-        entries.push(entry.clone());
-    }
+        let fresh = MemoryEntry {
+            id: entry_id,
+            timestamp: now_ts.clone(),
+            updated_at: now_ts,
+            host: host_label,
+            project: scope_project.clone(),
+            bucket: bucket.to_owned(),
+            task_ref: task_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            text: clean_text,
+            deleted: false,
+        };
+        entries.push(fresh.clone());
+        fresh
+    };
+
     entries.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
 
-    if entries.len() > MAX_ACTIVE_ENTRIES_PER_FILE {
-        let overflow_count = entries.len() - MAX_ACTIVE_ENTRIES_PER_FILE;
-        let archived: Vec<MemoryEntry> = entries.drain(..overflow_count).collect();
+    let active_len = entries.iter().filter(|e| !e.deleted).count();
+    if active_len > MAX_ACTIVE_ENTRIES_PER_FILE {
+        let mut to_remove = active_len - MAX_ACTIVE_ENTRIES_PER_FILE;
+        let mut archived = Vec::new();
+        let mut retained = Vec::with_capacity(entries.len());
+        for item in entries {
+            if !item.deleted && to_remove > 0 {
+                to_remove -= 1;
+                archived.push(item);
+            } else {
+                retained.push(item);
+            }
+        }
+        entries = retained;
+
         let archive_path = path
             .parent()
             .unwrap_or(root)
@@ -171,7 +380,11 @@ pub fn append_entry(
         let (arch_preamble, mut arch_entries) =
             parse_markdown_document(&prev_archive, &scope_project, bucket);
         for item in archived {
-            if !arch_entries.iter().any(|e| e.id == item.id) {
+            if let Some(pos) = arch_entries.iter().position(|e| e.id == item.id) {
+                if compare_entry_lww(&item, &arch_entries[pos]).is_gt() {
+                    arch_entries[pos] = item;
+                }
+            } else {
                 arch_entries.push(item);
             }
         }
@@ -181,7 +394,10 @@ pub fn append_entry(
         } else {
             arch_preamble
         };
-        write_atomic(&archive_path, &format_markdown_document(&arch_header, &arch_entries))?;
+        write_atomic(
+            &archive_path,
+            &format_markdown_document(&arch_header, &arch_entries),
+        )?;
     }
 
     let header = if preamble.trim().is_empty() {
@@ -193,13 +409,148 @@ pub fn append_entry(
     Ok(entry)
 }
 
-/// Read and rank entries from global + project memory files.
+/// Edit an existing entry's text in-place (preserving `id` and advancing `updated_at` for LWW).
+pub fn update_entry(
+    root: &Path,
+    id: &str,
+    text: &str,
+    host: Option<&str>,
+) -> Result<MemoryEntry> {
+    let target_id = id.trim();
+    if target_id.is_empty() {
+        return Err("MEMORY_ID_REQUIRED".into());
+    }
+    let clean_text = normalize_entry_text(text);
+    if clean_text.is_empty() {
+        return Err("MEMORY_TEXT_REQUIRED".into());
+    }
+    let host_override = host
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(|h| normalize_host_label(h).unwrap_or_else(|| h.to_owned()));
+
+    mutate_entry_by_id(root, target_id, |entry| {
+        entry.text = clean_text.clone();
+        entry.updated_at = advance_timestamp_after(entry.effective_updated_at());
+        if let Some(ref h) = host_override {
+            entry.host = h.clone();
+        }
+    })
+}
+
+/// Tombstone-delete an entry by `id` (`deleted=1`, monotonic `updated_at`) so peers never resurrect it.
+pub fn delete_entry(root: &Path, id: &str) -> Result<MemoryEntry> {
+    let target_id = id.trim();
+    if target_id.is_empty() {
+        return Err("MEMORY_ID_REQUIRED".into());
+    }
+    mutate_entry_by_id(root, target_id, |entry| {
+        entry.deleted = true;
+        entry.updated_at = advance_timestamp_after(entry.effective_updated_at());
+    })
+}
+
+/// Restore a tombstone-deleted entry by `id` (`deleted=0`, monotonic `updated_at`).
+pub fn restore_entry(root: &Path, id: &str) -> Result<MemoryEntry> {
+    let target_id = id.trim();
+    if target_id.is_empty() {
+        return Err("MEMORY_ID_REQUIRED".into());
+    }
+    mutate_entry_by_id(root, target_id, |entry| {
+        entry.deleted = false;
+        entry.updated_at = advance_timestamp_after(entry.effective_updated_at());
+    })
+}
+
+fn mutate_entry_by_id<F>(root: &Path, target_id: &str, mutator: F) -> Result<MemoryEntry>
+where
+    F: Fn(&mut MemoryEntry),
+{
+    if !root.exists() {
+        return Err("MEMORY_ENTRY_NOT_FOUND".into());
+    }
+    let _lock = acquire_sync_lock(root)?;
+    let local_map = collect_local_markdown(root);
+
+    // Search active files first; fall back to archive files if only present there.
+    let mut active_rels = Vec::new();
+    let mut archive_rels = Vec::new();
+    for rel in local_map.keys() {
+        if is_archive_rel_path(rel) {
+            archive_rels.push(rel.clone());
+        } else {
+            active_rels.push(rel.clone());
+        }
+    }
+
+    let mut updated_entry: Option<MemoryEntry> = None;
+    for rel_group in [active_rels, archive_rels] {
+        for rel in rel_group {
+            let Some(raw) = local_map.get(&rel) else {
+                continue;
+            };
+            let (project, bucket) = infer_project_bucket_from_rel(&rel);
+            let (preamble, mut entries) = parse_markdown_document(raw, &project, &bucket);
+            let mut touched = false;
+            for entry in &mut entries {
+                if entry.id == target_id {
+                    mutator(entry);
+                    updated_entry = Some(entry.clone());
+                    touched = true;
+                }
+            }
+            if touched {
+                let header = if preamble.trim().is_empty() {
+                    default_header(&project, &bucket, is_archive_rel_path(&rel))
+                } else {
+                    preamble
+                };
+                write_atomic(&root.join(&rel), &format_markdown_document(&header, &entries))?;
+            }
+        }
+        if updated_entry.is_some() {
+            break;
+        }
+    }
+
+    updated_entry.ok_or_else(|| "MEMORY_ENTRY_NOT_FOUND".into())
+}
+
+fn is_archive_rel_path(rel: &str) -> bool {
+    rel.starts_with("archive/") || rel.contains("/archive/")
+}
+
+/// Read and rank active (`deleted=0`) entries from global + project memory files.
 pub fn read_entries(
     root: &Path,
     project: Option<&str>,
     bucket: Option<&str>,
     query: Option<&str>,
     limit: usize,
+) -> Vec<MemoryEntry> {
+    read_entries_with_options(root, project, bucket, query, limit, false)
+}
+
+/// Read and rank entries from global + project memory files, optionally including `deleted=1` tombstones.
+pub fn read_entries_with_options(
+    root: &Path,
+    project: Option<&str>,
+    bucket: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+    include_deleted: bool,
+) -> Vec<MemoryEntry> {
+    let mut all = collect_ranked_scope_entries(root, project, bucket, query, include_deleted);
+    all.truncate(limit.max(1));
+    all
+}
+
+fn collect_ranked_scope_entries(
+    root: &Path,
+    project: Option<&str>,
+    bucket: Option<&str>,
+    query: Option<&str>,
+    include_deleted: bool,
 ) -> Vec<MemoryEntry> {
     let buckets: Vec<&str> = match bucket.and_then(|b| resolve_bucket(b).ok()) {
         Some(single) => vec![single],
@@ -220,13 +571,27 @@ pub fn read_entries(
         }
     }
 
-    let mut all = Vec::new();
+    let mut by_id: BTreeMap<String, MemoryEntry> = BTreeMap::new();
     for (proj_name, b, path) in files {
         if let Ok(raw) = fs::read_to_string(&path) {
             let (_, entries) = parse_markdown_document(&raw, &proj_name, b);
-            all.extend(entries);
+            for entry in entries {
+                by_id
+                    .entry(entry.id.clone())
+                    .and_modify(|existing| {
+                        if compare_entry_lww(&entry, existing).is_gt() {
+                            *existing = entry.clone();
+                        }
+                    })
+                    .or_insert(entry);
+            }
         }
     }
+
+    let mut all: Vec<MemoryEntry> = by_id
+        .into_values()
+        .filter(|e| include_deleted || !e.deleted)
+        .collect();
 
     let query_tokens: Vec<String> = query
         .map(workspace_memory::extract_keywords)
@@ -239,30 +604,53 @@ pub fn read_entries(
         let sa = relevance_score(a, project, &query_tokens);
         let sb = relevance_score(b, project, &query_tokens);
         sb.cmp(&sa)
-            .then_with(|| b.timestamp.cmp(&a.timestamp))
+            .then_with(|| compare_timestamps(b.effective_updated_at(), a.effective_updated_at()))
+            .then_with(|| compare_timestamps(&b.timestamp, &a.timestamp))
             .then_with(|| a.id.cmp(&b.id))
     });
-    all.truncate(limit.max(1));
     all
 }
 
-/// Format a compact `[Loop Shared Memory]` context block ready to prepend to a fresh task prompt.
-pub fn render_prompt_context(
+struct PromptRenderOutcome {
+    rendered_text: String,
+    used_chars: usize,
+    active_count: usize,
+    included_ids: Vec<String>,
+    truncated_ids: Vec<String>,
+}
+
+fn build_prompt_render(
     root: &Path,
     project: Option<&str>,
-    prompt: &str,
+    query: Option<&str>,
     max_chars: usize,
-) -> Option<String> {
-    let entries = read_entries(root, project, None, Some(prompt), 12);
+) -> PromptRenderOutcome {
+    let entries = collect_ranked_scope_entries(root, project, None, query, false);
+    let active_count = entries.len();
     if entries.is_empty() {
-        return None;
+        return PromptRenderOutcome {
+            rendered_text: String::new(),
+            used_chars: 0,
+            active_count: 0,
+            included_ids: Vec::new(),
+            truncated_ids: Vec::new(),
+        };
     }
-    let mut lines = Vec::new();
+
     let header = "[Loop Shared Memory — cross-host decisions & research]";
-    lines.push(header.to_owned());
-    let mut used = header.len();
+    let header_chars = header.chars().count();
+    let mut lines = vec![header.to_owned()];
+    let mut used = header_chars;
+    let mut included_ids = Vec::new();
+    let mut truncated_ids = Vec::new();
+    let mut saturated = max_chars <= header_chars;
 
     for entry in entries {
+        if saturated || included_ids.len() >= MAX_ACTIVE_ENTRIES_PER_FILE {
+            saturated = true;
+            truncated_ids.push(entry.id);
+            continue;
+        }
         let day = entry.timestamp.get(..10).unwrap_or("unknown");
         let scope = if entry.project == "global" {
             "global".to_owned()
@@ -270,17 +658,74 @@ pub fn render_prompt_context(
             format!("{}/{}", entry.project, entry.bucket)
         };
         let line = format!("- [{day} · {} · {scope}] {}", entry.host, entry.text);
-        if used + line.len() + 1 > max_chars {
-            break;
+        let line_chars = line.chars().count();
+        if used + 1 + line_chars > max_chars {
+            saturated = true;
+            truncated_ids.push(entry.id);
+            continue;
         }
-        used += line.len() + 1;
+        used += 1 + line_chars;
         lines.push(line);
+        included_ids.push(entry.id);
     }
 
-    if lines.len() <= 1 {
-        return None;
+    if included_ids.is_empty() {
+        PromptRenderOutcome {
+            rendered_text: String::new(),
+            used_chars: 0,
+            active_count,
+            included_ids,
+            truncated_ids,
+        }
+    } else {
+        let rendered_text = lines.join("\n");
+        let used_chars = rendered_text.chars().count();
+        PromptRenderOutcome {
+            rendered_text,
+            used_chars,
+            active_count,
+            included_ids,
+            truncated_ids,
+        }
     }
-    Some(lines.join("\n"))
+}
+
+/// Format a compact `[Loop Shared Memory]` context block ready to prepend to a fresh task prompt.
+/// Always filters `deleted=1` tombstones.
+pub fn render_prompt_context(
+    root: &Path,
+    project: Option<&str>,
+    prompt: &str,
+    max_chars: usize,
+) -> Option<String> {
+    let outcome = build_prompt_render(root, project, Some(prompt), max_chars);
+    (!outcome.included_ids.is_empty()).then_some(outcome.rendered_text)
+}
+
+/// Render a structured JSON preview of prompt memory injection and truncation metrics for UI / MCP.
+pub fn render_prompt_preview(root: &Path, project: Option<&str>, max_chars: usize) -> Value {
+    render_prompt_preview_with_query(root, project, None, max_chars)
+}
+
+/// Render a structured JSON preview of prompt memory injection with an optional ranking query.
+pub fn render_prompt_preview_with_query(
+    root: &Path,
+    project: Option<&str>,
+    query: Option<&str>,
+    max_chars: usize,
+) -> Value {
+    let outcome = build_prompt_render(root, project, query, max_chars);
+    let truncated_count = outcome.truncated_ids.len();
+    json!({
+        "rendered_text": outcome.rendered_text,
+        "used_chars": outcome.used_chars,
+        "max_chars": max_chars,
+        "active_count": outcome.active_count,
+        "max_active_entries": MAX_ACTIVE_ENTRIES_PER_FILE,
+        "truncated_count": truncated_count,
+        "included_ids": outcome.included_ids,
+        "truncated_ids": outcome.truncated_ids,
+    })
 }
 
 /// Compose a prompt with `[Loop Shared Memory]` injected before the user task.
@@ -299,7 +744,7 @@ pub fn inject_memory_into_prompt(
     }
 }
 
-/// Conflict-free bidirectional merge of two memory Markdown files (e.g. iMac + P620).
+/// Conflict-free bidirectional LWW merge of two memory Markdown files (`p620` / `imac` / `air`).
 pub fn merge_markdown_documents(
     local_md: &str,
     remote_md: &str,
@@ -314,7 +759,7 @@ pub fn merge_markdown_documents(
         by_id
             .entry(entry.id.clone())
             .and_modify(|existing| {
-                if entry.timestamp > existing.timestamp {
+                if compare_entry_lww(&entry, existing).is_gt() {
                     *existing = entry.clone();
                 }
             })
@@ -324,16 +769,86 @@ pub fn merge_markdown_documents(
     let mut merged: Vec<MemoryEntry> = by_id.into_values().collect();
     merged.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
 
-    let preamble = if local_pre.trim().len() >= remote_pre.trim().len() && !local_pre.trim().is_empty()
-    {
-        local_pre
-    } else if !remote_pre.trim().is_empty() {
-        remote_pre
-    } else {
-        default_header(project, bucket, false)
+    let preamble = match local_pre.trim().len().cmp(&remote_pre.trim().len()) {
+        std::cmp::Ordering::Greater => local_pre,
+        std::cmp::Ordering::Less => remote_pre,
+        std::cmp::Ordering::Equal => {
+            if !local_pre.trim().is_empty() && local_pre >= remote_pre {
+                local_pre
+            } else if !remote_pre.trim().is_empty() {
+                remote_pre
+            } else {
+                default_header(project, bucket, false)
+            }
+        }
     };
 
     format_markdown_document(&preamble, &merged)
+}
+
+fn is_safe_rel_markdown_path(rel: &str) -> bool {
+    if rel.is_empty()
+        || !rel.ends_with(".md")
+        || rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.contains("..")
+        || rel.contains('\0')
+    {
+        return false;
+    }
+    Path::new(rel).components().all(|c| match c {
+        Component::Normal(seg) => {
+            let s = seg.to_string_lossy();
+            !s.is_empty() && !s.starts_with('.')
+        }
+        _ => false,
+    })
+}
+
+/// Atomically merge an incoming `{ "rel/path.md": "content" }` snapshot into `root` while holding
+/// an exclusive `flock` on `<root>/.sync.lock`, returning the complete merged Markdown map.
+pub fn merge_markdown_map_locked(
+    root: &Path,
+    incoming: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    let _lock = acquire_sync_lock(root)?;
+    let mut disk_map = collect_local_markdown(root);
+
+    let mut all_paths: BTreeSet<String> = BTreeSet::new();
+    all_paths.extend(disk_map.keys().cloned());
+    for rel in incoming.keys() {
+        if is_safe_rel_markdown_path(rel) {
+            all_paths.insert(rel.clone());
+        }
+    }
+
+    let mut merged_map = BTreeMap::new();
+    for rel in all_paths {
+        if !is_safe_rel_markdown_path(&rel) {
+            continue;
+        }
+        let disk_raw = disk_map.remove(&rel).unwrap_or_default();
+        let inc_raw = incoming.get(&rel).map(String::as_str).unwrap_or("");
+        let (project, bucket) = infer_project_bucket_from_rel(&rel);
+        let merged = merge_markdown_documents(&disk_raw, inc_raw, &project, &bucket);
+        write_atomic(&root.join(&rel), &merged)?;
+        merged_map.insert(rel, merged);
+    }
+
+    Ok(merged_map)
+}
+
+/// Execute `memory-merge-stdin` semantics: decode JSON map from `stdin_raw`, atomically merge
+/// under `<root>/.sync.lock`, and encode the complete merged map as JSON.
+pub fn merge_markdown_stdin_json(root: &Path, stdin_raw: &str) -> Result<String> {
+    let trimmed = stdin_raw.trim();
+    let incoming: BTreeMap<String, String> = if trimmed.is_empty() {
+        BTreeMap::new()
+    } else {
+        serde_json::from_str(trimmed).map_err(|e| format!("MEMORY_MERGE_STDIN_DECODE:{e}"))?
+    };
+    let merged = merge_markdown_map_locked(root, &incoming)?;
+    serde_json::to_string(&merged).map_err(|e| format!("MEMORY_MERGE_STDIN_ENCODE:{e}"))
 }
 
 /// Distill 0–3 durable takeaways from a completed task using System 2 (OpenCode Go DeepSeek Flash).
@@ -351,11 +866,21 @@ pub fn distill_task_completion(
     if trimmed_result.chars().count() < 80 {
         return Ok(Vec::new());
     }
-    let Some(api_key) = config.opencode_go_api_key.as_deref().filter(|k| !k.is_empty()) else {
+    let Some(api_key) = config
+        .opencode_go_api_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+    else {
         return Ok(Vec::new());
     };
 
-    let client = OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
+    let host_label = if host.trim().is_empty() {
+        detect_host_label()
+    } else {
+        normalize_host_label(host).unwrap_or_else(|| host.trim().to_owned())
+    };
+    let client =
+        OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
     let proj_label = project.unwrap_or("global");
     let sys = "You distill completed engineering or quant research tasks into durable cross-host memory.\n\
         Return ONLY a JSON array of 0 to 3 items. Each item MUST have:\n\
@@ -366,7 +891,7 @@ pub fn distill_task_completion(
         - Never wrap JSON in markdown fences if avoidable; output valid JSON array only.";
 
     let user = format!(
-        "host: {host}\nproject: {proj_label}\ntask_ref: {task_ref}\n\n[Prompt]\n{}\n\n[Result]\n{}",
+        "host: {host_label}\nproject: {proj_label}\ntask_ref: {task_ref}\n\n[Prompt]\n{}\n\n[Result]\n{}",
         prompt.chars().take(1200).collect::<String>(),
         trimmed_result.chars().take(3600).collect::<String>()
     );
@@ -392,7 +917,7 @@ pub fn distill_task_completion(
             root,
             target_proj,
             &item.bucket,
-            host,
+            &host_label,
             Some(task_ref),
             &item.text,
         ) {
@@ -402,7 +927,7 @@ pub fn distill_task_completion(
     Ok(written)
 }
 
-/// Detect the peer SSH alias for cross-host iMac <-> P620 memory sync.
+/// Detect the peer SSH alias for cross-host iMac/Air <-> P620 Hub memory sync.
 pub fn default_sync_peer() -> Option<String> {
     if let Ok(explicit) = std::env::var("LOOP_MEMORY_SYNC_PEER") {
         let trimmed = explicit.trim();
@@ -431,23 +956,94 @@ pub fn default_sync_peer() -> Option<String> {
     None
 }
 
-/// Bidirectionally sync `~/.local/share/loop/memory/` with an SSH peer (`p620`)
-/// using conflict-free Markdown union merges.
+fn should_fallback_to_legacy_python(exit_code: Option<i32>, stderr: &str) -> bool {
+    if exit_code == Some(127) {
+        return true;
+    }
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("unknown_subcommand")
+        || lower.contains("command not found")
+        || lower.contains("not found")
+        || lower.contains("no such file")
+}
+
+/// Bidirectionally sync `~/.local/share/loop/memory/` with an SSH Hub (`p620`) via a single-trip
+/// locked `loop-supervisor memory-merge-stdin` call (falling back to legacy `python3` if the remote
+/// node has not yet upgraded its `loop-supervisor` binary).
 pub fn sync_with_peer(root: &Path, peer_alias: &str) -> Result<SyncReport> {
     let peer = peer_alias.trim();
     if peer.is_empty() {
         return Err("MEMORY_SYNC_PEER_REQUIRED".into());
     }
-    fs::create_dir_all(root).map_err(|e| format!("MEMORY_DIR_CREATE:{e}"))?;
+    let local_snapshot = {
+        let _lock = acquire_sync_lock(root)?;
+        collect_local_markdown(root)
+    };
 
-    // 1. Pull remote Markdown files as a JSON map { "rel/path.md": "content" }.
-    let pull_script = r#"
-python3 - <<'PY'
-import json, os
-root = os.environ.get("LOOP_MEMORY_DIR") or os.path.join(
-    os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
-    "loop", "memory"
-)
+    let payload =
+        serde_json::to_vec(&local_snapshot).map_err(|e| format!("MEMORY_SYNC_ENCODE:{e}"))?;
+    let remote_cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" loop-supervisor memory-merge-stdin";
+
+    let mut child = Command::new("/usr/bin/ssh")
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-T",
+            peer,
+            remote_cmd,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("MEMORY_SYNC_SSH_EXEC:{e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&payload);
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("MEMORY_SYNC_SSH_WAIT:{e}"))?;
+
+    if out.status.success() {
+        let remote_merged: BTreeMap<String, String> = serde_json::from_slice(&out.stdout)
+            .map_err(|e| format!("MEMORY_SYNC_MERGE_DECODE:{e}"))?;
+        let final_map = merge_markdown_map_locked(root, &remote_merged)?;
+        let entries_total = count_active_entries_in_map(&final_map);
+        return Ok(SyncReport {
+            peer: peer.to_owned(),
+            files_merged: final_map.len(),
+            entries_total,
+            pushed_to_peer: true,
+        });
+    }
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    if should_fallback_to_legacy_python(out.status.code(), &stderr) {
+        return sync_with_peer_legacy_python(root, peer);
+    }
+
+    Err(format!("MEMORY_SYNC_REMOTE_MERGE_FAILED:{stderr}"))
+}
+
+fn count_active_entries_in_map(map: &BTreeMap<String, String>) -> usize {
+    let mut total = 0usize;
+    for (rel, content) in map {
+        if is_archive_rel_path(rel) {
+            continue;
+        }
+        let (project, bucket) = infer_project_bucket_from_rel(rel);
+        let (_, entries) = parse_markdown_document(content, &project, &bucket);
+        total += entries.iter().filter(|e| !e.deleted).count();
+    }
+    total
+}
+
+fn sync_with_peer_legacy_python(root: &Path, peer: &str) -> Result<SyncReport> {
+    let pull_script = r#"python3 -c 'import json, os
+root = os.environ.get("LOOP_MEMORY_DIR") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "loop", "memory")
 out = {}
 if os.path.isdir(root):
     for dirpath, _, filenames in os.walk(root):
@@ -461,12 +1057,18 @@ if os.path.isdir(root):
                     out[rel] = f.read()
             except OSError:
                 pass
-print(json.dumps(out, ensure_ascii=False))
-PY
-"#;
+print(json.dumps(out, ensure_ascii=False))'"#;
 
     let pull = Command::new("/usr/bin/ssh")
-        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", peer, pull_script])
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-T",
+            peer,
+            pull_script,
+        ])
         .output()
         .map_err(|e| format!("MEMORY_SYNC_SSH_EXEC:{e}"))?;
     if !pull.status.success() {
@@ -477,32 +1079,9 @@ PY
     let remote_map: BTreeMap<String, String> = serde_json::from_slice(&pull.stdout)
         .map_err(|e| format!("MEMORY_SYNC_PULL_DECODE:{e}"))?;
 
-    let mut local_map = collect_local_markdown(root);
-    let mut all_paths: BTreeSet<String> = BTreeSet::new();
-    all_paths.extend(local_map.keys().cloned());
-    all_paths.extend(remote_map.keys().cloned());
+    let merged_map = merge_markdown_map_locked(root, &remote_map)?;
+    let entries_total = count_active_entries_in_map(&merged_map);
 
-    let mut merged_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut entries_total = 0usize;
-
-    for rel in all_paths {
-        if rel.contains("..") || rel.starts_with('/') {
-            continue;
-        }
-        let local_raw = local_map.remove(&rel).unwrap_or_default();
-        let remote_raw = remote_map.get(&rel).map(String::as_str).unwrap_or("");
-        let (project, bucket) = infer_project_bucket_from_rel(&rel);
-        let merged = merge_markdown_documents(&local_raw, remote_raw, &project, &bucket);
-        let (_, parsed) = parse_markdown_document(&merged, &project, &bucket);
-        entries_total += parsed.len();
-
-        let dest = root.join(&rel);
-        write_atomic(&dest, &merged)?;
-        merged_map.insert(rel, merged);
-    }
-
-    // 2. Push merged files back to peer so both iMac and P620 converge.
-    // Must use `python3 -c` (not a heredoc) so `sys.stdin` receives the piped JSON payload.
     let push_script = r#"python3 -c 'import json, os, sys
 root = os.environ.get("LOOP_MEMORY_DIR") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "loop", "memory")
 payload = json.loads(sys.stdin.read() or "{}")
@@ -520,7 +1099,15 @@ print("OK")'"#;
 
     let payload = serde_json::to_vec(&merged_map).map_err(|e| format!("MEMORY_SYNC_ENCODE:{e}"))?;
     let mut child = Command::new("/usr/bin/ssh")
-        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", peer, push_script])
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-T",
+            peer,
+            push_script,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -555,12 +1142,19 @@ pub fn spawn_background_distill(
     std::thread::spawn(move || {
         let config = SupervisorConfig::load();
         let root = memory_root();
-        let proj_opt = (!project.trim().is_empty() && !project.eq_ignore_ascii_case(&host))
-            .then_some(project.as_str());
+        let host_label = if host.trim().is_empty() {
+            detect_host_label()
+        } else {
+            normalize_host_label(&host).unwrap_or_else(|| host.trim().to_owned())
+        };
+        let proj_opt = (!project.trim().is_empty()
+            && !project.eq_ignore_ascii_case(&host)
+            && !project.eq_ignore_ascii_case(&host_label))
+        .then_some(project.as_str());
         if let Ok(entries) = distill_task_completion(
             &config,
             &root,
-            &host,
+            &host_label,
             proj_opt,
             &task_ref,
             &prompt,
@@ -645,15 +1239,18 @@ fn parse_markdown_document(raw: &str, project: &str, bucket: &str) -> (String, V
             }
             let raw_body = body_lines.join(" ");
             let text = strip_display_prefix(&raw_body);
-            if !text.is_empty() {
+            if !text.is_empty() || meta.deleted {
+                let updated_at = meta.updated_at.unwrap_or_else(|| meta.ts.clone());
                 entries.push(MemoryEntry {
                     id: meta.id,
                     timestamp: meta.ts,
+                    updated_at,
                     host: meta.host,
                     project: project.to_owned(),
                     bucket: bucket.to_owned(),
                     task_ref: meta.task,
                     text,
+                    deleted: meta.deleted,
                 });
             }
         } else {
@@ -671,8 +1268,10 @@ fn parse_markdown_document(raw: &str, project: &str, bucket: &str) -> (String, V
 struct MarkerMeta {
     id: String,
     ts: String,
+    updated_at: Option<String>,
     host: String,
     task: Option<String>,
+    deleted: bool,
 }
 
 fn parse_marker_line(line: &str) -> Option<MarkerMeta> {
@@ -683,15 +1282,19 @@ fn parse_marker_line(line: &str) -> Option<MarkerMeta> {
         .trim();
     let mut id = String::new();
     let mut ts = String::new();
+    let mut updated_at = None;
     let mut host = "local".to_owned();
     let mut task = None;
+    let mut deleted = false;
     for part in inner.split_whitespace() {
         if let Some((k, v)) = part.split_once('=') {
             match k {
                 "id" => id = v.to_owned(),
                 "ts" => ts = v.to_owned(),
+                "updated_at" if !v.is_empty() && v != "-" => updated_at = Some(v.to_owned()),
                 "host" => host = v.to_owned(),
                 "task" if !v.is_empty() && v != "-" => task = Some(v.to_owned()),
+                "deleted" => deleted = matches!(v, "1" | "true" | "yes"),
                 _ => {}
             }
         }
@@ -699,7 +1302,19 @@ fn parse_marker_line(line: &str) -> Option<MarkerMeta> {
     if id.is_empty() {
         return None;
     }
-    Some(MarkerMeta { id, ts, host, task })
+    if ts.is_empty()
+        && let Some(ref u) = updated_at
+    {
+        ts = u.clone();
+    }
+    Some(MarkerMeta {
+        id,
+        ts,
+        updated_at,
+        host,
+        task,
+        deleted,
+    })
 }
 
 fn strip_display_prefix(line: &str) -> String {
@@ -722,9 +1337,17 @@ fn format_markdown_document(preamble: &str, entries: &[MemoryEntry]) -> String {
     for entry in entries {
         let day = entry.timestamp.get(..10).unwrap_or("unknown");
         let task_part = entry.task_ref.as_deref().unwrap_or("-");
+        let updated_part = entry.effective_updated_at();
+        let deleted_part = if entry.deleted { " deleted=1" } else { "" };
         out.push_str(&format!(
-            "<!-- loop-mem:id={} ts={} host={} task={} bucket={} -->\n",
-            entry.id, entry.timestamp, entry.host, task_part, entry.bucket
+            "<!-- loop-mem:id={} ts={} updated_at={} host={} task={} bucket={}{} -->\n",
+            entry.id,
+            entry.timestamp,
+            updated_part,
+            entry.host,
+            task_part,
+            entry.bucket,
+            deleted_part
         ));
         out.push_str(&format!(
             "- **[{day} · {}]** {}\n\n",
@@ -770,7 +1393,10 @@ fn collect_md_recursive(base: &Path, dir: &Path, out: &mut BTreeMap<String, Stri
             && let Ok(rel) = path.strip_prefix(base)
             && let Ok(content) = fs::read_to_string(&path)
         {
-            out.insert(rel.to_string_lossy().replace('\\', "/"), content);
+            let rel_norm = rel.to_string_lossy().replace('\\', "/");
+            if is_safe_rel_markdown_path(&rel_norm) {
+                out.insert(rel_norm, content);
+            }
         }
     }
 }
@@ -795,13 +1421,22 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("MEMORY_MKDIR:{e}"))?;
     }
-    let tmp = path.with_extension("md.tmp");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("memory.md");
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp = path.with_file_name(tmp_name);
     fs::write(&tmp, content).map_err(|e| format!("MEMORY_WRITE:{e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("MEMORY_RENAME:{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("MEMORY_RENAME:{e}")
+    })?;
     Ok(())
 }
 
-/// Build a JSON summary of available memory files and entries for MCP `loop_memory_read`.
+/// Build a JSON summary of available memory files and active entries for MCP `loop_memory_read`.
 pub fn read_summary_json(
     root: &Path,
     project: Option<&str>,
@@ -809,11 +1444,24 @@ pub fn read_summary_json(
     query: Option<&str>,
     limit: usize,
 ) -> Value {
-    let entries = read_entries(root, project, bucket, query, limit);
+    read_summary_json_with_options(root, project, bucket, query, limit, false)
+}
+
+/// Build a JSON summary of memory entries, optionally including `deleted=1` tombstones for UI inspection/restore.
+pub fn read_summary_json_with_options(
+    root: &Path,
+    project: Option<&str>,
+    bucket: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+    include_deleted: bool,
+) -> Value {
+    let entries = read_entries_with_options(root, project, bucket, query, limit, include_deleted);
     json!({
         "memory_root": root.to_string_lossy(),
         "project": project,
         "bucket": bucket,
+        "include_deleted": include_deleted,
         "count": entries.len(),
         "entries": entries,
     })
@@ -822,6 +1470,7 @@ pub fn read_summary_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
 
     #[test]
     fn append_read_and_inject_prompt_memory() {
@@ -860,7 +1509,8 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert!(entries[0].text.contains("leadmm"));
 
-        let prompt = inject_memory_into_prompt(root, Some("orion-hft"), "优化 leadmm 滑点模型", 2000);
+        let prompt =
+            inject_memory_into_prompt(root, Some("orion-hft"), "优化 leadmm 滑点模型", 2000);
         assert!(prompt.contains("[Loop Shared Memory"));
         assert!(prompt.contains("leadmm"));
         assert!(prompt.contains("[User Task]"));
@@ -890,8 +1540,10 @@ mod tests {
         )
         .unwrap();
 
-        let a_md = fs::read_to_string(memory_file_path(dir_a.path(), Some("loop"), "decisions")).unwrap();
-        let b_md = fs::read_to_string(memory_file_path(dir_b.path(), Some("loop"), "decisions")).unwrap();
+        let a_md =
+            fs::read_to_string(memory_file_path(dir_a.path(), Some("loop"), "decisions")).unwrap();
+        let b_md =
+            fs::read_to_string(memory_file_path(dir_b.path(), Some("loop"), "decisions")).unwrap();
 
         let merged = merge_markdown_documents(&a_md, &b_md, "loop", "decisions");
         let (_, entries) = parse_markdown_document(&merged, "loop", "decisions");
@@ -907,5 +1559,387 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].bucket, "decisions");
         assert_eq!(parsed[0].text, "Use Carbon for L3 bugs");
+    }
+
+    #[test]
+    fn detect_host_label_prioritizes_env_and_normalizes_three_nodes() {
+        // Explicit LOOP_NODE_NAME takes precedence over any system hostname.
+        assert_eq!(
+            resolve_host_label(Some("air"), Some("workstation-p620")),
+            "air"
+        );
+        assert_eq!(
+            resolve_host_label(Some("  Pvxlabs-MacBook-Air.local "), Some("iMac.local")),
+            "air"
+        );
+        assert_eq!(
+            resolve_host_label(Some("IMAC"), Some("workstation-p620")),
+            "imac"
+        );
+        assert_eq!(
+            resolve_host_label(Some("P620"), Some("MacBook-Air.local")),
+            "p620"
+        );
+
+        // Blank LOOP_NODE_NAME falls back to hostname normalization across air / imac / p620.
+        assert_eq!(resolve_host_label(None, Some("MacBook-Air.local")), "air");
+        assert_eq!(resolve_host_label(Some("   "), Some("tins-mba.lan")), "air");
+        assert_eq!(resolve_host_label(None, Some("Pvxlabs-iMac.local")), "imac");
+        assert_eq!(resolve_host_label(None, Some("workstation-p620")), "p620");
+        assert_eq!(
+            resolve_host_label(None, Some("thinkstation-linux.local")),
+            "p620"
+        );
+    }
+
+    #[test]
+    fn legacy_marker_falls_back_updated_at_to_timestamp_and_tombstone_never_resurrects() {
+        let legacy_imac_md = "\
+# Loop Decisions & Pitfalls · loop
+
+<!-- loop-mem:id=deadbeef1234 ts=2026-12-09T10:00:00.000Z host=imac task=tsk_old bucket=decisions -->
+- **[2026-12-09 · imac]** 旧版条目没有 updated_at 字段
+";
+        let (_, parsed_legacy) = parse_markdown_document(legacy_imac_md, "loop", "decisions");
+        assert_eq!(parsed_legacy.len(), 1);
+        assert_eq!(parsed_legacy[0].updated_at, "2026-12-09T10:00:00.000Z");
+        assert!(!parsed_legacy[0].deleted);
+
+        // Air loads the legacy file, deletes the entry, and merges back with iMac's un-deleted copy
+        // and P620's legacy copy: the tombstone MUST win and never resurrect.
+        let air_dir = tempfile::tempdir().unwrap();
+        let air_file = memory_file_path(air_dir.path(), Some("loop"), "decisions");
+        write_atomic(&air_file, legacy_imac_md).unwrap();
+
+        let deleted = delete_entry(air_dir.path(), "deadbeef1234").unwrap();
+        assert!(deleted.deleted);
+        assert!(deleted.updated_at.as_str() > "2026-12-09T10:00:00.000Z");
+
+        // Default read and prompt rendering hide tombstones.
+        assert!(read_entries(air_dir.path(), Some("loop"), None, None, 10).is_empty());
+        assert!(
+            render_prompt_context(air_dir.path(), Some("loop"), "旧版条目", 3200).is_none()
+        );
+        // UI `include_deleted` query sees the tombstone for inspection/restore.
+        let with_deleted =
+            read_entries_with_options(air_dir.path(), Some("loop"), None, None, 10, true);
+        assert_eq!(with_deleted.len(), 1);
+        assert!(with_deleted[0].deleted);
+
+        let air_md = fs::read_to_string(&air_file).unwrap();
+        // Merge in both directions against legacy un-deleted Markdown to prove commutativity.
+        let merged_ab = merge_markdown_documents(legacy_imac_md, &air_md, "loop", "decisions");
+        let merged_ba = merge_markdown_documents(&air_md, legacy_imac_md, "loop", "decisions");
+        assert_eq!(merged_ab, merged_ba);
+
+        let p620_dir = tempfile::tempdir().unwrap();
+        write_atomic(
+            &memory_file_path(p620_dir.path(), Some("loop"), "decisions"),
+            &merged_ab,
+        )
+        .unwrap();
+        assert!(read_entries(p620_dir.path(), Some("loop"), None, None, 10).is_empty());
+
+        // Even on an exact timestamp tie, (updated_at, deleted) keeps deleted=1 winning.
+        let tied_tombstone_md = "\
+# Loop Decisions & Pitfalls · loop
+
+<!-- loop-mem:id=deadbeef1234 ts=2026-12-09T10:00:00.000Z updated_at=2026-12-09T10:00:00.000Z host=air task=tsk_old bucket=decisions deleted=1 -->
+- **[2026-12-09 · air]** 旧版条目没有 updated_at 字段
+";
+        let tie_merged =
+            merge_markdown_documents(legacy_imac_md, tied_tombstone_md, "loop", "decisions");
+        let (_, tie_entries) = parse_markdown_document(&tie_merged, "loop", "decisions");
+        assert_eq!(tie_entries.len(), 1);
+        assert!(tie_entries[0].deleted);
+    }
+
+    #[test]
+    fn restore_and_lww_edit_converge_across_peers() {
+        let hub = tempfile::tempdir().unwrap();
+        let imac = tempfile::tempdir().unwrap();
+        let air = tempfile::tempdir().unwrap();
+
+        let created = append_entry(
+            imac.path(),
+            Some("loop"),
+            "decisions",
+            "imac",
+            Some("tsk_10"),
+            "初始记忆：SSH 超时设为 3 秒",
+        )
+        .unwrap();
+
+        // Sync iMac -> Hub -> Air
+        let hub_after_create =
+            merge_markdown_map_locked(hub.path(), &collect_local_markdown(imac.path())).unwrap();
+        merge_markdown_map_locked(air.path(), &hub_after_create).unwrap();
+
+        // Air deletes the entry and syncs to Hub
+        let tomb = delete_entry(air.path(), &created.id).unwrap();
+        assert!(tomb.deleted);
+        let hub_after_del =
+            merge_markdown_map_locked(hub.path(), &collect_local_markdown(air.path())).unwrap();
+        merge_markdown_map_locked(imac.path(), &hub_after_del).unwrap();
+        assert!(read_entries(imac.path(), Some("loop"), None, None, 10).is_empty());
+
+        // iMac restores the deleted entry, then edits it for accuracy; both propagate via LWW.
+        let restored = restore_entry(imac.path(), &created.id).unwrap();
+        assert!(!restored.deleted);
+        assert!(restored.updated_at > tomb.updated_at);
+
+        let edited = update_entry(
+            imac.path(),
+            &created.id,
+            "纠偏后记忆：SSH ConnectTimeout 统一设为 5 秒",
+            Some("imac"),
+        )
+        .unwrap();
+        assert_eq!(edited.id, created.id);
+        assert!(edited.updated_at > restored.updated_at);
+
+        // Air still has the older tombstone locally when iMac & Air both sync through Hub.
+        let hub_after_edit =
+            merge_markdown_map_locked(hub.path(), &collect_local_markdown(imac.path())).unwrap();
+        let final_for_air =
+            merge_markdown_map_locked(hub.path(), &collect_local_markdown(air.path())).unwrap();
+        merge_markdown_map_locked(air.path(), &final_for_air).unwrap();
+        let _ = hub_after_edit;
+
+        for node_root in [hub.path(), imac.path(), air.path()] {
+            let active = read_entries(node_root, Some("loop"), None, None, 10);
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].id, created.id);
+            assert!(!active[0].deleted);
+            assert_eq!(
+                active[0].text,
+                "纠偏后记忆：SSH ConnectTimeout 统一设为 5 秒"
+            );
+        }
+    }
+
+    #[test]
+    fn three_node_concurrent_hub_merge_loses_zero_updates() {
+        let hub = tempfile::tempdir().unwrap();
+        let imac = tempfile::tempdir().unwrap();
+        let air = tempfile::tempdir().unwrap();
+
+        // Seed P620 Hub directly with local entries while iMac and Air prepare concurrent batches.
+        for idx in 0..8 {
+            append_entry(
+                hub.path(),
+                Some("loop"),
+                "decisions",
+                "p620",
+                None,
+                &format!("P620 并发写入决策 #{idx}"),
+            )
+            .unwrap();
+            append_entry(
+                imac.path(),
+                Some("loop"),
+                "decisions",
+                "imac",
+                None,
+                &format!("iMac 并发写入决策 #{idx}"),
+            )
+            .unwrap();
+            append_entry(
+                air.path(),
+                Some("loop"),
+                "decisions",
+                "air",
+                None,
+                &format!("Air 并发写入决策 #{idx}"),
+            )
+            .unwrap();
+            append_entry(
+                air.path(),
+                Some("orion-hft"),
+                "research",
+                "air",
+                None,
+                &format!("Air 量化研究记录 #{idx}"),
+            )
+            .unwrap();
+        }
+
+        let imac_payload = serde_json::to_string(&collect_local_markdown(imac.path())).unwrap();
+        let air_payload = serde_json::to_string(&collect_local_markdown(air.path())).unwrap();
+        let hub_path = hub.path().to_path_buf();
+
+        let barrier = Arc::new(Barrier::new(3));
+        let h1 = {
+            let b = barrier.clone();
+            let root = hub_path.clone();
+            let payload = imac_payload.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                merge_markdown_stdin_json(&root, &payload).unwrap()
+            })
+        };
+        let h2 = {
+            let b = barrier.clone();
+            let root = hub_path.clone();
+            let payload = air_payload.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                merge_markdown_stdin_json(&root, &payload).unwrap()
+            })
+        };
+        let h3 = {
+            let b = barrier.clone();
+            let root = hub_path.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                for idx in 8..12 {
+                    append_entry(
+                        &root,
+                        Some("loop"),
+                        "decisions",
+                        "p620",
+                        None,
+                        &format!("P620 并发写入决策 #{idx}"),
+                    )
+                    .unwrap();
+                }
+            })
+        };
+
+        let _out1 = h1.join().unwrap();
+        let _out2 = h2.join().unwrap();
+        h3.join().unwrap();
+
+        // One final convergence round gives iMac & Air the complete union from P620 Hub.
+        let converged_imac: BTreeMap<String, String> = serde_json::from_str(
+            &merge_markdown_stdin_json(
+                &hub_path,
+                &serde_json::to_string(&collect_local_markdown(imac.path())).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        merge_markdown_map_locked(imac.path(), &converged_imac).unwrap();
+
+        let converged_air: BTreeMap<String, String> = serde_json::from_str(
+            &merge_markdown_stdin_json(
+                &hub_path,
+                &serde_json::to_string(&collect_local_markdown(air.path())).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        merge_markdown_map_locked(air.path(), &converged_air).unwrap();
+
+        assert!(hub.path().join(".sync.lock").exists());
+
+        // Total expected in `loop/decisions`: 12 (p620) + 8 (imac) + 8 (air) = 28,
+        // plus 8 in `orion-hft/research` across all three nodes.
+        for node_root in [hub.path(), imac.path(), air.path()] {
+            let loop_entries = read_entries(node_root, Some("loop"), Some("decisions"), None, 100);
+            assert_eq!(loop_entries.len(), 28);
+            assert_eq!(
+                loop_entries.iter().filter(|e| e.host == "p620").count(),
+                12
+            );
+            assert_eq!(
+                loop_entries.iter().filter(|e| e.host == "imac").count(),
+                8
+            );
+            assert_eq!(loop_entries.iter().filter(|e| e.host == "air").count(), 8);
+
+            let quant_entries =
+                read_entries(node_root, Some("orion-hft"), Some("research"), None, 100);
+            assert_eq!(quant_entries.len(), 8);
+        }
+    }
+
+    #[test]
+    fn render_prompt_preview_reports_exact_truncation_and_excludes_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let e1 = append_entry(
+            root,
+            Some("loop"),
+            "decisions",
+            "p620",
+            None,
+            "第一条记忆：P620 Hub 使用 flock 保证三端合并原子性",
+        )
+        .unwrap();
+        let e2 = append_entry(
+            root,
+            Some("loop"),
+            "decisions",
+            "imac",
+            None,
+            "第二条记忆：iMac 负责 SwiftUI 渲染与交互验证",
+        )
+        .unwrap();
+        let e3 = append_entry(
+            root,
+            Some("loop"),
+            "research",
+            "air",
+            None,
+            "第三条记忆：MacBook Air 移动节点通过 SSH 单趟同步",
+        )
+        .unwrap();
+        let e_del = append_entry(
+            root,
+            Some("loop"),
+            "decisions",
+            "air",
+            None,
+            "第四条记忆：这条已被删除不应计入 active_count 或预览",
+        )
+        .unwrap();
+        delete_entry(root, &e_del.id).unwrap();
+
+        // Full budget includes all 3 active entries and 0 truncated.
+        let full = render_prompt_preview(root, Some("loop"), 3200);
+        assert_eq!(full["active_count"], 3);
+        assert_eq!(full["max_active_entries"], MAX_ACTIVE_ENTRIES_PER_FILE);
+        assert_eq!(full["truncated_count"], 0);
+        assert_eq!(full["included_ids"].as_array().unwrap().len(), 3);
+        assert_eq!(full["truncated_ids"].as_array().unwrap().len(), 0);
+        let full_text = full["rendered_text"].as_str().unwrap();
+        assert_eq!(
+            full["used_chars"].as_u64().unwrap() as usize,
+            full_text.chars().count()
+        );
+        assert!(!full_text.contains("已被删除"));
+
+        // Tight character budget fits 1 entry (header 54 + \n + 1 line ~70 = ~125 chars)
+        // and truncates the remaining 2 active entries.
+        let tight_budget = 145usize;
+        let truncated = render_prompt_preview(root, Some("loop"), tight_budget);
+        assert_eq!(truncated["max_chars"], tight_budget);
+        assert_eq!(truncated["active_count"], 3);
+        let inc = truncated["included_ids"].as_array().unwrap();
+        let trunc = truncated["truncated_ids"].as_array().unwrap();
+        assert_eq!(inc.len(), 1);
+        assert_eq!(trunc.len(), 2);
+        assert_eq!(truncated["truncated_count"], 2);
+        let rendered = truncated["rendered_text"].as_str().unwrap();
+        let used = truncated["used_chars"].as_u64().unwrap() as usize;
+        assert_eq!(used, rendered.chars().count());
+        assert!(used <= tight_budget);
+
+        let all_seen: BTreeSet<String> = inc
+            .iter()
+            .chain(trunc.iter())
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        let expected: BTreeSet<String> = [e1.id, e2.id, e3.id].into_iter().collect();
+        assert_eq!(all_seen, expected);
+
+        // Ultra-small budget where zero entries fit returns empty rendered_text and 3 truncated.
+        let zero_fit = render_prompt_preview(root, Some("loop"), 80);
+        assert_eq!(zero_fit["rendered_text"], "");
+        assert_eq!(zero_fit["used_chars"], 0);
+        assert_eq!(zero_fit["truncated_count"], 3);
+        assert_eq!(zero_fit["included_ids"].as_array().unwrap().len(), 0);
     }
 }

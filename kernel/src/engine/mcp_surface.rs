@@ -33,8 +33,93 @@ const PEEK_MAX_BYTES: usize = 32 * 1024;
 const COMPACT_TOOL_RESULT_BYTES: usize = 500;
 
 pub fn registry() -> Value {
-    serde_json::from_str(include_str!("../../../loop/mcp/engine-registry.json"))
-        .expect("compiled engine MCP registry")
+    let mut reg: Value = serde_json::from_str(include_str!("../../../loop/mcp/engine-registry.json"))
+        .expect("compiled engine MCP registry");
+    if let Some(tools) = reg.get_mut("tools").and_then(Value::as_array_mut) {
+        if let Some(read_tool) = tools.iter_mut().find(|t| t["name"] == "loop_memory_read")
+            && let Some(props) = read_tool
+                .pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+        {
+            props.entry("include_deleted").or_insert_with(|| {
+                json!({
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Include tombstone-deleted (deleted=1) entries for inspection and restoration."
+                })
+            });
+        }
+        let extra_tools = [
+            json!({
+                "name": "loop_memory_edit",
+                "description": "Edit an existing shared Markdown memory entry in-place by id (LWW updated_at) and optionally sync via P620 Hub.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                        "host": { "type": "string" },
+                        "peer": { "type": "string" },
+                        "sync": { "type": "boolean", "default": true }
+                    },
+                    "required": ["id", "text"],
+                    "additionalProperties": false
+                },
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+            }),
+            json!({
+                "name": "loop_memory_delete",
+                "description": "Tombstone-delete a shared Markdown memory entry by id (deleted=1, LWW updated_at) so peers never resurrect it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "peer": { "type": "string" },
+                        "sync": { "type": "boolean", "default": true }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true }
+            }),
+            json!({
+                "name": "loop_memory_restore",
+                "description": "Restore a tombstone-deleted shared Markdown memory entry by id (deleted=0, LWW updated_at).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "peer": { "type": "string" },
+                        "sync": { "type": "boolean", "default": true }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                },
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+            }),
+            json!({
+                "name": "loop_memory_prompt_preview",
+                "description": "Preview the [Loop Shared Memory] block injected into prompts with character budget and truncation metrics.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string" },
+                        "query": { "type": "string" },
+                        "max_chars": { "type": "integer", "minimum": 0, "maximum": 65536, "default": 3200 }
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+            }),
+        ];
+        for extra in extra_tools {
+            let name = extra["name"].as_str().unwrap_or("");
+            if !tools.iter().any(|t| t["name"].as_str() == Some(name)) {
+                tools.push(extra);
+            }
+        }
+    }
+    reg
 }
 
 /// Wrap a tool payload in the MCP `tools/call` result envelope.
@@ -125,6 +210,10 @@ impl Surface {
                 | "loop_supervisor_escalate"
                 | "loop_memory_read"
                 | "loop_memory_write"
+                | "loop_memory_edit"
+                | "loop_memory_delete"
+                | "loop_memory_restore"
+                | "loop_memory_prompt_preview"
                 | "loop_memory_sync"
         ) && let Some(proxied) = exec_socket::try_invoke(&self.exec_socket, name, arguments)
         {
@@ -153,6 +242,10 @@ impl Surface {
             "loop_supervisor_escalate" => self.supervisor_escalate(arguments),
             "loop_memory_read" => self.memory_read(arguments),
             "loop_memory_write" => self.memory_write(arguments),
+            "loop_memory_edit" => self.memory_edit(arguments),
+            "loop_memory_delete" => self.memory_delete(arguments),
+            "loop_memory_restore" => self.memory_restore(arguments),
+            "loop_memory_prompt_preview" => self.memory_prompt_preview(arguments),
             "loop_memory_sync" => self.memory_sync(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
@@ -1005,12 +1098,14 @@ impl Surface {
         let bucket = optional_str(arguments, "bucket")?;
         let query = optional_str(arguments, "query")?;
         let limit = optional_usize(arguments, "limit")?.unwrap_or(20).clamp(1, 100);
-        Ok(memory::read_summary_json(
+        let include_deleted = optional_bool(arguments, "include_deleted")?.unwrap_or(false);
+        Ok(memory::read_summary_json_with_options(
             &memory::memory_root(),
             project.as_deref(),
             bucket.as_deref(),
             query.as_deref(),
             limit,
+            include_deleted,
         ))
     }
 
@@ -1019,9 +1114,10 @@ impl Surface {
         let project = optional_str(arguments, "project")?;
         let bucket = optional_str(arguments, "bucket")?.unwrap_or_else(|| "decisions".into());
         let host = optional_str(arguments, "host")?
-            .unwrap_or_else(|| self.store.host().to_owned());
+            .unwrap_or_else(memory::detect_host_label);
         let task_ref = optional_str(arguments, "task_ref")?;
         let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+        let peer = optional_str(arguments, "peer")?;
         let root = memory::memory_root();
         let entry = memory::append_entry(
             &root,
@@ -1032,8 +1128,8 @@ impl Surface {
             text,
         )?;
         let sync_report = if sync {
-            memory::default_sync_peer()
-                .and_then(|peer| memory::sync_with_peer(&root, &peer).ok())
+            peer.or_else(memory::default_sync_peer)
+                .and_then(|target| memory::sync_with_peer(&root, &target).ok())
         } else {
             None
         };
@@ -1041,6 +1137,80 @@ impl Surface {
             "entry": entry,
             "synced": sync_report,
         }))
+    }
+
+    fn memory_edit(&self, arguments: &Value) -> Result<Value> {
+        let id = required_str(arguments, "id")?;
+        let text = required_str(arguments, "text")?;
+        let host = optional_str(arguments, "host")?
+            .unwrap_or_else(memory::detect_host_label);
+        let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+        let peer = optional_str(arguments, "peer")?;
+        let root = memory::memory_root();
+        let entry = memory::update_entry(&root, id, text, Some(&host))?;
+        let sync_report = if sync {
+            peer.or_else(memory::default_sync_peer)
+                .and_then(|target| memory::sync_with_peer(&root, &target).ok())
+        } else {
+            None
+        };
+        Ok(json!({
+            "entry": entry,
+            "synced": sync_report,
+        }))
+    }
+
+    fn memory_delete(&self, arguments: &Value) -> Result<Value> {
+        let id = required_str(arguments, "id")?;
+        let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+        let peer = optional_str(arguments, "peer")?;
+        let root = memory::memory_root();
+        let entry = memory::delete_entry(&root, id)?;
+        let sync_report = if sync {
+            peer.or_else(memory::default_sync_peer)
+                .and_then(|target| memory::sync_with_peer(&root, &target).ok())
+        } else {
+            None
+        };
+        Ok(json!({
+            "entry": entry,
+            "synced": sync_report,
+        }))
+    }
+
+    fn memory_restore(&self, arguments: &Value) -> Result<Value> {
+        let id = required_str(arguments, "id")?;
+        let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+        let peer = optional_str(arguments, "peer")?;
+        let root = memory::memory_root();
+        let entry = memory::restore_entry(&root, id)?;
+        let sync_report = if sync {
+            peer.or_else(memory::default_sync_peer)
+                .and_then(|target| memory::sync_with_peer(&root, &target).ok())
+        } else {
+            None
+        };
+        Ok(json!({
+            "entry": entry,
+            "synced": sync_report,
+        }))
+    }
+
+    fn memory_prompt_preview(&self, arguments: &Value) -> Result<Value> {
+        let project = optional_str(arguments, "project")?;
+        let query = optional_str(arguments, "query")?;
+        let max_chars = optional_usize(arguments, "max_chars")?
+            .unwrap_or(memory::DEFAULT_PROMPT_MEMORY_CHARS);
+        let root = memory::memory_root();
+        Ok(match query.as_deref() {
+            Some(q) => memory::render_prompt_preview_with_query(
+                &root,
+                project.as_deref(),
+                Some(q),
+                max_chars,
+            ),
+            None => memory::render_prompt_preview(&root, project.as_deref(), max_chars),
+        })
     }
 
     fn memory_sync(&self, arguments: &Value) -> Result<Value> {
@@ -1465,5 +1635,33 @@ mod tests {
         assert_eq!(ask_result["answer"], "Yes (recommended)");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registry_includes_memory_lifecycle_and_preview_tools() {
+        let reg = registry();
+        let tools = reg["tools"].as_array().unwrap();
+        for expected in [
+            "loop_memory_read",
+            "loop_memory_write",
+            "loop_memory_edit",
+            "loop_memory_delete",
+            "loop_memory_restore",
+            "loop_memory_prompt_preview",
+            "loop_memory_sync",
+        ] {
+            assert!(
+                tools.iter().any(|t| t["name"].as_str() == Some(expected)),
+                "missing MCP tool schema for {expected}"
+            );
+        }
+        let read_tool = tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some("loop_memory_read"))
+            .unwrap();
+        assert_eq!(
+            read_tool["inputSchema"]["properties"]["include_deleted"]["default"],
+            false
+        );
     }
 }

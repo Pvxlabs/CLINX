@@ -208,6 +208,15 @@ fn write_response(writer: &mut UnixStream, outcome: Result<Value>) -> std::io::R
 }
 
 fn dispatch(shell: &Arc<shell_exec::Manager>, method: &str, arguments: &Value) -> Result<Value> {
+    dispatch_with_memory_root(shell, method, arguments, &memory::memory_root())
+}
+
+fn dispatch_with_memory_root(
+    shell: &Arc<shell_exec::Manager>,
+    method: &str,
+    arguments: &Value,
+    mem_root: &Path,
+) -> Result<Value> {
     match method {
         "ping" => Ok(json!({
             "pong": true,
@@ -222,9 +231,13 @@ fn dispatch(shell: &Arc<shell_exec::Manager>, method: &str, arguments: &Value) -
         "loop_supervisor_usage" => supervisor_usage(shell),
         "loop_supervisor_route" => supervisor_route(shell, arguments),
         "loop_supervisor_escalate" => supervisor_escalate(shell, arguments),
-        "loop_memory_read" => memory_read(arguments),
-        "loop_memory_write" => memory_write(arguments),
-        "loop_memory_sync" => memory_sync(arguments),
+        "loop_memory_read" => memory_read(mem_root, arguments),
+        "loop_memory_write" => memory_write(mem_root, arguments),
+        "loop_memory_edit" => memory_edit(mem_root, arguments),
+        "loop_memory_delete" => memory_delete(mem_root, arguments),
+        "loop_memory_restore" => memory_restore(mem_root, arguments),
+        "loop_memory_prompt_preview" => memory_prompt_preview(mem_root, arguments),
+        "loop_memory_sync" => memory_sync(mem_root, arguments),
         _ => Err("TOOL_NOT_FOUND".into()),
     }
 }
@@ -343,36 +356,32 @@ fn supervisor_escalate(shell: &Arc<shell_exec::Manager>, arguments: &Value) -> R
     serde_json::to_value(decision).map_err(|e| format!("SUPERVISOR_ENCODE:{e}"))
 }
 
-fn memory_read(arguments: &Value) -> Result<Value> {
+fn memory_read(root: &Path, arguments: &Value) -> Result<Value> {
     let project = optional_str(arguments, "project")?;
     let bucket = optional_str(arguments, "bucket")?;
     let query = optional_str(arguments, "query")?;
     let limit = optional_usize(arguments, "limit")?.unwrap_or(20).clamp(1, 100);
-    Ok(memory::read_summary_json(
-        &memory::memory_root(),
+    let include_deleted = optional_bool(arguments, "include_deleted")?.unwrap_or(false);
+    Ok(memory::read_summary_json_with_options(
+        root,
         project.as_deref(),
         bucket.as_deref(),
         query.as_deref(),
         limit,
+        include_deleted,
     ))
 }
 
-fn memory_write(arguments: &Value) -> Result<Value> {
+fn memory_write(root: &Path, arguments: &Value) -> Result<Value> {
     let text = required_str(arguments, "text")?;
     let project = optional_str(arguments, "project")?;
     let bucket = optional_str(arguments, "bucket")?.unwrap_or_else(|| "decisions".into());
-    let host = optional_str(arguments, "host")?.unwrap_or_else(|| {
-        if cfg!(target_os = "macos") {
-            "imac".to_owned()
-        } else {
-            "p620".to_owned()
-        }
-    });
+    let host = optional_str(arguments, "host")?.unwrap_or_else(memory::detect_host_label);
     let task_ref = optional_str(arguments, "task_ref")?;
     let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
-    let root = memory::memory_root();
+    let peer = optional_str(arguments, "peer")?;
     let entry = memory::append_entry(
-        &root,
+        root,
         project.as_deref(),
         &bucket,
         &host,
@@ -380,7 +389,8 @@ fn memory_write(arguments: &Value) -> Result<Value> {
         text,
     )?;
     let sync_report = if sync {
-        memory::default_sync_peer().and_then(|peer| memory::sync_with_peer(&root, &peer).ok())
+        peer.or_else(memory::default_sync_peer)
+            .and_then(|target| memory::sync_with_peer(root, &target).ok())
     } else {
         None
     };
@@ -390,11 +400,75 @@ fn memory_write(arguments: &Value) -> Result<Value> {
     }))
 }
 
-fn memory_sync(arguments: &Value) -> Result<Value> {
+fn memory_edit(root: &Path, arguments: &Value) -> Result<Value> {
+    let id = required_str(arguments, "id")?;
+    let text = required_str(arguments, "text")?;
+    let host = optional_str(arguments, "host")?.unwrap_or_else(memory::detect_host_label);
+    let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+    let peer = optional_str(arguments, "peer")?;
+    let entry = memory::update_entry(root, id, text, Some(&host))?;
+    let sync_report = if sync {
+        peer.or_else(memory::default_sync_peer)
+            .and_then(|target| memory::sync_with_peer(root, &target).ok())
+    } else {
+        None
+    };
+    Ok(json!({
+        "entry": entry,
+        "synced": sync_report,
+    }))
+}
+
+fn memory_delete(root: &Path, arguments: &Value) -> Result<Value> {
+    let id = required_str(arguments, "id")?;
+    let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+    let peer = optional_str(arguments, "peer")?;
+    let entry = memory::delete_entry(root, id)?;
+    let sync_report = if sync {
+        peer.or_else(memory::default_sync_peer)
+            .and_then(|target| memory::sync_with_peer(root, &target).ok())
+    } else {
+        None
+    };
+    Ok(json!({
+        "entry": entry,
+        "synced": sync_report,
+    }))
+}
+
+fn memory_restore(root: &Path, arguments: &Value) -> Result<Value> {
+    let id = required_str(arguments, "id")?;
+    let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+    let peer = optional_str(arguments, "peer")?;
+    let entry = memory::restore_entry(root, id)?;
+    let sync_report = if sync {
+        peer.or_else(memory::default_sync_peer)
+            .and_then(|target| memory::sync_with_peer(root, &target).ok())
+    } else {
+        None
+    };
+    Ok(json!({
+        "entry": entry,
+        "synced": sync_report,
+    }))
+}
+
+fn memory_prompt_preview(root: &Path, arguments: &Value) -> Result<Value> {
+    let project = optional_str(arguments, "project")?;
+    let query = optional_str(arguments, "query")?;
+    let max_chars = optional_usize(arguments, "max_chars")?
+        .unwrap_or(memory::DEFAULT_PROMPT_MEMORY_CHARS);
+    Ok(match query.as_deref() {
+        Some(q) => memory::render_prompt_preview_with_query(root, project.as_deref(), Some(q), max_chars),
+        None => memory::render_prompt_preview(root, project.as_deref(), max_chars),
+    })
+}
+
+fn memory_sync(root: &Path, arguments: &Value) -> Result<Value> {
     let peer = optional_str(arguments, "peer")?
         .or_else(memory::default_sync_peer)
         .ok_or_else(|| "MEMORY_SYNC_PEER_REQUIRED".to_owned())?;
-    let report = memory::sync_with_peer(&memory::memory_root(), &peer)?;
+    let report = memory::sync_with_peer(root, &peer)?;
     serde_json::to_value(report).map_err(|e| format!("MEMORY_ENCODE:{e}"))
 }
 
@@ -509,5 +583,102 @@ mod tests {
 
         handle.stop();
         assert!(!sock.exists());
+    }
+
+    #[test]
+    fn memory_edit_delete_restore_and_preview_dispatch_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        let shell = Arc::new(shell_exec::Manager::new(
+            dir.path().join("logs"),
+            shell_exec::default_child_path(),
+        ));
+
+        let written = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_write",
+            &json!({
+                "project": "loop",
+                "bucket": "decisions",
+                "host": "air",
+                "text": "Air 初始记录：使用单趟 SSH 同步",
+                "sync": false
+            }),
+            &mem_root,
+        )
+        .unwrap();
+        let id = written["entry"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(written["entry"]["host"], "air");
+
+        let edited = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_edit",
+            &json!({
+                "id": id,
+                "host": "imac",
+                "text": "iMac 纠偏记录：P620 Hub 使用 flock + LWW 合并",
+                "sync": false
+            }),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(edited["entry"]["id"], id);
+        assert_eq!(edited["entry"]["host"], "imac");
+
+        let preview = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_prompt_preview",
+            &json!({"project": "loop", "max_chars": 3200}),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(preview["active_count"], 1);
+        assert!(preview["rendered_text"].as_str().unwrap().contains("flock + LWW"));
+
+        let deleted = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_delete",
+            &json!({"id": id, "sync": false}),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(deleted["entry"]["deleted"], true);
+
+        let active_read = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_read",
+            &json!({"project": "loop"}),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(active_read["count"], 0);
+
+        let with_del_read = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_read",
+            &json!({"project": "loop", "include_deleted": true}),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(with_del_read["count"], 1);
+        assert_eq!(with_del_read["entries"][0]["deleted"], true);
+
+        let restored = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_restore",
+            &json!({"id": id, "sync": false}),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(restored["entry"]["deleted"], false);
+
+        let after_restore = dispatch_with_memory_root(
+            &shell,
+            "loop_memory_read",
+            &json!({"project": "loop"}),
+            &mem_root,
+        )
+        .unwrap();
+        assert_eq!(after_restore["count"], 1);
     }
 }
