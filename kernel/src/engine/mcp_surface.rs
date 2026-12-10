@@ -406,13 +406,52 @@ impl Surface {
             }
             if ensure_session
                 && !session_reused
-                && let Some(session) = session.as_deref()
+                && let Some(current_session) = session.clone()
             {
-                match self.tmux.ensure(&task.task_ref, session) {
+                match self.tmux.ensure(&task.task_ref, &current_session) {
                     Ok(ready) => attach_ready = ready,
                     Err(error) if error == "TMUX_SESSION_CONFLICT" => {
-                        let _ = self.store.fail_queued(&task.task_ref, &error);
-                        return Err(error);
+                        let fallback = tmux::session_name(&task.task_ref, None)?;
+                        if fallback != current_session
+                            && matches!(
+                                self.store.retarget_tmux_session(&task.task_ref, &fallback),
+                                Ok(true)
+                            )
+                        {
+                            let _ = self.store.append_event(
+                                &task.task_ref,
+                                None,
+                                "provider.tmux.session_avoided",
+                                "exact",
+                                None,
+                                &json!({
+                                    "requested_session": current_session,
+                                    "fallback_session": fallback,
+                                    "reason": "TMUX_SESSION_CONFLICT",
+                                }),
+                            );
+                            session = Some(fallback.clone());
+                            match self.tmux.ensure(&task.task_ref, &fallback) {
+                                Ok(ready) => attach_ready = ready,
+                                Err(conflict) if conflict == "TMUX_SESSION_CONFLICT" => {
+                                    let _ = self.store.fail_queued(&task.task_ref, &conflict);
+                                    return Err(conflict);
+                                }
+                                Err(unavailable) => {
+                                    let _ = self.store.append_event(
+                                        &task.task_ref,
+                                        None,
+                                        "provider.tmux.unavailable",
+                                        "unknown",
+                                        None,
+                                        &json!({"error_code": unavailable}),
+                                    );
+                                }
+                            }
+                        } else {
+                            let _ = self.store.fail_queued(&task.task_ref, &error);
+                            return Err(error);
+                        }
                     }
                     Err(error) => {
                         // tmux unavailable is not fatal for enqueue: the task
@@ -1662,6 +1701,130 @@ mod tests {
         assert_eq!(
             read_tool["inputSchema"]["properties"]["include_deleted"]["default"],
             false
+        );
+    }
+
+    #[test]
+    fn submit_avoids_attached_stale_tagged_session_without_interrupting_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("tmux-state");
+        std::fs::create_dir_all(state.join("sessions/loop-busy-tag")).unwrap();
+        // Seed an old terminal session on `loop-busy-tag` that still has an
+        // attached operator client (`attached=1`), so Layer 3 must protect it.
+        std::fs::write(
+            state.join("sessions/loop-busy-tag/pane"),
+            "pid=4242\ndead=1\nstatus=0\nsignal=\ncommand=claude\nattached=1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            state.join("sessions/loop-busy-tag/meta"),
+            "@loop_task_ref=tsk_old_attached\n@loop_owner=loop-engine\n@loop_keep=0\n@loop_finished_at=2026-12-10T04:00:00.000Z\n",
+        )
+        .unwrap();
+
+        let fake_tmux = dir.path().join("fake-tmux");
+        let script = format!(
+            r#"#!/bin/sh
+set -u
+STATE="{}"
+cmd="${{1:-}}"
+if [ $# -gt 0 ]; then shift; fi
+target_name() {{
+  t=""; prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-t" ]; then t="$a"; fi
+    prev="$a"
+  done
+  t="${{t#=}}"; t="${{t%:}}"
+  printf '%s' "$t"
+}}
+case "$cmd" in
+  -V) echo "tmux 3.4"; exit 0;;
+  has-session)
+    name=$(target_name "$@")
+    [ -d "$STATE/sessions/$name" ] && exit 0 || exit 1;;
+  new-session)
+    name=""; prev=""
+    for a in "$@"; do if [ "$prev" = "-s" ]; then name="$a"; fi; prev="$a"; done
+    if ! mkdir "$STATE/sessions/$name" 2>/dev/null; then
+      echo "duplicate session: $name" >&2; exit 1
+    fi
+    printf 'pid=99\ndead=0\nstatus=\nsignal=\ncommand=zsh\nattached=0\n' > "$STATE/sessions/$name/pane"
+    : > "$STATE/sessions/$name/meta"
+    exit 0;;
+  set-option)
+    name=$(target_name "$@")
+    key=""; val=""; skip=""
+    for a in "$@"; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      case "$a" in -t) skip=1;; -p) ;; *) if [ -z "$key" ]; then key="$a"; elif [ -z "$val" ]; then val="$a"; fi;; esac
+    done
+    printf '%s=%s\n' "$key" "$val" >> "$STATE/sessions/$name/meta"
+    exit 0;;
+  show-options)
+    name=$(target_name "$@")
+    key=""; prev=""
+    for a in "$@"; do if [ "$prev" = "-v" ]; then key="$a"; fi; prev="$a"; done
+    grep "^$key=" "$STATE/sessions/$name/meta" 2>/dev/null | tail -1 | cut -d= -f2-
+    exit 0;;
+  list-panes)
+    name=$(target_name "$@")
+    f="$STATE/sessions/$name/pane"
+    opt() {{ grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-; }}
+    printf '%%0\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(opt "$f" pid)" "$(opt "$f" dead)" "$(opt "$f" status)" "$(opt "$f" signal)" "$(opt "$f" command)" "$(opt "$f" attached)"
+    exit 0;;
+  kill-session)
+    name=$(target_name "$@")
+    printf '%s\n' "$name" >> "$STATE/killed.log"
+    rm -rf "$STATE/sessions/$name"
+    exit 0;;
+  *) exit 0;;
+esac
+"#,
+            state.display()
+        );
+        std::fs::write(&fake_tmux, script).unwrap();
+        std::fs::set_permissions(&fake_tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let db = dir.path().join("engine.sqlite3");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let config = EngineConfig::for_tests(
+            db,
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "claude".into(),
+            "agy".into(),
+        )
+        .with_tmux(fake_tmux.to_string_lossy().into_owned());
+        let surface = Surface::with_tmux(store.clone(), tmux::Runtime::from_config(&config));
+
+        let submitted = surface
+            .invoke(
+                "loop_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": workspace,
+                    "prompt": "do not disturb attached session",
+                    "tmux_tag": "busy-tag"
+                }),
+            )
+            .unwrap();
+        let task_ref = submitted["task_ref"].as_str().unwrap();
+        let expected_fallback = tmux::session_name(task_ref, None).unwrap();
+        assert_eq!(submitted["tmux_session"], expected_fallback);
+        assert_eq!(submitted["attach_ready"], true);
+        assert!(
+            !state.join("killed.log").exists(),
+            "attached old session must not be killed"
+        );
+        let events = store.recent_events(task_ref, 10).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.kind == "provider.tmux.session_avoided")
         );
     }
 }

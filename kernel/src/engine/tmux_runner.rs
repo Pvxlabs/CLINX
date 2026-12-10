@@ -452,7 +452,10 @@ fn prepare_continued_session(
     task_ref: &str,
     env: &[(String, String)],
 ) -> Result<()> {
-    if !tmux::has_session(bin, session)? {
+    if tmux::has_session(bin, session)? {
+        let _ = tmux::set_option(bin, session, tmux::OPT_TASK_REF, task_ref);
+        let _ = tmux::set_option(bin, session, tmux::OPT_FINISHED_AT, "");
+    } else {
         tmux::ensure_placeholder(bin, session, task_ref, env)?;
     }
     Ok(())
@@ -550,6 +553,7 @@ pub fn reattach(
         return finish_terminal(store, task, &execution.execution_ref, terminal);
     }
     let _ = tmux::set_option(&config.tmux_bin, &session, tmux::OPT_TASK_REF, &task.task_ref);
+    let _ = tmux::set_option(&config.tmux_bin, &session, tmux::OPT_FINISHED_AT, "");
     let pane = tmux::pane_state(&config.tmux_bin, &session).unwrap_or_default();
     store.append_event(
         &task.task_ref,
@@ -666,6 +670,7 @@ fn run_claude(
     match &mode {
         ClaudeMode::FastPath { .. } => {
             let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_TASK_REF, &task.task_ref);
+            let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_FINISHED_AT, "");
         }
         ClaudeMode::Native { .. } => {
             prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
@@ -1008,7 +1013,7 @@ fn run_claude(
     let _ = tmux::set_option(
         &config.tmux_bin,
         session,
-        "@loop_finished_at",
+        tmux::OPT_FINISHED_AT,
         &model::now(),
     );
     let finish = match terminal {
@@ -1152,6 +1157,7 @@ fn run_agy(
     match &mode {
         AgyMode::FastPath { .. } => {
             let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_TASK_REF, &task.task_ref);
+            let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_FINISHED_AT, "");
         }
         AgyMode::Resume { .. } => {
             prepare_continued_session(&config.tmux_bin, session, &task.task_ref, &env)?;
@@ -1680,7 +1686,7 @@ fn run_agy(
     let _ = tmux::set_option(
         &config.tmux_bin,
         session,
-        "@loop_finished_at",
+        tmux::OPT_FINISHED_AT,
         &model::now(),
     );
     finish_terminal(store, task, execution_ref, terminal)
@@ -1708,7 +1714,12 @@ fn reattach_claude(
         && !probe.pending_tool_use()
     {
         let text = probe.last_text().unwrap_or_default().to_owned();
-        let _ = tmux::set_option(&config.tmux_bin, session, "@loop_finished_at", &model::now());
+        let _ = tmux::set_option(
+            &config.tmux_bin,
+            session,
+            tmux::OPT_FINISHED_AT,
+            &model::now(),
+        );
         return finish_terminal(
             store,
             task,
@@ -1843,7 +1854,7 @@ fn reattach_claude(
     let _ = tmux::set_option(
         &config.tmux_bin,
         session,
-        "@loop_finished_at",
+        tmux::OPT_FINISHED_AT,
         &model::now(),
     );
     finish_terminal(store, task, execution_ref, terminal)
@@ -2097,7 +2108,7 @@ fn reattach_agy(
     let _ = tmux::set_option(
         &config.tmux_bin,
         session,
-        "@loop_finished_at",
+        tmux::OPT_FINISHED_AT,
         &model::now(),
     );
     finish_terminal(store, task, execution_ref, terminal)

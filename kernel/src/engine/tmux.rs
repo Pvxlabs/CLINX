@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -29,6 +29,22 @@ pub const OPT_TASK_REF: &str = "@loop_task_ref";
 pub const OPT_OWNER: &str = "@loop_owner";
 pub const OPT_CREATED_AT: &str = "@loop_created_at";
 pub const OPT_KEEP: &str = "@loop_keep";
+pub const OPT_FINISHED_AT: &str = "@loop_finished_at";
+
+const OPT_TASK_REF_RETRIES: usize = 5;
+const OPT_TASK_REF_BACKOFF: Duration = Duration::from_millis(25);
+
+/// Process-wide critical section for `ensure_placeholder` so concurrent submit
+/// pre-creation and `tmux_runner` startup threads never race `has-session` ->
+/// `new-session` -> `set-option`.
+static PLACEHOLDER_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock_placeholder() -> std::sync::MutexGuard<'static, ()> {
+    PLACEHOLDER_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 const TAG_PATTERN: &str = r"^[a-z][a-z0-9-]{1,31}$";
 
@@ -153,16 +169,23 @@ pub fn set_pane_option(bin: &str, name: &str, key: &str, value: &str) -> Result<
 }
 
 pub fn show_option(bin: &str, name: &str, key: &str) -> Result<Option<String>> {
-    let output = checked(
-        bin,
-        &[
-            "show-options".into(),
-            "-t".into(),
-            target(name),
-            "-v".into(),
-            key.into(),
-        ],
-    )?;
+    let args = vec![
+        "show-options".into(),
+        "-t".into(),
+        target(name),
+        "-v".into(),
+        key.into(),
+    ];
+    let output = run(bin, &args)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let trimmed = stderr.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("invalid option") || lower.contains("unknown option") {
+            return Ok(None);
+        }
+        return Err(format!("TMUX_COMMAND_FAILED:show-options:{trimmed}"));
+    }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((!value.is_empty()).then_some(value))
 }
@@ -173,37 +196,208 @@ pub enum Placeholder {
     Existing,
 }
 
-/// Idempotently create the placeholder session for one task.
-///
-/// An existing session owned by the same task ref is success; a session owned
-/// by anything else is a conflict.
+enum ExistingOwner {
+    SessionGone,
+    Present(Option<String>),
+}
+
+enum ReclaimVerdict {
+    OwnedByCurrent,
+    SessionGone,
+    Reclaimed,
+    Conflict,
+}
+
+enum ExistingResolution {
+    UseExisting,
+    CreateFresh,
+    Conflict,
+}
+
+fn is_loop_owner(owner: Option<&str>) -> bool {
+    matches!(owner, Some(OWNER) | Some("loop"))
+}
+
+fn is_duplicate_session_stderr(stderr: &str) -> bool {
+    stderr.to_ascii_lowercase().contains("duplicate session")
+}
+
+/// Read `OPT_TASK_REF` on an existing session. When empty/unset because a peer
+/// process just executed `new-session` and has not yet completed `set-option`,
+/// retry up to 5 times (25ms each) before returning `Present(None)`.
+fn read_task_ref_with_backoff(bin: &str, name: &str) -> Result<ExistingOwner> {
+    match show_option(bin, name, OPT_TASK_REF) {
+        Ok(Some(owner)) => return Ok(ExistingOwner::Present(Some(owner))),
+        Ok(None) => {}
+        Err(error) => {
+            if !has_session(bin, name)? {
+                return Ok(ExistingOwner::SessionGone);
+            }
+            return Err(error);
+        }
+    }
+    for _ in 0..OPT_TASK_REF_RETRIES {
+        thread::sleep(OPT_TASK_REF_BACKOFF);
+        if !has_session(bin, name)? {
+            return Ok(ExistingOwner::SessionGone);
+        }
+        match show_option(bin, name, OPT_TASK_REF) {
+            Ok(Some(owner)) => return Ok(ExistingOwner::Present(Some(owner))),
+            Ok(None) => {}
+            Err(error) => {
+                if !has_session(bin, name)? {
+                    return Ok(ExistingOwner::SessionGone);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(ExistingOwner::Present(None))
+}
+
+/// Layer 3: reclaim a session owned by a previous Loop task when that session
+/// is already terminal (`pane_dead` or `@loop_finished_at` non-empty), has zero
+/// attached clients, and is not pinned with `@loop_keep=1`.
+fn try_reclaim_finished_session(
+    bin: &str,
+    name: &str,
+    current_task_ref: &str,
+    existing_task_ref: Option<&str>,
+) -> Result<ReclaimVerdict> {
+    let Some(old_ref) = existing_task_ref else {
+        return Ok(ReclaimVerdict::Conflict);
+    };
+    if old_ref == current_task_ref {
+        return Ok(ReclaimVerdict::OwnedByCurrent);
+    }
+    let loop_owner = match show_option(bin, name, OPT_OWNER) {
+        Ok(value) => value,
+        Err(_) if !has_session(bin, name)? => return Ok(ReclaimVerdict::SessionGone),
+        Err(error) => return Err(error),
+    };
+    if !is_loop_owner(loop_owner.as_deref()) {
+        return Ok(ReclaimVerdict::Conflict);
+    }
+    let keep = match show_option(bin, name, OPT_KEEP) {
+        Ok(value) => value,
+        Err(_) if !has_session(bin, name)? => return Ok(ReclaimVerdict::SessionGone),
+        Err(error) => return Err(error),
+    };
+    if keep.as_deref() == Some("1") {
+        return Ok(ReclaimVerdict::Conflict);
+    }
+    let state = match pane_state(bin, name) {
+        Ok(state) => state,
+        Err(_) if !has_session(bin, name)? => return Ok(ReclaimVerdict::SessionGone),
+        Err(error) => return Err(error),
+    };
+    if state.attached_clients != 0 {
+        return Ok(ReclaimVerdict::Conflict);
+    }
+    let finished_at = match show_option(bin, name, OPT_FINISHED_AT) {
+        Ok(value) => value,
+        Err(_) if !has_session(bin, name)? => return Ok(ReclaimVerdict::SessionGone),
+        Err(error) => return Err(error),
+    };
+    if !state.pane_dead && finished_at.is_none() {
+        return Ok(ReclaimVerdict::Conflict);
+    }
+    match show_option(bin, name, OPT_TASK_REF) {
+        Ok(Some(latest)) if latest == current_task_ref => {
+            return Ok(ReclaimVerdict::OwnedByCurrent);
+        }
+        Ok(Some(latest)) if latest != old_ref => {
+            return Ok(ReclaimVerdict::Conflict);
+        }
+        Err(_) if !has_session(bin, name)? => return Ok(ReclaimVerdict::SessionGone),
+        _ => {}
+    }
+    if let Err(error) = kill_session(bin, name)
+        && has_session(bin, name)?
+    {
+        return Err(error);
+    }
+    Ok(ReclaimVerdict::Reclaimed)
+}
+
+fn resolve_existing_session(bin: &str, name: &str, task_ref: &str) -> Result<ExistingResolution> {
+    let owner = match read_task_ref_with_backoff(bin, name)? {
+        ExistingOwner::SessionGone => return Ok(ExistingResolution::CreateFresh),
+        ExistingOwner::Present(owner) => owner,
+    };
+    if owner.as_deref() == Some(task_ref) {
+        return Ok(ExistingResolution::UseExisting);
+    }
+    match try_reclaim_finished_session(bin, name, task_ref, owner.as_deref())? {
+        ReclaimVerdict::OwnedByCurrent => Ok(ExistingResolution::UseExisting),
+        ReclaimVerdict::SessionGone | ReclaimVerdict::Reclaimed => {
+            Ok(ExistingResolution::CreateFresh)
+        }
+        ReclaimVerdict::Conflict => Ok(ExistingResolution::Conflict),
+    }
+}
+
+/// Idempotently create the placeholder session for one task with three-layer
+/// TOCTOU protection:
+/// 1. In-process mutex serializing `has-session` -> `new-session` -> `set-option`.
+/// 2. Cross-process `duplicate session` and unflushed `OPT_TASK_REF` self-healing
+///    via bounded backoff (up to 5 retries x 25ms).
+/// 3. Automatic reclamation of terminal, unattached Loop sessions owned by a
+///    previous `task_ref`, while protecting active, attached, or foreign sessions.
 pub fn ensure_placeholder(
     bin: &str,
     name: &str,
     task_ref: &str,
     env: &[(String, String)],
 ) -> Result<Placeholder> {
+    let _guard = lock_placeholder();
+
     if has_session(bin, name)? {
-        let owner = show_option(bin, name, OPT_TASK_REF)?;
-        if owner.as_deref() != Some(task_ref) {
-            return Err("TMUX_SESSION_CONFLICT".into());
+        match resolve_existing_session(bin, name, task_ref)? {
+            ExistingResolution::UseExisting => {
+                apply_scroll_options(bin, name)?;
+                return Ok(Placeholder::Existing);
+            }
+            ExistingResolution::CreateFresh => {}
+            ExistingResolution::Conflict => return Err("TMUX_SESSION_CONFLICT".into()),
         }
-        // Re-apply on an existing owned session so a session created by an
-        // older engine (or an operator) still gains wheel scrolling.
-        apply_scroll_options(bin, name)?;
-        return Ok(Placeholder::Existing);
     }
+
     let mut args = vec!["new-session".into(), "-d".into(), "-s".into(), name.into()];
     args.extend(["-x".into(), "220".into(), "-y".into(), "50".into()]);
     args.extend(env_args(env));
-    checked(bin, &args)?;
-    set_option(bin, name, "remain-on-exit", "on")?;
-    set_option(bin, name, OPT_TASK_REF, task_ref)?;
-    set_option(bin, name, OPT_OWNER, OWNER)?;
-    set_option(bin, name, OPT_CREATED_AT, &model::now())?;
-    set_option(bin, name, OPT_KEEP, "0")?;
-    apply_scroll_options(bin, name)?;
-    Ok(Placeholder::Created)
+
+    for attempt in 0..2 {
+        let output = run(bin, &args)?;
+        if output.status.success() {
+            set_option(bin, name, "remain-on-exit", "on")?;
+            set_option(bin, name, OPT_TASK_REF, task_ref)?;
+            set_option(bin, name, OPT_OWNER, OWNER)?;
+            set_option(bin, name, OPT_CREATED_AT, &model::now())?;
+            set_option(bin, name, OPT_KEEP, "0")?;
+            apply_scroll_options(bin, name)?;
+            return Ok(Placeholder::Created);
+        }
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let trimmed = stderr.trim();
+        if !is_duplicate_session_stderr(trimmed) {
+            return Err(format!("TMUX_COMMAND_FAILED:new-session:{trimmed}"));
+        }
+
+        match resolve_existing_session(bin, name, task_ref)? {
+            ExistingResolution::UseExisting => {
+                apply_scroll_options(bin, name)?;
+                return Ok(Placeholder::Existing);
+            }
+            ExistingResolution::CreateFresh if attempt == 0 => continue,
+            ExistingResolution::CreateFresh | ExistingResolution::Conflict => {
+                return Err("TMUX_SESSION_CONFLICT".into());
+            }
+        }
+    }
+
+    Err("TMUX_SESSION_CONFLICT".into())
 }
 
 /// Mouse-wheel scrolling inside `loop-*` sessions.
@@ -719,4 +913,425 @@ pub fn snapshot_payload(state: &PaneState) -> serde_json::Value {
         "current_command": state.current_command,
         "attached_clients": state.attached_clients,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    const STRICT_FAKE_TMUX: &str = r#"#!/bin/sh
+set -u
+STATE="__STATE__"
+mkdir -p "$STATE/sessions" 2>/dev/null
+printf '%s\n' "$*" >> "$STATE/tmux.log"
+cmd="${1:-}"
+if [ $# -gt 0 ]; then shift; fi
+
+target_name() {
+  t=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-t" ]; then t="$a"; fi
+    prev="$a"
+  done
+  t="${t#=}"
+  t="${t%:}"
+  printf '%s' "$t"
+}
+
+case "$cmd" in
+  -V) echo "tmux 3.4"; exit 0;;
+  has-session)
+    name=$(target_name "$@")
+    if [ -f "$STATE/hide_once_$name" ]; then
+      rm -f "$STATE/hide_once_$name"
+      exit 1
+    fi
+    [ -d "$STATE/sessions/$name" ] && exit 0 || exit 1;;
+  new-session)
+    name=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-s" ]; then name="$a"; fi
+      prev="$a"
+    done
+    if [ -f "$STATE/force_dup_$name" ]; then
+      rm -f "$STATE/force_dup_$name"
+      mkdir -p "$STATE/sessions/$name"
+      printf 'pid=1001\ndead=0\nstatus=\nsignal=\ncommand=zsh\nattached=0\n' > "$STATE/sessions/$name/pane"
+      : > "$STATE/sessions/$name/meta"
+      echo "duplicate session: $name" >&2
+      exit 1
+    fi
+    if ! mkdir "$STATE/sessions/$name" 2>/dev/null; then
+      echo "duplicate session: $name" >&2
+      exit 1
+    fi
+    printf 'pid=%s\ndead=0\nstatus=\nsignal=\ncommand=zsh\nattached=0\n' "$$" > "$STATE/sessions/$name/pane"
+    : > "$STATE/sessions/$name/meta"
+    exit 0;;
+  set-option)
+    name=$(target_name "$@")
+    if [ ! -d "$STATE/sessions/$name" ]; then
+      echo "no such session: =$name:" >&2
+      exit 1
+    fi
+    key=""
+    val=""
+    skip=""
+    for a in "$@"; do
+      if [ -n "$skip" ]; then skip=""; continue; fi
+      case "$a" in
+        -t) skip=1;;
+        -p) ;;
+        *) if [ -z "$key" ]; then key="$a"; elif [ -z "$val" ]; then val="$a"; fi;;
+      esac
+    done
+    printf '%s=%s\n' "$key" "$val" >> "$STATE/sessions/$name/meta"
+    exit 0;;
+  show-options)
+    name=$(target_name "$@")
+    if [ ! -d "$STATE/sessions/$name" ]; then
+      echo "no such session: =$name:" >&2
+      exit 1
+    fi
+    key=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-v" ]; then key="$a"; fi
+      prev="$a"
+    done
+    if [ "$key" = "@loop_task_ref" ] && [ -f "$STATE/delay_ref_$name" ]; then
+      rem=$(head -n 1 "$STATE/delay_ref_$name")
+      exp=$(tail -n 1 "$STATE/delay_ref_$name")
+      if [ "$rem" -gt 0 ]; then
+        rem=$((rem - 1))
+        printf '%s\n%s\n' "$rem" "$exp" > "$STATE/delay_ref_$name"
+        echo "invalid option: $key" >&2
+        exit 1
+      else
+        rm -f "$STATE/delay_ref_$name"
+        if [ -n "$exp" ]; then
+          printf '@loop_task_ref=%s\n' "$exp" >> "$STATE/sessions/$name/meta"
+        fi
+      fi
+    fi
+    if ! grep -q "^$key=" "$STATE/sessions/$name/meta" 2>/dev/null; then
+      echo "invalid option: $key" >&2
+      exit 1
+    fi
+    grep "^$key=" "$STATE/sessions/$name/meta" 2>/dev/null | tail -1 | cut -d= -f2-
+    exit 0;;
+  list-panes)
+    name=$(target_name "$@")
+    if [ ! -d "$STATE/sessions/$name" ]; then
+      echo "no such session: =$name:" >&2
+      exit 1
+    fi
+    f="$STATE/sessions/$name/pane"
+    opt() { grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-; }
+    printf '%%0\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(opt "$f" pid)" "$(opt "$f" dead)" "$(opt "$f" status)" \
+      "$(opt "$f" signal)" "$(opt "$f" command)" "$(opt "$f" attached)"
+    exit 0;;
+  kill-session)
+    name=$(target_name "$@")
+    if [ ! -d "$STATE/sessions/$name" ]; then
+      echo "no such session: =$name:" >&2
+      exit 1
+    fi
+    printf '%s\n' "$name" >> "$STATE/killed.log"
+    rm -rf "$STATE/sessions/$name"
+    exit 0;;
+  *)
+    exit 0;;
+esac
+"#;
+
+    struct FakeTmux {
+        _dir: tempfile::TempDir,
+        bin: String,
+        state: PathBuf,
+    }
+
+    impl FakeTmux {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let state = dir.path().join("tmux-state");
+            std::fs::create_dir_all(state.join("sessions")).unwrap();
+            let script = STRICT_FAKE_TMUX.replace("__STATE__", &state.to_string_lossy());
+            let bin_path = dir.path().join("fake-tmux");
+            std::fs::write(&bin_path, script).unwrap();
+            std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self {
+                _dir: dir,
+                bin: bin_path.to_string_lossy().into_owned(),
+                state,
+            }
+        }
+
+        fn seed_session(
+            &self,
+            name: &str,
+            task_ref: Option<&str>,
+            owner: Option<&str>,
+            keep: Option<&str>,
+            finished_at: Option<&str>,
+            dead: bool,
+            attached: u64,
+        ) {
+            let session_dir = self.state.join("sessions").join(name);
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let pane = format!(
+                "pid=4242\ndead={}\nstatus=0\nsignal=\ncommand=claude\nattached={attached}\n",
+                if dead { 1 } else { 0 }
+            );
+            std::fs::write(session_dir.join("pane"), pane).unwrap();
+            let mut meta = String::from("remain-on-exit=on\n");
+            if let Some(task_ref) = task_ref {
+                meta.push_str(&format!("{OPT_TASK_REF}={task_ref}\n"));
+            }
+            if let Some(owner) = owner {
+                meta.push_str(&format!("{OPT_OWNER}={owner}\n"));
+            }
+            if let Some(keep) = keep {
+                meta.push_str(&format!("{OPT_KEEP}={keep}\n"));
+            }
+            if let Some(finished_at) = finished_at {
+                meta.push_str(&format!("{OPT_FINISHED_AT}={finished_at}\n"));
+            }
+            std::fs::write(session_dir.join("meta"), meta).unwrap();
+        }
+
+        fn meta(&self, name: &str) -> String {
+            std::fs::read_to_string(self.state.join("sessions").join(name).join("meta"))
+                .unwrap_or_default()
+        }
+
+        fn killed_log(&self) -> String {
+            std::fs::read_to_string(self.state.join("killed.log")).unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn ensure_placeholder_8_threads_concurrent_same_task_zero_conflicts() {
+        let fake = FakeTmux::new();
+        let barrier = Arc::new(Barrier::new(8));
+        let session = "loop-race-8threads";
+        let task_ref = "tsk_0123456789abcdef01234567";
+
+        let mut handles = Vec::with_capacity(8);
+        for index in 0..8 {
+            let bin = fake.bin.clone();
+            let gate = barrier.clone();
+            handles.push(thread::spawn(move || {
+                let env = vec![
+                    ("LOOP_TASK_REF".to_owned(), task_ref.to_owned()),
+                    ("THREAD_INDEX".to_owned(), index.to_string()),
+                ];
+                gate.wait();
+                ensure_placeholder(&bin, session, task_ref, &env)
+            }));
+        }
+
+        let mut created = 0usize;
+        let mut existing = 0usize;
+        for handle in handles {
+            match handle.join().expect("worker thread must not panic") {
+                Ok(Placeholder::Created) => created += 1,
+                Ok(Placeholder::Existing) => existing += 1,
+                Err(error) => panic!("concurrent ensure_placeholder failed: {error}"),
+            }
+        }
+        assert_eq!(created, 1, "exactly one thread must create the session");
+        assert_eq!(
+            existing, 7,
+            "remaining 7 threads must idempotently reuse the session"
+        );
+        assert_eq!(
+            show_option(&fake.bin, session, OPT_TASK_REF).unwrap(),
+            Some(task_ref.to_owned())
+        );
+        assert_eq!(
+            show_option(&fake.bin, session, OPT_OWNER).unwrap(),
+            Some(OWNER.to_owned())
+        );
+        assert!(fake.meta(session).contains("mouse=on"));
+    }
+
+    #[test]
+    fn ensure_placeholder_heals_duplicate_session_with_delayed_task_ref_option() {
+        let fake = FakeTmux::new();
+        let session = "loop-dup-heal";
+        let task_ref = "tsk_dup_heal_target";
+        // Simulate TOCTOU across processes: `has-session` returns false once,
+        // `new-session` hits `duplicate session`, and `@loop_task_ref` lands
+        // only after 3 `show-options` polls (3 x 25ms backoff).
+        std::fs::write(fake.state.join(format!("hide_once_{session}")), "1").unwrap();
+        std::fs::write(fake.state.join(format!("force_dup_{session}")), "1").unwrap();
+        std::fs::write(
+            fake.state.join(format!("delay_ref_{session}")),
+            format!("3\n{task_ref}\n"),
+        )
+        .unwrap();
+
+        let outcome = ensure_placeholder(&fake.bin, session, task_ref, &[]).unwrap();
+        assert_eq!(outcome, Placeholder::Existing);
+        assert!(
+            fake.meta(session).contains("mouse=on"),
+            "scroll options must be ensured after duplicate-session recovery"
+        );
+    }
+
+    #[test]
+    fn ensure_placeholder_heals_unflushed_task_ref_when_has_session_is_true() {
+        let fake = FakeTmux::new();
+        let session = "loop-unflushed-ref";
+        let task_ref = "tsk_unflushed_owner";
+        // Another process just executed `new-session` so `has-session` is true,
+        // while `set-option @loop_task_ref` is delayed for 3 reads.
+        fake.seed_session(session, None, Some(OWNER), Some("0"), None, false, 0);
+        std::fs::write(
+            fake.state.join(format!("delay_ref_{session}")),
+            format!("3\n{task_ref}\n"),
+        )
+        .unwrap();
+
+        let outcome = ensure_placeholder(&fake.bin, session, task_ref, &[]).unwrap();
+        assert_eq!(outcome, Placeholder::Existing);
+        assert!(fake.meta(session).contains("mouse=on"));
+
+        // Negative verification: if `@loop_task_ref` remains unset past all 5
+        // retries, `ensure_placeholder` fails closed with `TMUX_SESSION_CONFLICT`.
+        let unowned = "loop-permanently-unowned";
+        fake.seed_session(unowned, None, None, None, None, false, 0);
+        std::fs::write(fake.state.join(format!("delay_ref_{unowned}")), "10\n\n").unwrap();
+        let err = ensure_placeholder(&fake.bin, unowned, task_ref, &[]).unwrap_err();
+        assert_eq!(err, "TMUX_SESSION_CONFLICT");
+    }
+
+    #[test]
+    fn ensure_placeholder_reclaims_finished_unattached_old_sessions() {
+        let fake = FakeTmux::new();
+
+        // Case A: `pane_dead == true` (even without `@loop_finished_at`),
+        // `attached_clients == 0`, `@loop_owner == loop-engine`.
+        let dead_sess = "loop-reclaim-dead";
+        fake.seed_session(
+            dead_sess,
+            Some("tsk_old_dead"),
+            Some(OWNER),
+            Some("0"),
+            None,
+            true,
+            0,
+        );
+        let res_a = ensure_placeholder(&fake.bin, dead_sess, "tsk_new_a", &[]).unwrap();
+        assert_eq!(res_a, Placeholder::Created);
+        assert!(fake.killed_log().lines().any(|line| line == dead_sess));
+        assert_eq!(
+            show_option(&fake.bin, dead_sess, OPT_TASK_REF).unwrap(),
+            Some("tsk_new_a".into())
+        );
+
+        // Case B: `pane_dead == false` (TUI still at prompt after completion),
+        // `@loop_finished_at` non-empty, `attached_clients == 0`, `@loop_owner == loop`.
+        let finished_sess = "loop-reclaim-finished-at";
+        fake.seed_session(
+            finished_sess,
+            Some("tsk_old_done"),
+            Some("loop"),
+            Some("0"),
+            Some("2026-12-10T04:00:00.000Z"),
+            false,
+            0,
+        );
+        let res_b = ensure_placeholder(&fake.bin, finished_sess, "tsk_new_b", &[]).unwrap();
+        assert_eq!(res_b, Placeholder::Created);
+        assert!(fake.killed_log().lines().any(|line| line == finished_sess));
+        assert_eq!(
+            show_option(&fake.bin, finished_sess, OPT_TASK_REF).unwrap(),
+            Some("tsk_new_b".into())
+        );
+    }
+
+    #[test]
+    fn ensure_placeholder_protects_active_attached_pinned_and_foreign_sessions() {
+        let fake = FakeTmux::new();
+
+        // 1. Active running Loop session (`pane_dead == false` and `@loop_finished_at` empty).
+        let active = "loop-protect-active";
+        fake.seed_session(
+            active,
+            Some("tsk_running"),
+            Some(OWNER),
+            Some("0"),
+            None,
+            false,
+            0,
+        );
+        assert_eq!(
+            ensure_placeholder(&fake.bin, active, "tsk_intruder", &[]).unwrap_err(),
+            "TMUX_SESSION_CONFLICT"
+        );
+        assert_eq!(
+            show_option(&fake.bin, active, OPT_TASK_REF).unwrap(),
+            Some("tsk_running".into())
+        );
+
+        // 2. Finished Loop session that still has an attached terminal (`attached_clients > 0`).
+        let attached = "loop-protect-attached";
+        fake.seed_session(
+            attached,
+            Some("tsk_done_attached"),
+            Some(OWNER),
+            Some("0"),
+            Some("2026-12-10T04:00:00.000Z"),
+            true,
+            1,
+        );
+        assert_eq!(
+            ensure_placeholder(&fake.bin, attached, "tsk_intruder", &[]).unwrap_err(),
+            "TMUX_SESSION_CONFLICT"
+        );
+
+        // 3. Finished unattached Loop session pinned with `@loop_keep=1`.
+        let pinned = "loop-protect-keep";
+        fake.seed_session(
+            pinned,
+            Some("tsk_done_pinned"),
+            Some(OWNER),
+            Some("1"),
+            Some("2026-12-10T04:00:00.000Z"),
+            true,
+            0,
+        );
+        assert_eq!(
+            ensure_placeholder(&fake.bin, pinned, "tsk_intruder", &[]).unwrap_err(),
+            "TMUX_SESSION_CONFLICT"
+        );
+
+        // 4. Finished unattached session not owned by Loop (`@loop_owner != loop / loop-engine`).
+        let foreign = "loop-protect-foreign";
+        fake.seed_session(
+            foreign,
+            Some("tsk_foreign"),
+            Some("operator-manual"),
+            Some("0"),
+            Some("2026-12-10T04:00:00.000Z"),
+            true,
+            0,
+        );
+        assert_eq!(
+            ensure_placeholder(&fake.bin, foreign, "tsk_intruder", &[]).unwrap_err(),
+            "TMUX_SESSION_CONFLICT"
+        );
+
+        assert!(
+            fake.killed_log().is_empty(),
+            "protected sessions must never be killed: {}",
+            fake.killed_log()
+        );
+    }
 }
