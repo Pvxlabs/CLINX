@@ -2,53 +2,308 @@ import Combine
 import Foundation
 import SwiftUI
 
-// MARK: - Flywheel Models
+// MARK: - Dynamic Flywheel Control Plane Models (schema: loop-flywheel-ui/2)
 
 struct FlywheelSnapshot: Codable, Equatable {
+    let schema: String
     let generatedAtUTC: String
     let hostAlias: String
+    let selectedSpecPath: String
+    let instances: [FlywheelInstance]
+    let scheduler: FlywheelSchedulerStatus
+    let liveChampion: FlywheelLiveChampion
+    let failureModes: [FlywheelFailureMode]
+    let badCases: [FlywheelBadCase]
     let runs: [FlywheelRun]
-    let liveFeedback: FlywheelLiveFeedback?
+    let campaigns: [FlywheelCampaign]
+    let memory: [FlywheelMemoryItem]
     let experiments: [FlywheelExperiment]
 
     enum CodingKeys: String, CodingKey {
+        case schema
         case generatedAtUTC = "generated_at_utc"
         case hostAlias = "host_alias"
+        case selectedSpecPath = "selected_spec_path"
+        case instances
+        case scheduler
+        case liveChampion = "live_champion"
+        case failureModes = "failure_modes"
+        case badCases = "bad_cases"
         case runs
-        case liveFeedback = "live_feedback"
+        case campaigns
+        case memory
         case experiments
+    }
+}
+
+struct FlywheelInstance: Codable, Identifiable, Equatable {
+    let flywheelID: String
+    let displayName: String
+    let specPath: String
+    let rootDir: String
+    let schema: String
+    let symbols: [String]
+    let isSelected: Bool
+
+    var id: String { specPath }
+
+    enum CodingKeys: String, CodingKey {
+        case flywheelID = "flywheel_id"
+        case displayName = "display_name"
+        case specPath = "spec_path"
+        case rootDir = "root_dir"
+        case schema
+        case symbols
+        case isSelected = "is_selected"
+    }
+}
+
+struct FlywheelSchedulerStatus: Codable, Equatable {
+    let timerUnit: String
+    let serviceUnit: String
+    let timerEnabled: Bool
+    let serviceRunning: Bool
+    let lockHeld: Bool
+    let serviceResult: String
+    let nextTriggerUTC: String?
+    let secondsUntilNext: Int?
+    let lastTriggerUTC: String?
+
+    enum CodingKeys: String, CodingKey {
+        case timerUnit = "timer_unit"
+        case serviceUnit = "service_unit"
+        case timerEnabled = "timer_enabled"
+        case serviceRunning = "service_running"
+        case lockHeld = "lock_held"
+        case serviceResult = "service_result"
+        case nextTriggerUTC = "next_trigger_utc"
+        case secondsUntilNext = "seconds_until_next"
+        case lastTriggerUTC = "last_trigger_utc"
+    }
+
+    var countdownText: String {
+        if serviceRunning || lockHeld { return "RUNNING" }
+        guard let sec = secondsUntilNext, sec > 0 else {
+            return timerEnabled ? "ARMED" : "OFF"
+        }
+        let h = sec / 3600
+        let m = (sec % 3600) / 60
+        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
+    }
+}
+
+struct FlywheelLiveChampion: Codable, Equatable {
+    let arm: String
+    let versionLabel: String
+    let deployedAtUTC: String
+    let modelsDir: String
+    let modelSHAs: [String: String]
+    let syncedAtUTC: String?
+    let fillsTotal: Int
+    let roundsTotal: Int
+    let stopsTotal: Int
+    let toxSnapshotsTotal: Int
+    let postDeploy: FlywheelLiveWindow
+    let latestDay: FlywheelLiveWindow
+    let evalWindow: FlywheelLiveWindow
+    let dailyRollups: [FlywheelDailyRollup]
+    let drift: FlywheelDriftStatus
+
+    enum CodingKeys: String, CodingKey {
+        case arm
+        case versionLabel = "version_label"
+        case deployedAtUTC = "deployed_at_utc"
+        case modelsDir = "models_dir"
+        case modelSHAs = "model_shas"
+        case syncedAtUTC = "synced_at_utc"
+        case fillsTotal = "fills_total"
+        case roundsTotal = "rounds_total"
+        case stopsTotal = "stops_total"
+        case toxSnapshotsTotal = "tox_snapshots_total"
+        case postDeploy = "post_deploy"
+        case latestDay = "latest_day"
+        case evalWindow = "eval_window"
+        case dailyRollups = "daily_rollups"
+        case drift
+    }
+}
+
+struct FlywheelLiveWindow: Codable, Equatable {
+    let windowLabel: String
+    let rounds: Int
+    let stops: Int
+    let stopRatePct: Double
+    let netPnlUSD: Double
+    let stopsNetPnlUSD: Double
+    let meanNetBp: Double
+    let makerExitPct: Double
+    let inflightRounds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case windowLabel = "window_label"
+        case rounds
+        case stops
+        case stopRatePct = "stop_rate_pct"
+        case netPnlUSD = "net_pnl_usd"
+        case stopsNetPnlUSD = "stops_net_pnl_usd"
+        case meanNetBp = "mean_net_bp"
+        case makerExitPct = "maker_exit_pct"
+        case inflightRounds = "inflight_rounds"
+    }
+}
+
+struct FlywheelDailyRollup: Codable, Identifiable, Equatable {
+    let date: String
+    let rounds: Int
+    let stops: Int
+    let stopRatePct: Double
+    let netPnlUSD: Double
+    let stopsNetPnlUSD: Double
+    let meanNetBp: Double
+    let makerExitPct: Double
+
+    var id: String { date }
+
+    enum CodingKeys: String, CodingKey {
+        case date
+        case rounds
+        case stops
+        case stopRatePct = "stop_rate_pct"
+        case netPnlUSD = "net_pnl_usd"
+        case stopsNetPnlUSD = "stops_net_pnl_usd"
+        case meanNetBp = "mean_net_bp"
+        case makerExitPct = "maker_exit_pct"
+    }
+}
+
+struct FlywheelDriftStatus: Codable, Equatable {
+    let state: String
+    let liveNetBps: Double
+    let replayNetBps: Double
+    let deltaBps: Double
+    let summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case state
+        case liveNetBps = "live_net_bps"
+        case replayNetBps = "replay_net_bps"
+        case deltaBps = "delta_bps"
+        case summary
+    }
+}
+
+struct FlywheelFailureMode: Codable, Identifiable, Equatable {
+    let mode: String
+    let label: String
+    let events: Int
+    let rounds: Int
+    let lossUSD: Double
+
+    var id: String { mode }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case label
+        case events
+        case rounds
+        case lossUSD = "loss_usd"
+    }
+}
+
+struct FlywheelBadCase: Codable, Identifiable, Equatable {
+    let eventID: String
+    let date: String
+    let utcTime: String
+    let symbol: String
+    let side: String
+    let roundsCount: Int
+    let holdSec: Double
+    let netPnlUSD: Double
+    let worstNetBp: Double
+    let isInflight: Bool
+    let cancelRttP90Ms: Double
+    let isPostDeploy: Bool
+    let failureMode: String
+    let diagnosis: String
+    let rescuedByV3: Bool?
+    let v3Counterfactual: String?
+
+    var id: String { eventID }
+
+    enum CodingKeys: String, CodingKey {
+        case eventID = "event_id"
+        case date
+        case utcTime = "utc_time"
+        case symbol
+        case side
+        case roundsCount = "rounds_count"
+        case holdSec = "hold_sec"
+        case netPnlUSD = "net_pnl_usd"
+        case worstNetBp = "worst_net_bp"
+        case isInflight = "is_inflight"
+        case cancelRttP90Ms = "cancel_rtt_p90_ms"
+        case isPostDeploy = "is_post_deploy"
+        case failureMode = "failure_mode"
+        case diagnosis
+        case rescuedByV3 = "rescued_by_v3"
+        case v3Counterfactual = "v3_counterfactual"
     }
 }
 
 struct FlywheelRun: Codable, Identifiable, Equatable {
     let runID: String
     let updatedAtUTC: String?
+    let overallState: String
     let currentStep: String?
     let steps: [FlywheelStep]
-    let verdict: FlywheelVerdict?
-    let gate3OOS: [FlywheelReplayRow]
+    let verdict: String
+    let winnerArm: String?
+    let liveChampionArm: String
+    let deltaVsLiveUSD: Double?
+    let gate1PassCount: Int
+    let gate1TotalCount: Int
+    let winnerSHAs: [String: String]
+    let promotionBundleDir: String?
+    let colabUsage: FlywheelColabUsage?
+    let oosWindowLabel: String
+    let multidayWindowLabel: String
+    let arms: [FlywheelArmRow]
+    let featureGains: [String: [String]]
+    let reportExcerpt: String?
 
     var id: String { runID }
 
-    var isRunning: Bool {
-        steps.contains { $0.state.lowercased() == "running" }
+    var winnerRow: FlywheelArmRow? {
+        if let winnerArm, let row = arms.first(where: { $0.arm == winnerArm }) {
+            return row
+        }
+        return arms.first(where: { !$0.isLiveChampion }) ?? arms.first
     }
 
-    var overallState: String {
-        if steps.contains(where: { $0.state.lowercased() == "running" }) { return "RUNNING" }
-        if steps.contains(where: { $0.state.lowercased() == "failed" }) { return "FAILED" }
-        if verdict != nil { return "DONE" }
-        if !steps.isEmpty && steps.allSatisfy({ $0.state.lowercased() == "done" }) { return "DONE" }
-        return "IDLE"
+    var liveChampionRow: FlywheelArmRow? {
+        arms.first(where: { $0.isLiveChampion })
     }
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
         case updatedAtUTC = "updated_at_utc"
+        case overallState = "overall_state"
         case currentStep = "current_step"
         case steps
         case verdict
-        case gate3OOS = "gate3_oos"
+        case winnerArm = "winner_arm"
+        case liveChampionArm = "live_champion_arm"
+        case deltaVsLiveUSD = "delta_vs_live_usd"
+        case gate1PassCount = "gate1_pass_count"
+        case gate1TotalCount = "gate1_total_count"
+        case winnerSHAs = "winner_shas"
+        case promotionBundleDir = "promotion_bundle_dir"
+        case colabUsage = "colab_usage"
+        case oosWindowLabel = "oos_window_label"
+        case multidayWindowLabel = "multiday_window_label"
+        case arms
+        case featureGains = "feature_gains"
+        case reportExcerpt = "report_excerpt"
     }
 }
 
@@ -58,6 +313,7 @@ struct FlywheelStep: Codable, Identifiable, Equatable {
     let state: String
     let updatedAtUTC: String?
     let elapsedSec: Double?
+    let reused: Bool
 
     var id: String { key }
 
@@ -67,68 +323,75 @@ struct FlywheelStep: Codable, Identifiable, Equatable {
         case state
         case updatedAtUTC = "updated_at_utc"
         case elapsedSec = "elapsed_sec"
+        case reused
     }
 }
 
-struct FlywheelVerdict: Codable, Equatable {
-    let verdict: String
-    let winnerArm: String?
-    let generatedAtUTC: String?
-    let challengers: [FlywheelChallengerScore]
-    let colabUsage: FlywheelColabUsage?
-    let gate1PassCount: Int
-    let gate1TotalCount: Int
-    let gate2Summary: [String: FlywheelGate2Arm]
-    let winnerSHAs: [String: String]
-
-    enum CodingKeys: String, CodingKey {
-        case verdict
-        case winnerArm = "winner_arm"
-        case generatedAtUTC = "generated_at_utc"
-        case challengers
-        case colabUsage = "colab_usage"
-        case gate1PassCount = "gate1_pass_count"
-        case gate1TotalCount = "gate1_total_count"
-        case gate2Summary = "gate2_summary"
-        case winnerSHAs = "winner_shas"
-    }
-}
-
-struct FlywheelChallengerScore: Codable, Identifiable, Equatable {
+struct FlywheelArmRow: Codable, Identifiable, Equatable {
     let arm: String
+    let role: String
+    let isLiveChampion: Bool
+    let isWinner: Bool
+    let net12ms: Double?
+    let net25ms: Double?
     let meanOOSNetUSD: Double
     let meanOOSNetBps: Double
-    let net12ms: Double
-    let net25ms: Double
-    let bothBeatChampion: Bool
-    let positiveBothLatencies: Bool
-    let ddOK: Bool
-    let eligible: Bool
+    let multidayMeanNetUSD: Double?
+    let maxDDUSD: Double?
+    let stopsTotal: Int
+    let eventsRescued: Int?
+    let eventsTotal: Int?
+    let usdSaved: Double?
+    let perSymbol: [FlywheelSymbolBreakdown]
 
     var id: String { arm }
 
+    var rescuedSummaryText: String {
+        if let r = eventsRescued, let t = eventsTotal, t > 0 {
+            if let saved = usdSaved {
+                return "\(r)/\(t) · $\(String(format: "%.2f", saved))"
+            }
+            return "\(r)/\(t)"
+        }
+        return "\(stopsTotal) stops"
+    }
+
     enum CodingKeys: String, CodingKey {
         case arm
-        case meanOOSNetUSD = "mean_oos_net_usd"
-        case meanOOSNetBps = "mean_oos_net_bps"
+        case role
+        case isLiveChampion = "is_live_champion"
+        case isWinner = "is_winner"
         case net12ms = "net_1_2ms"
         case net25ms = "net_2_5ms"
-        case bothBeatChampion = "both_beat_champion"
-        case positiveBothLatencies = "positive_both_latencies"
-        case ddOK = "dd_ok"
-        case eligible
+        case meanOOSNetUSD = "mean_oos_net_usd"
+        case meanOOSNetBps = "mean_oos_net_bps"
+        case multidayMeanNetUSD = "multiday_mean_net_usd"
+        case maxDDUSD = "max_dd_usd"
+        case stopsTotal = "stops_total"
+        case eventsRescued = "events_rescued"
+        case eventsTotal = "events_total"
+        case usdSaved = "usd_saved"
+        case perSymbol = "per_symbol"
     }
 }
 
-struct FlywheelGate2Arm: Codable, Equatable {
-    let eventsCancelled: Int
-    let roundsCancelled: Int
-    let stopLossUSDCovered: Double
+struct FlywheelSymbolBreakdown: Codable, Identifiable, Equatable {
+    let symbol: String
+    let net12ms: Double?
+    let net25ms: Double?
+    let netBps12ms: Double?
+    let stops12ms: Int?
+    let makerPct: Double?
+
+    var id: String { symbol }
 
     enum CodingKeys: String, CodingKey {
-        case eventsCancelled = "events_cancelled"
-        case roundsCancelled = "rounds_cancelled"
-        case stopLossUSDCovered = "stop_loss_usd_covered_by_cancel"
+        case symbol
+        case net12ms = "net_1_2ms"
+        case net25ms = "net_2_5ms"
+        case netBps12ms = "net_bps_1_2ms"
+        case stops12ms = "stops_1_2ms"
+        case makerPct = "maker_pct"
     }
 }
 
@@ -148,47 +411,57 @@ struct FlywheelColabUsage: Codable, Equatable {
     }
 }
 
-struct FlywheelReplayRow: Codable, Identifiable, Equatable {
-    let configName: String
-    let placeMS: Double
-    let netUSD: Double
-    let netBps: Double
-    let fills: Int
-    let makerPct: Double
-    let stopTriggers: Int
-    let maxDDUSD: Double
+struct FlywheelCampaign: Codable, Identifiable, Equatable {
+    let campaignRef: String
+    let title: String
+    let state: String
+    let provider: String
+    let model: String?
+    let currentRound: Int
+    let maxRounds: Int
+    let currentStage: Int
+    let bestMetric: Double?
+    let primaryMetric: String?
+    let activeTaskRef: String?
+    let criticTaskRef: String?
+    let stopReason: String?
+    let updatedAt: String
 
-    var id: String { "\(configName)_\(placeMS)" }
+    var id: String { campaignRef }
 
     enum CodingKeys: String, CodingKey {
-        case configName = "config_name"
-        case placeMS = "place_ms"
-        case netUSD = "net_usd"
-        case netBps = "net_bps"
-        case fills
-        case makerPct = "maker_pct"
-        case stopTriggers = "stop_triggers"
-        case maxDDUSD = "max_dd_usd"
+        case campaignRef = "campaign_ref"
+        case title
+        case state
+        case provider
+        case model
+        case currentRound = "current_round"
+        case maxRounds = "max_rounds"
+        case currentStage = "current_stage"
+        case bestMetric = "best_metric"
+        case primaryMetric = "primary_metric"
+        case activeTaskRef = "active_task_ref"
+        case criticTaskRef = "critic_task_ref"
+        case stopReason = "stop_reason"
+        case updatedAt = "updated_at"
     }
 }
 
-struct FlywheelLiveFeedback: Codable, Equatable {
-    let fillsTotal: Int
-    let roundsTotal: Int
-    let stopsTotal: Int
-    let roundsNetPnLUSD: Double
-    let stopsNetPnLUSD: Double
-    let dec09Rounds: Int?
-    let dec09Stops: Int?
+struct FlywheelMemoryItem: Codable, Identifiable, Equatable {
+    let id: String
+    let category: String
+    let timestamp: String
+    let taskRef: String?
+    let bucket: String
+    let text: String
 
     enum CodingKeys: String, CodingKey {
-        case fillsTotal = "fills_total"
-        case roundsTotal = "rounds_total"
-        case stopsTotal = "stops_total"
-        case roundsNetPnLUSD = "rounds_net_pnl_usd"
-        case stopsNetPnLUSD = "stops_net_pnl_usd"
-        case dec09Rounds = "dec09_rounds"
-        case dec09Stops = "dec09_stops"
+        case id
+        case category
+        case timestamp
+        case taskRef = "task_ref"
+        case bucket
+        case text
     }
 }
 
@@ -197,12 +470,13 @@ struct FlywheelExperiment: Codable, Identifiable, Equatable {
     let jobRef: String?
     let taskRef: String?
     let name: String
+    let strategyTag: String?
     let state: String
+    let gitSHA: String?
     let verdict: String
     let verdictNote: String?
-    let gitSHA: String?
     let durationSeconds: Int?
-    let createdAt: String?
+    let createdAt: String
     let metricsSummary: [FlywheelMetricKV]
 
     var id: String { expRef }
@@ -212,10 +486,11 @@ struct FlywheelExperiment: Codable, Identifiable, Equatable {
         case jobRef = "job_ref"
         case taskRef = "task_ref"
         case name
+        case strategyTag = "strategy_tag"
         case state
+        case gitSHA = "git_sha"
         case verdict
         case verdictNote = "verdict_note"
-        case gitSHA = "git_sha"
         case durationSeconds = "duration_seconds"
         case createdAt = "created_at"
         case metricsSummary = "metrics_summary"
@@ -242,11 +517,19 @@ struct ColabSentinelStatus: Equatable {
 @MainActor
 final class FlywheelStore: ObservableObject {
     static let shared = FlywheelStore()
+    static let defaultSpecPath = "/hot/orion-research/toxshield-flywheel/manifest/flywheel_spec_v3.json"
+    static let controlScriptPath = "/hot/orion-research/toxshield-flywheel/flywheel_control.py"
 
     @Published private(set) var snapshot: FlywheelSnapshot?
+    @Published private(set) var selectedSpecPath: String = FlywheelStore.defaultSpecPath
     @Published private(set) var selectedRunID: String?
     @Published private(set) var isLoading = false
+    @Published private(set) var isSyncingLive = false
+    @Published private(set) var isTriggeringInner = false
+    @Published private(set) var isStartingCampaign = false
+    @Published private(set) var isRecordingLesson = false
     @Published private(set) var errorMessage: String?
+    @Published var actionBanner: String?
     @Published private(set) var lastUpdated: Date?
 
     @Published private(set) var colabSentinel: ColabSentinelStatus?
@@ -265,6 +548,12 @@ final class FlywheelStore: ObservableObject {
 
     func selectRun(_ runID: String) {
         selectedRunID = runID
+    }
+
+    func selectInstance(_ specPath: String, sshAlias: String) {
+        selectedSpecPath = specPath
+        selectedRunID = nil
+        Task { await refresh(sshAlias: sshAlias) }
     }
 
     func startPolling(sshAlias: String) {
@@ -290,44 +579,25 @@ final class FlywheelStore: ObservableObject {
         if !silent { isLoading = true }
         defer { if !silent { isLoading = false } }
 
-        let script = Self.snapshotPythonScript
         let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let specArg = shellQuote(selectedSpecPath)
+        let aliasArg = shellQuote(alias)
+        let remoteCmd = "python3 \(Self.controlScriptPath) ui-snapshot --host-alias \(aliasArg) --spec \(specArg)"
 
-        let output = await Task.detached(priority: .userInitiated) {
-            DispatchClient.runProcess(
-                executable: "/usr/bin/ssh",
-                arguments: [
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=5",
-                    "-o", "ControlMaster=auto",
-                    "-o", "ControlPath=~/.ssh/cm-loop-%C",
-                    "-o", "ControlPersist=120",
-                    "-T", alias,
-                    "python3 - \(alias)"
-                ],
-                stdinData: script.data(using: .utf8)
-            )
-        }.value
-
+        let output = await runSSH(alias: alias, remoteCommand: remoteCmd, timeoutSeconds: 10)
         guard output.status == 0, let data = output.stdout.data(using: .utf8) else {
             let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if errorMessage != (err.isEmpty ? "无法连接 \(alias)（exit \(output.status)）" : err) {
-                errorMessage = err.isEmpty ? "无法连接 \(alias)（exit \(output.status)）" : err
-            }
+            let msg = err.isEmpty ? "无法连接 \(alias)（exit \(output.status)）" : err
+            if errorMessage != msg { errorMessage = msg }
             return
         }
 
         do {
-            let decoded = try JSONDecoder().decode(FlywheelSnapshot.self, from: data)
-            let contentChanged = self.snapshot == nil ||
-                self.snapshot?.hostAlias != decoded.hostAlias ||
-                self.snapshot?.runs != decoded.runs ||
-                self.snapshot?.liveFeedback != decoded.liveFeedback ||
-                self.snapshot?.experiments != decoded.experiments
-            if !silent || contentChanged {
+            let decoded = try Self.decodeSnapshot(from: data)
+            if self.snapshot != decoded {
                 self.snapshot = decoded
-                self.lastUpdated = Date()
             }
+            self.lastUpdated = Date()
             if self.errorMessage != nil { self.errorMessage = nil }
             if self.selectedRunID == nil || !decoded.runs.contains(where: { $0.runID == self.selectedRunID }) {
                 self.selectedRunID = decoded.runs.first?.runID
@@ -337,31 +607,227 @@ final class FlywheelStore: ObservableObject {
         }
     }
 
+    nonisolated static func decodeSnapshot(from data: Data) throws -> FlywheelSnapshot {
+        try JSONDecoder().decode(FlywheelSnapshot.self, from: data)
+    }
+
+    // MARK: - Closed-Loop Actions
+
+    func syncLiveFeedback(sshAlias: String) async {
+        guard !isSyncingLive else { return }
+        isSyncingLive = true
+        defer { isSyncingLive = false }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let cmd = "python3 \(Self.controlScriptPath) sync-live --spec \(shellQuote(selectedSpecPath))"
+        let out = await runSSH(alias: alias, remoteCommand: cmd, timeoutSeconds: 45)
+        if let resp = parseActionJSON(out.stdout), (resp["ok"] as? Bool) == true {
+            let rounds = resp["rounds_total"] as? Int ?? 0
+            let bad = resp["bad_cases_mined"] as? Int ?? 0
+            flashBanner("已同步东京实盘（\(rounds) 轮成交 · 提炼 \(bad) 个止损靶点）")
+            await refresh(sshAlias: alias, silent: true)
+        } else {
+            let err = parseActionError(out) ?? "同步实盘数据失败"
+            flashBanner(err)
+        }
+    }
+
+    func triggerInnerLoop(sshAlias: String) async {
+        guard !isTriggeringInner else { return }
+        isTriggeringInner = true
+        defer { isTriggeringInner = false }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let cmd = "python3 \(Self.controlScriptPath) trigger-inner --spec \(shellQuote(selectedSpecPath))"
+        let out = await runSSH(alias: alias, remoteCommand: cmd, timeoutSeconds: 10)
+        if let resp = parseActionJSON(out.stdout), (resp["ok"] as? Bool) == true {
+            flashBanner(resp["message"] as? String ?? "已触发后台内环训练流水线")
+            await refresh(sshAlias: alias, silent: true)
+        } else {
+            flashBanner(parseActionError(out) ?? "触发内环失败")
+        }
+    }
+
+    func startOuterCampaign(
+        sshAlias: String,
+        focusMode: String? = nil,
+        provider: String = "agy",
+        model: String? = "gemini-4-neon",
+        monitor: MonitorStore
+    ) async -> String? {
+        guard !isStartingCampaign else { return nil }
+        isStartingCampaign = true
+        defer { isStartingCampaign = false }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        var parts = [
+            "python3", Self.controlScriptPath, "start-outer-campaign",
+            "--spec", shellQuote(selectedSpecPath),
+            "--provider", shellQuote(provider),
+        ]
+        if let model, !model.isEmpty {
+            parts.append(contentsOf: ["--model", shellQuote(model)])
+        }
+        if let focusMode, !focusMode.isEmpty {
+            parts.append(contentsOf: ["--focus", shellQuote(focusMode)])
+        }
+        let out = await runSSH(alias: alias, remoteCommand: parts.joined(separator: " "), timeoutSeconds: 20)
+        if let resp = parseActionJSON(out.stdout), (resp["ok"] as? Bool) == true {
+            let cmpRef = resp["campaign_ref"] as? String ?? ""
+            let taskRef = resp["initial_task_ref"] as? String
+            flashBanner("已启动外环自进化 Campaign \(cmpRef.prefix(12))")
+            monitor.wakePolling()
+            await monitor.refresh()
+            await refresh(sshAlias: alias, silent: true)
+            return taskRef
+        } else {
+            flashBanner(parseActionError(out) ?? "启动外环 Campaign 失败")
+            return nil
+        }
+    }
+
+    func performCampaignAction(
+        sshAlias: String,
+        action: String,
+        campaignRef: String,
+        note: String? = nil
+    ) async {
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        var parts = [
+            "python3", Self.controlScriptPath, "campaign-action",
+            "--spec", shellQuote(selectedSpecPath),
+            "--action", shellQuote(action),
+            "--campaign-ref", shellQuote(campaignRef),
+        ]
+        if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append(contentsOf: ["--note", shellQuote(note)])
+        }
+        let out = await runSSH(alias: alias, remoteCommand: parts.joined(separator: " "), timeoutSeconds: 15)
+        if let resp = parseActionJSON(out.stdout), (resp["ok"] as? Bool) == true {
+            flashBanner("Campaign \(campaignRef.prefix(10)) 已执行 \(action.uppercased())")
+            await refresh(sshAlias: alias, silent: true)
+        } else {
+            flashBanner(parseActionError(out) ?? "Campaign 操作失败")
+        }
+    }
+
+    func recordLesson(
+        sshAlias: String,
+        category: String,
+        text: String,
+        arm: String? = nil,
+        runID: String? = nil
+    ) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isRecordingLesson else { return false }
+        isRecordingLesson = true
+        defer { isRecordingLesson = false }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        var parts = [
+            "python3", Self.controlScriptPath, "record-lesson",
+            "--spec", shellQuote(selectedSpecPath),
+            "--category", shellQuote(category),
+            "--text", shellQuote(trimmed),
+        ]
+        if let arm, !arm.isEmpty {
+            parts.append(contentsOf: ["--arm", shellQuote(arm)])
+        }
+        if let runID, !runID.isEmpty {
+            parts.append(contentsOf: ["--run-id", shellQuote(runID)])
+        }
+        let out = await runSSH(alias: alias, remoteCommand: parts.joined(separator: " "), timeoutSeconds: 12)
+        if let resp = parseActionJSON(out.stdout), (resp["ok"] as? Bool) == true {
+            flashBanner("已写入共享记忆（[\(category)]）")
+            await refresh(sshAlias: alias, silent: true)
+            return true
+        } else {
+            flashBanner(parseActionError(out) ?? "写入记忆失败")
+            return false
+        }
+    }
+
+    func launchPromotionPreflightTask(
+        sshAlias: String,
+        run: FlywheelRun,
+        arm: FlywheelArmRow,
+        monitor: MonitorStore
+    ) async -> String? {
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let liveArm = snapshot?.liveChampion.arm ?? run.liveChampionArm
+        let shasText = run.winnerSHAs
+            .sorted(by: { $0.key < $1.key })
+            .map { "- `\($0.key)`: `\($0.value)`" }
+            .joined(separator: "\n")
+        let bundleLine = run.promotionBundleDir.map { "- 离线晋升包目录: `\($0)`" }
+            ?? "- 模型目录: `/hot/orion-research/toxshield-flywheel/models/\(arm.arm)`"
+
+        let title = "orion-hft「晋升预检·\(arm.arm.prefix(10))」"
+        let prompt = """
+        \(title)
+
+        ## 目标
+        对飞轮胜出候选臂 `\(arm.arm)`（Run `\(run.runID)`，Strict OOS mean=$\(String(format: "%+.4f", arm.meanOOSNetUSD)) / \(String(format: "%+.3f", arm.meanOOSNetBps)) bp）执行上线前只读一致性预检，并与当前东京线上基线 `\(liveArm)` 对照，生成可审计的晋升部署清单与回滚方案。
+
+        ## 范围
+        \(bundleLine)
+        \(shasText.isEmpty ? "- 校验各品种 `*_toxshield_model.json` SHA-256" : shasText)
+        - 对比 `/work/orion-hft/models/toxshield-v2` 与 `/work/dev/orion-hft` 当前配置契约（特征维数、schema_version、eval 延迟）。
+
+        ## 约束
+        - 严格只读预检：**严禁**在未经人工二次确认前覆盖东京实盘模型或重启 `orion-hft@pulse.service`。
+
+        ## 验收
+        输出 SHA-256 核对表、Gate 1-3 相对线上基线的增益摘要、以及精确到单条命令的灰度切换与一键回滚步骤，随后等待我确认是否执行上线。
+        """
+
+        do {
+            let taskRef = try await DispatchClient.submitTask(
+                target: .ssh(alias: alias),
+                workspace: "/work/dev/orion-hft",
+                provider: "agy",
+                model: "gemini-4-neon",
+                effort: "high",
+                prompt: prompt,
+                title: title,
+                project: "orion-hft",
+                parentTaskID: nil,
+                continueSession: false
+            )
+            ConversationTurnStore.shared.record(
+                taskRef: taskRef,
+                prompt: prompt,
+                parentTaskID: nil,
+                host: alias,
+                createdAt: ISO8601DateFormatter().string(from: Date())
+            )
+            flashBanner("已创建晋升预检会话 \(taskRef.prefix(12))")
+            monitor.wakePolling()
+            await monitor.refresh()
+            return taskRef
+        } catch {
+            flashBanner("创建晋升预检任务失败：\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    // MARK: - Colab GPU Sentinel
+
     func probeColab(sshAlias: String) async {
         guard !isProbingColab else { return }
         isProbingColab = true
         defer { isProbingColab = false }
 
         let alias = sshAlias.isEmpty ? "p620" : sshAlias
-        let output = await Task.detached(priority: .utility) {
-            DispatchClient.runProcess(
-                executable: "/usr/bin/ssh",
-                arguments: [
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=5",
-                    "-o", "ControlMaster=auto",
-                    "-o", "ControlPath=~/.ssh/cm-loop-%C",
-                    "-o", "ControlPersist=120",
-                    "-T", alias,
-                    "timeout 10 ~/.local/bin/colab status 2>&1 || true"
-                ],
-                stdinData: nil
-            )
-        }.value
-
+        let output = await runSSH(
+            alias: alias,
+            remoteCommand: "PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring timeout 12 ~/.local/bin/colab usage 2>&1 || timeout 10 ~/.local/bin/colab status 2>&1 || true",
+            timeoutSeconds: 15
+        )
         let text = output.stdout
         let balance = Self.firstDouble(matching: #"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units"#, in: text)
         let active = Self.firstInt(matching: #"Active assignments:\s*(\d+)"#, in: text)
+            ?? (text.contains("No active sessions") ? 0 : nil)
         let err: String? = (balance == nil && active == nil)
             ? (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Colab 探测超时" : nil)
             : nil
@@ -380,23 +846,64 @@ final class FlywheelStore: ObservableObject {
         defer { isStoppingColab = false }
 
         let alias = sshAlias.isEmpty ? "p620" : sshAlias
-        _ = await Task.detached(priority: .userInitiated) {
+        _ = await runSSH(
+            alias: alias,
+            remoteCommand: "PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring timeout 20 ~/.local/bin/colab stop --all 2>&1 || true",
+            timeoutSeconds: 22
+        )
+        await probeColab(sshAlias: alias)
+        flashBanner("已发送 Colab GPU 运行时释放指令")
+    }
+
+    // MARK: - Helpers
+
+    private func flashBanner(_ text: String) {
+        actionBanner = text
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if self.actionBanner == text {
+                self.actionBanner = nil
+            }
+        }
+    }
+
+    private func runSSH(alias: String, remoteCommand: String, timeoutSeconds: Int) async -> (status: Int32, stdout: String, stderr: String) {
+        await Task.detached(priority: .userInitiated) {
             DispatchClient.runProcess(
                 executable: "/usr/bin/ssh",
                 arguments: [
                     "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=5",
+                    "-o", "ConnectTimeout=\(min(10, max(4, timeoutSeconds)))",
                     "-o", "ControlMaster=auto",
                     "-o", "ControlPath=~/.ssh/cm-loop-%C",
                     "-o", "ControlPersist=120",
                     "-T", alias,
-                    "timeout 15 ~/.local/bin/colab stop --all 2>&1 || true"
+                    remoteCommand,
                 ],
                 stdinData: nil
             )
         }.value
+    }
 
-        await probeColab(sshAlias: alias)
+    private func shellQuote(_ raw: String) -> String {
+        "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private func parseActionJSON(_ text: String) -> [String: Any]? {
+        guard let line = text.split(separator: "\n").last,
+              let data = String(line).data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    private func parseActionError(_ out: (status: Int32, stdout: String, stderr: String)) -> String? {
+        if let obj = parseActionJSON(out.stdout), let err = obj["error"] as? String, !err.isEmpty {
+            return err
+        }
+        let s = out.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : String(s.prefix(160))
     }
 
     private static func firstDouble(matching pattern: String, in text: String) -> Double? {
@@ -418,189 +925,4 @@ final class FlywheelStore: ObservableObject {
         }
         return Int(text[range])
     }
-
-    // MARK: - Remote P620 Collector
-
-    private static let snapshotPythonScript = #"""
-import json, subprocess, sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-host_alias = sys.argv[1] if len(sys.argv) > 1 else "p620"
-root = Path("/hot/orion-research/toxshield-flywheel")
-runs_dir = root / "runs"
-
-STEP_LABELS = [
-    ("01_sync_live_feedback", "01 Live Feedback"),
-    ("02_build_dataset", "02 Dataset"),
-    ("03_colab_train", "03 Colab GPU"),
-    ("04_golden_and_arena", "04 Arena"),
-    ("05_emit_report", "05 Verdict"),
-]
-
-def read_json(p: Path):
-    try:
-        return json.loads(p.read_text()) if p.exists() else None
-    except Exception:
-        return None
-
-runs = []
-if runs_dir.exists():
-    for run_path in sorted(runs_dir.iterdir(), key=lambda p: p.name, reverse=True):
-        if not run_path.is_dir():
-            continue
-        status_doc = read_json(run_path / "STATUS.json") or {}
-        verdict_doc = read_json(run_path / "arena_verdict.json")
-        arena_doc = read_json(run_path / "results" / "arena_summary.json")
-        raw_steps = status_doc.get("steps") or {}
-
-        steps = []
-        for prefix, label in STEP_LABELS:
-            matched_key = None
-            for k in raw_steps.keys():
-                if k == prefix or k.startswith(prefix):
-                    matched_key = k
-                    break
-            if matched_key:
-                st = raw_steps[matched_key] or {}
-                detail = st.get("detail") or {}
-                elapsed = detail.get("total_elapsed_sec") or detail.get("elapsed_sec")
-                steps.append({
-                    "key": matched_key,
-                    "label": label,
-                    "state": str(st.get("state") or "pending"),
-                    "updated_at_utc": st.get("updated_at_utc"),
-                    "elapsed_sec": float(elapsed) if isinstance(elapsed, (int, float)) else None,
-                })
-            else:
-                # Infer done if verdict exists and step wasn't explicitly logged (e.g. 03_colab_train)
-                inferred = "done" if (verdict_doc and prefix == "03_colab_train") else "pending"
-                steps.append({
-                    "key": prefix,
-                    "label": label,
-                    "state": inferred,
-                    "updated_at_utc": None,
-                    "elapsed_sec": None,
-                })
-
-        verdict_out = None
-        if verdict_doc:
-            g1 = verdict_doc.get("gate1_golden") or {}
-            g1_total = 0
-            g1_pass = 0
-            for arm_vals in g1.values():
-                if isinstance(arm_vals, dict):
-                    for sym_v in arm_vals.values():
-                        if isinstance(sym_v, dict):
-                            g1_total += 1
-                            if sym_v.get("pass") or sym_v.get("ok"):
-                                g1_pass += 1
-            winner_shas = {}
-            for sym, info in (verdict_doc.get("winner_models") or {}).items():
-                if isinstance(info, dict) and info.get("sha256"):
-                    winner_shas[sym] = str(info["sha256"])
-
-            g2_out = {}
-            for arm, info in (verdict_doc.get("gate2_summary") or {}).items():
-                if isinstance(info, dict):
-                    g2_out[arm] = {
-                        "events_cancelled": int(info.get("events_cancelled") or 0),
-                        "rounds_cancelled": int(info.get("rounds_cancelled") or 0),
-                        "stop_loss_usd_covered_by_cancel": float(info.get("stop_loss_usd_covered_by_cancel") or 0.0),
-                    }
-
-            verdict_out = {
-                "verdict": str(verdict_doc.get("verdict") or "UNKNOWN"),
-                "winner_arm": verdict_doc.get("winner_arm"),
-                "generated_at_utc": verdict_doc.get("generated_at_utc"),
-                "challengers": verdict_doc.get("all_challenger_scores") or [],
-                "colab_usage": verdict_doc.get("colab_usage"),
-                "gate1_pass_count": g1_pass,
-                "gate1_total_count": g1_total,
-                "gate2_summary": g2_out,
-                "winner_shas": winner_shas,
-            }
-
-        gate3_oos = []
-        if arena_doc:
-            for row in (arena_doc.get("gate3_oos") or []):
-                if isinstance(row, dict):
-                    gate3_oos.append({
-                        "config_name": str(row.get("config_name") or ""),
-                        "place_ms": float(row.get("place_ms") or 0.0),
-                        "net_usd": float(row.get("net_usd") or 0.0),
-                        "net_bps": float(row.get("net_bps") or 0.0),
-                        "fills": int(row.get("fills") or 0),
-                        "maker_pct": float(row.get("maker_pct") or 0.0),
-                        "stop_triggers": int(row.get("stop_triggers") or 0),
-                        "max_dd_usd": float(row.get("max_dd_usd") or 0.0),
-                    })
-
-        runs.append({
-            "run_id": run_path.name,
-            "updated_at_utc": status_doc.get("updated_at_utc"),
-            "current_step": status_doc.get("current_step"),
-            "steps": steps,
-            "verdict": verdict_out,
-            "gate3_oos": gate3_oos,
-        })
-
-live_doc = read_json(root / "data" / "live_feedback" / "live_feedback_summary.json")
-live_out = None
-if live_doc:
-    live_out = {
-        "fills_total": int(live_doc.get("fills_total") or 0),
-        "rounds_total": int(live_doc.get("rounds_total") or 0),
-        "stops_total": int(live_doc.get("stops_total") or 0),
-        "rounds_net_pnl_usd": float(live_doc.get("rounds_net_pnl_usd") or 0.0),
-        "stops_net_pnl_usd": float(live_doc.get("stops_net_pnl_usd") or 0.0),
-        "dec09_rounds": live_doc.get("dec09_rounds"),
-        "dec09_stops": live_doc.get("dec09_stops"),
-    }
-
-experiments = []
-loop_job_bin = Path.home() / ".local" / "bin" / "loop-job"
-if loop_job_bin.exists():
-    try:
-        raw = subprocess.check_output(
-            [str(loop_job_bin), "exp", "list", "--tag", "toxshield-flywheel", "--limit", "15", "--json"],
-            text=True, timeout=6
-        )
-        for item in json.loads(raw):
-            m_list = []
-            metrics = item.get("metrics")
-            if isinstance(metrics, dict):
-                for k in ["winner_arm", "net_usd", "net_bp", "net_1_2ms", "net_2_5ms", "colab_cu_delta"]:
-                    if k in metrics and metrics[k] is not None:
-                        val = metrics[k]
-                        if isinstance(val, float):
-                            s = f"{val:+.4f}" if k != "colab_cu_delta" else f"{val:.2f}"
-                        else:
-                            s = str(val)
-                        m_list.append({"key": k, "value": s})
-            experiments.append({
-                "exp_ref": str(item.get("exp_ref") or ""),
-                "job_ref": item.get("job_ref"),
-                "task_ref": item.get("task_ref"),
-                "name": str(item.get("name") or ""),
-                "state": str(item.get("state") or ""),
-                "verdict": str(item.get("verdict") or "EXPLORE"),
-                "verdict_note": item.get("verdict_note"),
-                "git_sha": item.get("git_sha"),
-                "duration_seconds": item.get("duration_seconds"),
-                "created_at": item.get("created_at"),
-                "metrics_summary": m_list,
-            })
-    except Exception:
-        pass
-
-payload = {
-    "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "host_alias": host_alias,
-    "runs": runs,
-    "live_feedback": live_out,
-    "experiments": experiments,
-}
-print(json.dumps(payload))
-"""#
 }
