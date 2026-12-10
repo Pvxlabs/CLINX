@@ -48,7 +48,6 @@ struct ActivityMarkdownView: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     static let readingWidth: CGFloat = 800

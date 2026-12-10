@@ -940,7 +940,10 @@ private struct ActivityContentView: View {
     }
 
     private func scrollToBottom(proxy: ScrollViewProxy, force: Bool) {
+        guard !scrollScheduled else { return }
+        scrollScheduled = true
         DispatchQueue.main.async {
+            defer { scrollScheduled = false }
             guard following && (force || expandedGroupIDs.isEmpty) else { return }
             var tx = Transaction()
             tx.disablesAnimations = true
@@ -949,17 +952,16 @@ private struct ActivityContentView: View {
                 proxy.scrollTo("thread-bottom-anchor", anchor: .bottom)
             }
         }
-        requestBottomScroll(force: force)
     }
 
     private func requestBottomScroll(force: Bool) {
         guard !scrollScheduled else { return }
         scrollScheduled = true
         DispatchQueue.main.async {
+            defer { scrollScheduled = false }
             if following && (force || expandedGroupIDs.isEmpty) {
                 bottomScrollSignal &+= 1
             }
-            scrollScheduled = false
         }
     }
 }
@@ -1788,7 +1790,6 @@ private struct AssistantMessageView: View {
                 .opacity(isPaneDimmed ? 0.42 : 1.0)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -2201,7 +2202,6 @@ private struct ActivityScrollObserver: NSViewRepresentable {
             NSAnimationContext.beginGrouping()
             NSAnimationContext.current.duration = 0
             NSAnimationContext.current.allowsImplicitAnimation = false
-            document.layoutSubtreeIfNeeded()
             let clip = scroll.contentView
             let target = document.isFlipped
                 ? max(0, document.bounds.maxY - clip.bounds.height) : 0
