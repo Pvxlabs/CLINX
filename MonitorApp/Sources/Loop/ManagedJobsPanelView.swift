@@ -9,13 +9,20 @@ import SwiftUI
 /// Default presentation is a compact horizontal progress bar with aggregated resources, ETA,
 /// and live-ticking summary metrics. Clicking the bar expands the parallel execution visualizer
 /// (by worker/core, symbol, or plan arm), live statistics grid, and auxiliary details.
-struct ManagedJobsPanelView: View {
+struct ManagedJobsPanelView<TrailingControls: View>: View {
     let jobs: [ManagedJob]
+    /// Upper bound on the expanded drawer body height; defaults to `maxExpandedListHeight`
+    /// and can be tightened dynamically by the hosting pane height.
+    let maxExpandedHeight: CGFloat
     /// Optional host-side cancellation (`loop-job cancel --job <ref>`). `nil` hides
     /// the Stop control; the view stays a pure reader when no action is wired.
     var onCancel: (@MainActor (ManagedJob) async -> String?)?
+    private let hasTrailingControls: Bool
+    private let trailingControls: TrailingControls
 
-    static let maxExpandedListHeight: CGFloat = 380
+    static var barHeight: CGFloat { 32 }
+    static var cornerRadius: CGFloat { 16 }
+    static var maxExpandedListHeight: CGFloat { 360 }
 
     @State private var expanded = false
     @State private var showSupersededRetries = false
@@ -23,9 +30,23 @@ struct ManagedJobsPanelView: View {
     @State private var cancelling: Set<String> = []
     @State private var cancelError: String?
 
-    init(jobs: [ManagedJob], onCancel: (@MainActor (ManagedJob) async -> String?)? = nil) {
+    init(
+        jobs: [ManagedJob],
+        maxExpandedHeight: CGFloat = ManagedJobsPanelView<EmptyView>.maxExpandedListHeight,
+        onCancel: (@MainActor (ManagedJob) async -> String?)? = nil,
+        @ViewBuilder trailingControls: () -> TrailingControls
+    ) {
         self.jobs = jobs
+        self.maxExpandedHeight = max(140, maxExpandedHeight)
         self.onCancel = onCancel
+        self.hasTrailingControls = TrailingControls.self != EmptyView.self
+        self.trailingControls = trailingControls()
+    }
+
+    /// Computes a bounded expanded body height from the hosting pane height.
+    static func clampedExpandedHeight(forPaneHeight paneHeight: CGFloat) -> CGFloat {
+        guard paneHeight > 0 else { return maxExpandedListHeight }
+        return min(maxExpandedListHeight, max(160, floor(paneHeight * 0.48)))
     }
 
     private static func normalizedRetryKey(_ job: ManagedJob) -> String {
@@ -94,6 +115,19 @@ struct ManagedJobsPanelView: View {
         return parts.joined(separator: " · ")
     }
 
+    private var compactProgressLabel: String {
+        if displayJobs.count == 1, let job = displayJobs.first {
+            if let f = overallFraction { return "\(Int((f * 100).rounded()))%" }
+            if let text = job.progressText { return text }
+            return job.isActive ? "Running" : job.status.label
+        }
+        let done = completedJobs.count
+        if let f = overallFraction {
+            return "\(done)/\(displayJobs.count) · \(Int((f * 100).rounded()))%"
+        }
+        return "\(done)/\(displayJobs.count)"
+    }
+
     private var totalCpuText: String? {
         let sum = activeJobs.compactMap(\.cpuPct).reduce(0, +)
         guard sum > 0 else { return nil }
@@ -118,7 +152,7 @@ struct ManagedJobsPanelView: View {
         return maxElapsed.map(ManagedJob.formatElapsed)
     }
 
-    /// Top 4 live-updating metrics surfaced directly on the collapsed horizontal bar.
+    /// Top 4 live-updating metrics surfaced inside the expanded drawer header.
     private var stripMetrics: [ManagedJobDisplayRow] {
         guard let job = primaryJob else { return [] }
         let rows = job.metricRows
@@ -147,47 +181,45 @@ struct ManagedJobsPanelView: View {
         return .unknown
     }
 
+    private var panelShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             masterBar
 
             if expanded {
-                Divider()
-                    .overlay(DS.Palette.divider)
-                    .padding(.vertical, 8)
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider()
+                        .overlay(DS.Palette.divider.opacity(0.85))
 
-                expandedJobsContainer
-            }
-
-            if let cancelError {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
-                    Text(cancelError)
-                        .font(DS.Font.meta)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button {
-                        self.cancelError = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .semibold))
+                    if displayJobs.count > 1 || !stripMetrics.isEmpty {
+                        expandedSummaryRow
                     }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .help("Dismiss")
+
+                    expandedJobsContainer
+
+                    if let cancelError {
+                        cancelErrorRow(cancelError)
+                    }
                 }
-                .foregroundStyle(DS.Palette.error)
-                .padding(.top, 6)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .move(edge: .top)),
+                    removal: .opacity
+                ))
+            } else if let cancelError {
+                cancelErrorRow(cancelError)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: DS.Metric.blockerRadius)
-            .fill(DS.Palette.surfaceSecondary.opacity(0.6)))
-        .overlay(RoundedRectangle(cornerRadius: DS.Metric.blockerRadius)
-            .strokeBorder(DS.Palette.border, lineWidth: 1))
+        .clipShape(panelShape)
+        .glassEffect(.regular, in: panelShape)
+        .shadow(color: Color.black.opacity(expanded ? 0.14 : 0.05), radius: expanded ? 14 : 6, y: expanded ? 6 : 2)
         .alert("Stop job?",
                isPresented: Binding(get: { cancelTarget != nil },
                                     set: { if !$0 { cancelTarget = nil } }),
@@ -200,19 +232,77 @@ struct ManagedJobsPanelView: View {
         }
     }
 
+    private func cancelErrorRow(_ message: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10))
+            Text(message)
+                .font(DS.Font.meta)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button {
+                self.cancelError = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .help("Dismiss")
+        }
+        .foregroundStyle(DS.Palette.error)
+    }
+
+    private var expandedSummaryRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                SegmentedProgressTrack(
+                    fraction: overallFraction,
+                    isActive: !activeJobs.isEmpty,
+                    isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
+                    lanes: primaryJob?.progressLanes ?? []
+                )
+                .frame(height: 5)
+
+                Text(overallProgressLabel)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            if !stripMetrics.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(stripMetrics) { row in
+                        HStack(spacing: 4) {
+                            Text(row.key)
+                                .font(DS.Font.mono(8.5))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                            Text(row.value)
+                                .font(DS.Font.mono(9.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(metricAccent(for: row))
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
     @ViewBuilder
     private var expandedJobsContainer: some View {
-        // Bound the expanded detail list so the master bar (with its collapse
-        // button) always stays pinned at the top and long job lists scroll
-        // cleanly without pushing the header or transcript out of view.
-        if displayJobs.count > 4 {
+        // Adapt naturally to the height needed by the current jobs while capping
+        // the drawer height so the conversation underneath stays reachable.
+        if displayJobs.count > 6 {
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     expandedJobsRows
                 }
                 .padding(.trailing, 4)
             }
-            .frame(height: Self.maxExpandedListHeight)
+            .frame(height: maxExpandedHeight)
         } else {
             ViewThatFits(in: .vertical) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -224,9 +314,9 @@ struct ManagedJobsPanelView: View {
                     }
                     .padding(.trailing, 4)
                 }
-                .frame(height: Self.maxExpandedListHeight)
+                .frame(height: maxExpandedHeight)
             }
-            .frame(maxHeight: Self.maxExpandedListHeight)
+            .frame(maxHeight: maxExpandedHeight)
         }
     }
 
@@ -272,116 +362,121 @@ struct ManagedJobsPanelView: View {
         }
     }
 
-    // MARK: - Master Horizontal Bar (Collapsed default)
+    // MARK: - Single-Line Glass Master Bar (32pt, flush with floating control buttons)
 
     private var masterBar: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        expanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 7) {
-                        if masterStatus.isActive {
-                            LayerSpinner(color: DS.Palette.running)
-                                .frame(width: 11, height: 11)
-                        } else {
-                            StatusGlyphView(glyph: masterStatus.glyph, color: masterStatus.color, size: 10)
-                        }
-
-                        Text(masterTitle)
-                            .font(DS.Font.bodyEmphasis)
-                            .foregroundStyle(DS.Palette.textPrimary)
-                            .lineLimit(1)
-
-                        if let workers = primaryJob?.workersText, masterStatus.isActive {
-                            pillBadge(workers, icon: "square.grid.2x2")
-                        }
-                        if let cpu = totalCpuText {
-                            pillBadge(cpu, icon: "cpu")
-                        }
-                        if let rss = totalRssText {
-                            pillBadge(rss, icon: "memorychip")
-                        }
-                        if let rate = primaryJob?.rateText, masterStatus.isActive {
-                            pillBadge(rate, icon: "gauge.with.dots.needle.67percent")
-                        }
-                        if let eta = aggregateEtaText {
-                            pillBadge(eta, icon: "hourglass", accent: DS.Palette.running)
-                        } else if let elapsed = aggregateElapsedText {
-                            pillBadge(elapsed, icon: "clock")
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if let gate = primaryJob?.advisoryGate {
-                            advisoryGatePill(gate)
-                        }
-                        if let anomalies = primaryJob?.anomalies, !anomalies.isEmpty {
-                            pillBadge("\(anomalies.count)", icon: "exclamationmark.triangle.fill", accent: DS.Palette.warning)
-                        }
-
-                        if displayJobs.count == 1, let job = primaryJob, job.isTerminal, let exit = job.exitCode {
-                            Text("exit \(exit)")
-                                .font(DS.Font.mono(9.5, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(exit == 0 ? DS.Palette.success : DS.Palette.error)
-                        }
-
-                        HStack(spacing: 3) {
-                            Text(expanded ? "收起" : "并行详情")
-                                .font(DS.Font.micro)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .rotationEffect(.degrees(expanded ? 90 : 0))
-                        }
-                        .foregroundStyle(DS.Palette.textSecondary)
-                    }
-                    .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    expanded.toggle()
                 }
-                .buttonStyle(.plain)
-                .focusable(false)
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    masterBarContent(showTelemetry: true, showFullTelemetry: true, trackWidth: 84)
+                    masterBarContent(showTelemetry: true, showFullTelemetry: false, trackWidth: 60)
+                    masterBarContent(showTelemetry: false, showFullTelemetry: false, trackWidth: 44)
+                }
+                .padding(.leading, 11)
+                .padding(.trailing, hasTrailingControls ? 8 : 11)
+                .frame(maxWidth: .infinity, minHeight: Self.barHeight, maxHeight: Self.barHeight, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .help(expanded ? "收起长任务进度" : "点击展开长任务进度")
 
-                if onCancel != nil, displayJobs.count == 1, let job = activeJobs.first {
-                    stopButton(job: job, action: { cancelTarget = job })
+            if onCancel != nil, displayJobs.count == 1, let job = activeJobs.first {
+                stopButton(job: job, action: { cancelTarget = job })
+                    .padding(.trailing, hasTrailingControls ? 6 : 8)
+            }
+
+            if hasTrailingControls {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(width: 1, height: 16)
+
+                HStack(spacing: 2) {
+                    trailingControls
+                }
+                .padding(.leading, 4)
+                .padding(.trailing, 3)
+            }
+        }
+        .frame(height: Self.barHeight)
+    }
+
+    private func masterBarContent(showTelemetry: Bool, showFullTelemetry: Bool, trackWidth: CGFloat) -> some View {
+        HStack(spacing: 7) {
+            if masterStatus.isActive {
+                LayerSpinner(color: DS.Palette.running)
+                    .frame(width: 11, height: 11)
+            } else {
+                StatusGlyphView(glyph: masterStatus.glyph, color: masterStatus.color, size: 10)
+            }
+
+            Text(masterTitle)
+                .interfaceFont(size: 12, weight: .medium)
+                .foregroundStyle(DS.Palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(2)
+
+            if showTelemetry {
+                if showFullTelemetry, let workers = primaryJob?.workersText, masterStatus.isActive {
+                    pillBadge(workers, icon: "square.grid.2x2")
+                }
+                if let cpu = totalCpuText {
+                    pillBadge(cpu, icon: "cpu")
+                }
+                if let rss = totalRssText {
+                    pillBadge(rss, icon: "memorychip")
+                }
+                if showFullTelemetry, let rate = primaryJob?.rateText, masterStatus.isActive {
+                    pillBadge(rate, icon: "gauge.with.dots.needle.67percent")
+                }
+                if let eta = aggregateEtaText {
+                    pillBadge(eta, icon: "hourglass", accent: DS.Palette.running)
+                } else if showFullTelemetry, let elapsed = aggregateElapsedText {
+                    pillBadge(elapsed, icon: "clock")
                 }
             }
 
-            // Full-width horizontal progress visualization bar
-            HStack(spacing: 8) {
-                SegmentedProgressTrack(
-                    fraction: overallFraction,
-                    isActive: !activeJobs.isEmpty,
-                    isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
-                    lanes: primaryJob?.progressLanes ?? []
-                )
-                .frame(height: 6)
+            Spacer(minLength: 4)
 
-                Text(overallProgressLabel)
+            if showFullTelemetry, let gate = primaryJob?.advisoryGate {
+                advisoryGatePill(gate)
+            }
+            if showTelemetry, let anomalies = primaryJob?.anomalies, !anomalies.isEmpty {
+                pillBadge("\(anomalies.count)", icon: "exclamationmark.triangle.fill", accent: DS.Palette.warning)
+            }
+
+            if displayJobs.count == 1, let job = primaryJob, job.isTerminal, let exit = job.exitCode {
+                Text("exit \(exit)")
                     .font(DS.Font.mono(9.5, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .lineLimit(1)
+                    .foregroundStyle(exit == 0 ? DS.Palette.success : DS.Palette.error)
+                    .fixedSize()
             }
 
-            // Compact live-ticking metrics strip (visible even when collapsed)
-            if !expanded && !stripMetrics.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(stripMetrics) { row in
-                        HStack(spacing: 4) {
-                            Text(row.key)
-                                .font(DS.Font.mono(8.5))
-                                .foregroundStyle(DS.Palette.textTertiary)
-                            Text(row.value)
-                                .font(DS.Font.mono(9.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(metricAccent(for: row))
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
+            SegmentedProgressTrack(
+                fraction: overallFraction,
+                isActive: !activeJobs.isEmpty,
+                isFailed: !failedJobs.isEmpty && activeJobs.isEmpty,
+                lanes: primaryJob?.progressLanes ?? []
+            )
+            .frame(width: trackWidth, height: 4)
+
+            Text(compactProgressLabel)
+                .font(DS.Font.mono(9.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(DS.Palette.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(DS.Palette.textSecondary)
+                .rotationEffect(.degrees(expanded ? 180 : 0))
         }
     }
 
@@ -393,11 +488,12 @@ struct ManagedJobsPanelView: View {
                 .font(DS.Font.mono(9))
                 .monospacedDigit()
         }
-        .foregroundStyle(accent ?? DS.Palette.textTertiary)
+        .foregroundStyle(accent ?? DS.Palette.textSecondary)
         .padding(.horizontal, 5)
         .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 4)
-            .fill((accent ?? DS.Palette.surface).opacity(accent != nil ? 0.12 : 0.85)))
+        .background(Capsule()
+            .fill((accent ?? Color.primary).opacity(accent != nil ? 0.14 : 0.06)))
+        .fixedSize()
     }
 
     private func stopButton(job: ManagedJob, action: @escaping () -> Void) -> some View {
@@ -410,10 +506,10 @@ struct ManagedJobsPanelView: View {
             }
             .foregroundStyle(DS.Palette.error)
             .padding(.horizontal, 6)
-            .frame(height: 19)
-            .background(RoundedRectangle(cornerRadius: 4)
-                .fill(DS.Palette.error.opacity(0.10)))
-            .contentShape(Rectangle())
+            .frame(height: 20)
+            .background(Capsule()
+                .fill(DS.Palette.error.opacity(0.12)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -430,6 +526,18 @@ struct ManagedJobsPanelView: View {
             let message = await onCancel(job)
             cancelling.remove(job.jobRef)
             cancelError = message
+        }
+    }
+}
+
+extension ManagedJobsPanelView where TrailingControls == EmptyView {
+    init(
+        jobs: [ManagedJob],
+        maxExpandedHeight: CGFloat = ManagedJobsPanelView<EmptyView>.maxExpandedListHeight,
+        onCancel: (@MainActor (ManagedJob) async -> String?)? = nil
+    ) {
+        self.init(jobs: jobs, maxExpandedHeight: maxExpandedHeight, onCancel: onCancel) {
+            EmptyView()
         }
     }
 }
@@ -593,10 +701,10 @@ private struct ManagedJobDetailCardView: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(DS.Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(DS.Palette.border.opacity(0.9), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(DS.Palette.surface.opacity(0.82)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 0.8))
     }
 
     // MARK: Fingerprint + Baseline delta strip

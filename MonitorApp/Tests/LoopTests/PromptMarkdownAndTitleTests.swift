@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Loop
 
@@ -64,5 +65,14 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         XCTAssertFalse(rendered.string.contains("# "))
         XCTAssertTrue(rendered.string.contains("Orion-MicroFM Stage 1"))
         XCTAssertTrue(rendered.string.contains("严格只读路径"))
+    }
+
+    func testManagedJobsPanelUnifiedBarGeometryAndExpandedHeightClamp() {
+        XCTAssertEqual(ManagedJobsPanelView<EmptyView>.barHeight, 32)
+        XCTAssertEqual(ManagedJobsPanelView<EmptyView>.cornerRadius, 16)
+        XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 0), 360)
+        XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 900), 360)
+        XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 600), 288)
+        XCTAssertEqual(ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: 240), 160)
     }
 }

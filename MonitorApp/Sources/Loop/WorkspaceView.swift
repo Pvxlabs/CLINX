@@ -280,7 +280,8 @@ struct WorkspaceCanvasView: View {
                                       side: .left,
                                       pane: tab.left,
                                       isFocused: tab.focusedSide == .left,
-                                      isSplit: tab.hasSplit)
+                                      isSplit: tab.hasSplit,
+                                      paneHeight: proxy.size.height)
                         .frame(width: widths.left)
                         .clipped()
                         .id(tab.left.id)
@@ -295,7 +296,8 @@ struct WorkspaceCanvasView: View {
                                           side: .right,
                                           pane: right,
                                           isFocused: tab.focusedSide == .right,
-                                          isSplit: true)
+                                          isSplit: true,
+                                          paneHeight: proxy.size.height)
                             .frame(width: widths.right)
                             .clipped()
                             .id(right.id)
@@ -384,6 +386,7 @@ struct WorkspacePaneView: View {
     let pane: WorkspacePane
     let isFocused: Bool
     let isSplit: Bool
+    let paneHeight: CGFloat
 
     @State private var infoOpen = false
     @State private var originDraft = ""
@@ -394,13 +397,15 @@ struct WorkspacePaneView: View {
          side: PaneSide,
          pane: WorkspacePane,
          isFocused: Bool,
-         isSplit: Bool) {
+         isSplit: Bool,
+         paneHeight: CGFloat = 720) {
         _store = ObservedObject(wrappedValue: store)
         _workspace = ObservedObject(wrappedValue: workspace)
         self.side = side
         self.pane = pane
         self.isFocused = isFocused
         self.isSplit = isSplit
+        self.paneHeight = paneHeight
     }
 
     @State private var geminiHovering = false
@@ -472,6 +477,28 @@ struct WorkspacePaneView: View {
         .glassEffect(.regular, in: .capsule)
     }
 
+    private func summaryControlButton(latest: ObservedTask, threadID: String) -> some View {
+        PaneFloatingIconButton(
+            systemName: "list.bullet",
+            iconSize: 12,
+            active: infoOpen,
+            help: "摘要 · Git 与 Worktree"
+        ) {
+            focusWithoutAnimation()
+            originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
+            infoOpen.toggle()
+        }
+        .nativeFloatingPopover(isPresented: $infoOpen, preferredEdge: .minY) {
+            TaskSummaryPopoverView(
+                latest: latest,
+                threadID: threadID,
+                originDraft: $originDraft,
+                onSaveOrigin: { turnMetaStore.setGeminiOrigin($0, for: threadID) },
+                onCopy: { copyToPasteboard($0) }
+            )
+        }
+    }
+
     private func topControlCluster(latest: ObservedTask) -> some View {
         let turns = store.conversationTurns(for: latest)
         let root = turns.first ?? latest
@@ -481,35 +508,32 @@ struct WorkspacePaneView: View {
             HStack(spacing: 8) {
                 if let originTitle = turnMetaStore.geminiOrigin(for: threadID) {
                     geminiButton(latest: latest, root: root, threadID: threadID,
-                                 turnCount: turns.count, originTitle: originTitle)
+                                 turnCount: turns.count, originTitle: originTitle,
+                                 embedded: false)
                 }
 
                 frostedControlPill {
-                    PaneFloatingIconButton(
-                        systemName: "list.bullet",
-                        iconSize: 12,
-                        active: infoOpen,
-                        help: "摘要 · Git 与 Worktree"
-                    ) {
-                        focusWithoutAnimation()
-                        originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
-                        infoOpen.toggle()
-                    }
-                    .nativeFloatingPopover(isPresented: $infoOpen, preferredEdge: .minY) {
-                        TaskSummaryPopoverView(
-                            latest: latest,
-                            threadID: threadID,
-                            originDraft: $originDraft,
-                            onSaveOrigin: { turnMetaStore.setGeminiOrigin($0, for: threadID) },
-                            onCopy: { copyToPasteboard($0) }
-                        )
-                    }
-
+                    summaryControlButton(latest: latest, threadID: threadID)
                     splitControlButtons
                 }
             }
         }
         .opacity(isDimmed ? 0.78 : 1.0)
+    }
+
+    @ViewBuilder
+    private func integratedTrailingControls(latest: ObservedTask) -> some View {
+        let turns = store.conversationTurns(for: latest)
+        let root = turns.first ?? latest
+        let threadID = store.threadIdentity(for: latest)
+
+        if let originTitle = turnMetaStore.geminiOrigin(for: threadID) {
+            geminiButton(latest: latest, root: root, threadID: threadID,
+                         turnCount: turns.count, originTitle: originTitle,
+                         embedded: true)
+        }
+        summaryControlButton(latest: latest, threadID: threadID)
+        splitControlButtons
     }
 
     @ViewBuilder
@@ -536,7 +560,8 @@ struct WorkspacePaneView: View {
                               root: ObservedTask,
                               threadID: String,
                               turnCount: Int,
-                              originTitle: String) -> some View {
+                              originTitle: String,
+                              embedded: Bool) -> some View {
         Button {
             GeminiDesktopBridge.handoff(rootTitle: root.titleText,
                                         latestTurn: latest,
@@ -547,20 +572,26 @@ struct WorkspacePaneView: View {
                 handoffFlash = false
             }
         } label: {
-            HStack(spacing: 4) {
+            let baseLabel = HStack(spacing: 4) {
                 Image(systemName: handoffFlash ? "checkmark" : "sparkles")
                     .font(.system(size: 10, weight: .regular))
                 Text(handoffFlash ? "已复制" : "回 Gemini")
                     .font(DS.Font.micro)
             }
             .foregroundStyle(handoffFlash ? DS.Palette.success : (geminiHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
-            .padding(.horizontal, 11)
-            .frame(height: 32)
+            .padding(.horizontal, embedded ? 8 : 11)
+            .frame(height: embedded ? 26 : 32)
             .background(
-                Capsule().fill(Color.primary.opacity(geminiHovering ? 0.07 : 0))
+                Capsule().fill(Color.primary.opacity(geminiHovering ? 0.08 : 0))
             )
-            .glassEffect(.regular.interactive(), in: .capsule)
             .contentShape(Capsule())
+
+            if embedded {
+                baseLabel
+            } else {
+                baseLabel
+                    .glassEffect(.regular.interactive(), in: .capsule)
+            }
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -633,90 +664,106 @@ struct WorkspacePaneView: View {
             return order.compactMap { byRef[$0] }
         }()
 
-        let hasTopBanners = latest.blocker != nil || !threadJobs.isEmpty
+        let hasRuntimeBar = !threadJobs.isEmpty
+        let hasStandaloneBlocker = latest.blocker != nil && !hasRuntimeBar
 
         return ZStack(alignment: .topTrailing) {
             VStack(spacing: 0) {
-                if hasTopBanners {
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(spacing: 8) {
-                            if let blocker = latest.blocker {
-                                BlockerPanelView(task: latest, status: latest.monitorStatus, blocker: blocker)
-                                    .saturation(isDimmed ? 0.35 : 1.0)
-                                    .opacity(isDimmed ? 0.50 : 1.0)
-                            }
-
-                            if !threadJobs.isEmpty {
-                                ManagedJobsPanelView(jobs: threadJobs, onCancel: { job in
-                                    let target = dispatch.targetForTask(latest)
-                                    let message = await ManagedJobCancellation.cancel(job, on: target)
-                                    await store.refresh()
-                                    return message
-                                })
+                if let blocker = latest.blocker {
+                    if hasRuntimeBar {
+                        BlockerPanelView(task: latest, status: latest.monitorStatus, blocker: blocker)
+                            .saturation(isDimmed ? 0.35 : 1.0)
+                            .opacity(isDimmed ? 0.50 : 1.0)
+                            .padding(.leading, 16)
+                            .padding(.trailing, 14)
+                            .padding(.top, 50)
+                            .padding(.bottom, 4)
+                    } else {
+                        HStack(alignment: .top, spacing: 10) {
+                            BlockerPanelView(task: latest, status: latest.monitorStatus, blocker: blocker)
                                 .saturation(isDimmed ? 0.35 : 1.0)
                                 .opacity(isDimmed ? 0.50 : 1.0)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity)
 
-                        topControlCluster(latest: latest)
+                            topControlCluster(latest: latest)
+                        }
+                        .padding(.leading, 16)
+                        .padding(.trailing, 14)
+                        .padding(.top, 10)
+                        .padding(.bottom, 4)
                     }
-                    .padding(.leading, 16)
-                    .padding(.trailing, 14)
-                    .padding(.top, 10)
-                    .padding(.bottom, 4)
                 }
 
                 if let id = latest.observationId {
                     ObservationActivityView(observationID: id, service: store.observationService)
                         .id(store.activitySource + id)
                 } else {
-                ActivityView(
-                    turns: turns,
-                    threadIdentity: threadID,
-                    service: store.activityService,
-                    turnMetaRevision: turnMetaStore.revision,
-                    pendingFollowUp: turnMetaStore.pendingFollowUp,
-                    onAnswerQuestion: { task, input in
-                        let target = ConversationTurnStore.shared.resolveTarget(for: task)
-                        _ = try await DispatchClient.sendInput(target: target, taskRef: task.taskRef, input: input)
-                        store.wakePolling()
-                        await store.refresh()
-                    },
-                    onSendFollowUp: { turn, answer in
-                        if let ref = await dispatch.submitFollowUpReference(
-                            task: turn,
-                            threadIdentity: threadID,
-                            prompt: answer,
-                            monitor: store
-                        ) {
-                            workspace.openCreatedTask(ref, side: side, store: store)
-                        }
-                    },
-                    onRetryTurn: { turn in
-                        Task {
-                            if let ref = await dispatch.retryTurn(turn, threadIdentity: threadID, monitor: store) {
+                    ActivityView(
+                        turns: turns,
+                        threadIdentity: threadID,
+                        service: store.activityService,
+                        turnMetaRevision: turnMetaStore.revision,
+                        pendingFollowUp: turnMetaStore.pendingFollowUp,
+                        onAnswerQuestion: { task, input in
+                            let target = ConversationTurnStore.shared.resolveTarget(for: task)
+                            _ = try await DispatchClient.sendInput(target: target, taskRef: task.taskRef, input: input)
+                            store.wakePolling()
+                            await store.refresh()
+                        },
+                        onSendFollowUp: { turn, answer in
+                            if let ref = await dispatch.submitFollowUpReference(
+                                task: turn,
+                                threadIdentity: threadID,
+                                prompt: answer,
+                                monitor: store
+                            ) {
                                 workspace.openCreatedTask(ref, side: side, store: store)
                             }
+                        },
+                        onRetryTurn: { turn in
+                            Task {
+                                if let ref = await dispatch.retryTurn(turn, threadIdentity: threadID, monitor: store) {
+                                    workspace.openCreatedTask(ref, side: side, store: store)
+                                }
+                            }
                         }
-                    }
+                    )
+                    .equatable()
+                    .id(store.activitySource + "::" + threadID)
+                }
+
+                PaneComposerView(
+                    store: store,
+                    targetTask: latest,
+                    onTaskCreated: { ref in
+                        workspace.openCreatedTask(ref, side: side, store: store)
+                    },
+                    onFocus: { workspace.focus(side) }
                 )
-                .equatable()
-                .id(store.activitySource + "::" + threadID)
+                .id(threadID)
             }
 
-            PaneComposerView(
-                store: store,
-                targetTask: latest,
-                onTaskCreated: { ref in
-                    workspace.openCreatedTask(ref, side: side, store: store)
-                },
-                onFocus: { workspace.focus(side) }
-            )
-            .id(threadID)
-            }
-
-            if !hasTopBanners {
+            if hasRuntimeBar {
+                GlassEffectContainer(spacing: 8) {
+                    ManagedJobsPanelView(
+                        jobs: threadJobs,
+                        maxExpandedHeight: ManagedJobsPanelView<EmptyView>.clampedExpandedHeight(forPaneHeight: paneHeight),
+                        onCancel: { job in
+                            let target = dispatch.targetForTask(latest)
+                            let message = await ManagedJobCancellation.cancel(job, on: target)
+                            await store.refresh()
+                            return message
+                        }
+                    ) {
+                        integratedTrailingControls(latest: latest)
+                    }
+                }
+                .saturation(isDimmed ? 0.55 : 1.0)
+                .opacity(isDimmed ? 0.78 : 1.0)
+                .padding(.top, 10)
+                .padding(.horizontal, 14)
+                .zIndex(10)
+            } else if !hasStandaloneBlocker {
                 topControlCluster(latest: latest)
                     .padding(.top, 10)
                     .padding(.trailing, 14)
