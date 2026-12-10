@@ -305,6 +305,13 @@ fn is_excluded_wrapper_or_provider(exe_base: &str, argv: &[String]) -> bool {
     ) {
         return true;
     }
+    if lower.ends_with("-mcp")
+        || lower.contains("_mcp")
+        || argv.get(1).is_some_and(|a| a.eq_ignore_ascii_case("mcp"))
+        || argv.iter().any(|a| a.contains("mcp-server") || a == "--mcp")
+    {
+        return true;
+    }
     if (lower == "python" || lower == "python3" || lower.starts_with("python3."))
         && argv.get(1).is_some_and(|a| a == "-c" || a == "-")
     {

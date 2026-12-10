@@ -627,20 +627,31 @@ pub fn synthesize_flywheel_or_dir_telemetry(
 
     if let Some(raw_steps) = status_val.as_ref().and_then(|v| v.get("steps")).and_then(Value::as_object) {
         total_stages = stage_catalog.len();
+        let mut active_running_ts: Option<String> = None;
         for (prefix, label) in stage_catalog {
             let matched = raw_steps.iter().find(|(k, _)| k.as_str() == prefix || k.starts_with(prefix));
-            let (raw_state, elapsed_sec, detail) = match matched {
+            let (mut raw_state, mut elapsed_sec, detail, step_ts) = match matched {
                 Some((_, v)) => {
                     let st = v.get("state").and_then(Value::as_str).unwrap_or("pending").to_ascii_lowercase();
                     let det = v.get("detail").and_then(Value::as_object);
                     let el = det.and_then(|d| d.get("total_elapsed_sec").or_else(|| d.get("elapsed_sec"))).and_then(Value::as_f64);
-                    (st, el, det)
+                    let ts = v.get("updated_at_utc").and_then(Value::as_str).map(str::to_owned);
+                    (st, el, det, ts)
                 }
                 None => {
-                    let inf = if verdict_val.is_some() && prefix == "03_colab_train" { "done" } else { "pending" };
-                    (inf.to_owned(), None, None)
+                    let inf = if verdict_val.is_some() && prefix == "03_colab_train" && active_running_ts.is_none() { "done" } else { "pending" };
+                    (inf.to_owned(), None, None, None)
                 }
             };
+            if matches!(raw_state.as_str(), "running" | "in_progress") {
+                active_running_ts = step_ts.clone().or_else(|| Some(String::new()));
+            } else if let Some(ref run_ts) = active_running_ts
+                && matches!(raw_state.as_str(), "done" | "completed")
+                && (run_ts.is_empty() || step_ts.as_deref().unwrap_or("") < run_ts.as_str())
+            {
+                raw_state = "queued".to_owned();
+                elapsed_sec = None;
+            }
             if let Some(det) = detail {
                 if let Some(fills) = det.get("fills_total").and_then(Value::as_i64) {
                     metrics_map.insert("live_fills".into(), json!(fills));
