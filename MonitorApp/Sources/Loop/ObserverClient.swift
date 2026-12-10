@@ -869,23 +869,36 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         return value
     }
     public static let activityPageLimit = 600
+    private var compactActivityUnsupported = false
 
     public func activity(_ ref: String, execution: String, after: String?, before: String?) async throws -> ActivityPage {
         guard after == nil || before == nil else { throw MonitorError.invalidEndpoint }
-        var query = [
-            URLQueryItem(name: "execution_ref", value: try checkedRef(execution)),
+        let checkedTaskRef = try checkedRef(ref)
+        let checkedExecRef = try checkedRef(execution)
+        var baseQuery = [
+            URLQueryItem(name: "execution_ref", value: checkedExecRef),
             URLQueryItem(name: "limit", value: String(Self.activityPageLimit)),
-            URLQueryItem(name: "compact", value: "1"),
         ]
         for (key, value) in [("after", after), ("before", before)] {
             if let value {
                 guard !value.isEmpty, value.count <= 1024,
                       value.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
                 else { throw MonitorError.invalidEndpoint }
-                query.append(URLQueryItem(name: key, value: value))
+                baseQuery.append(URLQueryItem(name: key, value: value))
             }
         }
-        let page: ActivityPage = try await get("v1/tasks/" + checkedRef(ref) + "/activity", query: query)
+        let path = "v1/tasks/" + checkedTaskRef + "/activity"
+        let page: ActivityPage
+        if !compactActivityUnsupported {
+            do {
+                page = try await get(path, query: baseQuery + [URLQueryItem(name: "compact", value: "1")])
+            } catch MonitorError.server(400) {
+                compactActivityUnsupported = true
+                page = try await get(path, query: baseQuery)
+            }
+        } else {
+            page = try await get(path, query: baseQuery)
+        }
         guard page.schemaVersion == "1", page.taskRef == ref, page.executionRef == execution,
               page.source == "CODEX_NATIVE_HISTORY", ["AVAILABLE", "UNAVAILABLE"].contains(page.availability),
               page.items.count <= Self.activityPageLimit, page.items.allSatisfy({

@@ -336,6 +336,23 @@ fn activity_projects_running_events_and_paginates() {
     assert_eq!(full_page["has_more"], false);
     assert!(full_page["older_cursor"].is_null());
 
+    // `compact=1` through `observer_http` drops superseded thinking/tool steps while keeping prose & result.
+    let compact_path = format!("{base}?execution_ref={execution_ref}&limit=600&compact=1");
+    let (status, body) = request(port, "GET", &compact_path, Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let compact_page = body_json(&body);
+    let compact_items = compact_page["items"].as_array().unwrap();
+    assert_eq!(compact_items.len(), 4, "{compact_items:?}");
+    let compact_texts = compact_items
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(!compact_texts.iter().any(|t| t.contains("Thinking")));
+    assert!(!compact_texts.iter().any(|t| t.contains("Read")));
+    assert!(!compact_texts.iter().any(|t| t.contains("Tool result")));
+    assert!(compact_texts.iter().any(|t| t.contains("Implemented the fix.")));
+    assert_eq!(compact_items.last().unwrap()["text"], "Done.");
+
     store
         .finish(
             &task.task_ref,
