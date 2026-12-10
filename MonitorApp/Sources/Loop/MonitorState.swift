@@ -94,7 +94,13 @@ private struct ConversationThreadRecord {
     /// Chronological turns from oldest (`Turn 1`) to newest (`Turn N`).
     let turns: [ObservedTask]
     var rootTurn: ObservedTask { turns.first! }
-    var latestTurn: ObservedTask { turns.last! }
+    /// A thread with any still-live turn is a running thread: the sidebar row
+    /// must read Running and live in the Running group, even when a later turn
+    /// is momentarily waiting for input or a retry.
+    var latestTurn: ObservedTask {
+        if let live = turns.last(where: \.isLiveTurn) { return live }
+        return turns.last!
+    }
 }
 
 @MainActor
@@ -281,7 +287,11 @@ final class MonitorStore: ObservableObject {
             }
         }
 
-        let mergedAll = Self.merge(active + recent).filter {
+        // Drop old terminal snapshots of an execution the active page reports
+        // live right now. The 30s recent cache otherwise keeps painting the
+        // previous COMPLETED/FAILED snapshot over the new RUNNING one.
+        let recentForMerge = Self.dropSupersededRecent(active: active, recent: recent)
+        let mergedAll = Self.merge(active + recentForMerge).filter {
             !NetworkObservationAdapter.supersedesAdoption($0, observations: networkObservations)
         }
 
@@ -554,6 +564,62 @@ final class MonitorStore: ObservableObject {
         return cachedThreadIndex
     }
 
+    /// Remove `recent` rows that describe the *same execution* the active page
+    /// already reports as live, when the recent snapshot is not newer. The
+    /// active page (2s polling) is authoritative for that identity; a stale
+    /// terminal entry from the 30s recent cache must not be merged back over
+    /// it. A genuinely different historical attempt keeps its own row.
+    private static func dropSupersededRecent(active: [ObservedTask], recent: [ObservedTask]) -> [ObservedTask] {
+        var liveByIdentity: [String: ObservedTask] = [:]
+        for task in active where task.isLiveTurn {
+            if let existing = liveByIdentity[task.executionIdentity] {
+                if attemptDate(task) > attemptDate(existing) {
+                    liveByIdentity[task.executionIdentity] = task
+                }
+            } else {
+                liveByIdentity[task.executionIdentity] = task
+            }
+        }
+        guard !liveByIdentity.isEmpty else { return recent }
+        return recent.filter { row in
+            guard let live = liveByIdentity[row.executionIdentity] else { return true }
+            return attemptDate(row) > attemptDate(live)
+        }
+    }
+
+    /// Pick the snapshot that should represent a managed `taskRef` when several
+    /// execution attempts are present. Live work wins, then the newest business
+    /// timestamp, then the lexicographically newest execution ref. The managed
+    /// `jobs` detail is preserved from whichever snapshot carried it.
+    private static func preferFreshestAttempt(_ lhs: ObservedTask, _ rhs: ObservedTask) -> ObservedTask {
+        let chosen: ObservedTask
+        if lhs.executionIdentity == rhs.executionIdentity {
+            chosen = merge([lhs, rhs])[0]
+        } else if lhs.isLiveTurn != rhs.isLiveTurn {
+            chosen = rhs.isLiveTurn ? rhs : lhs
+        } else {
+            let lhsDate = attemptDate(lhs)
+            let rhsDate = attemptDate(rhs)
+            if lhsDate != rhsDate {
+                chosen = rhsDate > lhsDate ? rhs : lhs
+            } else {
+                chosen = (rhs.executionRef ?? "") > (lhs.executionRef ?? "") ? rhs : lhs
+            }
+        }
+        if chosen.jobs.isEmpty {
+            let other = chosen.executionIdentity == lhs.executionIdentity ? rhs : lhs
+            if !other.jobs.isEmpty { return chosen.withJobs(other.jobs) }
+        }
+        return chosen
+    }
+
+    private static func attemptDate(_ task: ObservedTask) -> Date {
+        TimestampParser.date(from: task.timestamps.updatedAt)
+            ?? TimestampParser.date(from: task.timestamps.startedAt)
+            ?? task.startedDate
+            ?? .distantPast
+    }
+
     private static func buildConversationThreads(from tasks: [ObservedTask]) -> (
         threads: [ConversationThreadRecord],
         byIdentity: [String: ConversationThreadRecord],
@@ -568,9 +634,11 @@ final class MonitorStore: ObservableObject {
                 let id = "ext:\(task.executionIdentity)"
                 singleThreads.append(ConversationThreadRecord(id: id, turns: [task]))
             } else {
-                // If multiple execution attempts exist for the same managed taskRef, keep the freshest one for turn rendering
+                // Multiple execution attempts share one taskRef. Keep the
+                // freshest one for turn rendering; a failed earlier attempt
+                // must never shadow the attempt that is currently running.
                 if let existingIdx = managedIndexByRef[task.taskRef] {
-                    managed[existingIdx] = merge([managed[existingIdx], task])[0]
+                    managed[existingIdx] = preferFreshestAttempt(managed[existingIdx], task)
                 } else {
                     managedIndexByRef[task.taskRef] = managed.count
                     managed.append(task)
@@ -1899,15 +1967,22 @@ final class MonitorStore: ObservableObject {
         if (candidate.observationId != nil) != (current.observationId != nil) {
             return candidate.observationId != nil
         }
-        // Request observation time is not execution progress. A later GET can still
-        // contain an old RUNNING snapshot; an exact canonical terminal wins in either order.
+        // Business time first: request observation time is not execution
+        // progress, but `updatedAt` is written whenever the task actually moved.
+        // A RUNNING snapshot with a newer `updatedAt` must beat an older
+        // terminal snapshot — not the other way around.
+        let candidateUpdated = TimestampParser.date(from: candidate.timestamps.updatedAt)
+        let currentUpdated = TimestampParser.date(from: current.timestamps.updatedAt)
+        if let candidateUpdated, let currentUpdated, candidateUpdated != currentUpdated {
+            return candidateUpdated > currentUpdated
+        }
+        // Same (or missing) `updatedAt`: an exact canonical terminal state wins
+        // over a running snapshot that raced in afterward, so a finished
+        // execution never rolls back to Running.
         if candidate.executionRef != nil {
             if candidate.hasCanonicalTerminalState && current.monitorStatus == .running { return true }
             if current.hasCanonicalTerminalState && candidate.monitorStatus == .running { return false }
         }
-        if let candidateUpdated = TimestampParser.date(from: candidate.timestamps.updatedAt),
-           let currentUpdated = TimestampParser.date(from: current.timestamps.updatedAt),
-           candidateUpdated != currentUpdated { return candidateUpdated > currentUpdated }
         let candidateObserved = TimestampParser.date(from: candidate.timestamps.observedAt)
         let currentObserved = TimestampParser.date(from: current.timestamps.observedAt)
         if let candidateObserved, let currentObserved, candidateObserved != currentObserved {

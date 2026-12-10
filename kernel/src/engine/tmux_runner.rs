@@ -8,8 +8,8 @@
 
 use crate::{
     engine::{
-        EngineConfig, Result, Store, agy_hooks, model, model::TaskRow, runner, store::Finish, tmux,
-        transcript,
+        EngineConfig, Result, Store, agy_hooks, job_watcher, model, model::TaskRow, runner,
+        store::Finish, tmux, transcript,
     },
     provider_adapter::NormalizedEvent,
 };
@@ -149,6 +149,21 @@ pub fn ensure_claude_workspace_trusted(
 }
 
 const POLL: Duration = Duration::from_millis(250);
+
+/// A turn that ended while Claude Code still had `run_in_background` tasks is
+/// parked, not completed. If the matching `<task-notification>` never arrives
+/// and no adopted job is alive, finish after this grace so the task cannot hang
+/// forever on a lost notification. It tracks the idle watchdog (bounded to
+/// 2–60 minutes) so a genuinely long background command is never cut short.
+fn bg_notification_grace(config: &EngineConfig) -> Duration {
+    let configured = config.tmux_idle_timeout_s;
+    Duration::from_secs(if configured == 0 {
+        1_800
+    } else {
+        configured.clamp(120, 3_600)
+    })
+}
+
 const READY_DEADLINE: Duration = Duration::from_secs(30);
 /// The interactive screen must stay stable this long before the prompt paste.
 const READY_STABLE: Duration = Duration::from_millis(500);
@@ -814,6 +829,9 @@ fn run_claude(
     // re-parked until a *different* question id appears.
     let mut question_seen: Option<String> = None;
     let mut question_dismissed = false;
+    // Set when `end_turn` arrives while the provider still has background
+    // tasks; the same loop keeps watching for the completion notification.
+    let mut bg_pending_since: Option<Instant> = None;
 
     let terminal = loop {
         if !injected {
@@ -925,6 +943,11 @@ fn run_claude(
             if !batch.events.is_empty() {
                 let _ = store.touch(&task.task_ref);
             }
+            // A `<task-notification>` (or any new provider record) woke the
+            // session: the parked task is running again.
+            if bg_pending_since.take().is_some() {
+                let _ = store.set_stage(&task.task_ref, "RUNNING");
+            }
         }
 
         // An `AskUserQuestion` tool call parks the task on a human. The turn has
@@ -973,10 +996,33 @@ fn run_claude(
                 text = tmux::capture(&config.tmux_bin, session).unwrap_or_default();
                 source = "screen";
             }
-            break Terminal::Completed {
-                result_text: text,
-                source,
-            };
+            match settle_completed_turn(store, task, execution_ref, &tailer, text, source)? {
+                CompletedTurn::Finish(terminal) => break terminal,
+                CompletedTurn::WaitingJobs => return Ok(()),
+                CompletedTurn::ParkedBackground => {
+                    // Keep watching the same provider session. The completion
+                    // notification will produce another turn; only a final
+                    // `end_turn` with nothing pending may finish the task.
+                    last_activity = Instant::now();
+                    bg_pending_since.get_or_insert_with(Instant::now);
+                }
+            }
+        }
+
+        if let Some(since) = bg_pending_since {
+            // The turn is parked on provider background work. Refresh the idle
+            // clock so `PROVIDER_STALLED` never fires, and use the safety grace
+            // only when no adopted job is alive any more.
+            last_activity = Instant::now();
+            if !store.has_active_jobs(&task.task_ref).unwrap_or(false)
+                && since.elapsed() >= bg_notification_grace(config)
+            {
+                let text = tailer.last_text().unwrap_or("").to_owned();
+                break Terminal::Completed {
+                    result_text: text,
+                    source: "transcript",
+                };
+            }
         }
 
         if pane_is_dead(&config.tmux_bin, session) {
@@ -1060,6 +1106,9 @@ fn run_claude(
             error_message: Some(runner::bounded_text(&message)),
         },
     };
+    if finish.state == model::TASK_COMPLETED {
+        let _ = job_watcher::adopt_immediate_for_task(store, &task.task_ref);
+    }
     if finish.state == model::TASK_COMPLETED && store.has_active_jobs(&task.task_ref)? {
         store.set_waiting_jobs(&task.task_ref, execution_ref)?;
         return Ok(());
@@ -1720,6 +1769,7 @@ fn reattach_claude(
     if probe.poll(&config.transcript_root).is_ok()
         && probe.last_end_turn()
         && !probe.pending_tool_use()
+        && !probe.has_pending_bg_tasks()
     {
         let text = probe.last_text().unwrap_or_default().to_owned();
         let _ = tmux::set_option(
@@ -1739,13 +1789,17 @@ fn reattach_claude(
         );
     }
 
+    let pending_bg_after_restart = probe.has_pending_bg_tasks();
     let mut tailer = transcript::Tailer::new(&session_id);
     tailer.start_offset(&config.transcript_root);
+    tailer.inherit_pending_bg_tasks(&probe);
     let mut cancel_sent = false;
     let mut cancel_deadline: Option<Instant> = None;
     let mut last_activity = Instant::now();
     let mut question_seen: Option<String> = None;
     let mut question_dismissed = false;
+    let mut bg_pending_since: Option<Instant> =
+        pending_bg_after_restart.then(Instant::now);
 
     let terminal = loop {
         if !cancel_sent && store.is_cancel_requested(&task.task_ref)? {
@@ -1777,6 +1831,11 @@ fn reattach_claude(
             }
             if !batch.events.is_empty() {
                 let _ = store.touch(&task.task_ref);
+            }
+            // A `<task-notification>` (or any new provider record) woke the
+            // session: the parked task is running again.
+            if bg_pending_since.take().is_some() {
+                let _ = store.set_stage(&task.task_ref, "RUNNING");
             }
         }
 
@@ -1818,10 +1877,33 @@ fn reattach_claude(
                 text = tmux::capture(&config.tmux_bin, session).unwrap_or_default();
                 source = "screen";
             }
-            break Terminal::Completed {
-                result_text: text,
-                source,
-            };
+            match settle_completed_turn(store, task, execution_ref, &tailer, text, source)? {
+                CompletedTurn::Finish(terminal) => break terminal,
+                CompletedTurn::WaitingJobs => return Ok(()),
+                CompletedTurn::ParkedBackground => {
+                    // Keep watching the same provider session. The completion
+                    // notification will produce another turn; only a final
+                    // `end_turn` with nothing pending may finish the task.
+                    last_activity = Instant::now();
+                    bg_pending_since.get_or_insert_with(Instant::now);
+                }
+            }
+        }
+
+        if let Some(since) = bg_pending_since {
+            // The turn is parked on provider background work. Refresh the idle
+            // clock so `PROVIDER_STALLED` never fires, and use the safety grace
+            // only when no adopted job is alive any more.
+            last_activity = Instant::now();
+            if !store.has_active_jobs(&task.task_ref).unwrap_or(false)
+                && since.elapsed() >= bg_notification_grace(config)
+            {
+                let text = tailer.last_text().unwrap_or("").to_owned();
+                break Terminal::Completed {
+                    result_text: text,
+                    source: "transcript",
+                };
+            }
         }
 
         if pane_is_dead(&config.tmux_bin, session) {
@@ -2122,6 +2204,46 @@ fn reattach_agy(
     finish_terminal(store, task, execution_ref, terminal)
 }
 
+/// Outcome of a provider `end_turn` after checking for live background work.
+enum CompletedTurn {
+    /// The provider still owns `run_in_background` tasks. Stay in the same
+    /// watcher loop; the completion notification resumes the session.
+    ParkedBackground,
+    /// Managed jobs own the task: the execution is parked at `WAITING_JOBS`
+    /// and the job watcher queues the follow-up attempt.
+    WaitingJobs,
+    /// Nothing is alive; the turn really finished.
+    Finish(Terminal),
+}
+
+/// Decide what an `end_turn` means by synchronously probing for background
+/// work. The job sampler's 8-second adoption gate is intentionally bypassed:
+/// a freshly launched `Bash(run_in_background: true)` command is usually only
+/// 1–3 seconds old, and finalizing the task here is exactly the split-brain
+/// this function exists to prevent.
+fn settle_completed_turn(
+    store: &Store,
+    task: &TaskRow,
+    execution_ref: &str,
+    tailer: &transcript::Tailer,
+    result_text: String,
+    source: &'static str,
+) -> Result<CompletedTurn> {
+    let _ = job_watcher::adopt_immediate_for_task(store, &task.task_ref);
+    if tailer.has_pending_bg_tasks() {
+        store.set_stage(&task.task_ref, model::STAGE_WAITING_JOBS)?;
+        return Ok(CompletedTurn::ParkedBackground);
+    }
+    if store.has_active_jobs(&task.task_ref)? {
+        store.set_waiting_jobs(&task.task_ref, execution_ref)?;
+        return Ok(CompletedTurn::WaitingJobs);
+    }
+    Ok(CompletedTurn::Finish(Terminal::Completed {
+        result_text,
+        source,
+    }))
+}
+
 fn finish_terminal(
     store: &Store,
     task: &TaskRow,
@@ -2168,6 +2290,12 @@ fn finish_terminal(
             error_message: Some(runner::bounded_text(&message)),
         },
     };
+    if finish.state == model::TASK_COMPLETED {
+        // The agy/reattach paths never see the Claude transcript directly;
+        // probe synchronously so a freshly launched workload is still parked
+        // instead of being finalized with the task.
+        let _ = job_watcher::adopt_immediate_for_task(store, &task.task_ref);
+    }
     if finish.state == model::TASK_COMPLETED && store.has_active_jobs(&task.task_ref)? {
         store.set_waiting_jobs(&task.task_ref, execution_ref)?;
         return Ok(());
@@ -2606,5 +2734,98 @@ mod tests {
         ));
         assert!(help_supports_resume("  -r, --resume [value]  Resume"));
         assert!(!help_supports_resume("  --print  Run one prompt"));
+    }
+
+    /// `end_turn` after `Bash(run_in_background: true)` is a phase summary, not
+    /// task completion. The runner must park the task (state RUNNING, stage
+    /// WAITING_JOBS) and keep the same execution alive for the notification.
+    #[test]
+    fn end_turn_with_a_pending_background_task_parks_instead_of_completing() {
+        use crate::engine::store::SubmitRequest;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+        let task = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "start a replay in the background".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+
+        let session = "dddddddd-eeee-4fff-8000-111111111111";
+        let path = dir.path().join("proj").join(format!("{session}.jsonl"));
+        transcript::append(
+            &path,
+            &[
+                serde_json::json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_bg",
+                            "name": "Bash",
+                            "input": {"command": "hft-replay run", "run_in_background": true}
+                        }],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                serde_json::json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_bg",
+                            "content": "Command running in background with ID: bash_1"
+                        }]
+                    }
+                }),
+                serde_json::json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{"type": "text", "text": "Started the replay."}],
+                        "stop_reason": "end_turn"
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+        let mut tailer = transcript::Tailer::new(session);
+        let batch = tailer.poll(dir.path()).unwrap();
+        assert!(batch.end_turn);
+        assert!(tailer.has_pending_bg_tasks());
+
+        let outcome = settle_completed_turn(
+            &store,
+            &task,
+            "exe_1",
+            &tailer,
+            "Started the replay.".into(),
+            "transcript",
+        )
+        .unwrap();
+        assert!(matches!(outcome, CompletedTurn::ParkedBackground));
+
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(row.state, model::TASK_RUNNING);
+        assert_eq!(row.stage, model::STAGE_WAITING_JOBS);
+        assert!(row.completed_at.is_none());
+        let execution = store.latest_execution(&task.task_ref).unwrap().unwrap();
+        assert!(
+            matches!(execution.state.as_str(), "STARTING" | "RUNNING"),
+            "the execution must stay live while the background task runs, got {}",
+            execution.state
+        );
     }
 }

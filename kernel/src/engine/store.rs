@@ -2056,10 +2056,12 @@ impl Store {
                  WHERE task_ref = ?2",
                 params![now, task_ref],
             ))?;
+            // A manual turn typed into the live pane is new work on the same
+            // task. Clear any historical `FAILED` on the newest attempt so the
+            // read projection cannot paint the running task red.
             db(transaction.execute(
                 "UPDATE executions SET state = 'COMPLETED', error_code = NULL \
                  WHERE task_ref = ?1 AND state = 'FAILED' \
-                   AND error_code = 'ENGINE_RESTARTED' \
                    AND attempt = (SELECT MAX(attempt) FROM executions WHERE task_ref = ?1)",
                 params![task_ref],
             ))?;
@@ -3635,6 +3637,68 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Move a `RUNNING` task between non-terminal stages without touching its
+    /// execution or terminal fields.
+    ///
+    /// Used when a provider turn ended but its background work is still alive:
+    /// the task is parked at `stage = WAITING_JOBS` while the *same* execution
+    /// keeps watching the transcript, and returns to `stage = RUNNING` when the
+    /// `<task-notification>` resumes the session. `state` stays `RUNNING` so
+    /// admission, workspace exclusion and every read projection stay truthful.
+    pub fn set_stage(&self, task_ref: &str, stage: &str) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET stage = ?1, updated_at = ?2, last_progress_at = ?2 \
+             WHERE task_ref = ?3 AND state = 'RUNNING' AND stage <> ?1",
+            params![stage, now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.stage_changed",
+                "exact",
+                Some(&now),
+                &json!({"stage": stage}),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
+    }
+
+    /// Promote a `COMPLETED` managed tmux task back to `RUNNING` /
+    /// `WAITING_JOBS` when the job watcher adopts a live workload that still
+    /// belongs to it. Without this the sidebar keeps the green check while a
+    /// background job is visibly running.
+    pub fn reopen_for_jobs(&self, task_ref: &str) -> Result<bool> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET state = 'RUNNING', stage = 'WAITING_JOBS', completed_at = NULL, \
+             updated_at = ?1, last_progress_at = ?1, error_code = NULL, error_message = NULL, \
+             retry_required = 0, result_status = NULL \
+             WHERE task_ref = ?2 AND state = 'COMPLETED' AND execution_mode = 'tmux'",
+            params![now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.reopened_for_jobs",
+                "exact",
+                Some(&now),
+                &json!({"reason": "ACTIVE_JOB_ADOPTED"}),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
+    }
+
     /// Continue a `WAITING_JOBS` task once every job has reached a terminal
     /// state. The same `task_ref` is re-queued for `attempt + 1` and the
     /// structured job summary is appended to `effective_prompt`.
@@ -3865,6 +3929,20 @@ impl Store {
                 .map_err(|_| "ENGINE_STORE_UNAVAILABLE".to_string())?
         };
         for task_ref in &waiting {
+            // A provider-side background task parks the turn at WAITING_JOBS
+            // while its execution is still RUNNING (same tmux session keeps
+            // watching). Step 4 verifies the live pane/pid and preserves it;
+            // failing it here would kill a turn that is merely waiting for a
+            // `<task-notification>`.
+            let live_execution: bool = db(transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM executions WHERE task_ref = ?1 \
+                   AND state IN ('STARTING','RUNNING'))",
+                params![task_ref],
+                |row| row.get(0),
+            ))?;
+            if live_execution {
+                continue;
+            }
             let (live, jobs) = live_task_jobs_in_tx(&transaction, task_ref)?;
             if live {
                 db(transaction.execute(

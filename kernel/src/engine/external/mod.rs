@@ -51,6 +51,16 @@ enum Reader {
 }
 
 impl Reader {
+    /// Provider-side background work that has not been notified yet. Only the
+    /// Claude transcript carries this signal; codex/agy sessions report it
+    /// through their own stop hooks.
+    fn has_pending_bg_tasks(&self) -> bool {
+        match self {
+            Reader::Claude(tailer) => tailer.has_pending_bg_tasks(),
+            Reader::Codex(_) | Reader::Agy(_) => false,
+        }
+    }
+
     fn poll(&mut self, config: &EngineConfig) -> Result<Poll> {
         match self {
             Reader::Claude(tailer) => {
@@ -340,7 +350,13 @@ fn observe_post_completion_tmux(
         if !live_sessions.contains(row.tmux_session.as_str()) {
             tailers.managed.remove(&row.task_ref);
             if row.state == model::TASK_RUNNING {
-                store.set_manual_tmux_state(&row.task_ref, false, None)?;
+                // A detached managed job still owns the task even after the
+                // pane disappeared; the job watcher resumes it on completion.
+                if store.has_active_jobs(&row.task_ref).unwrap_or(false) {
+                    store.set_stage(&row.task_ref, model::STAGE_WAITING_JOBS)?;
+                } else {
+                    store.set_manual_tmux_state(&row.task_ref, false, None)?;
+                }
             }
             continue;
         }
@@ -348,6 +364,7 @@ fn observe_post_completion_tmux(
             continue;
         };
         let poll = reader.poll(config)?;
+        let pending_bg = reader.has_pending_bg_tasks();
         if poll.grew {
             for event in &poll.events {
                 let kind = normalize_kind(&event.kind);
@@ -400,9 +417,26 @@ fn observe_post_completion_tmux(
             }
             _ => false,
         };
-        if is_running && row.state != model::TASK_RUNNING {
-            store.set_manual_tmux_state(&row.task_ref, true, poll.last_text.as_deref())?;
-        } else if !is_running && row.state == model::TASK_RUNNING {
+        // An idle transcript is not proof the turn is over: a managed job or a
+        // provider-side background task still owns the task. Never flip such a
+        // row back to `COMPLETED` in the gap between two turns.
+        let has_live_work =
+            store.has_active_jobs(&row.task_ref).unwrap_or(false) || pending_bg;
+        if is_running || has_live_work {
+            if row.state != model::TASK_RUNNING {
+                store.set_manual_tmux_state(&row.task_ref, true, poll.last_text.as_deref())?;
+            }
+            // Never erase a pending operator question: `WAITING_INPUT` is the
+            // stage that keeps the task parked on a human.
+            if row.stage != model::STAGE_WAITING_INPUT {
+                let stage = if is_running {
+                    "RUNNING"
+                } else {
+                    model::STAGE_WAITING_JOBS
+                };
+                store.set_stage(&row.task_ref, stage)?;
+            }
+        } else if row.state == model::TASK_RUNNING {
             store.set_manual_tmux_state(&row.task_ref, false, poll.last_text.as_deref())?;
         }
     }
@@ -608,4 +642,117 @@ fn rfc3339(unix: u64) -> String {
     }
     chrono::DateTime::<chrono::Utc>::from(std::time::UNIX_EPOCH + Duration::from_secs(unix))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::store::{Finish, JobRegistration, SubmitRequest};
+
+    fn fixture() -> (tempfile::TempDir, Store, EngineConfig) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+        let config = EngineConfig::for_tests(
+            dir.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "claude".into(),
+            "agy".into(),
+        );
+        (dir, store, config)
+    }
+
+    fn completed_tmux_task(store: &Store, dir: &std::path::Path) -> model::TaskRow {
+        let task = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.display().to_string(),
+                prompt: "manual turn".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        store.set_provider_handle("exe_1", "conv-fixture").unwrap();
+        store
+            .finish(
+                &task.task_ref,
+                "exe_1",
+                Finish {
+                    state: model::TASK_COMPLETED,
+                    result_status: Some("PASS".into()),
+                    result_text: Some("done".into()),
+                    error_code: None,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+        task
+    }
+
+    fn register_live_job(store: &Store, task_ref: &str) {
+        store
+            .register_job(&JobRegistration {
+                job_ref: "job_auto_live".into(),
+                task_ref: task_ref.into(),
+                execution_ref: Some("exe_1".into()),
+                name: "hft-replay".into(),
+                command: "hft-replay run --strategy pulse".into(),
+                cwd: "/tmp".into(),
+                pid: None,
+                pgid: None,
+                state: model::JOB_RUNNING.into(),
+                log_path: None,
+                params_json: Some(r#"{"adopted":true,"source":"auto_adopt"}"#.into()),
+                progress_file: None,
+                metrics_file: None,
+                expected_artifacts_json: None,
+                on_complete_prompt: None,
+                started_at: model::now(),
+            })
+            .unwrap();
+    }
+
+    fn pane(session: &str) -> tmux::Pane {
+        tmux::Pane {
+            session: session.into(),
+            pane_id: "%1".into(),
+            pane_pid: 1,
+            tty: String::new(),
+            command: "claude".into(),
+        }
+    }
+
+    #[test]
+    fn post_completion_observer_keeps_running_while_a_job_is_alive() {
+        let (dir, store, config) = fixture();
+        let task = completed_tmux_task(&store, dir.path());
+        register_live_job(&store, &task.task_ref);
+        let session = task.tmux_session.clone().unwrap();
+
+        let mut tailers = Tailers::new();
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(row.state, model::TASK_RUNNING);
+        assert_eq!(row.stage, model::STAGE_WAITING_JOBS);
+        assert!(row.completed_at.is_none());
+    }
+
+    #[test]
+    fn post_completion_observer_completes_when_nothing_is_alive() {
+        let (dir, store, config) = fixture();
+        let task = completed_tmux_task(&store, dir.path());
+        let session = task.tmux_session.clone().unwrap();
+
+        let mut tailers = Tailers::new();
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(row.state, model::TASK_COMPLETED);
+    }
 }

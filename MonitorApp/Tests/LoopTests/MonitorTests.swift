@@ -256,8 +256,11 @@ final class MonitorStoreTests: XCTestCase {
 
     @MainActor
     func testTerminalDetailAlignsRowAndSurvivesRefreshAndDeselection() async throws {
-        let row = try snapshot(state: "CODEX_RUNNING", observed: recentTimestamp(secondsAgo: 10))
-        let detail = try snapshot(state: "COMPLETED", observed: recentTimestamp(secondsAgo: 30), pass: true)
+        // The terminal detail is the freshest snapshot for this execution:
+        // `updatedAt` is authoritative, so it must win over the older RUNNING
+        // list row and survive refresh/deselection.
+        let row = try snapshot(state: "CODEX_RUNNING", observed: recentTimestamp(secondsAgo: 30))
+        let detail = try snapshot(state: "COMPLETED", observed: recentTimestamp(secondsAgo: 10), pass: true)
         let store = MonitorStore(service: SnapshotService(row: row, detail: detail))
         await store.refresh()
         await store.select(row.taskRef, executionRef: row.executionRef)
@@ -281,10 +284,14 @@ final class MonitorStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testTerminalWinsOverLaterRunningGetInEitherPageOrder() async throws {
-        let running = try snapshot(state: "CODEX_RUNNING", observed: recentTimestamp(secondsAgo: 10))
+    func testOlderRunningGetCannotRollBackANewerTerminalInEitherPageOrder() async throws {
+        // A later GET can still carry a stale RUNNING snapshot. Its older
+        // `updatedAt` must lose to the newer terminal state, in either page
+        // order. (A RUNNING snapshot with a *newer* `updatedAt` does win — see
+        // `testCompletedRecentSnapshotWinsOverOlderActiveSnapshotForSameExecution`.)
+        let running = try snapshot(state: "CODEX_RUNNING", observed: recentTimestamp(secondsAgo: 30))
         for state in ["COMPLETED", "FAILED", "CANCELLED", "STOPPED"] {
-            let terminal = try snapshot(state: state, observed: recentTimestamp(secondsAgo: 30))
+            let terminal = try snapshot(state: state, observed: recentTimestamp(secondsAgo: 10))
             for (active, recent) in [(running, terminal), (terminal, running)] {
                 let store = MonitorStore(service: OverlappingPagesService(active: active, recent: recent))
                 await store.refresh()
@@ -319,6 +326,39 @@ final class MonitorStoreTests: XCTestCase {
         XCTAssertEqual(store.allTasks.map(\.executionRef), ["exec_new", "exec_old"] as [String?])
         XCTAssertEqual(store.counts[.active], 1)
         XCTAssertEqual(store.counts[.completed], 1)
+    }
+
+    @MainActor
+    func testNewerRunningSnapshotBeatsOlderTerminalRecentSnapshot() async throws {
+        // Same execution identity: the 30s recent cache still holds the old
+        // COMPLETED snapshot while the 2s active page already reports RUNNING
+        // with a newer `updatedAt`. The live snapshot must win.
+        let running = try snapshot(state: "CODEX_RUNNING", observed: recentTimestamp(secondsAgo: 5))
+        let completed = try snapshot(state: "COMPLETED", observed: recentTimestamp(secondsAgo: 40))
+        let store = MonitorStore(service: OverlappingPagesService(active: running, recent: completed))
+
+        await store.refresh()
+
+        XCTAssertEqual(store.allTasks.count, 1)
+        XCTAssertEqual(store.allTasks.first?.monitorStatus, .running)
+        XCTAssertEqual(store.counts[.active], 1)
+        XCTAssertEqual(store.counts[.completed], 0)
+    }
+
+    @MainActor
+    func testRetriedAttemptRepresentsRunningInsteadOfOlderFailedAttempt() async throws {
+        let failed = try snapshot(state: "FAILED", execution: "exec_1",
+                                  observed: recentTimestamp(secondsAgo: 600))
+        let running = try snapshot(state: "CODEX_RUNNING", execution: "exec_2",
+                                   observed: recentTimestamp(secondsAgo: 5))
+        let store = MonitorStore(service: OverlappingPagesService(active: running, recent: failed))
+
+        await store.refresh()
+
+        let thread = try XCTUnwrap(store.sidebarSnapshot.first)
+        XCTAssertEqual(thread.task.executionRef, "exec_2")
+        XCTAssertEqual(thread.task.monitorStatus, .running,
+                       "the failed attempt must not shadow the running retry")
     }
 
     @MainActor

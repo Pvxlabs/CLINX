@@ -109,9 +109,44 @@ extension ObservedTask {
     /// PASS must never render as success on a task that is currently blocked or failed.
     var resultPassed: Bool { monitorStatus == .completed && exactResult?.status == "PASS" }
 
+    /// A queued/starting/waiting task is live work, never a historical failure.
+    /// The stage is checked too because the read projection can carry a stale
+    /// `state` with the truthful lifecycle in `stage`.
     private var claimsRunning: Bool {
-        return ["RUNNING", "CLAIMED", "DISPATCHING", "TURN_STARTED", "CODEX_RUNNING", "FINALIZING",
-         "CANCEL_REQUESTED", "CANCELLATION_PENDING"].contains(state) || codexRunning
+        let liveStates = ["RUNNING", "QUEUED", "STARTING", "CLAIMED", "DISPATCHING",
+                          "TURN_STARTED", "CODEX_RUNNING", "FINALIZING",
+                          "WAITING_JOBS", "WAITING_INPUT",
+                          "CANCEL_REQUESTED", "CANCELLATION_PENDING"]
+        let liveStages = ["QUEUED", "STARTING", "WAITING_JOBS", "WAITING_INPUT"]
+        return liveStates.contains(state) || liveStages.contains(stage) || codexRunning
+    }
+
+    /// At least one managed job whose process is still alive. Sidecar MCP/LSP
+    /// rows are already excluded by the engine, so this is real business work.
+    private var hasActiveJobs: Bool {
+        jobs.contains(where: \.isActive)
+    }
+
+    /// Live jobs are authoritative unless the operator explicitly cancelled the
+    /// task. This is what stops a stale `COMPLETED`/`FAILED` snapshot from
+    /// painting a green check or red cross next to "1 running · 12.0c".
+    private var hasAuthoritativeActiveJobs: Bool {
+        guard hasActiveJobs else { return false }
+        return !["CANCELLED", "STOPPED", "CANCEL_REQUESTED", "CANCELLATION_PENDING"].contains(state)
+    }
+
+    /// True while this snapshot still represents live work: a non-terminal
+    /// canonical state, a live stage, or at least one active managed job.
+    /// Multi-turn threads use it to pick a representative that is still running.
+    var isLiveTurn: Bool {
+        if hasActiveJobs { return true }
+        if ["COMPLETED", "IN_REVIEW", "FAILED", "CANCELLED", "STOPPED"].contains(state) {
+            return false
+        }
+        let liveStates = ["RUNNING", "QUEUED", "STARTING", "CLAIMED", "DISPATCHING",
+                          "TURN_STARTED", "FINALIZING", "WAITING_JOBS", "WAITING_INPUT"]
+        let liveStages = ["RUNNING", "QUEUED", "STARTING", "WAITING_JOBS", "WAITING_INPUT"]
+        return liveStates.contains(state) || liveStages.contains(stage)
     }
 
     private var hasHostFailure: Bool {
@@ -136,15 +171,25 @@ extension ObservedTask {
             default: return .unknown
             }
         }
+        // A live managed job outranks any stale canonical snapshot. While a
+        // job is visibly running the sidebar must read Running — never a green
+        // check left behind by an older terminal snapshot or the red cross of
+        // a superseded attempt.
+        if hasAuthoritativeActiveJobs { return .running }
         if [state, executionState].contains(where: {
             ["BLOCKED", "RECOVERY_REQUIRED", "TRANSPORT_UNCERTAIN"].contains($0)
         })
             || exactResult?.status == "BLOCKED" { return .blocked }
-        // Authoritative live task state (`state == "RUNNING"` or active managed jobs)
-        // must never be overridden by a stale `executionState == "FAILED"` from an earlier
-        // engine restart or recovered attempt.
+        // Authoritative live task state (`RUNNING`/`QUEUED`/`STARTING`/waiting,
+        // or active managed jobs) must never be overridden by a stale
+        // `executionState == "FAILED"` from an earlier restart or attempt.
+        let queuedOrStarting = ["QUEUED", "STARTING", "CLAIMED", "DISPATCHING",
+                                "TURN_STARTED", "FINALIZING", "WAITING_JOBS", "WAITING_INPUT"]
+            .contains(state)
+            || ["QUEUED", "STARTING", "WAITING_JOBS", "WAITING_INPUT"].contains(stage)
         let authoritativelyRunning = (state == "RUNNING" && stage != "FAILED")
-            || (!hasCanonicalTerminalState && jobs.contains(where: \.isActive))
+            || queuedOrStarting
+            || hasAuthoritativeActiveJobs
         if state == "FAILED"
             || (!authoritativelyRunning && (executionState == "FAILED" || exactResult?.status == "FAILED")) {
             return .failed

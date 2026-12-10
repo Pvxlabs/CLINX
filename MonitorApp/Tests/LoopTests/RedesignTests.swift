@@ -37,6 +37,32 @@ final class RedesignStatusTests: XCTestCase {
         XCTAssertEqual(try task(record).monitorStatus, .unknown)
     }
 
+    func testActiveManagedJobsOutrankAStaleTerminalSnapshot() throws {
+        var record = try example("pass_detail")
+        record["state"] = "COMPLETED"
+        record["stage"] = "COMPLETED"
+        record["jobs"] = [[
+            "job_ref": "job_live",
+            "name": "hft-replay",
+            "command": "hft-replay run --strategy pulse",
+            "state": "RUNNING",
+        ]]
+        let live = try task(record)
+        XCTAssertTrue(live.jobs.contains(where: \.isActive))
+        XCTAssertEqual(live.monitorStatus, .running,
+                       "a running job must never render as a green check from a stale state")
+
+        record["state"] = "CANCELLED"
+        XCTAssertEqual(try task(record).monitorStatus, .cancelled,
+                       "an explicit cancellation still wins")
+
+        record.removeValue(forKey: "jobs")
+        record["state"] = "QUEUED"
+        record["stage"] = "STARTING"
+        XCTAssertEqual(try task(record).monitorStatus, .running,
+                       "queued/starting work is live, not a historical failure")
+    }
+
     func testHistoricalPassNeverOverridesCurrentBlocked() throws {
         let blocked = try task(try example("blocked_detail"))
         XCTAssertEqual(blocked.monitorStatus, .blocked)

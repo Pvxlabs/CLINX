@@ -128,6 +128,17 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
             continue;
         }
 
+        // A surviving live job is proof the managed tmux task is not finished.
+        // Reopen a task that a stale turn-end or the old 8s blind window left
+        // `COMPLETED`, so the sidebar cannot show a green check beside a
+        // running job. (Reaped sidecars above never trigger this.)
+        if let Ok(Some(task)) = store.get_task(&job.task_ref)
+            && task.state == model::TASK_COMPLETED
+            && task.execution_mode == model::MODE_TMUX
+        {
+            let _ = store.reopen_for_jobs(&job.task_ref);
+        }
+
         let mut cpu_pct = None;
         let mut rss_bytes = None;
         let mut observed_alive = None;
@@ -652,16 +663,47 @@ fn match_provider_background_log(store: &Store, task_ref: &str, command: &str) -
     fallback
 }
 
+/// Synchronous adoption for one task, ignoring the sampler's minimum age.
+///
+/// Called by the tmux runner the instant a provider turn reports `end_turn`:
+/// a `Bash(run_in_background: true)` child may have started one second ago, so
+/// the 8-second sampler gate would miss it and the task would be finalized
+/// while its workload is still alive. Returns `true` when any managed job or
+/// live tracked workload exists for the task afterwards.
+pub fn adopt_immediate_for_task(store: &Store, task_ref: &str) -> Result<bool> {
+    let adopted = adopt_untracked_workloads_with(store, Some(task_ref), 0)?;
+    if store.has_active_jobs(task_ref)? {
+        return Ok(true);
+    }
+    Ok(adopted > 0)
+}
+
 fn adopt_untracked_workloads(store: &Store) -> Result<()> {
-    let active_tasks = store.list_tasks("active", 64, 0)?;
+    let _ = adopt_untracked_workloads_with(store, None, AUTO_ADOPT_MIN_AGE_SECS)?;
+    Ok(())
+}
+
+fn adopt_untracked_workloads_with(
+    store: &Store,
+    only_task: Option<&str>,
+    min_age_secs: u64,
+) -> Result<usize> {
+    let active_tasks = match only_task {
+        Some(task_ref) => store
+            .get_task(task_ref)?
+            .into_iter()
+            .filter(|task| task.state == model::TASK_RUNNING)
+            .collect::<Vec<_>>(),
+        None => store.list_tasks("active", 64, 0)?,
+    };
     let running_refs: std::collections::HashSet<String> = active_tasks
         .iter()
         .filter(|t| t.state == model::TASK_RUNNING)
         .map(|t| t.task_ref.clone())
         .collect();
-    if running_refs.is_empty() { return Ok(()); }
-    let Some(uptime_ticks) = system_uptime_ticks() else { return Ok(()); };
-    let Ok(entries) = std::fs::read_dir("/proc") else { return Ok(()); };
+    if running_refs.is_empty() { return Ok(0); }
+    let Some(uptime_ticks) = system_uptime_ticks() else { return Ok(0); };
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Ok(0); };
 
     let mut provider_pgrps: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut candidates: Vec<ProcCandidate> = Vec::new();
@@ -681,7 +723,7 @@ fn adopt_untracked_workloads(store: &Store) -> Result<()> {
             }
             continue;
         }
-        if uptime_ticks.saturating_sub(starttime) / 100 < AUTO_ADOPT_MIN_AGE_SECS { continue; }
+        if uptime_ticks.saturating_sub(starttime) / 100 < min_age_secs { continue; }
         let (resolved_task, resolved_exec) = if running_refs.contains(&raw_task_ref) {
             (raw_task_ref, raw_exec_ref)
         } else if let Ok((active_ref, active_exec)) = store.resolve_active_turn_refs(&raw_task_ref, raw_exec_ref.as_deref())
@@ -701,11 +743,12 @@ fn adopt_untracked_workloads(store: &Store) -> Result<()> {
             command: argv.join(" "), exe_base, argv, cwd, stdout_log,
         });
     }
-    if candidates.is_empty() { return Ok(()); }
+    if candidates.is_empty() { return Ok(0); }
 
     let cand_pids: std::collections::HashSet<(String, i64)> =
         candidates.iter().map(|c| (c.task_ref.clone(), c.pid)).collect();
 
+    let mut adopted = 0usize;
     for cand in &candidates {
         if cand_pids.contains(&(cand.task_ref.clone(), cand.ppid)) { continue; }
         let existing = store.list_jobs_for_task(&cand.task_ref)?;
@@ -751,6 +794,17 @@ fn adopt_untracked_workloads(store: &Store) -> Result<()> {
             on_complete_prompt: None,
             started_at: started_at.clone(),
         })?;
+        adopted += 1;
+
+        // A live workload proves the tmux task is not finished even when its
+        // last execution was marked terminal. Put it back on the sidebar's
+        // Running rail with the execution left untouched.
+        if let Ok(Some(task)) = store.get_task(&cand.task_ref)
+            && task.state == model::TASK_COMPLETED
+            && task.execution_mode == model::MODE_TMUX
+        {
+            let _ = store.reopen_for_jobs(&cand.task_ref);
+        }
 
         if let Some(tag) = experiments::infer_strategy_tag(&name, &cand.command, &cand.cwd) {
             let (workspace, project) = match store.get_task(&cand.task_ref).ok().flatten() {
@@ -790,11 +844,20 @@ fn adopt_untracked_workloads(store: &Store) -> Result<()> {
             &json!({"job_ref": job_ref, "name": name, "pid": cand.pid, "pgid": isolated_pgid}),
         );
     }
-    Ok(())
+    Ok(adopted)
 }
 
 fn resume_waiting(store: &Store) -> Result<()> {
     for task in store.list_waiting_jobs_tasks()? {
+        // A `WAITING_JOBS` task whose newest execution is still live is parked
+        // on a provider-side background task: the tmux runner owns the resume
+        // (the `<task-notification>` wakes the same session). Queueing a second
+        // attempt here would duplicate the turn.
+        if let Ok(Some(execution)) = store.latest_execution(&task.task_ref)
+            && matches!(execution.state.as_str(), "STARTING" | "RUNNING")
+        {
+            continue;
+        }
         let task_jobs = store.list_jobs_for_task(&task.task_ref)?;
         if task_jobs.iter().any(|job| model::job_active(&job.state)) {
             continue;
@@ -890,7 +953,7 @@ fn check_prune_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::store::{JobRegistration, SubmitRequest};
+    use crate::engine::store::{Finish, JobRegistration, SubmitRequest};
 
     fn store(dir: &tempfile::TempDir) -> Arc<Store> {
         Arc::new(Store::open(&dir.path().join("engine.sqlite3")).unwrap())
@@ -1254,6 +1317,117 @@ mod tests {
         assert_eq!(
             store.get_job("job_manual_mcp").unwrap().unwrap().state,
             model::JOB_RUNNING
+        );
+    }
+
+    fn tmux_task(store: &Store, dir: &tempfile::TempDir) -> model::TaskRow {
+        store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "a manual tmux turn".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn live_job_reopens_a_completed_tmux_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = tmux_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        store
+            .finish(
+                &task.task_ref,
+                "exe_1",
+                Finish {
+                    state: model::TASK_COMPLETED,
+                    result_status: Some("PASS".into()),
+                    result_text: Some("done".into()),
+                    error_code: None,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(&task.task_ref).unwrap().unwrap().state,
+            model::TASK_COMPLETED
+        );
+
+        register(&store, &task, "job_live", "RUNNING");
+        let mut state = WatchState::default();
+        tick(&store, &mut state).unwrap();
+
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(row.state, model::TASK_RUNNING, "active job must win over the stale terminal state");
+        assert_eq!(row.stage, model::STAGE_WAITING_JOBS);
+        assert!(row.completed_at.is_none());
+    }
+
+    #[test]
+    fn waiting_jobs_does_not_queue_a_duplicate_for_a_live_parked_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        register(&store, &task, "job_bg", "RUNNING");
+        // The tmux runner parked this turn on a provider background task while
+        // keeping the same execution alive.
+        assert!(store.set_stage(&task.task_ref, model::STAGE_WAITING_JOBS).unwrap());
+        store
+            .finish_job("job_bg", model::JOB_COMPLETED, Some(0))
+            .unwrap();
+
+        let mut state = WatchState::default();
+        tick(&store, &mut state).unwrap();
+
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(
+            row.state,
+            model::TASK_RUNNING,
+            "a live parked execution must not be requeued as a second attempt"
+        );
+        assert_eq!(row.stage, model::STAGE_WAITING_JOBS);
+        assert!(!row.effective_prompt.contains("[Managed Jobs Summary]"));
+    }
+
+    #[test]
+    fn immediate_adoption_bypasses_the_minimum_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+
+        let mut child = match std::process::Command::new("dd")
+            .args(["if=/dev/zero", "of=/dev/null"])
+            .env("LOOP_TASK_REF", &task.task_ref)
+            .env("LOOP_EXECUTION_REF", "exe_1")
+            .env_remove("LOOP_JOB_REF")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return, // no coreutils `dd` on this host
+        };
+
+        let adopted = adopt_immediate_for_task(&store, &task.task_ref).unwrap();
+        let jobs = store.list_jobs_for_task(&task.task_ref).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(adopted, "a one-second-old background process must be adopted immediately");
+        assert!(
+            jobs.iter().any(|job| job.command.starts_with("dd ")
+                && model::job_active(&job.state)),
+            "adopted jobs: {jobs:?}"
         );
     }
 }

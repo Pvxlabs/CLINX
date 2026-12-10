@@ -55,6 +55,11 @@ pub struct Tailer {
     /// Tool calls still waiting for their `tool_result`. A turn cannot be idle
     /// while a tool call is outstanding.
     pending_tools: HashSet<String>,
+    /// Claude Code `Bash(run_in_background: true)` tasks whose completion
+    /// notification (`<task-notification><task-id>…`) has not arrived yet.
+    /// `end_turn` is *not* the end of the task while this set is non-empty:
+    /// the provider wakes itself up when the background command finishes.
+    pending_bg_tasks: HashSet<String>,
     /// Structured `AskUserQuestion` payload whose `tool_result` has not been
     /// observed yet. Cleared by the answer, a new typed prompt or `end_turn`.
     pending_question: Option<Value>,
@@ -73,6 +78,7 @@ impl Tailer {
             last_text: None,
             last_end_turn: false,
             pending_tools: HashSet::new(),
+            pending_bg_tasks: HashSet::new(),
             pending_question: None,
             last_modified_unix: None,
         }
@@ -112,6 +118,23 @@ impl Tailer {
     /// An assistant `tool_use` is still awaiting its `tool_result`.
     pub fn pending_tool_use(&self) -> bool {
         !self.pending_tools.is_empty()
+    }
+
+    /// At least one `Bash(run_in_background: true)` command has been launched
+    /// and its `<task-notification>` has not been observed yet. The provider
+    /// will produce another turn when that background command finishes, so a
+    /// bare `end_turn` must not be treated as task completion.
+    pub fn has_pending_bg_tasks(&self) -> bool {
+        !self.pending_bg_tasks.is_empty()
+    }
+
+    /// Carry pending background-task ids from a probe tailer into a live
+    /// watcher. `reattach` probes the whole transcript to decide whether a turn
+    /// already finished; when it did not, the watcher must keep that knowledge
+    /// even though its own offset starts at the end of the file.
+    pub fn inherit_pending_bg_tasks(&mut self, other: &Tailer) {
+        self.pending_bg_tasks
+            .extend(other.pending_bg_tasks.iter().cloned());
     }
 
     /// The current interactive question the provider is blocked on, if any.
@@ -169,6 +192,7 @@ impl Tailer {
             self.offset = 0;
             self.last_end_turn = false;
             self.pending_tools.clear();
+            self.pending_bg_tasks.clear();
         }
         if len == self.offset {
             return Ok(self.unchanged());
@@ -229,6 +253,13 @@ impl Tailer {
             return;
         }
         if record["isSidechain"] == true || record["isMeta"] == true {
+            // A `<task-notification>` can be delivered as a metadata user
+            // message. It still ends the wait for that background task, so
+            // clear the id before dropping the rest of the record.
+            let whole = record["message"]["content"].clone();
+            for id in extract_task_notification_ids(&content_text(&whole)) {
+                self.pending_bg_tasks.remove(&id);
+            }
             return;
         }
         let record_type = record["type"].as_str().unwrap_or("");
@@ -326,6 +357,13 @@ impl Tailer {
             "user" => {
                 self.last_end_turn = false;
                 batch.last_end_turn = false;
+                // A background-task completion is injected as a user message.
+                // Clear the matching pending id before the blocks are mapped so
+                // `has_pending_bg_tasks` reflects the newest state.
+                let whole = record["message"]["content"].clone();
+                for id in extract_task_notification_ids(&content_text(&whole)) {
+                    self.pending_bg_tasks.remove(&id);
+                }
                 match &record["message"]["content"] {
                     Value::String(text) => {
                         // A typed prompt starts a new turn; tool calls from the
@@ -342,6 +380,15 @@ impl Tailer {
                         for block in blocks {
                             match block["type"].as_str().unwrap_or("") {
                                 "tool_result" => {
+                                    // A `Bash(run_in_background: true)` result
+                                    // says "Command running in background with
+                                    // ID: …". Remember it until the matching
+                                    // task notification clears it.
+                                    if let Some(id) =
+                                        background_task_id(&content_text(&block["content"]))
+                                    {
+                                        self.pending_bg_tasks.insert(id);
+                                    }
                                     if let Some(id) = block["tool_use_id"].as_str() {
                                         self.pending_tools.remove(id);
                                         if self
@@ -396,6 +443,69 @@ impl Tailer {
             _ => {}
         }
     }
+}
+
+/// Marker Claude Code emits in a `tool_result` when a Bash tool call was
+/// started with `run_in_background: true`.
+const BG_LAUNCH_MARKER: &str = "Command running in background with ID:";
+
+/// Extract the task id following [`BG_LAUNCH_MARKER`]. The id is the first
+/// whitespace-delimited token, with trailing punctuation removed.
+fn background_task_id(text: &str) -> Option<String> {
+    let start = text.find(BG_LAUNCH_MARKER)? + BG_LAUNCH_MARKER.len();
+    let token = text[start..].trim_start().split_whitespace().next()?;
+    let id = token.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Flatten a transcript `content` field (string, or an array of blocks) to text.
+fn content_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(text) => Some(text.as_str()),
+                _ => item.get("text").and_then(Value::as_str),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Task ids carried by `<task-notification><task-id>…</task-id>` blocks.
+fn extract_task_notification_ids(text: &str) -> Vec<String> {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    let mut ids = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find(OPEN) {
+        let block_start = cursor + relative + OPEN.len();
+        let block_end = text[block_start..]
+            .find(CLOSE)
+            .map(|offset| block_start + offset)
+            .unwrap_or(text.len());
+        let block = &text[block_start..block_end];
+        if let Some(id) = tag_value(block, "task-id") {
+            ids.push(id);
+        }
+        if block_end >= text.len() {
+            break;
+        }
+        cursor = block_end + CLOSE.len();
+    }
+    ids
+}
+
+fn tag_value(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find(&close)? + start;
+    let value = block[start..end].trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// Tool names that block the turn on an operator answer. Claude uses
@@ -719,6 +829,104 @@ mod tests {
         assert!(is_question_tool("AskUserQuestion"));
         assert!(is_question_tool("mcp__loop__ask_user_question"));
         assert!(!is_question_tool("Read"));
+    }
+
+    #[test]
+    fn background_command_keeps_the_turn_pending_until_its_notification() {
+        let dir = root();
+        let session = "cccccccc-dddd-4eee-8fff-000000000001";
+        let path = dir.path().join("proj").join(format!("{session}.jsonl"));
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_bg",
+                            "name": "Bash",
+                            "input": {"command": "hft-replay run", "run_in_background": true}
+                        }],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_bg",
+                            "content": [{
+                                "type": "text",
+                                "text": "Command running in background with ID: bash_1. Output is being written to: /tmp/bash_1.log"
+                            }]
+                        }]
+                    }
+                }),
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{"type": "text", "text": "Started the replay in the background."}],
+                        "stop_reason": "end_turn"
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+        let mut tailer = Tailer::new(session);
+        let batch = tailer.poll(dir.path()).unwrap();
+        assert!(batch.end_turn, "the assistant phase summary still ends the turn");
+        assert!(tailer.has_pending_bg_tasks(), "the background task was not tracked");
+        assert!(!tailer.pending_tool_use());
+
+        append(
+            &path,
+            &[json!({
+                "type": "user",
+                "sessionId": session,
+                "message": {
+                    "content": "<task-notification>\n<task-id>bash_1</task-id>\n<status>completed</status>\n</task-notification>"
+                }
+            })],
+        )
+        .unwrap();
+        tailer.poll(dir.path()).unwrap();
+        assert!(
+            !tailer.has_pending_bg_tasks(),
+            "the completion notification must clear the pending task"
+        );
+
+        append(
+            &path,
+            &[json!({
+                "type": "assistant",
+                "sessionId": session,
+                "message": {
+                    "content": [{"type": "text", "text": "The replay finished."}],
+                    "stop_reason": "end_turn"
+                }
+            })],
+        )
+        .unwrap();
+        let final_batch = tailer.poll(dir.path()).unwrap();
+        assert!(final_batch.end_turn);
+        assert!(!tailer.has_pending_bg_tasks());
+    }
+
+    #[test]
+    fn background_task_id_is_extracted_without_trailing_punctuation() {
+        assert_eq!(
+            background_task_id(
+                "Command running in background with ID: bash_abc-123. Output is being written to: /tmp/x"
+            )
+            .as_deref(),
+            Some("bash_abc-123")
+        );
+        assert_eq!(background_task_id("no marker here"), None);
     }
 
     #[test]
