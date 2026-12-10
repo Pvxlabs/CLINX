@@ -1089,7 +1089,7 @@ struct PaneComposerView: View {
                 Circle()
                     .fill(
                         stopMode
-                            ? (sendButtonHovering ? DS.Palette.accent.opacity(0.92) : DS.Palette.textPrimary.opacity(0.88))
+                            ? (sendButtonHovering ? DS.Palette.accent : DS.Palette.accent.opacity(0.9))
                             : (isSendHighlighted
                                 ? DS.Palette.accent.opacity(canSend ? (sendButtonHovering ? 0.92 : 1.0) : 0.88)
                                 : DS.Palette.surface)
