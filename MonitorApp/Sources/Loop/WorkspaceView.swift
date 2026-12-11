@@ -747,9 +747,6 @@ struct WorkspacePaneView: View {
                     withTransaction(tx) {
                         workspace.openCreatedTask(ref, side: side, store: store)
                     }
-                },
-                onOpen: { thread in
-                    workspace.open(task: thread.task, store: store, placement: .currentPane)
                 }
             )
             .saturation(isDimmed ? 0.35 : 1.0)
@@ -967,16 +964,13 @@ private struct NewPaneChatView: View {
     @ObservedObject var workspace: WorkspaceStore
     @EnvironmentObject private var dispatch: DispatchStore
     let onCreated: (String) -> Void
-    let onOpen: (WorkspaceSidebarThread) -> Void
 
     @Namespace private var launchNS
     @State private var launching: NewChatLaunchState? = nil
     @State private var restoredDraft: ComposerDraftRestore? = nil
 
     var body: some View {
-        let recent = Array(WorkspaceStore.sortedByActivity(workspace.sidebarThreads(store: store)).prefix(5))
-
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             if let launch = launching {
                 LaunchingConversationStreamView(
                     prompt: launch.prompt,
@@ -1000,7 +994,7 @@ private struct NewPaneChatView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 8)
             } else {
-                VStack(spacing: 36) {
+                VStack(spacing: 0) {
                     Spacer(minLength: 24)
 
                     VStack(spacing: 24) {
@@ -1029,22 +1023,6 @@ private struct NewPaneChatView: View {
                     .frame(maxWidth: 580)
                     .padding(.horizontal, 24)
                     .frame(maxWidth: .infinity)
-
-                    if !recent.isEmpty {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("最近会话")
-                                .font(DS.Font.sectionLabel)
-                                .foregroundStyle(DS.Palette.textSecondary)
-                                .padding(.horizontal, 8)
-                                .padding(.bottom, 2)
-                            ForEach(recent) { thread in
-                                NewChatRecentRow(thread: thread) { onOpen(thread) }
-                            }
-                        }
-                        .frame(maxWidth: 580)
-                        .padding(.horizontal, 24)
-                        .transition(.opacity)
-                    }
 
                     Spacer(minLength: 24)
                 }
@@ -1344,39 +1322,4 @@ private struct PaneFloatingIconButton: View {
     }
 }
 
-private struct NewChatRecentRow: View {
-    let thread: WorkspaceSidebarThread
-    let action: () -> Void
 
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(thread.status.color)
-                    .frame(width: 6, height: 6)
-                Text(thread.title)
-                    .interfaceFont(size: 12, weight: hovering ? .medium : .regular)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(WorkspaceRelativeTime.short(since: thread.lastActivity))
-                    .font(DS.Font.mono(9.5))
-                    .monospacedDigit()
-                    .foregroundStyle(hovering ? DS.Palette.textSecondary : DS.Palette.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(hovering ? DS.Palette.hover : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(hovering ? DS.Palette.border.opacity(0.65) : Color.clear, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .onHover { hovering = $0 }
-        .help(thread.title)
-    }
-}
