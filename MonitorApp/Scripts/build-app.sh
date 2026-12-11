@@ -13,6 +13,16 @@ rm -rf "$PWD/.build/Loop.app"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources" "$app_dir/Contents/Helpers"
 cp "$binary_dir/Loop" "$app_dir/Contents/MacOS/Loop"
 cp Info.plist "$app_dir/Contents/Info.plist"
+build_num="${LOOP_BUILD_NUM:-$(date -u +%Y%m%d%H%M)}"
+short_sha="${LOOP_SHORT_SHA:-$(git -C .. rev-parse --short HEAD 2>/dev/null || echo dev)}"
+version="${LOOP_VERSION:-$(date -u +%Y.%m.%d)-${short_sha}}"
+set_plist() {
+    /usr/libexec/PlistBuddy -c "Set :$1 $2" "$app_dir/Contents/Info.plist" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$app_dir/Contents/Info.plist"
+}
+set_plist "CFBundleVersion" "$build_num"
+set_plist "CFBundleShortVersionString" "$version"
+set_plist "LOOPBuildCommit" "$short_sha"
 cp ThirdPartyNotices.txt "$app_dir/Contents/Resources/ThirdPartyNotices.txt"
 
 # Provider protocol, paired Node TLS/IPC, routing scope and request ledger run in Rust on this Mac.
