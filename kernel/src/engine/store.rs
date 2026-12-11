@@ -1959,6 +1959,26 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         Ok(count as usize)
     }
 
+    pub fn active_task_count(&self) -> Result<usize> {
+        let connection = self.lock()?;
+        let count: i64 = db(connection.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE state IN ('QUEUED', 'RUNNING')",
+            [],
+            |row| row.get(0),
+        ))?;
+        Ok(count as usize)
+    }
+
+    pub fn last_activity_timestamp(&self) -> Result<Option<String>> {
+        let connection = self.lock()?;
+        let ts: Option<String> = db(connection.query_row(
+            "SELECT MAX(COALESCE(last_progress_at, completed_at, started_at, updated_at, created_at)) FROM tasks",
+            [],
+            |row| row.get(0),
+        ))?;
+        Ok(ts)
+    }
+
     /// Workspaces ordered by their newest task update. Used by the read-only
     /// engine status tool so an orchestrator can pick a free workspace without
     /// listing every task.

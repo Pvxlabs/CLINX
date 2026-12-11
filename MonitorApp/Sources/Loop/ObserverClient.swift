@@ -67,6 +67,14 @@ public protocol CapsuleServing: Sendable {
     func fetchCapsules() async throws -> [MemoryCapsule]
 }
 
+/// Proactive Cruise endpoints (`/v1/cruise*`).
+public protocol CruiseServing: Sendable {
+    func fetchCruise(capsuleID: String?) async throws -> CruiseStateSnapshot
+    func updateCruiseConfig(_ config: CruiseConfig) async throws -> CruiseStateSnapshot
+    func triggerCruiseRun(capsuleID: String) async throws -> CruiseStateSnapshot
+    func decideCruiseProposal(id: String, decision: String, reason: String?) async throws -> CruiseStateSnapshot
+}
+
 /// Server-published desktop app releases. `latestAppRelease` answers `nil` when
 /// the Observer has no release (HTTP 404); download streams the signed zip to
 /// disk so it is not constrained by the 16 MiB JSON response bound.
@@ -417,6 +425,7 @@ enum ObserverHostChannel {
             ? "-H 'Content-Type: application/json' --data-binary @-"
             : ""
 
+        let maxTimeSeconds = path == "v1/cruise/run" ? 35 : 12
         let script = """
         PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
         tok=""
@@ -428,14 +437,14 @@ enum ObserverHostChannel {
           tok="$(loop-engine --print-token 2>/dev/null | tr -d '[:space:]' || true)"
         fi
         if [ -n "$tok" ]; then
-          curl -fsS --noproxy '*' --max-time 12 -X \(method) -H "Authorization: Bearer $tok" -H "Accept: application/json" \(bodyFlags) \(quotedEngineURL) 2>/dev/null
+          curl -fsS --noproxy '*' --max-time \(maxTimeSeconds) -X \(method) -H "Authorization: Bearer $tok" -H "Accept: application/json" \(bodyFlags) \(quotedEngineURL) 2>/dev/null
           exit $?
         fi
         obs_tok=""
         if [ -r "$HOME/.config/loop-observer/observer.env" ]; then
           obs_tok="$(sed -n 's/^LOOP_OBSERVER_TOKEN=//p' "$HOME/.config/loop-observer/observer.env" 2>/dev/null | head -n 1 | tr -d '[:space:]"\\x27')"
         fi
-        if [ -n "$obs_tok" ] && curl -fsS --noproxy '*' --max-time 12 -X \(method) -H "Authorization: Bearer $obs_tok" -H "Accept: application/json" \(bodyFlags) \(quotedObserverURL) 2>/dev/null; then
+        if [ -n "$obs_tok" ] && curl -fsS --noproxy '*' --max-time \(maxTimeSeconds) -X \(method) -H "Authorization: Bearer $obs_tok" -H "Accept: application/json" \(bodyFlags) \(quotedObserverURL) 2>/dev/null; then
           exit 0
         fi
         exit 22
@@ -538,7 +547,7 @@ enum ObserverHostChannel {
     }
 }
 
-public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing, ActivityServing,
+public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing, CruiseServing, ActivityServing,
                             NetworkObservationServing, AppUpdateServing {
     private let baseURL: URL
     private let session: URLSession
@@ -664,7 +673,8 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         // Read in native chunks rather than byte-by-byte async iteration (which stalls on 400KB+ recent lists).
-        let (data, response) = try await session.data(for: request)
+        let activeSession = (path == "v1/cruise/run") ? streamSession : session
+        let (data, response) = try await activeSession.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw MonitorError.invalidResponse }
         guard response.statusCode == 200 else { throw MonitorError.server(response.statusCode) }
         guard response.mimeType == "application/json" else { throw MonitorError.invalidResponse }
@@ -1073,6 +1083,54 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing
         return page.items
     }
 
+    // MARK: - Proactive Cruise
+
+    public func fetchCruise(capsuleID: String? = nil) async throws -> CruiseStateSnapshot {
+        var query: [URLQueryItem] = []
+        if let capsuleID {
+            let trimmed = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                query.append(URLQueryItem(name: "capsule_id", value: try checkedRef(trimmed)))
+            }
+        }
+        let snap: CruiseStateSnapshot = try await get("v1/cruise", query: query)
+        guard snap.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return snap
+    }
+
+    public func updateCruiseConfig(_ config: CruiseConfig) async throws -> CruiseStateSnapshot {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(config)
+        let snap: CruiseStateSnapshot = try await send("POST", "v1/cruise/config", body: body)
+        guard snap.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return snap
+    }
+
+    public func triggerCruiseRun(capsuleID: String) async throws -> CruiseStateSnapshot {
+        let checked = try checkedRef(capsuleID.trimmingCharacters(in: .whitespacesAndNewlines))
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(CruiseRunRequest(capsuleId: checked))
+        let snap: CruiseStateSnapshot = try await send("POST", "v1/cruise/run", body: body)
+        guard snap.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return snap
+    }
+
+    public func decideCruiseProposal(
+        id: String,
+        decision: String,
+        reason: String? = nil
+    ) async throws -> CruiseStateSnapshot {
+        let checked = try checkedRef(id)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(CruiseDecideRequest(decision: decision, reason: reason))
+        let snap: CruiseStateSnapshot = try await send("POST", "v1/cruise/proposals/\(checked)/decide", body: body)
+        guard snap.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return snap
+    }
+
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
         var query = filters.query
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -1220,7 +1278,7 @@ struct ManualObserverNode: Codable, Identifiable, Equatable, Sendable {
 
 /// Aggregates multiple independent unified-engine Observers (for example P620 + iMac)
 /// behind the existing single-observer protocols without altering the read-only contract.
-actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, ActivityServing,
+actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, CruiseServing, ActivityServing,
                          NetworkObservationServing, AppUpdateServing {
     private let clients: [ObserverClient]
     private var taskOwners: [String: Int] = [:]
@@ -1494,7 +1552,8 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, Ac
                                 routingHint: newer.routingHint,
                                 keywords: newer.keywords,
                                 useCount: useCount,
-                                updatedAt: newer.updatedAt
+                                updatedAt: newer.updatedAt,
+                                preferenceSignals: newer.preferenceSignals
                             )
                         } else {
                             byID[item.id] = item
@@ -1522,6 +1581,106 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, Ac
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
             return a.id < b.id
         }
+    }
+
+    // MARK: - Proactive Cruise
+
+    func fetchCruise(capsuleID: String? = nil) async throws -> CruiseStateSnapshot {
+        var snapshots: [CruiseStateSnapshot] = []
+        var firstError: Error?
+        await withTaskGroup(of: Result<CruiseStateSnapshot, Error>.self) { group in
+            for client in clients {
+                group.addTask {
+                    do { return .success(try await client.fetchCruise(capsuleID: capsuleID)) }
+                    catch { return .failure(error) }
+                }
+            }
+            for await outcome in group {
+                switch outcome {
+                case .success(let snap):
+                    snapshots.append(snap)
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+            }
+        }
+        guard let first = snapshots.first else {
+            throw firstError ?? MonitorError.invalidResponse
+        }
+        var byID: [String: CruiseProposal] = [:]
+        var runs: [String: CruiseRunStatus] = [:]
+        for snap in snapshots {
+            for prop in snap.proposals {
+                if let existing = byID[prop.id] {
+                    if (prop.decidedAt ?? prop.createdAt) > (existing.decidedAt ?? existing.createdAt) {
+                        byID[prop.id] = prop
+                    }
+                } else {
+                    byID[prop.id] = prop
+                }
+            }
+            for (k, run) in snap.lastRuns {
+                if let existing = runs[k] {
+                    if run.ranAt > existing.ranAt { runs[k] = run }
+                } else {
+                    runs[k] = run
+                }
+            }
+        }
+        let sorted = byID.values.sorted { $0.createdAt > $1.createdAt }
+        return CruiseStateSnapshot(
+            schemaVersion: "1",
+            config: first.config,
+            proposals: sorted,
+            lastRuns: runs
+        )
+    }
+
+    func updateCruiseConfig(_ config: CruiseConfig) async throws -> CruiseStateSnapshot {
+        var firstError: Error?
+        var succeeded = false
+        for client in clients {
+            do {
+                _ = try await client.updateCruiseConfig(config)
+                succeeded = true
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        guard succeeded else {
+            throw firstError ?? MonitorError.invalidEndpoint
+        }
+        return try await fetchCruise(capsuleID: nil)
+    }
+
+    func triggerCruiseRun(capsuleID: String) async throws -> CruiseStateSnapshot {
+        var firstError: Error?
+        for client in clients {
+            do {
+                _ = try await client.triggerCruiseRun(capsuleID: capsuleID)
+                return try await fetchCruise(capsuleID: nil)
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? MonitorError.invalidEndpoint
+    }
+
+    func decideCruiseProposal(
+        id: String,
+        decision: String,
+        reason: String? = nil
+    ) async throws -> CruiseStateSnapshot {
+        var firstError: Error?
+        for client in clients {
+            do {
+                _ = try await client.decideCruiseProposal(id: id, decision: decision, reason: reason)
+                return try await fetchCruise(capsuleID: nil)
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        throw firstError ?? MonitorError.invalidEndpoint
     }
 
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {

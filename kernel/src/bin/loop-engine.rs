@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 use loop_decision_kernel::{
     engine::{
-        EngineConfig, Result, Store, exec_socket, external, http, job_watcher,
+        EngineConfig, Result, Store, cruise, exec_socket, external, http, job_watcher,
         scheduler::Scheduler, shell_exec, workspace_memory,
     },
     observer_http,
@@ -116,6 +116,7 @@ fn run() -> Result<()> {
     );
 
     let stop = Arc::new(AtomicBool::new(false));
+    let cruise_watcher = cruise::spawn_idle_watcher(store.clone(), stop.clone());
     let mut signals = Vec::new();
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signals.push(
@@ -127,6 +128,7 @@ fn run() -> Result<()> {
         thread::sleep(Duration::from_millis(200));
     }
     exec_server.stop();
+    let _ = cruise_watcher.join();
     if let Some(handle) = external {
         external::stop(handle);
     }

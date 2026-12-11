@@ -145,6 +145,12 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var archiveSyncActive = false { didSet { bumpDataRevision() } }
     /// Available Memory Capsules fetched from `GET /v1/capsules` (seeded with built-in defaults).
     @Published private(set) var capsules: [MemoryCapsule] = MemoryCapsule.builtinDefaults
+    /// Proactive Cruise configuration, proposals, and per-capsule run status (`/v1/cruise`).
+    @Published private(set) var cruiseConfig: CruiseConfig = .defaultConfig
+    @Published private(set) var cruiseProposals: [CruiseProposal] = []
+    @Published private(set) var cruiseLastRuns: [String: CruiseRunStatus] = [:]
+    @Published private(set) var cruiseRunningCapsules: Set<String> = []
+    @Published private(set) var cruiseError: String? = nil
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
     /// Distilled concise titles (~10 CJK chars) extracted from P620 task transcripts.
@@ -169,6 +175,7 @@ final class MonitorStore: ObservableObject {
     var observationService: (any NetworkObservationServing)? { networkService }
     /// Current endpoint's app-release channel; `nil` for synthetic sources.
     var appUpdateService: (any AppUpdateServing)? { service as? any AppUpdateServing }
+    var cruiseService: (any CruiseServing)? { service as? any CruiseServing }
     var activitySource: String { archiveSource }
 
     private var service: (any ObserverServing)?
@@ -465,6 +472,87 @@ final class MonitorStore: ObservableObject {
             }
         } catch {
             // Older Observers or transient network faults keep builtin defaults.
+        }
+    }
+
+    func pendingCruiseProposals(for capsuleID: String) -> [CruiseProposal] {
+        let target = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return [] }
+        return Array(
+            cruiseProposals
+                .filter { $0.capsuleId == target && $0.status.lowercased() == "pending" }
+                .prefix(2)
+        )
+    }
+
+    func refreshCruise(capsuleID: String? = nil) async {
+        guard let service else { return }
+        await syncCruise(using: service, capsuleID: capsuleID)
+    }
+
+    private func syncCruise(using service: any ObserverServing, capsuleID: String? = nil) async {
+        guard syntheticScenario == nil,
+              let provider = service as? any CruiseServing else {
+            return
+        }
+        do {
+            let snap = try await provider.fetchCruise(capsuleID: capsuleID)
+            applyCruiseSnapshot(snap)
+        } catch {
+            // Older Observers without /v1/cruise keep default empty state.
+        }
+    }
+
+    func updateCruiseConfig(_ config: CruiseConfig) async {
+        let previous = cruiseConfig
+        cruiseConfig = config
+        cruiseError = nil
+        guard let provider = cruiseService, syntheticScenario == nil else { return }
+        do {
+            let snap = try await provider.updateCruiseConfig(config)
+            applyCruiseSnapshot(snap)
+        } catch {
+            cruiseConfig = previous
+            cruiseError = Self.category(error)
+        }
+    }
+
+    func triggerCruiseRun(capsuleID: String) async {
+        let target = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !cruiseRunningCapsules.contains(target) else { return }
+        guard let provider = cruiseService, syntheticScenario == nil else { return }
+        cruiseRunningCapsules.insert(target)
+        cruiseError = nil
+        defer { cruiseRunningCapsules.remove(target) }
+        do {
+            let snap = try await provider.triggerCruiseRun(capsuleID: target)
+            applyCruiseSnapshot(snap)
+        } catch {
+            cruiseError = Self.category(error)
+        }
+    }
+
+    func decideCruiseProposal(id: String, decision: String, reason: String? = nil) async {
+        guard let provider = cruiseService, syntheticScenario == nil else { return }
+        cruiseError = nil
+        do {
+            let snap = try await provider.decideCruiseProposal(id: id, decision: decision, reason: reason)
+            applyCruiseSnapshot(snap)
+            await refreshCapsules()
+        } catch {
+            cruiseError = Self.category(error)
+        }
+    }
+
+    private func applyCruiseSnapshot(_ snap: CruiseStateSnapshot) {
+        if cruiseConfig != snap.config {
+            cruiseConfig = snap.config
+        }
+        if cruiseProposals != snap.proposals {
+            cruiseProposals = snap.proposals
+        }
+        if cruiseLastRuns != snap.lastRuns {
+            cruiseLastRuns = snap.lastRuns
         }
     }
 
@@ -1779,6 +1867,8 @@ final class MonitorStore: ObservableObject {
                 await syncArchives(using: service)
                 guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
                 await syncCapsules(using: service)
+                guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
+                await syncCruise(using: service)
                 guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
             }
             if syntheticScenario == nil && !endpointText.isEmpty && (fullRefreshDue || activeSetChanged) {

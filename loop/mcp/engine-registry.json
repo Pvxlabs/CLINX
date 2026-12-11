@@ -518,6 +518,40 @@
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+    },
+    {
+      "name": "loop_cruise_list",
+      "description": "Read proactive cruise configuration, pending/decided proposals, and per-capsule last run summaries.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "capsule_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional Memory Capsule slug to filter proposals and last_runs."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_cruise_run",
+      "description": "Run one read-only Proactive Cruise pass for a Memory Capsule (FACTS.md + whitelist memory + [FALSIFIED] guardrails + preference signals) and return up to 2 curated proposals.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "capsule_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Target Memory Capsule slug (e.g. 'strategy-dev', 'loop-dev', 'infra-ops')."
+          }
+        },
+        "required": ["capsule_id"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
     }
   ]
 }

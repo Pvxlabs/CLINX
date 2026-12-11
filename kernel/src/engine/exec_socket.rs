@@ -9,7 +9,7 @@
 //! executes `loop_exec*` and `loop_supervisor_*` with full user permissions.
 
 use crate::engine::{
-    Result, memory,
+    Result, capsules, cruise, memory,
     shell_exec::{self, ExecRequest},
     supervisor::{
         SupervisorConfig, SupervisorHarness,
@@ -238,6 +238,8 @@ fn dispatch_with_memory_root(
         "loop_memory_restore" => memory_restore(mem_root, arguments),
         "loop_memory_prompt_preview" => memory_prompt_preview(mem_root, arguments),
         "loop_memory_sync" => memory_sync(mem_root, arguments),
+        "loop_cruise_list" => cruise_list(mem_root, arguments),
+        "loop_cruise_run" => cruise_run(mem_root, arguments),
         _ => Err("TOOL_NOT_FOUND".into()),
     }
 }
@@ -470,6 +472,35 @@ fn memory_sync(root: &Path, arguments: &Value) -> Result<Value> {
         .ok_or_else(|| "MEMORY_SYNC_PEER_REQUIRED".to_owned())?;
     let report = memory::sync_with_peer(root, &peer)?;
     serde_json::to_value(report).map_err(|e| format!("MEMORY_ENCODE:{e}"))
+}
+
+fn cruise_list(mem_root: &Path, arguments: &Value) -> Result<Value> {
+    let capsule_id = optional_str(arguments, "capsule_id")?;
+    let cruise_root = mem_root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(cruise::cruise_dir);
+    let snap = cruise::get_cruise_state(&cruise_root, capsule_id.as_deref())?;
+    serde_json::to_value(snap).map_err(|e| format!("CRUISE_ENCODE:{e}"))
+}
+
+fn cruise_run(mem_root: &Path, arguments: &Value) -> Result<Value> {
+    let capsule_id = required_str(arguments, "capsule_id")?;
+    let cruise_root = mem_root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(cruise::cruise_dir);
+    let capsules_root = capsules::capsules_root_for_memory_root(mem_root);
+    let outcome = cruise::run_cruise_for_capsule(
+        &cruise_root,
+        &capsules_root,
+        mem_root,
+        capsule_id,
+        &[],
+    )?;
+    serde_json::to_value(outcome).map_err(|e| format!("CRUISE_ENCODE:{e}"))
 }
 
 fn default_home_dir() -> String {

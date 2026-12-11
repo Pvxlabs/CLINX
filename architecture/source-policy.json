@@ -1426,6 +1426,12 @@
     "kernel/src/engine/mod.rs"
    ]
   },
+  "kernel/src/engine/cruise.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
   "kernel/src/engine/agy_hooks.rs": {
    "role": "runtime",
    "dependencies": [
@@ -1543,6 +1549,7 @@
     "kernel/src/engine/agy_hooks.rs",
     "kernel/src/engine/capsules.rs",
     "kernel/src/engine/config.rs",
+    "kernel/src/engine/cruise.rs",
     "kernel/src/engine/exec_socket.rs",
     "kernel/src/engine/external/mod.rs",
     "kernel/src/engine/http.rs",
@@ -1897,6 +1904,9 @@
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/ActivityTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/CruiseTests.swift": {
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/DeviceConnectionTests.swift": {

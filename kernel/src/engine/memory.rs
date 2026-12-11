@@ -577,6 +577,19 @@ pub fn read_entries_with_options(
     all
 }
 
+/// Read and rank active (`deleted=0`) entries strictly within a whitelist of projects.
+pub(crate) fn read_whitelist_entries(
+    root: &Path,
+    projects: &[String],
+    primary_project: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+) -> Vec<MemoryEntry> {
+    let mut all = collect_ranked_whitelist_entries(root, projects, primary_project, query, false);
+    all.truncate(limit.max(1));
+    all
+}
+
 fn collect_ranked_scope_entries(
     root: &Path,
     project: Option<&str>,

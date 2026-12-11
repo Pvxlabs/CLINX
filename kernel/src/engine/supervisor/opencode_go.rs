@@ -152,6 +152,16 @@ impl OpenCodeGoClient {
         self
     }
 
+    pub fn with_timeout_secs(mut self, timeout_secs: u64) -> Self {
+        self.timeout_secs = timeout_secs.max(1);
+        self
+    }
+
+    pub fn with_max_retries(mut self, max_retries: usize) -> Self {
+        self.max_retries = max_retries.max(1);
+        self
+    }
+
     pub fn chat(
         &self,
         session_id: &str,

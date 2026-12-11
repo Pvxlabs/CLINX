@@ -79,6 +79,8 @@ static IDENTIFIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap());
 static TASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/v1/tasks/([A-Za-z0-9_-]{1,128})(/events)?$").unwrap());
+static CRUISE_DECIDE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/v1/cruise/proposals/([A-Za-z0-9_-]{1,128})/decide$").unwrap());
 type Callback = Arc<dyn Fn(&str, Value) -> Result<Value> + Send + Sync>;
 #[derive(Clone, Debug)]
 struct Failure {
@@ -327,6 +329,90 @@ fn archive_body(body: &Value) -> std::result::Result<Vec<Value>, Failure> {
     }
     items.iter().map(archive_item).collect()
 }
+fn cruise_json_body(body: &Value) -> std::result::Result<Value, Failure> {
+    let raw = body.as_str().unwrap_or("");
+    if raw.is_empty() || raw.len() > BODY_LIMIT {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|_| Failure::api(400, "INVALID_QUERY"))?;
+    if !parsed.is_object() {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    Ok(parsed)
+}
+
+fn cruise(
+    call: &Callback,
+    method: &str,
+    path: &str,
+    query: &BTreeMap<String, Value>,
+    body: &Value,
+) -> Response {
+    if method == "GET" && path == "/v1/cruise" {
+        if !allowed(query, &["capsule_id"]) {
+            return Err(Failure::api(400, "INVALID_QUERY"));
+        }
+        let capsule_id = match query.get("capsule_id") {
+            None => Value::Null,
+            Some(v) => {
+                let s = text(v);
+                if s.is_empty() || !IDENTIFIER.is_match(s) {
+                    return Err(Failure::api(400, "INVALID_QUERY"));
+                }
+                json!(s)
+            }
+        };
+        return read(call, "store", "cruise_state", json!({"capsule_id": capsule_id}));
+    }
+    if !query.is_empty() {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    if method == "POST" && path == "/v1/cruise/config" {
+        let parsed = cruise_json_body(body)?;
+        return write(call, "store", "cruise_config", parsed);
+    }
+    if method == "POST" && path == "/v1/cruise/run" {
+        let parsed = cruise_json_body(body)?;
+        let capsule_id = text(&parsed["capsule_id"]);
+        if capsule_id.is_empty() || !IDENTIFIER.is_match(capsule_id) {
+            return Err(Failure::api(400, "INVALID_QUERY"));
+        }
+        return write(call, "store", "cruise_run", json!({"capsule_id": capsule_id}));
+    }
+    if method == "POST"
+        && let Some(c) = CRUISE_DECIDE.captures(path)
+    {
+        let parsed = cruise_json_body(body)?;
+        let decision = text(&parsed["decision"]);
+        if !matches!(
+            decision.to_ascii_lowercase().as_str(),
+            "adopt" | "adopted" | "dismiss" | "dismissed"
+        ) {
+            return Err(Failure::api(400, "INVALID_QUERY"));
+        }
+        let reason = match &parsed["reason"] {
+            Value::Null => Value::Null,
+            Value::String(s) if s.len() <= 512 && !s.chars().any(char::is_control) => json!(s),
+            _ => return Err(Failure::api(400, "INVALID_QUERY")),
+        };
+        return write(
+            call,
+            "store",
+            "cruise_decide",
+            json!({"id": &c[1], "decision": decision, "reason": reason}),
+        );
+    }
+    if path == "/v1/cruise"
+        || path == "/v1/cruise/config"
+        || path == "/v1/cruise/run"
+        || CRUISE_DECIDE.is_match(path)
+    {
+        return Err(Failure::api(405, "READ_ONLY"));
+    }
+    Err(Failure::api(404, "NOT_FOUND"))
+}
+
 /// The only writable routes: a server-side archive preference shared by every
 /// macOS client. All other routes keep the strict GET-only boundary.
 fn archives(
@@ -473,6 +559,9 @@ fn request(a: &Value, call: &Callback) -> Response {
     let (path, mut query) = target(text(&a["target"]))?;
     if path == "/v1/archives" || path.starts_with("/v1/archives/") {
         return archives(call, method, &path, &query, &a["body"]);
+    }
+    if path == "/v1/cruise" || path.starts_with("/v1/cruise/") {
+        return cruise(call, method, &path, &query, &a["body"]);
     }
     if method != "GET" {
         return Err(Failure::api(405, "READ_ONLY"));

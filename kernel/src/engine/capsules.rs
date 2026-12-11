@@ -56,6 +56,16 @@ impl CapsuleOrigin {
     }
 }
 
+pub const MAX_CAPSULE_PREFERENCES: usize = 20;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapsulePreferences {
+    #[serde(default)]
+    pub liked: Vec<String>,
+    #[serde(default)]
+    pub disliked: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryCapsule {
     pub id: String,
@@ -79,6 +89,8 @@ pub struct MemoryCapsule {
     pub use_count: u64,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub preference_signals: CapsulePreferences,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -186,6 +198,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             ],
             use_count: 0,
             updated_at: ts.clone(),
+            preference_signals: CapsulePreferences::default(),
         },
         MemoryCapsule {
             id: "loop-dev".to_owned(),
@@ -226,6 +239,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             ],
             use_count: 0,
             updated_at: ts.clone(),
+            preference_signals: CapsulePreferences::default(),
         },
         MemoryCapsule {
             id: "infra-ops".to_owned(),
@@ -268,6 +282,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             ],
             use_count: 0,
             updated_at: ts,
+            preference_signals: CapsulePreferences::default(),
         },
     ]
 }
@@ -814,6 +829,7 @@ fn incubate_capsule(
         keywords,
         use_count: 1,
         updated_at: model::now(),
+        preference_signals: CapsulePreferences::default(),
     };
     save_capsule(capsules_root, &capsule)?;
     Ok(capsule)
@@ -999,7 +1015,7 @@ pub fn render_capsule_block(
     lines.join("\n")
 }
 
-fn resolve_repo_path(
+pub(crate) fn resolve_repo_path(
     repo: &str,
     current_workspace: Option<&Path>,
     known_workspaces: &[WorkspaceMemoryRow],
@@ -1070,18 +1086,80 @@ pub fn collect_local_capsules(root: &Path) -> BTreeMap<String, String> {
     out
 }
 
+/// Record a distilled preference signal (`liked` / `disliked`) onto a capsule,
+/// deduplicating case-insensitively and keeping at most `MAX_CAPSULE_PREFERENCES` items.
+pub fn record_preference_signal(
+    root: &Path,
+    capsule_id: &str,
+    liked: bool,
+    signal: &str,
+) -> Result<MemoryCapsule> {
+    let clean = signal.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return Err("CAPSULE_PREFERENCE_EMPTY".into());
+    }
+    let _ = ensure_builtin_capsules(root)?;
+    let mut capsule = load_capsule(root, capsule_id)?
+        .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{capsule_id}"))?;
+    let list = if liked {
+        &mut capsule.preference_signals.liked
+    } else {
+        &mut capsule.preference_signals.disliked
+    };
+    push_dedup_preference(list, clean);
+    capsule.updated_at = model::now();
+    save_capsule(root, &capsule)?;
+    Ok(capsule)
+}
+
+fn push_dedup_preference(list: &mut Vec<String>, item: String) {
+    let key = item.trim().to_ascii_lowercase();
+    list.retain(|existing| existing.trim().to_ascii_lowercase() != key);
+    list.insert(0, item);
+    if list.len() > MAX_CAPSULE_PREFERENCES {
+        list.truncate(MAX_CAPSULE_PREFERENCES);
+    }
+}
+
+fn merge_preference_lists(primary: &[String], secondary: &[String]) -> Vec<String> {
+    let mut merged = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in primary.iter().chain(secondary.iter()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            merged.push(trimmed.to_owned());
+            if merged.len() >= MAX_CAPSULE_PREFERENCES {
+                break;
+            }
+        }
+    }
+    merged
+}
+
 /// Merge two capsule versions using `updated_at` LWW and max `use_count`.
 pub fn merge_capsule_documents(local_raw: &str, remote_raw: &str) -> Option<MemoryCapsule> {
     let local = serde_json::from_str::<MemoryCapsule>(local_raw).ok();
     let remote = serde_json::from_str::<MemoryCapsule>(remote_raw).ok();
     match (local, remote) {
         (Some(l), Some(r)) => {
-            let mut winner = if r.updated_at > l.updated_at {
-                r.clone()
+            let (mut winner, loser) = if r.updated_at > l.updated_at {
+                (r.clone(), &l)
             } else {
-                l.clone()
+                (l.clone(), &r)
             };
             winner.use_count = l.use_count.max(r.use_count);
+            winner.preference_signals.liked = merge_preference_lists(
+                &winner.preference_signals.liked,
+                &loser.preference_signals.liked,
+            );
+            winner.preference_signals.disliked = merge_preference_lists(
+                &winner.preference_signals.disliked,
+                &loser.preference_signals.disliked,
+            );
             Some(winner)
         }
         (Some(l), None) => Some(l),
@@ -1307,5 +1385,37 @@ mod tests {
         assert!(rendered.contains("MCP Whitelist: orion-hft"));
         assert!(rendered.contains("Skill/Runbook:"));
         assert!(rendered.contains("Routing Hint:"));
+    }
+
+    #[test]
+    fn preference_signals_deduplicate_cap_at_twenty_and_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+
+        for idx in 0..25 {
+            record_preference_signal(&root, "loop-dev", true, &format!("Idea #{idx}")).unwrap();
+        }
+        // Re-recording an existing item case-insensitively moves it to front without duplicating.
+        let cap = record_preference_signal(&root, "loop-dev", true, "idea #24").unwrap();
+        assert_eq!(cap.preference_signals.liked.len(), MAX_CAPSULE_PREFERENCES);
+        assert_eq!(cap.preference_signals.liked[0], "idea #24");
+        assert!(cap.preference_signals.disliked.is_empty());
+
+        record_preference_signal(&root, "loop-dev", false, "过度设计 UI").unwrap();
+        let reloaded = load_capsule(&root, "loop-dev").unwrap().unwrap();
+        assert_eq!(reloaded.preference_signals.disliked, vec!["过度设计 UI"]);
+
+        let mut other = reloaded.clone();
+        other.updated_at = "2099-01-01T00:00:00Z".to_owned();
+        other.preference_signals.disliked = vec!["冗余卡片".to_owned(), "过度设计 UI".to_owned()];
+        let merged = merge_capsule_documents(
+            &serde_json::to_string(&reloaded).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            merged.preference_signals.disliked,
+            vec!["冗余卡片", "过度设计 UI"]
+        );
     }
 }

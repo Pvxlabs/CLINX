@@ -11,6 +11,7 @@ pub mod agy_hooks;
 pub mod campaigns;
 pub mod capsules;
 pub mod config;
+pub mod cruise;
 pub mod exec_socket;
 pub mod experiments;
 pub mod external;

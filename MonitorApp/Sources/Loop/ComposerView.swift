@@ -136,6 +136,7 @@ struct TaskComposerCard: View {
     @State private var clearProjectHovering = false
     @State private var sendButtonHovering = false
     @State private var capsuleMenuHovering = false
+    @State private var cruiseButtonHovering = false
     @State private var usageStripHovering = false
     @State private var usagePopoverOpen = false
 
@@ -344,66 +345,72 @@ struct TaskComposerCard: View {
     // MARK: New Task full composer card
 
     private var newTaskCard: some View {
-        VStack(spacing: 0) {
-            contextStrip
-                .padding(.horizontal, 8)
-                .padding(.top, 4)
-                .padding(.bottom, 14)
-                .background(contextStripBackground)
-                .overlay {
-                    PanelShape(radius: 14, corners: [.topLeft, .topRight])
-                        .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, -10)
-                .zIndex(0)
+        VStack(spacing: 8) {
+            cruiseProposalStrip
 
-            VStack(alignment: .leading, spacing: 8) {
-                if !attachments.isEmpty {
-                    ComposerAttachmentStrip(attachments: $attachments)
-                }
+            VStack(spacing: 0) {
+                contextStrip
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+                    .padding(.bottom, 14)
+                    .background(contextStripBackground)
+                    .overlay {
+                        PanelShape(radius: 14, corners: [.topLeft, .topRight])
+                            .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, -10)
+                    .zIndex(0)
 
-                EnterToSendTextEditor(
-                    text: $text,
-                    dynamicHeight: $editorHeight,
-                    isFocused: $isEditorFocused,
-                    placeholder: "Start a Loop",
-                    minHeight: 38,
-                    maxHeight: 160,
-                    verticalInset: 6,
-                    onSubmit: { triggerSubmit() }
-                )
-                .frame(height: editorHeight)
-
-                HStack(spacing: 8) {
-                    ComposerAttachButton(compact: false) {
-                        appendPickedAttachments()
+                VStack(alignment: .leading, spacing: 8) {
+                    if !attachments.isEmpty {
+                        ComposerAttachmentStrip(attachments: $attachments)
                     }
 
-                    if let error = dispatch.submitError {
-                        Text(error)
-                            .font(DS.Font.micro)
-                            .foregroundStyle(DS.Palette.error)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    EnterToSendTextEditor(
+                        text: $text,
+                        dynamicHeight: $editorHeight,
+                        isFocused: $isEditorFocused,
+                        placeholder: "Start a Loop",
+                        minHeight: 38,
+                        maxHeight: 160,
+                        verticalInset: 6,
+                        onSubmit: { triggerSubmit() }
+                    )
+                    .frame(height: editorHeight)
 
-                    Spacer(minLength: 8)
-                    capsuleSelector
-                    cliSelector
-                    sendButton
+                    HStack(spacing: 8) {
+                        ComposerAttachButton(compact: false) {
+                            appendPickedAttachments()
+                        }
+
+                        if let error = dispatch.submitError {
+                            Text(error)
+                                .font(DS.Font.micro)
+                                .foregroundStyle(DS.Palette.error)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 8)
+                        cruiseTriggerButton
+                        capsuleSelector
+                        cliSelector
+                        sendButton
+                    }
                 }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+                .background(RoundedRectangle(cornerRadius: 16).fill(DS.Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DS.Palette.border, lineWidth: 1))
+                .shadow(color: .black.opacity(0.022), radius: 5, y: 1.5)
+                .zIndex(1)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .background(RoundedRectangle(cornerRadius: 16).fill(DS.Palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DS.Palette.border, lineWidth: 1))
-            .shadow(color: .black.opacity(0.022), radius: 5, y: 1.5)
-            .zIndex(1)
         }
         .task {
             await store.refreshCapsules()
+            await store.refreshCruise()
         }
     }
 
@@ -911,6 +918,105 @@ struct TaskComposerCard: View {
         )
         .onHover { capsuleMenuHovering = $0 }
         .help(badge.help)
+    }
+
+    private var effectiveCruiseCapsule: MemoryCapsule? {
+        let selectedID = dispatch.selectedCapsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if selectedID.caseInsensitiveCompare("none") == .orderedSame {
+            return nil
+        }
+        let availableCapsules = store.capsules.isEmpty ? MemoryCapsule.builtinDefaults : store.capsules
+        if !selectedID.isEmpty && selectedID.caseInsensitiveCompare("auto") != .orderedSame {
+            return availableCapsules.first(where: { $0.id == selectedID })
+                ?? MemoryCapsule(id: selectedID, name: selectedID, icon: "sparkles", origin: .custom, description: "")
+        }
+        let projectPath = dispatch.selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !projectPath.isEmpty {
+            let repoName = (projectPath as NSString).lastPathComponent
+            if let matched = availableCapsules.first(where: { cap in
+                cap.repos.contains { $0.caseInsensitiveCompare(repoName) == .orderedSame }
+            }) {
+                return matched
+            }
+        }
+        if let mostUsed = availableCapsules.max(by: { $0.useCount < $1.useCount }), mostUsed.useCount > 0 {
+            return mostUsed
+        }
+        return availableCapsules.first
+    }
+
+    @ViewBuilder
+    private var cruiseTriggerButton: some View {
+        if let targetCapsule = effectiveCruiseCapsule {
+            let isRunning = store.cruiseRunningCapsules.contains(targetCapsule.id)
+            let lastRun = store.cruiseLastRuns[targetCapsule.id]
+            let helpText: String = {
+                if isRunning {
+                    return "正在巡航：\(targetCapsule.name)…"
+                }
+                if let lastRun, !lastRun.summary.isEmpty {
+                    return "手动巡航：\(targetCapsule.name)（\(lastRun.summary)）"
+                }
+                return "手动巡航：\(targetCapsule.name)"
+            }()
+            Button {
+                Task { await store.triggerCruiseRun(capsuleID: targetCapsule.id) }
+            } label: {
+                Image(systemName: "safari")
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(isRunning ? DS.Palette.accent : (cruiseButtonHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
+                    .rotationEffect(.degrees(isRunning ? 360 : 0))
+                    .animation(
+                        isRunning
+                            ? .linear(duration: 1.4).repeatForever(autoreverses: false)
+                            : .default,
+                        value: isRunning
+                    )
+                    .frame(width: 27, height: 27)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .disabled(isRunning || store.cruiseService == nil)
+            .background(
+                Circle()
+                    .fill(Color.primary.opacity(cruiseButtonHovering ? 0.08 : 0.04))
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(Color.primary.opacity(cruiseButtonHovering ? 0.14 : 0.07), lineWidth: 1)
+            )
+            .onHover { cruiseButtonHovering = $0 }
+            .help(helpText)
+        }
+    }
+
+    @ViewBuilder
+    private var cruiseProposalStrip: some View {
+        if let targetCapsule = effectiveCruiseCapsule {
+            let pending = store.pendingCruiseProposals(for: targetCapsule.id)
+            if !pending.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(pending) { proposal in
+                        CruiseProposalCard(
+                            proposal: proposal,
+                            onAdopt: {
+                                text = proposal.actionPrompt
+                                isEditorFocused = true
+                                Task {
+                                    await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
+                                }
+                            },
+                            onDismiss: {
+                                Task {
+                                    await store.decideCruiseProposal(id: proposal.id, decision: "dismiss")
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private var cliSelector: some View {
@@ -2320,5 +2426,82 @@ private struct ComposerUsagePopoverView: View {
         .buttonStyle(.plain)
         .focusable(false)
         .help("点击将 \(summary.plan.displayName) 固定到 + Loop 顶部横条")
+    }
+}
+
+private struct CruiseProposalCard: View {
+    let proposal: CruiseProposal
+    let onAdopt: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var adoptHovered = false
+    @State private var dismissHovered = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(proposal.title)
+                    .interfaceFont(size: 12, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(proposal.whyNow)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                Button(action: onDismiss) {
+                    Text("忽略")
+                        .interfaceFont(size: 11, weight: .medium)
+                        .foregroundStyle(dismissHovered ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(
+                            Capsule()
+                                .fill(Color.primary.opacity(dismissHovered ? 0.06 : 0))
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { dismissHovered = $0 }
+
+                Button(action: onAdopt) {
+                    Text("采纳")
+                        .interfaceFont(size: 11, weight: .medium)
+                        .foregroundStyle(DS.Palette.accent)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(
+                            Capsule()
+                                .fill(DS.Palette.accent.opacity(adoptHovered ? 0.16 : 0.10))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(DS.Palette.accent.opacity(0.25), lineWidth: 1)
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { adoptHovered = $0 }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(DS.Palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1)
+        )
     }
 }

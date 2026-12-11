@@ -6,7 +6,7 @@
 //! shares one server-side archive preference.
 
 use crate::engine::{
-    Result, Store, capsules, model, projection,
+    Result, Store, capsules, cruise, memory, model, projection,
     store::{ArchiveWrite, ArchivedTaskRow},
 };
 use serde_json::{Value, json};
@@ -50,6 +50,9 @@ fn write(store: &Store, args: &Value) -> Value {
         ("store", "list_archives") => list_archives(store),
         ("store", "archive_tasks") => archive_tasks(store, arguments),
         ("store", "unarchive_task") => unarchive_task(store, arguments),
+        ("store", "cruise_config") => update_cruise_config(store, arguments),
+        ("store", "cruise_run") => run_cruise(store, arguments),
+        ("store", "cruise_decide") => decide_cruise(store, arguments),
         _ => Err((404, "NOT_FOUND")),
     };
     match outcome {
@@ -73,6 +76,94 @@ fn archive_page(rows: &[ArchivedTaskRow]) -> Value {
 fn list_capsules(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
     let dir = capsules::capsules_root_for_db(store.path());
     capsules::list_capsules_page(&dir).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn cruise_state(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let dir = cruise::cruise_dir_for_db(store.path());
+    let capsule_id = arguments["capsule_id"].as_str();
+    let snap = cruise::get_cruise_state(&dir, capsule_id)
+        .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+    serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn update_cruise_config(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let cfg: cruise::CruiseConfig =
+        serde_json::from_value(arguments.clone()).map_err(|_| (400, "INVALID_QUERY"))?;
+    let dir = cruise::cruise_dir_for_db(store.path());
+    cruise::save_config(&dir, &cfg).map_err(|err| {
+        if err.contains("INVALID") {
+            (400, "INVALID_QUERY")
+        } else {
+            (503, "PROJECTION_UNAVAILABLE")
+        }
+    })?;
+    let snap = cruise::get_cruise_state(&dir, None).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+    serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn run_cruise(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let capsule_id = arguments["capsule_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or((400, "INVALID_QUERY"))?;
+    let cruise_dir = cruise::cruise_dir_for_db(store.path());
+    let capsules_dir = capsules::capsules_root_for_db(store.path());
+    let mem_dir = memory::memory_root_for_db(store.path());
+    let known_workspaces = store.list_workspace_memory(50).unwrap_or_default();
+    let outcome = cruise::run_cruise_for_capsule(
+        &cruise_dir,
+        &capsules_dir,
+        &mem_dir,
+        capsule_id,
+        &known_workspaces,
+    )
+    .map_err(|err| {
+        if err.starts_with("CAPSULE_NOT_FOUND") {
+            (404, "NOT_FOUND")
+        } else if err == "CAPSULE_ID_INVALID" {
+            (400, "INVALID_QUERY")
+        } else {
+            (503, "PROJECTION_UNAVAILABLE")
+        }
+    })?;
+    serde_json::to_value(outcome.snapshot).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn decide_cruise(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let id = arguments["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or((400, "INVALID_QUERY"))?;
+    let decision = arguments["decision"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or((400, "INVALID_QUERY"))?;
+    let reason = arguments["reason"].as_str();
+    let cruise_dir = cruise::cruise_dir_for_db(store.path());
+    let capsules_dir = capsules::capsules_root_for_db(store.path());
+    let snap = cruise::decide_proposal(&cruise_dir, &capsules_dir, id, decision, reason)
+        .map_err(|err| match err.as_str() {
+            "PROPOSAL_NOT_FOUND" => (404, "NOT_FOUND"),
+            "PROPOSAL_ALREADY_DECIDED" => (409, "CONFLICT"),
+            "PROPOSAL_DECISION_INVALID" | "PROPOSAL_ID_REQUIRED" => (400, "INVALID_QUERY"),
+            _ => (503, "PROJECTION_UNAVAILABLE"),
+        })?;
+    serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
 }
 
 fn list_archives(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
@@ -184,6 +275,7 @@ fn read(store: &Store, heartbeat: &AtomicU64, args: &Value) -> Value {
         ("store", "task_activity") => activity(store, arguments, &now),
         ("store", "list_archives") => list_archives(store),
         ("store", "list_capsules") => list_capsules(store),
+        ("store", "cruise_state") => cruise_state(store, arguments),
         ("network", "list") => Ok(projection::observation_page()),
         ("network", _) => Err((404, "OBSERVATION_NOT_FOUND")),
         _ => Err((503, "PROJECTION_UNAVAILABLE")),
@@ -556,6 +648,155 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(detail["capsule_id"], "strategy-dev");
         assert_eq!(detail["capsule_name"], "策略研发");
+
+        runtime
+            .invoke("observer_http.close", &bound, make())
+            .unwrap();
+    }
+
+    #[test]
+    fn http_cruise_routes_read_config_decide_and_validate() {
+        use std::{
+            io::{Read, Write},
+            net::TcpStream,
+            time::Duration,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("cruise_http.sqlite3")).unwrap());
+        let token = "abcdefghijklmnopqrstuvwxyz012345";
+        let runtime = crate::observer_http::Runtime::default();
+        let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+        let make = || callback(store.clone(), token.into(), heartbeat.clone());
+        let bound = runtime
+            .invoke(
+                "observer_http.bind",
+                &json!({"port": 0, "audit_methods": false}),
+                make(),
+            )
+            .unwrap();
+        runtime
+            .invoke("observer_http.start", &bound, make())
+            .unwrap();
+        let port = bound["address"][1].as_u64().unwrap() as u16;
+
+        let http_call = |method: &str, path: &str, body: Option<&str>| -> (u16, Value) {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let req = match body {
+                Some(b) => format!(
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                ),
+                None => format!(
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                ),
+            };
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).unwrap();
+            let (head, resp_body) = buf.split_once("\r\n\r\n").unwrap();
+            let status: u16 = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            (status, serde_json::from_str(resp_body).unwrap())
+        };
+
+        // 1. Default GET /v1/cruise
+        let (status, snap) = http_call("GET", "/v1/cruise", None);
+        assert_eq!(status, 200);
+        assert_eq!(snap["schema_version"], "1");
+        assert_eq!(snap["config"]["auto_idle_enabled"], false);
+        assert_eq!(snap["config"]["frequency"], "manual");
+        assert_eq!(snap["config"]["idle_threshold_minutes"], 30);
+        assert_eq!(snap["config"]["max_proposals_per_run"], 2);
+
+        // 2. POST /v1/cruise/config clamps max_proposals_per_run and persists
+        let (status, updated) = http_call(
+            "POST",
+            "/v1/cruise/config",
+            Some(r#"{"auto_idle_enabled":true,"frequency":"hourly","idle_threshold_minutes":60,"max_proposals_per_run":9}"#),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(updated["config"]["auto_idle_enabled"], true);
+        assert_eq!(updated["config"]["frequency"], "hourly");
+        assert_eq!(updated["config"]["idle_threshold_minutes"], 60);
+        assert_eq!(updated["config"]["max_proposals_per_run"], 2);
+
+        // Invalid frequency rejected with 400
+        let (status, _) = http_call(
+            "POST",
+            "/v1/cruise/config",
+            Some(r#"{"auto_idle_enabled":true,"frequency":"minutely","idle_threshold_minutes":30,"max_proposals_per_run":2}"#),
+        );
+        assert_eq!(status, 400);
+
+        // GET on write-only route rejected with 405
+        let (status, _) = http_call("GET", "/v1/cruise/config", None);
+        assert_eq!(status, 405);
+
+        // Unknown capsule on POST /v1/cruise/run -> 404
+        let (status, _) = http_call(
+            "POST",
+            "/v1/cruise/run",
+            Some(r#"{"capsule_id":"nonexistent-cap"}"#),
+        );
+        assert_eq!(status, 404);
+
+        // 3. Seed a pending proposal and test POST /v1/cruise/proposals/{id}/decide + GET ?capsule_id=
+        let seeded = cruise::CruiseProposalsFile {
+            proposals: vec![cruise::CruiseProposal {
+                id: "crp_test1234".into(),
+                capsule_id: "loop-dev".into(),
+                capsule_name: "Loop 开发".into(),
+                title: "极简提案卡验证".into(),
+                why_now: "闭环验证".into(),
+                action_prompt: "只读检查 CruiseView".into(),
+                demo_hint: None,
+                status: cruise::CruiseProposalStatus::Pending,
+                created_at: model::now(),
+                decided_at: None,
+                dismiss_reason: None,
+            }],
+            last_runs: Default::default(),
+        };
+        std::fs::write(
+            cruise::proposals_path(dir.path()),
+            serde_json::to_string_pretty(&seeded).unwrap(),
+        )
+        .unwrap();
+
+        let (status, filtered) = http_call("GET", "/v1/cruise?capsule_id=loop-dev", None);
+        assert_eq!(status, 200);
+        assert_eq!(filtered["proposals"].as_array().unwrap().len(), 1);
+
+        let (status, decided) = http_call(
+            "POST",
+            "/v1/cruise/proposals/crp_test1234/decide",
+            Some(r#"{"decision":"adopt","reason":null}"#),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(decided["proposals"][0]["status"], "adopted");
+
+        // Second decision -> 409 CONFLICT
+        let (status, _) = http_call(
+            "POST",
+            "/v1/cruise/proposals/crp_test1234/decide",
+            Some(r#"{"decision":"dismiss","reason":"late"}"#),
+        );
+        assert_eq!(status, 409);
+
+        let cap = capsules::load_capsule(&capsules::capsules_root_for_db(store.path()), "loop-dev")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cap.preference_signals.liked, vec!["极简提案卡验证"]);
 
         runtime
             .invoke("observer_http.close", &bound, make())

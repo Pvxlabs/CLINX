@@ -23,6 +23,7 @@ struct SupervisorSettingsView: View {
         case custom
     }
 
+    @ObservedObject var store: MonitorStore
     @EnvironmentObject var supervisor: SupervisorStore
 
     @State private var activeModal: ActiveModal?
@@ -36,6 +37,14 @@ struct SupervisorSettingsView: View {
 
     @State private var notice: String?
     @State private var noticeIsError = false
+
+    private let cruiseFrequencies: [(label: String, value: String)] = [
+        ("仅手动", "manual"),
+        ("每小时", "hourly"),
+        ("每日", "daily"),
+    ]
+
+    private let cruiseThresholds: [Int] = [15, 30, 60, 120]
 
     private let budgetPresets: [(label: String, value: UInt64)] = [
         ("5M", 5_000_000),
@@ -170,6 +179,66 @@ struct SupervisorSettingsView: View {
                 }
             }
 
+            // MARK: - Proactive Cruise
+            LinearSettingsSection("后台巡航") {
+                LinearSettingsRow(
+                    title: "空闲静默启动",
+                    icon: "safari"
+                ) {
+                    Toggle("空闲静默启动", isOn: Binding(
+                        get: { store.cruiseConfig.autoIdleEnabled },
+                        set: { enabled in
+                            var next = store.cruiseConfig
+                            next.autoIdleEnabled = enabled
+                            Task { await store.updateCruiseConfig(next) }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                LinearSettingsDivider(inset: 54)
+
+                LinearSettingsRow(
+                    title: "巡航频率",
+                    icon: "clock.arrow.circlepath"
+                ) {
+                    HStack(spacing: 4) {
+                        ForEach(cruiseFrequencies, id: \.value) { item in
+                            LinearChoicePill(
+                                title: item.label,
+                                selected: store.cruiseConfig.frequency == item.value
+                            ) {
+                                var next = store.cruiseConfig
+                                next.frequency = item.value
+                                Task { await store.updateCruiseConfig(next) }
+                            }
+                        }
+                    }
+                }
+
+                LinearSettingsDivider(inset: 54)
+
+                LinearSettingsRow(
+                    title: "空闲阈值",
+                    icon: "hourglass"
+                ) {
+                    HStack(spacing: 4) {
+                        ForEach(cruiseThresholds, id: \.self) { minutes in
+                            LinearChoicePill(
+                                title: "\(minutes)m",
+                                selected: store.cruiseConfig.idleThresholdMinutes == minutes
+                            ) {
+                                var next = store.cruiseConfig
+                                next.idleThresholdMinutes = minutes
+                                Task { await store.updateCruiseConfig(next) }
+                            }
+                        }
+                    }
+                }
+            }
+
             // MARK: - Local Daemon / MCP Info
             LinearSettingsSection("本地守护") {
                 LinearSettingsRow(
@@ -225,6 +294,7 @@ struct SupervisorSettingsView: View {
         .task {
             supervisor.loadFromDisk()
             await supervisor.refreshUsage(forceAgy: false)
+            await store.refreshCruise()
         }
     }
 

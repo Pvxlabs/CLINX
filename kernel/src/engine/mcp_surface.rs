@@ -5,8 +5,8 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    EngineConfig, MAX_CONCURRENT, Result, Store, exec_socket, jobs, memory, model, projection,
-    shell_exec,
+    EngineConfig, MAX_CONCURRENT, Result, Store, capsules, cruise, exec_socket, jobs, memory,
+    model, projection, shell_exec,
     store::{CancelOutcome, SubmitRequest},
     supervisor::{
         SupervisorConfig, SupervisorHarness,
@@ -215,6 +215,8 @@ impl Surface {
                 | "loop_memory_restore"
                 | "loop_memory_prompt_preview"
                 | "loop_memory_sync"
+                | "loop_cruise_list"
+                | "loop_cruise_run"
         ) && let Some(proxied) = exec_socket::try_invoke(&self.exec_socket, name, arguments)
         {
             return proxied;
@@ -248,6 +250,8 @@ impl Surface {
             "loop_memory_restore" => self.memory_restore(arguments),
             "loop_memory_prompt_preview" => self.memory_prompt_preview(arguments),
             "loop_memory_sync" => self.memory_sync(arguments),
+            "loop_cruise_list" => self.cruise_list(arguments),
+            "loop_cruise_run" => self.cruise_run(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
         }
     }
@@ -1283,6 +1287,29 @@ impl Surface {
         let report = memory::sync_with_peer(&memory::memory_root(), &peer)?;
         serde_json::to_value(report).map_err(|e| format!("MEMORY_ENCODE:{e}"))
     }
+
+    fn cruise_list(&self, arguments: &Value) -> Result<Value> {
+        let capsule_id = optional_str(arguments, "capsule_id")?;
+        let cruise_root = cruise::cruise_dir_for_db(self.store.path());
+        let snap = cruise::get_cruise_state(&cruise_root, capsule_id.as_deref())?;
+        serde_json::to_value(snap).map_err(|e| format!("CRUISE_ENCODE:{e}"))
+    }
+
+    fn cruise_run(&self, arguments: &Value) -> Result<Value> {
+        let capsule_id = required_str(arguments, "capsule_id")?;
+        let cruise_root = cruise::cruise_dir_for_db(self.store.path());
+        let capsules_root = capsules::capsules_root_for_db(self.store.path());
+        let mem_root = memory::memory_root_for_db(self.store.path());
+        let known_workspaces = self.store.list_workspace_memory(50).unwrap_or_default();
+        let outcome = cruise::run_cruise_for_capsule(
+            &cruise_root,
+            &capsules_root,
+            &mem_root,
+            capsule_id,
+            &known_workspaces,
+        )?;
+        serde_json::to_value(outcome).map_err(|e| format!("CRUISE_ENCODE:{e}"))
+    }
 }
 
 fn default_home_dir() -> String {
@@ -1999,5 +2026,29 @@ esac
         assert_eq!(auto["capsule_name"], "solar-grid-planner");
         let cap_root = crate::engine::capsules::capsules_root_for_db(store.path());
         assert!(cap_root.join("solar-grid-planner.json").is_file());
+    }
+
+    #[test]
+    fn registry_and_surface_expose_cruise_tools() {
+        let reg = registry();
+        let tools = reg["tools"].as_array().unwrap();
+        for name in ["loop_cruise_list", "loop_cruise_run"] {
+            assert!(
+                tools.iter().any(|t| t["name"].as_str() == Some(name)),
+                "missing MCP tool schema for {name}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("cruise_mcp.sqlite3")).unwrap());
+        let surface = Surface::new(store);
+        let listed = surface.invoke("loop_cruise_list", &json!({})).unwrap();
+        assert_eq!(listed["schema_version"], "1");
+        assert_eq!(listed["config"]["auto_idle_enabled"], false);
+        assert_eq!(listed["config"]["frequency"], "manual");
+        assert!(listed["proposals"].as_array().unwrap().is_empty());
+
+        let missing = surface.invoke("loop_cruise_run", &json!({"capsule_id": "unknown-cap"}));
+        assert!(missing.is_err());
     }
 }

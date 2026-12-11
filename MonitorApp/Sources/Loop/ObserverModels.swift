@@ -514,6 +514,22 @@ struct ArchiveWriteRequest: Encodable, Sendable {
 
 // MARK: - Memory Capsules (`GET /v1/capsules`)
 
+public struct CapsulePreferences: Codable, Sendable, Equatable {
+    public let liked: [String]
+    public let disliked: [String]
+
+    public init(liked: [String] = [], disliked: [String] = []) {
+        self.liked = liked
+        self.disliked = disliked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        liked = try c.decodeIfPresent([String].self, forKey: .liked) ?? []
+        disliked = try c.decodeIfPresent([String].self, forKey: .disliked) ?? []
+    }
+}
+
 public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
     public enum Origin: String, Codable, Sendable, Equatable {
         case builtin
@@ -540,6 +556,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
     public let keywords: [String]
     public let useCount: UInt64
     public let updatedAt: String
+    public let preferenceSignals: CapsulePreferences
 
     public init(
         id: String,
@@ -554,7 +571,8 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         routingHint: String = "",
         keywords: [String] = [],
         useCount: UInt64 = 0,
-        updatedAt: String = ""
+        updatedAt: String = "",
+        preferenceSignals: CapsulePreferences = CapsulePreferences()
     ) {
         self.id = id
         self.name = name
@@ -569,11 +587,13 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         self.keywords = keywords
         self.useCount = useCount
         self.updatedAt = updatedAt
+        self.preferenceSignals = preferenceSignals
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, icon, origin, description, repos
         case memoryProjects, mcps, skillsAndRunbooks, routingHint, keywords, useCount, updatedAt
+        case preferenceSignals
     }
 
     public init(from decoder: Decoder) throws {
@@ -591,6 +611,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
         useCount = try c.decodeIfPresent(UInt64.self, forKey: .useCount) ?? 0
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        preferenceSignals = try c.decodeIfPresent(CapsulePreferences.self, forKey: .preferenceSignals) ?? CapsulePreferences()
     }
 
     /// Fallback built-in presets matching the kernel defaults before the first `/v1/capsules` poll.
@@ -637,6 +658,140 @@ public struct CapsuleListPage: Codable, Sendable {
         self.schemaVersion = schemaVersion
         self.items = items
     }
+}
+
+// MARK: - Proactive Cruise (`/v1/cruise`)
+
+public struct CruiseConfig: Codable, Sendable, Equatable {
+    public var autoIdleEnabled: Bool
+    public var frequency: String
+    public var idleThresholdMinutes: Int
+    public var maxProposalsPerRun: Int
+
+    public static let defaultConfig = CruiseConfig(
+        autoIdleEnabled: false,
+        frequency: "manual",
+        idleThresholdMinutes: 30,
+        maxProposalsPerRun: 2
+    )
+
+    public init(
+        autoIdleEnabled: Bool = false,
+        frequency: String = "manual",
+        idleThresholdMinutes: Int = 30,
+        maxProposalsPerRun: Int = 2
+    ) {
+        self.autoIdleEnabled = autoIdleEnabled
+        self.frequency = frequency
+        self.idleThresholdMinutes = idleThresholdMinutes
+        self.maxProposalsPerRun = maxProposalsPerRun
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case autoIdleEnabled, frequency, idleThresholdMinutes, maxProposalsPerRun
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        autoIdleEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoIdleEnabled) ?? false
+        frequency = try c.decodeIfPresent(String.self, forKey: .frequency) ?? "manual"
+        idleThresholdMinutes = try c.decodeIfPresent(Int.self, forKey: .idleThresholdMinutes) ?? 30
+        maxProposalsPerRun = max(1, min(2, try c.decodeIfPresent(Int.self, forKey: .maxProposalsPerRun) ?? 2))
+    }
+}
+
+public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let capsuleId: String
+    public let capsuleName: String
+    public let title: String
+    public let whyNow: String
+    public let actionPrompt: String
+    public let demoHint: String?
+    public let status: String
+    public let createdAt: String
+    public let decidedAt: String?
+    public let dismissReason: String?
+
+    public init(
+        id: String,
+        capsuleId: String,
+        capsuleName: String,
+        title: String,
+        whyNow: String,
+        actionPrompt: String,
+        demoHint: String? = nil,
+        status: String = "pending",
+        createdAt: String = "",
+        decidedAt: String? = nil,
+        dismissReason: String? = nil
+    ) {
+        self.id = id
+        self.capsuleId = capsuleId
+        self.capsuleName = capsuleName
+        self.title = title
+        self.whyNow = whyNow
+        self.actionPrompt = actionPrompt
+        self.demoHint = demoHint
+        self.status = status
+        self.createdAt = createdAt
+        self.decidedAt = decidedAt
+        self.dismissReason = dismissReason
+    }
+}
+
+public struct CruiseRunStatus: Codable, Sendable, Equatable {
+    public let ranAt: String
+    public let status: String
+    public let summary: String
+    public let proposalCount: Int
+
+    public init(ranAt: String, status: String, summary: String, proposalCount: Int) {
+        self.ranAt = ranAt
+        self.status = status
+        self.summary = summary
+        self.proposalCount = proposalCount
+    }
+}
+
+public struct CruiseStateSnapshot: Codable, Sendable, Equatable {
+    public let schemaVersion: String
+    public let config: CruiseConfig
+    public let proposals: [CruiseProposal]
+    public let lastRuns: [String: CruiseRunStatus]
+
+    public init(
+        schemaVersion: String = "1",
+        config: CruiseConfig = .defaultConfig,
+        proposals: [CruiseProposal] = [],
+        lastRuns: [String: CruiseRunStatus] = [:]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.config = config
+        self.proposals = proposals
+        self.lastRuns = lastRuns
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, config, proposals, lastRuns
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(String.self, forKey: .schemaVersion) ?? "1"
+        config = try c.decodeIfPresent(CruiseConfig.self, forKey: .config) ?? .defaultConfig
+        proposals = try c.decodeIfPresent([CruiseProposal].self, forKey: .proposals) ?? []
+        lastRuns = try c.decodeIfPresent([String: CruiseRunStatus].self, forKey: .lastRuns) ?? [:]
+    }
+}
+
+struct CruiseRunRequest: Encodable, Sendable {
+    let capsuleId: String
+}
+
+struct CruiseDecideRequest: Encodable, Sendable {
+    let decision: String
+    let reason: String?
 }
 
 /// `GET /v1/app/latest` — the server-published app release manifest.
