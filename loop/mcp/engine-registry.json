@@ -7,7 +7,7 @@
   "tools": [
     {
       "name": "loop_submit_task",
-      "description": "Enqueue one agent task. Always supply a concise semantic 'title' (6-24 chars summarizing the task goal, e.g. 'Orion-MicroFM Stage 4 热路径' or 'Loop 弹层毛玻璃统一') instead of copying prompt openers. Returns immediately with a task_ref; execution starts when a slot and the workspace are free.",
+      "description": "Enqueue one agent task. Always supply an ultra-concise semantic 'title' (6-16 chars summarizing the core task goal, e.g. 'Stage 4 零分配 Rust AVX2' or '弹层毛玻璃统一') WITHOUT any project/repo name prefix or '「」' brackets. Returns immediately with a task_ref; execution starts when a slot and the workspace are free.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -20,7 +20,7 @@
           "title": {
             "type": "string",
             "maxLength": 200,
-            "description": "Concise semantic title summarizing the task intent (6-24 chars, e.g. 'Orion-MicroFM Stage 4 热路径', 'Loop 弹层毛玻璃统一'). Orchestrators (such as Gemini) should ALWAYS provide this instead of copying leading prompt phrases like '请在 workstation-p620...'. When omitted on a new root task, loop-engine automatically generates a concise title in the background."
+            "description": "Ultra-concise semantic title summarizing the core task intent (6-16 chars, e.g. 'Stage 4 零分配 Rust AVX2', '弹层毛玻璃统一'). Omit project/repo name prefixes (do NOT write 'orion-microfm「...」' or 'Loop ...') and never copy prompt openers like '请在 workstation-p620...'. When omitted on a new root task, loop-engine automatically generates a concise title in the background."
           },
           "project": { "type": "string", "maxLength": 120 },
           "model": { "type": "string", "maxLength": 120 },
@@ -168,6 +168,20 @@
         "additionalProperties": false
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
+      "name": "loop_rename_task",
+      "description": "Update a task's display title in SQLite and record a task.title_updated event.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_ref": { "type": "string", "pattern": "^tsk_[a-f0-9]{24}$" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 }
+        },
+        "required": ["task_ref", "title"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
     },
     {
       "name": "loop_ask_user",

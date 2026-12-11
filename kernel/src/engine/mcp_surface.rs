@@ -227,6 +227,7 @@ impl Surface {
             "loop_get_events" => self.events(arguments),
             "loop_wait_task" => self.wait(arguments),
             "loop_cancel_task" => self.cancel(arguments),
+            "loop_rename_task" => self.rename_task(arguments),
             "loop_ask_user" => self.ask_user(arguments),
             "loop_send_input" => self.send_input(arguments),
             "loop_peek_pane" => self.peek_pane(arguments),
@@ -1010,6 +1011,23 @@ impl Surface {
         }))
     }
 
+    fn rename_task(&self, arguments: &Value) -> Result<Value> {
+        let task_ref = required_str(arguments, "task_ref")?;
+        let title = required_str(arguments, "title")?;
+        if title.chars().count() > 200 {
+            return Err("TITLE_TOO_LONG".into());
+        }
+        let updated = self.store.update_task_title(task_ref, title)?;
+        if !updated {
+            return Err("TASK_NOT_FOUND".into());
+        }
+        Ok(json!({
+            "task_ref": task_ref,
+            "title": title,
+            "updated": true,
+        }))
+    }
+
     fn exec(&self, arguments: &Value) -> Result<Value> {
         let command = required_str(arguments, "command")?.to_owned();
         let cwd = optional_str(arguments, "cwd")?;
@@ -1694,6 +1712,10 @@ mod tests {
                 "missing MCP tool schema for {expected}"
             );
         }
+        assert!(
+            tools.iter().any(|t| t["name"].as_str() == Some("loop_rename_task")),
+            "missing MCP tool schema for loop_rename_task"
+        );
         let read_tool = tools
             .iter()
             .find(|t| t["name"].as_str() == Some("loop_memory_read"))
@@ -1702,6 +1724,54 @@ mod tests {
             read_tool["inputSchema"]["properties"]["include_deleted"]["default"],
             false
         );
+    }
+
+    #[test]
+    fn loop_rename_task_updates_title_and_rejects_unknown_ref() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("engine.sqlite3");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let task = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.path().to_string_lossy().into_owned(),
+                prompt: "Stage 4 零分配 Rust AVX2".into(),
+                title: Some("orion-microfm「Stage 4」".into()),
+                project: Some("orion-microfm".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        let surface = Surface::new(store.clone());
+        let renamed = surface
+            .invoke(
+                "loop_rename_task",
+                &json!({
+                    "task_ref": task.task_ref,
+                    "title": "Stage 4 零分配 Rust AVX2"
+                }),
+            )
+            .unwrap();
+        assert_eq!(renamed["updated"], true);
+        assert_eq!(renamed["title"], "Stage 4 零分配 Rust AVX2");
+        assert_eq!(
+            store.get_task(&task.task_ref).unwrap().unwrap().title,
+            "Stage 4 零分配 Rust AVX2"
+        );
+
+        let err = surface
+            .invoke(
+                "loop_rename_task",
+                &json!({
+                    "task_ref": "tsk_000000000000000000000000",
+                    "title": "New"
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err, "TASK_NOT_FOUND");
     }
 
     #[test]

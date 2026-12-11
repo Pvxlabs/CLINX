@@ -1552,6 +1552,72 @@ enum DispatchClient {
         }.value
     }
 
+    static func renameTask(
+        target: ExecutionTarget,
+        taskRef: String,
+        title: String
+    ) async throws {
+        let trimmedRef = taskRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRef.isEmpty, !trimmedTitle.isEmpty else {
+            throw DispatchError.invalidArgument("任务标识和标题不能为空")
+        }
+        let rpc: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": [
+                "name": "loop_rename_task",
+                "arguments": [
+                    "task_ref": trimmedRef,
+                    "title": trimmedTitle,
+                ],
+            ],
+        ]
+        var payload = try JSONSerialization.data(withJSONObject: rpc)
+        payload.append(0x0A)
+
+        try await Task.detached(priority: .userInitiated) {
+            let cmd = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" exec loop-mcp --stdio"
+            let output: (status: Int32, stdout: String, stderr: String)
+            switch target {
+            case .local:
+                output = runProcess(executable: "/bin/sh", arguments: ["-lc", cmd], stdinData: payload)
+            case .ssh(let alias):
+                output = runProcess(
+                    executable: "/usr/bin/ssh",
+                    arguments: sshArgs(timeout: 8, alias: alias, command: cmd),
+                    stdinData: payload
+                )
+            }
+            if output.status != 0 && output.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw DispatchError.processFailed(err.isEmpty ? "重命名任务失败（exit \(output.status)）" : err)
+            }
+            for line in output.stdout.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("{"),
+                      let data = trimmed.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let errorObj = obj["error"] as? [String: Any],
+                   let message = errorObj["message"] as? String {
+                    throw DispatchError.engineError(message)
+                }
+                if let result = obj["result"] as? [String: Any] {
+                    let isError = (result["isError"] as? Bool) ?? false
+                    if isError {
+                        let structured = result["structuredContent"] as? [String: Any]
+                        let code = structured?["error_code"] as? String ?? "RENAME_REJECTED"
+                        throw DispatchError.engineError("引擎拒绝重命名：\(code)")
+                    }
+                    return
+                }
+            }
+            let err = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw DispatchError.processFailed(err.isEmpty ? "未收到重命名确认" : err)
+        }.value
+    }
+
     static func sendInput(
         target: ExecutionTarget,
         taskRef: String,

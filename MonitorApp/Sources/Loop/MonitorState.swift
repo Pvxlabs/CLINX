@@ -147,6 +147,8 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var navigationIndex: Int?
     /// Distilled concise titles (~10 CJK chars) extracted from P620 task transcripts.
     @Published private(set) var derivedTitles: [String: String] = [:] { didSet { bumpDataRevision() } }
+    /// User-edited custom titles (highest priority, preserved verbatim).
+    @Published private(set) var customTitles: [String: String] = [:] { didSet { bumpDataRevision() } }
     /// Permanently dismissed archived entries (hidden from both Archived list and sidebar).
     @Published private(set) var dismissedArchiveKeys: Set<String> = [] { didSet { bumpDataRevision() } }
 
@@ -158,6 +160,7 @@ final class MonitorStore: ObservableObject {
     private static let archiveMigrationKey = "monitor.archives.migrated.v1."
     private static let additionalNodesKey = "monitor.additionalNodes.v1"
     private static let derivedTitlesKey = "monitor.derivedTitles.v2"
+    private static let customTitlesKey = "monitor.customTitles.v1"
     private static let maxDerivedTitles = 300
 
     var activityService: (any ActivityServing)? { service as? any ActivityServing }
@@ -220,6 +223,8 @@ final class MonitorStore: ObservableObject {
             .flatMap { try? JSONDecoder().decode([ManualObserverNode].self, from: $0) } ?? []
         additionalNodes = decodedNodes
         derivedTitles = defaults.data(forKey: Self.derivedTitlesKey)
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        customTitles = defaults.data(forKey: Self.customTitlesKey)
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
         dismissedArchiveKeys = Set(defaults.stringArray(forKey: Self.dismissedArchivesKey) ?? [])
         self.service = service
@@ -773,23 +778,28 @@ final class MonitorStore: ObservableObject {
     }
 
     private func resolvedTitle(for root: ObservedTask, latest: ObservedTask) -> String {
+        if let custom = customTitles[root.taskRef]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        let project = root.workspaceName
         if !TaskTitleFormatter.isPlaceholder(root.title),
-           let distilled = TaskTitleFormatter.distill(root.title) {
+           let distilled = TaskTitleFormatter.distill(root.title, strippingProject: project) {
             return distilled
         }
         if let derived = derivedTitles[root.taskRef], !derived.isEmpty {
-            return derived
+            return TaskTitleFormatter.distill(derived, strippingProject: project) ?? derived
         }
         if let prompt = ConversationTurnStore.shared.prompt(for: root.taskRef),
-           let distilled = TaskTitleFormatter.distill(prompt) {
+           let distilled = TaskTitleFormatter.distill(prompt, strippingProject: project) {
             return distilled
         }
         if let summary = latest.finalResult?.summary,
-           let distilled = TaskTitleFormatter.distill(summary) {
+           let distilled = TaskTitleFormatter.distill(summary, strippingProject: project) {
             return distilled
         }
         if TaskTitleFormatter.isMeaningfulActivityLabel(root.currentActivity.label),
-           let distilled = TaskTitleFormatter.distill(root.currentActivity.label) {
+           let distilled = TaskTitleFormatter.distill(root.currentActivity.label, strippingProject: project) {
             return distilled
         }
         return TaskTitleFormatter.fallbackLabel(for: root)
@@ -800,6 +810,35 @@ final class MonitorStore: ObservableObject {
         let root = turns.first ?? task
         let latest = turns.last ?? task
         return resolvedTitle(for: root, latest: latest)
+    }
+
+    /// Renames a conversation thread immediately in local state (0ms UI update)
+    /// and persists the new title to the backend `loop-engine` SQLite store when managed.
+    func renameThread(for task: ObservedTask, to rawTitle: String) {
+        let cleanTitle = rawTitle
+            .components(separatedBy: .newlines)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return }
+        let turns = conversationTurns(for: task)
+        let root = turns.first ?? task
+        customTitles[root.taskRef] = cleanTitle
+        persistCustomTitles()
+
+        guard syntheticScenario == nil,
+              !root.isExternalSession,
+              root.observationId == nil,
+              root.taskRef.hasPrefix("tsk_") else { return }
+        let target = ConversationTurnStore.shared.resolveTarget(for: root)
+        let taskRef = root.taskRef
+        Task {
+            try? await DispatchClient.renameTask(target: target, taskRef: taskRef, title: cleanTitle)
+        }
+    }
+
+    private func persistCustomTitles() {
+        guard let data = try? JSONEncoder().encode(customTitles) else { return }
+        defaults.set(data, forKey: Self.customTitlesKey)
     }
 
     /// Linear-style sidebar snapshot: one row per unarchived conversation thread.
@@ -1061,7 +1100,8 @@ final class MonitorStore: ObservableObject {
         guard !query.isEmpty else { return true }
         let prompt = ConversationTurnStore.shared.prompt(for: task.taskRef) ?? ""
         let derived = derivedTitles[task.taskRef] ?? ""
-        let haystack = [derived, task.titleText, task.taskRef, task.stage, task.projectText, task.hostText, task.tmuxSession ?? "", prompt]
+        let custom = customTitles[task.taskRef] ?? ""
+        let haystack = [custom, derived, task.titleText, task.taskRef, task.stage, task.projectText, task.hostText, task.tmuxSession ?? "", prompt]
             .joined(separator: " ")
             .lowercased()
         return haystack.contains(query.lowercased())

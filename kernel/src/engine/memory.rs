@@ -1688,6 +1688,12 @@ pub fn spawn_background_distill(
 /// Sanitize a model-generated task title into a single crisp line suitable for
 /// Loop's sidebar and tab bar.
 pub fn sanitize_generated_title(raw: &str) -> Option<String> {
+    sanitize_generated_title_for_project(raw, None)
+}
+
+/// Same as `sanitize_generated_title`, additionally stripping any redundant
+/// leading project/repo prefix (such as `orion-microfm「...」` or `orion-microfm: `).
+pub fn sanitize_generated_title_for_project(raw: &str, project: Option<&str>) -> Option<String> {
     let first_line = raw
         .lines()
         .map(str::trim)
@@ -1697,7 +1703,7 @@ pub fn sanitize_generated_title(raw: &str) -> Option<String> {
             c.is_whitespace()
                 || matches!(
                     c,
-                    '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '《' | '》' | '【' | '】'
+                    '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '《' | '》' | '【' | '】' | '「' | '」'
                 )
         })
         .to_owned()
@@ -1713,8 +1719,40 @@ pub fn sanitize_generated_title(raw: &str) -> Option<String> {
             break;
         }
     }
+    // Strip `<project>「<core>」` or `<slug>「<core>` wrapper.
+    if let Some(open_idx) = s.find('「') {
+        let before = s[..open_idx].trim();
+        let after = &s[open_idx + '「'.len_utf8()..];
+        if !before.is_empty() && before.chars().count() <= 28 && !before.contains(' ') {
+            let inner = after.split('」').next().unwrap_or(after).trim();
+            if inner.chars().count() >= 2 {
+                s = inner.to_owned();
+            }
+        }
+    }
+    // Strip explicit project name prefix when followed by separator.
+    if let Some(proj) = project.map(str::trim).filter(|p| !p.is_empty()) {
+        let lower_s = s.to_ascii_lowercase();
+        let mut variants = vec![proj.to_ascii_lowercase()];
+        let spaced = proj.replace(['-', '_'], " ").to_ascii_lowercase();
+        if spaced != variants[0] {
+            variants.push(spaced);
+        }
+        for variant in variants {
+            if let Some(after_proj) = lower_s.strip_prefix(&variant) {
+                let rest_raw = &s[s.len() - after_proj.len()..];
+                let sep_trimmed = rest_raw.trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ':' | '：' | '-' | '—' | '·' | '/' | '「' | '【')
+                });
+                if sep_trimmed.len() < rest_raw.len() && sep_trimmed.chars().count() >= 2 {
+                    s = trim_wrappers(sep_trimmed);
+                    break;
+                }
+            }
+        }
+    }
     let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clipped: String = trimmed.chars().take(48).collect();
+    let clipped: String = trimmed.chars().take(32).collect();
     let final_title = clipped.trim().to_owned();
     if final_title.chars().count() < 2 {
         return None;
@@ -1747,19 +1785,15 @@ pub fn generate_task_title(
     };
     let client =
         OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
-    let sys = "You summarize an engineering or quant research task prompt into ONE concise sidebar title.\n\
+    let sys = "You summarize an engineering or quant research task prompt into ONE ultra-concise sidebar title.\n\
         Rules:\n\
-        - Output ONLY the title text on a single line (no quotes, no markdown, no prefixes like '标题：' or 'Task:').\n\
-        - Keep it 6 to 24 characters in the prompt's primary language (Chinese or English).\n\
-        - Capture the concrete subject/goal (e.g. 'Orion-MicroFM Stage 4 热路径', 'Loop 弹层毛玻璃统一', 'Fix tmux session leak').\n\
+        - Output ONLY the title text on a single line (no quotes, no markdown, no '「」' brackets, no prefixes like '标题：' or 'Task:').\n\
+        - Keep it 6 to 16 characters in the prompt's primary language (Chinese or English).\n\
+        - NEVER include the project/repo name prefix (the sidebar already shows the project).\n\
+        - Capture only the sharpest core topic (e.g. 'Stage 4 零分配 Rust AVX2', '弹层毛玻璃统一', 'Fix tmux leak').\n\
         - NEVER start with hostnames, paths, or polite openers like '请在 workstation-p620', '你是', '请帮我'.";
-    let proj_line = project
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(|p| format!("project: {p}\n"))
-        .unwrap_or_default();
     let user = format!(
-        "{proj_line}[Prompt]\n{}",
+        "[Prompt]\n{}",
         clean_prompt.chars().take(1800).collect::<String>()
     );
     let session_id = format!("loop-title-{task_ref}");
@@ -1767,10 +1801,10 @@ pub fn generate_task_title(
         &session_id,
         &[ChatMessage::system(sys), ChatMessage::user(user)],
         &[],
-        Some(96),
+        Some(64),
     )?;
     let raw = completion.content.unwrap_or_default();
-    Ok(sanitize_generated_title(&raw))
+    Ok(sanitize_generated_title_for_project(&raw, project))
 }
 
 /// Non-blocking background title generation triggered by `loop-engine` when
@@ -2707,8 +2741,22 @@ mod tests {
     #[test]
     fn sanitize_generated_title_strips_noise_and_rejects_placeholders() {
         assert_eq!(
-            sanitize_generated_title("  \"标题：Orion-MicroFM Stage 4 热路径\" \n第二行忽略"),
-            Some("Orion-MicroFM Stage 4 热路径".to_owned())
+            sanitize_generated_title("  \"标题：Stage 4 零分配 Rust AVX2\" \n第二行忽略"),
+            Some("Stage 4 零分配 Rust AVX2".to_owned())
+        );
+        assert_eq!(
+            sanitize_generated_title_for_project(
+                "orion-microfm「Stage 4 零分配 Rust AVX2」",
+                Some("orion-microfm")
+            ),
+            Some("Stage 4 零分配 Rust AVX2".to_owned())
+        );
+        assert_eq!(
+            sanitize_generated_title_for_project(
+                "Orion-MicroFM: Stage 4 零分配 Rust AVX2",
+                Some("orion-microfm")
+            ),
+            Some("Stage 4 零分配 Rust AVX2".to_owned())
         );
         assert_eq!(
             sanitize_generated_title("```\n# Task: Fix tmux session leak\n```"),

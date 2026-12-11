@@ -15,6 +15,8 @@ struct SidebarView: View {
     @ObservedObject var workspace: WorkspaceStore
 
     @FocusState private var searchFocused: Bool
+    @State private var editingRowID: String?
+    @State private var editingDraft: String = ""
 
     init(store: MonitorStore, workspace: WorkspaceStore) {
         _store = ObservedObject(wrappedValue: store)
@@ -297,7 +299,7 @@ struct SidebarView: View {
                 .frame(height: 24, alignment: .leading)
 
             ForEach(rows) { row in
-                threadRow(row.thread, indent: 8, focusedIdentity: focusedIdentity)
+                threadRow(row, indent: 8, focusedIdentity: focusedIdentity)
             }
         }
     }
@@ -314,7 +316,7 @@ struct SidebarView: View {
 
             if !workspace.recentCollapsed {
                 ForEach(rows) { row in
-                    threadRow(row.thread, indent: 8, focusedIdentity: focusedIdentity)
+                    threadRow(row, indent: 8, focusedIdentity: focusedIdentity)
                 }
                 if count > rows.count {
                     Button("Load more") {
@@ -355,7 +357,7 @@ struct SidebarView: View {
                         ForEach(section.project.threads.map {
                             SidebarRow(id: "project::\(section.project.id)::\($0.id)", thread: $0)
                         }) { row in
-                            threadRow(row.thread, indent: 16, focusedIdentity: focusedIdentity)
+                            threadRow(row, indent: 16, focusedIdentity: focusedIdentity)
                         }
                     }
                 }
@@ -386,14 +388,17 @@ struct SidebarView: View {
         .focusable(false)
     }
 
-    private func threadRow(_ thread: WorkspaceSidebarThread,
+    private func threadRow(_ row: SidebarRow,
                            indent: CGFloat,
                            focusedIdentity: String?) -> some View {
-        SidebarThreadRow(
+        let thread = row.thread
+        return SidebarThreadRow(
             thread: thread,
             indent: indent,
             selected: focusedIdentity == thread.id,
             canArchive: store.canArchive(thread.task),
+            isEditing: editingRowID == row.id,
+            editingDraft: $editingDraft,
             onOpen: { open(thread) },
             onOpenPane: {
                 withoutAnimation {
@@ -408,6 +413,26 @@ struct SidebarView: View {
             onOpenTab: {
                 withoutAnimation {
                     workspace.open(task: thread.task, store: store, placement: .newTab)
+                }
+            },
+            onBeginRename: {
+                withoutAnimation {
+                    editingRowID = row.id
+                    editingDraft = thread.title
+                }
+            },
+            onCommitRename: {
+                let draft = editingDraft
+                withoutAnimation {
+                    editingRowID = nil
+                    editingDraft = ""
+                    store.renameThread(for: thread.task, to: draft)
+                }
+            },
+            onCancelRename: {
+                withoutAnimation {
+                    editingRowID = nil
+                    editingDraft = ""
                 }
             },
             onArchive: {
@@ -546,76 +571,143 @@ private struct SidebarThreadRow: View {
     let indent: CGFloat
     let selected: Bool
     let canArchive: Bool
+    let isEditing: Bool
+    @Binding var editingDraft: String
     let onOpen: () -> Void
     let onOpenPane: () -> Void
     let onOpenRight: () -> Void
     let onOpenTab: () -> Void
+    let onBeginRename: () -> Void
+    let onCommitRename: () -> Void
+    let onCancelRename: () -> Void
     let onArchive: () -> Void
 
     @State private var hovering = false
     @State private var archiveHovering = false
+    @State private var confirmHovering = false
+    @FocusState private var renameFieldFocused: Bool
 
     var body: some View {
         HStack(spacing: 2) {
-            Button(action: onOpen) {
+            if isEditing {
                 HStack(spacing: 6) {
                     StatusGlyphView(glyph: thread.status.glyph,
                                     color: thread.status.color,
                                     size: 10)
                         .frame(width: 16, height: 16)
-                    Text(thread.title)
+                    TextField("", text: $editingDraft)
+                        .textFieldStyle(.plain)
                         .interfaceFont(size: 12.5)
-                        .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .focused($renameFieldFocused)
+                        .onSubmit(onCommitRename)
+                        .onExitCommand(perform: onCancelRename)
                 }
                 .padding(.leading, indent)
-                .padding(.trailing, canArchive ? 2 : 8)
+                .padding(.trailing, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: DS.Metric.sidebarRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
 
-            if canArchive {
-                if hovering {
-                    Button(action: onArchive) {
-                        Image(systemName: "archivebox")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(archiveHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
-                            .frame(width: 20, height: 20)
-                            .background(RoundedRectangle(cornerRadius: 4)
-                                .fill(archiveHovering ? DS.Palette.surfaceSecondary : Color.clear))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .onHover { archiveHovering = $0 }
-                    .padding(.trailing, 4)
-                    .help("归档会话")
-                    .accessibilityLabel("归档会话")
-                } else {
-                    Color.clear
+                Button(action: onCommitRename) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(confirmHovering ? Color.green : Color.green.opacity(0.88))
                         .frame(width: 20, height: 20)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .onHover { confirmHovering = $0 }
+                .padding(.trailing, 4)
+                .help("保存标题")
+                .accessibilityLabel("保存标题")
+            } else {
+                Button(action: onOpen) {
+                    HStack(spacing: 6) {
+                        StatusGlyphView(glyph: thread.status.glyph,
+                                        color: thread.status.color,
+                                        size: 10)
+                            .frame(width: 16, height: 16)
+                        Text(thread.title)
+                            .interfaceFont(size: 12.5)
+                            .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, indent)
+                    .padding(.trailing, canArchive ? 2 : 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: DS.Metric.sidebarRowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+
+                if canArchive {
+                    if hovering {
+                        Button(action: onArchive) {
+                            Image(systemName: "archivebox")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(archiveHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                                .frame(width: 20, height: 20)
+                                .background(RoundedRectangle(cornerRadius: 4)
+                                    .fill(archiveHovering ? DS.Palette.surfaceSecondary : Color.clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .onHover { archiveHovering = $0 }
                         .padding(.trailing, 4)
+                        .help("归档会话")
+                        .accessibilityLabel("归档会话")
+                    } else {
+                        Color.clear
+                            .frame(width: 20, height: 20)
+                            .padding(.trailing, 4)
+                    }
                 }
             }
         }
         .frame(height: DS.Metric.sidebarRowHeight)
-        .background(RoundedRectangle(cornerRadius: 6)
-            .fill(selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : Color.clear)))
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isEditing ? DS.Palette.selection : (selected ? DS.Palette.selection : (hovering ? DS.Palette.hover : Color.clear)))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(isEditing ? DS.Palette.accent.opacity(0.45) : Color.clear, lineWidth: 1)
+        )
+        .background(
+            Group {
+                if isEditing {
+                    InlineRenameOutsideClickMonitor(onCancel: onCancelRename)
+                }
+            }
+        )
         .contentShape(Rectangle())
         .onHover { inside in
             hovering = inside
-            if !inside { archiveHovering = false }
+            if !inside {
+                archiveHovering = false
+                confirmHovering = false
+            }
+        }
+        .onChange(of: isEditing) { editing in
+            if editing {
+                DispatchQueue.main.async { renameFieldFocused = true }
+            } else {
+                renameFieldFocused = false
+                confirmHovering = false
+            }
         }
         .help("\(thread.title)\n\(thread.task.projectText) · \(thread.task.hostText) · \(thread.task.providerDisplayName)")
         .contextMenu {
             Button("在当前窗格打开", action: onOpenPane)
             Button("在右侧分屏打开", action: onOpenRight)
             Button("在新标签页打开", action: onOpenTab)
+            Divider()
+            Button("编辑标题", action: onBeginRename)
             if canArchive {
                 Divider()
                 Button("归档会话", action: onArchive)
@@ -623,6 +715,70 @@ private struct SidebarThreadRow: View {
         }
         .accessibilityLabel("\(thread.status.label), \(thread.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Monitors clicks outside the active inline-rename row (and Escape key)
+/// so clicking any blank area cancels editing immediately without saving.
+private struct InlineRenameOutsideClickMonitor: NSViewRepresentable {
+    let onCancel: () -> Void
+
+    func makeNSView(context: Context) -> OutsideClickTrackerView {
+        let view = OutsideClickTrackerView()
+        view.onCancel = onCancel
+        return view
+    }
+
+    func updateNSView(_ nsView: OutsideClickTrackerView, context: Context) {
+        nsView.onCancel = onCancel
+    }
+
+    final class OutsideClickTrackerView: NSView {
+        var onCancel: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                installMonitor()
+            } else {
+                removeMonitor()
+            }
+        }
+
+        deinit {
+            removeMonitor()
+        }
+
+        private func installMonitor() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+                guard let self, let window = self.window else { return event }
+                if event.type == .keyDown {
+                    if event.keyCode == 53 {
+                        DispatchQueue.main.async { self.onCancel?() }
+                        return nil
+                    }
+                    return event
+                }
+                if event.window != window {
+                    DispatchQueue.main.async { self.onCancel?() }
+                    return event
+                }
+                let point = self.convert(event.locationInWindow, from: nil)
+                if !self.bounds.contains(point) {
+                    DispatchQueue.main.async { self.onCancel?() }
+                }
+                return event
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }
 

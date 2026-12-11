@@ -170,12 +170,13 @@ enum TaskTitleFormatter {
         return false
     }
 
-    /// Extracts a concise ~10-Chinese-char core topic from a user prompt,
-    /// assistant reply, plan step, or summary.
-    static func distill(_ raw: String?, maxUnits: Int = maxVisualUnits) -> String? {
+    /// Extracts a concise core topic from a title, user prompt,
+    /// assistant reply, plan step, or summary, stripping redundant project prefixes.
+    static func distill(_ raw: String?, maxUnits: Int = maxVisualUnits, strippingProject project: String? = nil) -> String? {
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return nil }
-        let cacheKey = "\(maxUnits)|\(text.prefix(512))" as NSString
+        let projKey = project?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let cacheKey = "\(maxUnits)|\(projKey)|\(text.prefix(512))" as NSString
         if let cached = distillCache.object(forKey: cacheKey) {
             let str = cached as String
             return str.isEmpty ? nil : str
@@ -232,13 +233,15 @@ enum TaskTitleFormatter {
         candidate = candidate.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // 6. Strip leading polite/filler prefixes iteratively
+        // 6. Strip leading polite/filler prefixes and redundant project prefixes iteratively
+        candidate = stripLeadingFillers(candidate)
+        candidate = stripProjectPrefix(candidate, project: project)
         candidate = stripLeadingFillers(candidate)
 
         // 7. Prefer the first clause if it already carries enough meaning
         candidate = extractCoreClause(candidate, maxUnits: maxUnits)
 
-        // 8. Trim boundary punctuation and clamp to visual width (~10 CJK chars)
+        // 8. Trim boundary punctuation and clamp to visual width
         candidate = trimEdgePunctuation(candidate)
         guard !candidate.isEmpty, !isPlaceholder(candidate) else {
             distillCache.setObject("" as NSString, forKey: cacheKey)
@@ -382,9 +385,91 @@ enum TaskTitleFormatter {
         return text
     }
 
+    /// Strips redundant leading project/repo prefixes such as `orion-microfm「Stage 4...」`,
+    /// `orion-microfm「Stage 1.6`, `Orion-MicroFM Stage 4 ...`, or `orion-hft: ...`.
+    private static func stripProjectPrefix(_ text: String, project: String?) -> String {
+        var current = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. Handle `<slug>「<inner>」` or `<slug>「<inner>` (e.g. `orion-microfm「Stage 4 零分配 Rust AVX2」`).
+        if let openIdx = current.firstIndex(of: "「") {
+            let before = current[..<openIdx].trimmingCharacters(in: .whitespaces)
+            let afterStart = current.index(after: openIdx)
+            let after = String(current[afterStart...])
+            if !before.isEmpty && before.count <= 28 && !before.contains(" ") {
+                let inner: String
+                if let closeIdx = after.firstIndex(of: "」") {
+                    let inside = String(after[..<closeIdx]).trimmingCharacters(in: .whitespaces)
+                    let tail = String(after[after.index(after: closeIdx)...]).trimmingCharacters(in: .whitespaces)
+                    inner = visualUnits(of: inside) >= 4 ? inside : (inside + (tail.isEmpty ? "" : " " + tail))
+                } else {
+                    inner = after.trimmingCharacters(in: .whitespaces)
+                }
+                if visualUnits(of: inner) >= 4 {
+                    current = inner
+                }
+            }
+        }
+
+        // 2. Strip explicit project name prefix when followed by separator or space.
+        if let rawProj = project?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawProj.isEmpty,
+           rawProj.uppercased() != "UNASSIGNED",
+           rawProj.lowercased() != "global" {
+            let lowerProj = rawProj.lowercased()
+            var variants = [lowerProj]
+            let spaced = lowerProj
+                .replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "_", with: " ")
+            if spaced != lowerProj { variants.append(spaced) }
+            let lowerCurrent = current.lowercased()
+            let sepChars = CharacterSet(charactersIn: " \t:：-—·/「【")
+            for variant in variants {
+                if lowerCurrent.hasPrefix(variant) {
+                    let afterIdx = current.index(current.startIndex, offsetBy: variant.count)
+                    let rest = String(current[afterIdx...])
+                    guard let firstScalar = rest.unicodeScalars.first, sepChars.contains(firstScalar) else {
+                        continue
+                    }
+                    let stripped = rest.trimmingCharacters(in: sepChars)
+                    if visualUnits(of: stripped) >= 4 {
+                        current = stripped
+                        break
+                    }
+                }
+            }
+        }
+        return current
+    }
+
     private static func trimEdgePunctuation(_ text: String) -> String {
-        let punct = CharacterSet(charactersIn: " \t\n\r，,。.;；:：!！?？、-—·\"'“”‘’()（）[]【】")
-        return text.trimmingCharacters(in: punct)
+        let punct = CharacterSet(charactersIn: " \t\n\r，,。.;；:：!！?？、-—·\"'“”‘’")
+        var current = text.trimmingCharacters(in: punct)
+        // Unwrap only matched outer bracket pairs so `[Tag] topic` never loses its opening `[`.
+        let pairs: [(Character, Character)] = [
+            ("「", "」"), ("【", "】"), ("《", "》"), ("(", ")"), ("（", "）"), ("[", "]")
+        ]
+        var unwrapped = true
+        while unwrapped, current.count >= 2 {
+            unwrapped = false
+            for (open, close) in pairs {
+                if current.first == open && current.last == close {
+                    let inner = String(current.dropFirst().dropLast()).trimmingCharacters(in: punct)
+                    if !inner.isEmpty {
+                        current = inner
+                        unwrapped = true
+                        break
+                    }
+                }
+            }
+        }
+        // Strip dangling unmatched corner quotes left by clause/width clipping.
+        if current.hasPrefix("「") && !current.contains("」") {
+            current = String(current.dropFirst()).trimmingCharacters(in: punct)
+        }
+        if current.hasSuffix("」") && !current.contains("「") {
+            current = String(current.dropLast()).trimmingCharacters(in: punct)
+        }
+        return current
     }
 
     private static func shortenTTYOrSession(_ raw: String) -> String? {

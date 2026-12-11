@@ -24,9 +24,27 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         )
     }
 
-    func testDistillDoesNotPrematurelyTruncateMediumSidebarTitles() {
-        let title = "Loop「彻底清除 process 僵尸句柄」"
-        XCTAssertEqual(TaskTitleFormatter.distill(title), title)
+    func testDistillStripsProjectPrefixAndPreservesCoreTitle() {
+        XCTAssertEqual(
+            TaskTitleFormatter.distill("orion-microfm「Stage 4 零分配 Rust AVX2」", strippingProject: "orion-microfm"),
+            "Stage 4 零分配 Rust AVX2"
+        )
+        XCTAssertEqual(
+            TaskTitleFormatter.distill("orion-microfm「Stage 1.6", strippingProject: "orion-microfm"),
+            "Stage 1.6"
+        )
+        XCTAssertEqual(
+            TaskTitleFormatter.distill("Orion-MicroFM Stage 4 零分配 Rust AVX2", strippingProject: "orion-microfm"),
+            "Stage 4 零分配 Rust AVX2"
+        )
+        XCTAssertEqual(
+            TaskTitleFormatter.distill("Loop「彻底清除 process 僵尸句柄」", strippingProject: "loop"),
+            "彻底清除 process 僵尸句柄"
+        )
+        XCTAssertEqual(
+            TaskTitleFormatter.distill("[Critic Audit R4] toxshield 回放审计"),
+            "[Critic Audit R4] toxshield 回放审计"
+        )
     }
 
     func testUserPromptPreviewClosesUnclosedCodeFence() {
@@ -121,7 +139,7 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         guard let task = store.allTasks.first(where: { !TaskTitleFormatter.isPlaceholder($0.title) }) else {
             return XCTFail("Expected a synthetic task with a non-placeholder title")
         }
-        let expected = TaskTitleFormatter.distill(task.title) ?? task.titleText
+        let expected = TaskTitleFormatter.distill(task.title, strippingProject: task.workspaceName) ?? task.titleText
         let noisyPrompt = "请在 workstation-p620 的 /hot/orion-research/orion-microfm/ 下执行很长的指令"
         ConversationTurnStore.shared.record(
             taskRef: task.taskRef,
@@ -131,5 +149,24 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         )
         XCTAssertEqual(store.threadTitle(for: task), expected)
         XCTAssertFalse(store.threadTitle(for: task).contains("workstation-p620"))
+    }
+
+    @MainActor
+    func testMonitorStoreRenameThreadPersistsCustomTitleVerbatim() async {
+        let suiteName = "loop.tests.customRename.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = MonitorStore(service: SyntheticObserverService(scenario: .running), defaults: defaults)
+        await store.refresh()
+        guard let task = store.allTasks.first else {
+            return XCTFail("Expected at least one synthetic task")
+        }
+        store.renameThread(for: task, to: "  Stage 4 零分配 Rust AVX2  ")
+        XCTAssertEqual(store.threadTitle(for: task), "Stage 4 零分配 Rust AVX2")
+
+        // Empty or whitespace-only rename is ignored
+        store.renameThread(for: task, to: "   ")
+        XCTAssertEqual(store.threadTitle(for: task), "Stage 4 零分配 Rust AVX2")
     }
 }
