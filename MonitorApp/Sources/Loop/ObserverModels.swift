@@ -768,6 +768,8 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
     public let whyNow: String
     public let actionPrompt: String
     public let demoHint: String?
+    public let sourceUrl: String?
+    public let sourceLabel: String?
     public let status: String
     public let createdAt: String
     public let decidedAt: String?
@@ -783,6 +785,8 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
         whyNow: String,
         actionPrompt: String,
         demoHint: String? = nil,
+        sourceUrl: String? = nil,
+        sourceLabel: String? = nil,
         status: String = "pending",
         createdAt: String = "",
         decidedAt: String? = nil,
@@ -797,10 +801,35 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
         self.whyNow = whyNow
         self.actionPrompt = actionPrompt
         self.demoHint = demoHint
+        self.sourceUrl = sourceUrl
+        self.sourceLabel = sourceLabel
         self.status = status
         self.createdAt = createdAt
         self.decidedAt = decidedAt
         self.dismissReason = dismissReason
+    }
+
+    /// Validated external HTTP(S) URL for Outer Loop proposals.
+    public var validSourceURL: URL? {
+        guard let raw = sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        return url
+    }
+
+    /// Concise source label for display next to the clickable link.
+    public var displaySourceLabel: String {
+        if let label = sourceLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return label
+        }
+        if let host = validSourceURL?.host, !host.isEmpty {
+            return host
+        }
+        return "外部来源"
     }
 
     /// Concise 2-4 char category label for decision display.

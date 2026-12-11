@@ -84,6 +84,72 @@ impl CapsuleOrigin {
 
 pub const MAX_CAPSULE_PREFERENCES: usize = 20;
 
+fn default_external_source_enabled() -> bool {
+    true
+}
+
+fn default_external_source_max_items() -> usize {
+    4
+}
+
+/// Read-only external signal source for Proactive Cruise Outer Loop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalSourceSpec {
+    pub id: String,
+    pub label: String,
+    /// Supported kinds: "arxiv", "atom_rss"
+    pub kind: String,
+    /// arXiv search query (for "arxiv") or HTTPS Atom/RSS URL (for "atom_rss")
+    pub target: String,
+    #[serde(default = "default_external_source_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_external_source_max_items")]
+    pub max_items: usize,
+}
+
+/// Default Outer Loop external sources for built-in capsules.
+/// Used both when seeding new built-in capsules and as a non-destructive fallback
+/// for existing on-disk capsules that predate `external_sources`.
+pub fn default_external_sources_for_capsule(capsule_id: &str) -> Vec<ExternalSourceSpec> {
+    match capsule_id {
+        "strategy-dev" => vec![
+            ExternalSourceSpec {
+                id: "arxiv-qfin-microstructure".to_owned(),
+                label: "arXiv 量化前沿".to_owned(),
+                kind: "arxiv".to_owned(),
+                target: "cat:q-fin.TR OR cat:q-fin.ST".to_owned(),
+                enabled: true,
+                max_items: 4,
+            },
+            ExternalSourceSpec {
+                id: "binance-api-changelog".to_owned(),
+                label: "Binance API 动态".to_owned(),
+                kind: "github_commits".to_owned(),
+                target: "binance/binance-spot-api-docs@master".to_owned(),
+                enabled: true,
+                max_items: 3,
+            },
+            ExternalSourceSpec {
+                id: "bybit-api-changelog".to_owned(),
+                label: "Bybit API 动态".to_owned(),
+                kind: "github_commits".to_owned(),
+                target: "bybit-exchange/docs@main".to_owned(),
+                enabled: true,
+                max_items: 3,
+            },
+            ExternalSourceSpec {
+                id: "hyperliquid-sdk-updates".to_owned(),
+                label: "Hyperliquid 动态".to_owned(),
+                kind: "github_commits".to_owned(),
+                target: "hyperliquid-dex/hyperliquid-rust-sdk@master".to_owned(),
+                enabled: true,
+                max_items: 2,
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapsulePreferences {
     #[serde(default)]
@@ -135,6 +201,8 @@ pub struct MemoryCapsule {
     pub updated_at: String,
     #[serde(default)]
     pub preference_signals: CapsulePreferences,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_sources: Vec<ExternalSourceSpec>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,6 +311,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             use_count: 0,
             updated_at: ts.clone(),
             preference_signals: CapsulePreferences::default(),
+            external_sources: default_external_sources_for_capsule("strategy-dev"),
         },
         MemoryCapsule {
             id: "loop-dev".to_owned(),
@@ -284,6 +353,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             use_count: 0,
             updated_at: ts.clone(),
             preference_signals: CapsulePreferences::default(),
+            external_sources: Vec::new(),
         },
         MemoryCapsule {
             id: "infra-ops".to_owned(),
@@ -327,6 +397,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             use_count: 0,
             updated_at: ts,
             preference_signals: CapsulePreferences::default(),
+            external_sources: Vec::new(),
         },
     ]
 }
@@ -534,6 +605,14 @@ pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule
         }
     };
 
+    let external_sources = if !input.external_sources.is_empty() {
+        input.external_sources
+    } else if let Some(ref prev) = existing {
+        prev.external_sources.clone()
+    } else {
+        default_external_sources_for_capsule(&slug)
+    };
+
     let capsule = MemoryCapsule {
         id: slug,
         name,
@@ -558,6 +637,7 @@ pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule
                 Some(MAX_CAPSULE_PREFERENCES),
             ),
         },
+        external_sources,
     };
     save_capsule_unlocked(root, &capsule)?;
     Ok(capsule)
@@ -1099,6 +1179,7 @@ fn incubate_capsule(
         use_count: 1,
         updated_at: model::now(),
         preference_signals: CapsulePreferences::default(),
+        external_sources: Vec::new(),
     };
     save_capsule_unlocked(capsules_root, &capsule)?;
     Ok(capsule)
@@ -1817,6 +1898,7 @@ mod tests {
                 use_count: 4,
                 updated_at: String::new(),
                 preference_signals: CapsulePreferences::default(),
+                external_sources: Vec::new(),
             },
         )
         .unwrap();
@@ -1884,6 +1966,7 @@ mod tests {
                 liked: vec!["local idea".to_owned()],
                 disliked: Vec::new(),
             },
+            external_sources: Vec::new(),
         };
         save_capsule(&root, &local_custom).unwrap();
 

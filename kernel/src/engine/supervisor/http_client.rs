@@ -18,6 +18,27 @@ pub struct HttpResponse {
 
 /// Perform an HTTPS GET with custom headers.
 pub fn get_json(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Result<HttpResponse> {
+    get_https(url, headers, timeout_secs, false, None)
+}
+
+/// Perform an HTTPS GET for text/XML/Atom/JSON feeds with redirect following
+/// (`-L --max-redirs 3`) and a bounded response body size.
+pub fn get_text(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_secs: u64,
+    max_body_bytes: usize,
+) -> Result<HttpResponse> {
+    get_https(url, headers, timeout_secs, true, Some(max_body_bytes))
+}
+
+fn get_https(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_secs: u64,
+    follow_redirects: bool,
+    max_body_bytes: Option<usize>,
+) -> Result<HttpResponse> {
     if !url.starts_with("https://") {
         return Err("SUPERVISOR_URL_MUST_BE_HTTPS".into());
     }
@@ -34,13 +55,17 @@ pub fn get_json(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Resul
     }
 
     let started = std::time::Instant::now();
-    let mut child = Command::new("/usr/bin/curl")
-        .arg("-sS")
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.arg("-sS")
         .arg("--fail-with-body")
         .arg("--connect-timeout")
-        .arg("10")
+        .arg("5")
         .arg("--max-time")
-        .arg(timeout_secs.to_string())
+        .arg(timeout_secs.max(1).to_string());
+    if follow_redirects {
+        cmd.arg("-L").arg("--max-redirs").arg("3");
+    }
+    let mut child = cmd
         .arg("-w")
         .arg("\n__LOOP_HTTP_STATUS__:%{http_code}")
         .arg("--config")
@@ -60,7 +85,17 @@ pub fn get_json(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Resul
     let output = child
         .wait_with_output()
         .map_err(|e| format!("SUPERVISOR_CURL_WAIT:{e}"))?;
-    finish_curl_output(output, started)
+    let mut resp = finish_curl_output(output, started)?;
+    if let Some(limit) = max_body_bytes
+        && resp.body.len() > limit
+    {
+        let mut cut = limit;
+        while cut > 0 && !resp.body.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        resp.body.truncate(cut);
+    }
+    Ok(resp)
 }
 
 /// Perform an HTTPS POST with JSON body and custom headers.

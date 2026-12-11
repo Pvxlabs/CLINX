@@ -3712,6 +3712,7 @@ mod tests {
                 use_count: 3,
                 updated_at: String::new(),
                 preference_signals: Default::default(),
+                external_sources: Vec::new(),
             },
         )
         .unwrap();
@@ -3742,6 +3743,7 @@ mod tests {
                 use_count: 2,
                 updated_at: String::new(),
                 preference_signals: Default::default(),
+                external_sources: Vec::new(),
             },
         )
         .unwrap();

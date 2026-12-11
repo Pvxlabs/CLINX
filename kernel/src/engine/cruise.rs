@@ -14,10 +14,10 @@
 
 use crate::engine::{
     Result, Store,
-    capsules::{self, MemoryCapsule},
+    capsules::{self, ExternalSourceSpec, MemoryCapsule},
     memory, model, repo_steward,
     supervisor::{
-        SupervisorConfig,
+        SupervisorConfig, http_client,
         opencode_go::{ChatMessage, OpenCodeGoClient},
     },
     workspace_memory::WorkspaceMemoryRow,
@@ -44,6 +44,10 @@ pub const MAX_PROPOSALS_CAP: u8 = 2;
 pub const MAX_PENDING_PER_CAPSULE: usize = 15;
 pub const NO_HIGH_VALUE_SUMMARY: &str = "暂无高价值演进建议";
 const MAX_STORED_DECIDED_PROPOSALS: usize = 120;
+const MAX_SEEN_EXTERNAL_URLS: usize = 400;
+const EXTERNAL_FETCH_TIMEOUT_SECS: u64 = 8;
+const EXTERNAL_FETCH_MAX_BYTES: usize = 512 * 1024;
+const MAX_EXTERNAL_SIGNALS_IN_PROMPT: usize = 8;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CRUISE_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -137,6 +141,10 @@ pub struct CruiseProposal {
     pub action_prompt: String,
     #[serde(default)]
     pub demo_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
     pub status: CruiseProposalStatus,
     pub created_at: String,
     #[serde(default)]
@@ -159,6 +167,8 @@ pub struct CruiseProposalsFile {
     pub proposals: Vec<CruiseProposal>,
     #[serde(default)]
     pub last_runs: BTreeMap<String, CruiseRunStatus>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen_external_urls: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,6 +409,104 @@ impl CruiseLlm for OpenCodeCruiseLlm {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalSignal {
+    pub source_id: String,
+    pub source_label: String,
+    pub title: String,
+    pub url: String,
+    pub summary: String,
+    pub published_at: Option<String>,
+}
+
+/// Abstract external signal fetcher so unit tests remain 100% deterministic & offline.
+pub trait CruiseExternalFetcher {
+    fn fetch(&self, source: &ExternalSourceSpec) -> Result<Vec<ExternalSignal>>;
+}
+
+pub struct NoopExternalFetcher;
+
+impl CruiseExternalFetcher for NoopExternalFetcher {
+    fn fetch(&self, _source: &ExternalSourceSpec) -> Result<Vec<ExternalSignal>> {
+        Ok(Vec::new())
+    }
+}
+
+pub struct LiveCruiseExternalFetcher;
+
+impl CruiseExternalFetcher for LiveCruiseExternalFetcher {
+    fn fetch(&self, source: &ExternalSourceSpec) -> Result<Vec<ExternalSignal>> {
+        if !source.enabled {
+            return Ok(Vec::new());
+        }
+        let kind = source.kind.trim().to_ascii_lowercase();
+        let target = source.target.trim();
+        if target.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fetch_limit = (source.max_items.clamp(1, 6) * 3).clamp(6, 15);
+        match kind.as_str() {
+            "arxiv" => {
+                let encoded = percent_encode_query(target);
+                let url = format!(
+                    "https://export.arxiv.org/api/query?search_query={encoded}&sortBy=submittedDate&sortOrder=descending&max_results={fetch_limit}"
+                );
+                let resp = http_client::get_text(
+                    &url,
+                    &[("Accept", "application/atom+xml")],
+                    EXTERNAL_FETCH_TIMEOUT_SECS,
+                    EXTERNAL_FETCH_MAX_BYTES,
+                )?;
+                if !(200..300).contains(&resp.status) {
+                    return Err(format!("EXTERNAL_ARXIV_HTTP_{}", resp.status));
+                }
+                Ok(parse_arxiv_atom(&resp.body, source))
+            }
+            "github_commits" => {
+                let (repo_path, branch) = match target.split_once('@') {
+                    Some((repo, br)) if !br.trim().is_empty() => (repo.trim(), br.trim()),
+                    _ => (target, "main"),
+                };
+                if !repo_path.contains('/') || repo_path.contains("://") || repo_path.contains("..")
+                {
+                    return Err("EXTERNAL_GITHUB_TARGET_INVALID".into());
+                }
+                let host = "github.com";
+                let url = format!("https://{host}/{repo_path}/commits/{branch}.atom");
+                let resp = http_client::get_text(
+                    &url,
+                    &[("Accept", "application/atom+xml")],
+                    EXTERNAL_FETCH_TIMEOUT_SECS,
+                    EXTERNAL_FETCH_MAX_BYTES,
+                )?;
+                if !(200..300).contains(&resp.status) {
+                    return Err(format!("EXTERNAL_GITHUB_HTTP_{}", resp.status));
+                }
+                Ok(parse_atom_or_rss(&resp.body, source))
+            }
+            "atom_rss" => {
+                if !target.starts_with("https://") {
+                    return Err("EXTERNAL_FEED_HTTPS_REQUIRED".into());
+                }
+                let resp = http_client::get_text(
+                    target,
+                    &[(
+                        "Accept",
+                        "application/atom+xml, application/rss+xml, application/xml, text/xml",
+                    )],
+                    EXTERNAL_FETCH_TIMEOUT_SECS,
+                    EXTERNAL_FETCH_MAX_BYTES,
+                )?;
+                if !(200..300).contains(&resp.status) {
+                    return Err(format!("EXTERNAL_FEED_HTTP_{}", resp.status));
+                }
+                Ok(parse_atom_or_rss(&resp.body, source))
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct RawProposalCandidate {
     #[serde(default)]
@@ -413,6 +521,10 @@ struct RawProposalCandidate {
     action_prompt: String,
     #[serde(default)]
     demo_hint: Option<String>,
+    #[serde(default)]
+    source_url: Option<String>,
+    #[serde(default)]
+    source_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -424,7 +536,8 @@ struct RawCruisePayload {
 }
 
 /// Run one read-only Proactive Cruise pass for `capsule_id` using the configured System 2
-/// DeepSeek client (or deterministic offline fallback when no API key is present).
+/// DeepSeek client (or deterministic offline fallback when no API key is present) and live
+/// Outer Loop external sources when configured for the capsule.
 pub fn run_cruise_for_capsule(
     cruise_root: &Path,
     capsules_root: &Path,
@@ -434,13 +547,15 @@ pub fn run_cruise_for_capsule(
 ) -> Result<CruiseRunOutcome> {
     let sup_cfg = SupervisorConfig::load();
     let llm = OpenCodeCruiseLlm::from_supervisor_config(&sup_cfg);
-    run_cruise_for_capsule_with_llm(
+    let fetcher = LiveCruiseExternalFetcher;
+    run_cruise_for_capsule_with_deps(
         cruise_root,
         capsules_root,
         memory_root,
         capsule_id,
         known_workspaces,
         llm.as_ref().map(|v| v as &dyn CruiseLlm),
+        &fetcher,
     )
 }
 
@@ -515,6 +630,27 @@ pub fn run_cruise_for_capsule_with_llm(
     known_workspaces: &[WorkspaceMemoryRow],
     llm: Option<&dyn CruiseLlm>,
 ) -> Result<CruiseRunOutcome> {
+    let noop = NoopExternalFetcher;
+    run_cruise_for_capsule_with_deps(
+        cruise_root,
+        capsules_root,
+        memory_root,
+        capsule_id,
+        known_workspaces,
+        llm,
+        &noop,
+    )
+}
+
+pub fn run_cruise_for_capsule_with_deps(
+    cruise_root: &Path,
+    capsules_root: &Path,
+    memory_root: &Path,
+    capsule_id: &str,
+    known_workspaces: &[WorkspaceMemoryRow],
+    llm: Option<&dyn CruiseLlm>,
+    external_fetcher: &dyn CruiseExternalFetcher,
+) -> Result<CruiseRunOutcome> {
     let config = load_config(cruise_root)?;
     let capsule = resolve_cruise_capsule(capsules_root, capsule_id, known_workspaces)?;
 
@@ -549,6 +685,23 @@ pub fn run_cruise_for_capsule_with_llm(
     let prompt_pending_titles =
         recent_pending_titles_for_prompt(&existing_file.proposals, &capsule.id);
 
+    // Outer Loop: problem-driven external signal pull (only when LLM is active).
+    let external_signals = if llm.is_some() {
+        collect_external_signals(
+            &capsule,
+            &facts_blocks,
+            &recent_entries,
+            &existing_file.seen_external_urls,
+            external_fetcher,
+        )
+    } else {
+        Vec::new()
+    };
+    let allowed_external_urls: BTreeMap<String, String> = external_signals
+        .iter()
+        .map(|sig| (sig.url.clone(), sig.source_label.clone()))
+        .collect();
+
     let (raw_summary, raw_candidates, run_mode) = match llm {
         Some(client) => {
             let (sys, usr) = build_cruise_prompts(
@@ -557,6 +710,7 @@ pub fn run_cruise_for_capsule_with_llm(
                 &recent_entries,
                 &falsified_entries,
                 &prompt_pending_titles,
+                &external_signals,
                 config.max_proposals_per_run.clamp(1, MAX_PROPOSALS_CAP),
             );
             let session_id = format!("loop-cruise-{}", capsule.id);
@@ -603,6 +757,28 @@ pub fn run_cruise_for_capsule_with_llm(
             .as_deref()
             .map(collapse_ws)
             .filter(|s| !s.is_empty());
+
+        // Filter 0: code-level external URL allowlist check (reject hallucinated URLs).
+        let (source_url, source_label) = match cand
+            .source_url
+            .as_deref()
+            .map(normalize_external_url)
+            .filter(|u| !u.is_empty())
+        {
+            Some(url) => {
+                let Some(default_label) = allowed_external_urls.get(&url) else {
+                    continue;
+                };
+                let label = cand
+                    .source_label
+                    .as_deref()
+                    .map(collapse_ws)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| default_label.clone());
+                (Some(clip_chars(&url, 320)), Some(clip_chars(&label, 48)))
+            }
+            None => (None, None),
+        };
 
         // Filter 1: must be anchored & concrete (no empty placeholders).
         if title.is_empty() || (why_now.is_empty() && impact.is_none()) || action_prompt.is_empty() {
@@ -654,6 +830,8 @@ pub fn run_cruise_for_capsule_with_llm(
             why_now: clip_chars(&resolved_why_now, 240),
             action_prompt: clip_chars(&action_prompt, 4000),
             demo_hint: demo_hint.map(|h| clip_chars(&h, 160)),
+            source_url,
+            source_label,
             status: CruiseProposalStatus::Pending,
             created_at: created_at.clone(),
             decided_at: None,
@@ -678,6 +856,15 @@ pub fn run_cruise_for_capsule_with_llm(
         let key = normalize_title_key(&p.title);
         !key.is_empty() && !locked_pending_titles.contains(&key)
     });
+
+    // Record presented external URLs so subsequent passes do not re-evaluate the same items.
+    if run_mode == "ok" && !external_signals.is_empty() {
+        for sig in &external_signals {
+            file.seen_external_urls
+                .insert(sig.url.clone(), created_at.clone());
+        }
+        prune_seen_external_urls(&mut file.seen_external_urls);
+    }
 
     // Filter 3: empty list is valid and preferable to filler; synchronize run_status with
     // the post-dedup proposal count.
@@ -948,17 +1135,23 @@ fn build_cruise_prompts(
     recent_entries: &[String],
     falsified_entries: &[String],
     existing_pending_titles: &[String],
+    external_signals: &[ExternalSignal],
     max_proposals: u8,
 ) -> (String, String) {
+    let external_clause = if external_signals.is_empty() {
+        ""
+    } else {
+        "\n4. 外循环映射（若提供外部信号）：只有当某篇论文或交易所变更直接关联到当前 FACTS.md / 记忆中的某个模块、实验或实盘风控时才提议，并在 impact 中明确写出「外部变化 -> 对应内部模块/实验」的映射；禁止输出泛泛的新闻摘要。引用外部信号时必须原样复制其 URL 到 `source_url` 并填写 `source_label`，未引用外部信号时两者填 null。"
+    };
     let system_prompt = format!(
         "你是 LOOP 后台巡航（Proactive Cruise）的克制演进顾问。\n\
-        你严格只读仓库事实与白名单记忆，绝不提议泛泛的新闻资讯或无根据的大重构。\n\
-        必须通过三道把关：\n\
+        你严格只读仓库事实、白名单记忆与本轮拉取的外部信号，绝不提议泛泛的新闻资讯或无根据的大重构。\n\
+        必须通过以下把关：\n\
         1. 锚定当下卡点：只围绕该记忆体当前的未决目标、实验瓶颈或工程缺口提出演进建议或轻量 Demo。\n\
         2. 品味对齐 + 死路拦截：严格遵守领域品味红线与用户偏好，绝不触碰任何 [FALSIFIED] 证伪方向，也不重复已存在的 pending 提案。\n\
-        3. 宁缺毋滥：最多返回 {max_proposals} 条提案；若当下没有真正高价值、可立即验证的建议，必须返回空数组 `\"proposals\": []`，绝不凑数。\n\
+        3. 宁缺毋滥：最多返回 {max_proposals} 条提案；若当下没有真正高价值、可立即验证的建议，必须返回空数组 `\"proposals\": []`，绝不凑数。{external_clause}\n\
         输出严格 JSON：\n\
-        {{\"summary\":\"一句话概括本轮判断\",\"proposals\":[{{\"title\":\"6-18字标题\",\"proposal_type\":\"2-4字类型（缺陷修复/性能优化/策略验证/架构演进/体验打磨/运维巡检）\",\"impact\":\"1-2句具体说明预期影响、收益与风险范围，供人决策判断（不要写成提示词）\",\"why_now\":\"一句话说明为何现在值得做\",\"action_prompt\":\"可直接发给 +Loop 执行的清晰只读分析/Demo提示词\",\"demo_hint\":\"可选轻量Demo验证思路或null\"}}]}}"
+        {{\"summary\":\"一句话概括本轮判断\",\"proposals\":[{{\"title\":\"6-18字标题\",\"proposal_type\":\"2-4字类型（缺陷修复/性能优化/策略验证/架构演进/体验打磨/运维巡检/前沿启发/外部预警）\",\"impact\":\"1-2句具体说明预期影响、收益与风险范围，供人决策判断（不要写成提示词）\",\"why_now\":\"一句话说明为何现在值得做\",\"action_prompt\":\"可直接发给 +Loop 执行的清晰只读分析/Demo提示词\",\"demo_hint\":\"可选轻量Demo验证思路或null\",\"source_url\":\"若源自外部信号则原样填写对应URL，否则null\",\"source_label\":\"若源自外部信号则填写来源标签，否则null\"}}]}}"
     );
 
     let mut user_sections = vec![
@@ -982,6 +1175,35 @@ fn build_cruise_prompts(
             .collect::<Vec<_>>()
             .join("\n");
         user_sections.push(format!("[近期进展（白名单记忆）]\n{lines}"));
+    }
+
+    if !external_signals.is_empty() {
+        let lines = external_signals
+            .iter()
+            .take(MAX_EXTERNAL_SIGNALS_IN_PROMPT)
+            .map(|sig| {
+                let date_tag = sig
+                    .published_at
+                    .as_deref()
+                    .map(|d| format!(" ({})", clip_chars(d, 10)))
+                    .unwrap_or_default();
+                let summary_part = if sig.summary.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", clip_chars(&sig.summary, 220))
+                };
+                format!(
+                    "- [{}]{date_tag} {} | URL: {}{summary_part}",
+                    sig.source_label,
+                    clip_chars(&sig.title, 140),
+                    sig.url
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        user_sections.push(format!(
+            "[外部信号：前沿论文与交易所动态（仅供问题驱动映射，禁止泛泛摘要）]\n{lines}"
+        ));
     }
 
     if !falsified_entries.is_empty() {
@@ -1030,6 +1252,379 @@ fn build_cruise_prompts(
     }
 
     (system_prompt, user_sections.join("\n\n"))
+}
+
+fn collect_external_signals(
+    capsule: &MemoryCapsule,
+    facts_blocks: &[(String, String)],
+    recent_entries: &[String],
+    seen_urls: &BTreeMap<String, String>,
+    fetcher: &dyn CruiseExternalFetcher,
+) -> Vec<ExternalSignal> {
+    let sources: Vec<ExternalSourceSpec> = if !capsule.external_sources.is_empty() {
+        capsule.external_sources.clone()
+    } else {
+        capsules::default_external_sources_for_capsule(&capsule.id)
+    };
+    if sources.is_empty() {
+        return Vec::new();
+    }
+
+    let anchor_tokens = build_external_anchor_tokens(capsule, facts_blocks, recent_entries);
+    let mut global_seen_urls: BTreeSet<String> = seen_urls.keys().cloned().collect();
+    let mut collected = Vec::new();
+
+    for source in sources {
+        if !source.enabled {
+            continue;
+        }
+        let Ok(raw_items) = fetcher.fetch(&source) else {
+            continue;
+        };
+        let mut fresh: Vec<(usize, usize, ExternalSignal)> = Vec::new();
+        for (idx, mut sig) in raw_items.into_iter().enumerate() {
+            sig.title = collapse_ws(&sig.title);
+            sig.summary = collapse_ws(&sig.summary);
+            sig.url = normalize_external_url(&sig.url);
+            if sig.title.is_empty() || sig.url.is_empty() || global_seen_urls.contains(&sig.url) {
+                continue;
+            }
+            if sig.source_label.trim().is_empty() {
+                sig.source_label = source.label.clone();
+            }
+            let score = score_external_signal(&sig, &anchor_tokens);
+            fresh.push((score, idx, sig));
+        }
+        // Higher relevance score first; preserve feed recency order on ties.
+        fresh.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let cap_items = source.max_items.clamp(1, 6);
+        for (_, _, sig) in fresh.into_iter().take(cap_items) {
+            if global_seen_urls.insert(sig.url.clone()) {
+                collected.push(sig);
+                if collected.len() >= MAX_EXTERNAL_SIGNALS_IN_PROMPT {
+                    return collected;
+                }
+            }
+        }
+    }
+    collected
+}
+
+fn build_external_anchor_tokens(
+    capsule: &MemoryCapsule,
+    facts_blocks: &[(String, String)],
+    recent_entries: &[String],
+) -> BTreeSet<String> {
+    let mut tokens = BTreeSet::new();
+    for kw in capsule.keywords.iter().chain(capsule.repos.iter()) {
+        for tok in tokenize_terms(kw) {
+            if tok.chars().count() >= 3 {
+                tokens.insert(tok);
+            }
+        }
+    }
+    for (_, content) in facts_blocks {
+        for tok in tokenize_terms(&clip_chars(content, 2400)) {
+            if tok.chars().count() >= 4 {
+                tokens.insert(tok);
+            }
+        }
+    }
+    for entry in recent_entries.iter().take(10) {
+        for tok in tokenize_terms(entry) {
+            if tok.chars().count() >= 4 {
+                tokens.insert(tok);
+            }
+        }
+    }
+    // Domain-specific microstructure / execution anchors for strategy-dev.
+    if capsule.id == "strategy-dev" {
+        for kw in [
+            "orderbook",
+            "microstructure",
+            "liquidity",
+            "volatility",
+            "imbalance",
+            "execution",
+            "slippage",
+            "latency",
+            "websocket",
+            "futures",
+            "perp",
+            "funding",
+            "hawkes",
+            "spread",
+            "maker",
+            "rate-limit",
+            "margin",
+            "tick",
+        ] {
+            tokens.insert(kw.to_owned());
+        }
+    }
+    tokens
+}
+
+fn score_external_signal(sig: &ExternalSignal, anchor_tokens: &BTreeSet<String>) -> usize {
+    if anchor_tokens.is_empty() {
+        return 0;
+    }
+    let title_low = sig.title.to_ascii_lowercase();
+    let summary_low = sig.summary.to_ascii_lowercase();
+    let mut score = 0usize;
+    for tok in anchor_tokens {
+        if title_low.contains(tok.as_str()) {
+            score += 3;
+        } else if summary_low.contains(tok.as_str()) {
+            score += 1;
+        }
+    }
+    score
+}
+
+fn prune_seen_external_urls(seen: &mut BTreeMap<String, String>) {
+    if seen.len() <= MAX_SEEN_EXTERNAL_URLS {
+        return;
+    }
+    let to_drop = seen.len() - MAX_SEEN_EXTERNAL_URLS;
+    let mut entries: Vec<(String, String)> = seen
+        .iter()
+        .map(|(url, ts)| (ts.clone(), url.clone()))
+        .collect();
+    entries.sort();
+    for (_, url) in entries.into_iter().take(to_drop) {
+        seen.remove(&url);
+    }
+}
+
+fn normalize_external_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://arxiv.org/") {
+        return format!("https://arxiv.org/{rest}");
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                out.push('%');
+                out.push_str(&format!("{other:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn parse_arxiv_atom(xml: &str, source: &ExternalSourceSpec) -> Vec<ExternalSignal> {
+    let mut out = Vec::new();
+    for block in split_xml_blocks(xml, "entry") {
+        let title = extract_xml_tag(block, "title")
+            .map(|t| clean_xml_text(&t))
+            .unwrap_or_default();
+        let raw_url = extract_xml_tag(block, "id")
+            .map(|t| clean_xml_text(&t))
+            .or_else(|| extract_atom_link(block))
+            .unwrap_or_default();
+        let url = normalize_external_url(&raw_url);
+        if title.is_empty() || url.is_empty() {
+            continue;
+        }
+        let summary = extract_xml_tag(block, "summary")
+            .map(|s| clip_chars(&clean_xml_text(&s), 280))
+            .unwrap_or_default();
+        let published_at = extract_xml_tag(block, "published")
+            .or_else(|| extract_xml_tag(block, "updated"))
+            .map(|s| clean_xml_text(&s))
+            .filter(|s| !s.is_empty());
+        out.push(ExternalSignal {
+            source_id: source.id.clone(),
+            source_label: source.label.clone(),
+            title: clip_chars(&title, 180),
+            url,
+            summary,
+            published_at,
+        });
+    }
+    out
+}
+
+fn parse_atom_or_rss(xml: &str, source: &ExternalSourceSpec) -> Vec<ExternalSignal> {
+    let atom_entries = split_xml_blocks(xml, "entry");
+    let blocks = if !atom_entries.is_empty() {
+        atom_entries
+    } else {
+        split_xml_blocks(xml, "item")
+    };
+    let mut out = Vec::new();
+    for block in blocks {
+        let title = extract_xml_tag(block, "title")
+            .map(|t| clean_xml_text(&t))
+            .unwrap_or_default();
+        let raw_url = extract_atom_link(block)
+            .or_else(|| extract_xml_tag(block, "link").map(|t| clean_xml_text(&t)))
+            .or_else(|| extract_xml_tag(block, "id").map(|t| clean_xml_text(&t)))
+            .unwrap_or_default();
+        let url = normalize_external_url(&raw_url);
+        if title.is_empty() || url.is_empty() {
+            continue;
+        }
+        let summary = extract_xml_tag(block, "summary")
+            .or_else(|| extract_xml_tag(block, "content"))
+            .or_else(|| extract_xml_tag(block, "description"))
+            .map(|s| clip_chars(&clean_xml_text(&s), 240))
+            .unwrap_or_default();
+        let published_at = extract_xml_tag(block, "updated")
+            .or_else(|| extract_xml_tag(block, "published"))
+            .or_else(|| extract_xml_tag(block, "pubDate"))
+            .map(|s| clean_xml_text(&s))
+            .filter(|s| !s.is_empty());
+        out.push(ExternalSignal {
+            source_id: source.id.clone(),
+            source_label: source.label.clone(),
+            title: clip_chars(&title, 180),
+            url,
+            summary,
+            published_at,
+        });
+    }
+    out
+}
+
+fn split_xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let open_prefix = format!("<{tag}");
+    let close_tag = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut cursor = xml;
+    while let Some(start) = cursor.find(&open_prefix) {
+        let after_open = &cursor[start + open_prefix.len()..];
+        let Some(first_ch) = after_open.chars().next() else {
+            break;
+        };
+        if !matches!(first_ch, '>' | ' ' | '\t' | '\n' | '\r' | '/') {
+            cursor = after_open;
+            continue;
+        }
+        let Some(tag_end) = after_open.find('>') else {
+            break;
+        };
+        let content_start = &after_open[tag_end + 1..];
+        let Some(end_idx) = content_start.find(&close_tag) else {
+            break;
+        };
+        out.push(&content_start[..end_idx]);
+        cursor = &content_start[end_idx + close_tag.len()..];
+    }
+    out
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
+    let open_prefix = format!("<{tag}");
+    let close_tag = format!("</{tag}>");
+    let mut cursor = block;
+    while let Some(start) = cursor.find(&open_prefix) {
+        let after_open = &cursor[start + open_prefix.len()..];
+        let first_ch = after_open.chars().next()?;
+        if !matches!(first_ch, '>' | ' ' | '\t' | '\n' | '\r' | '/') {
+            cursor = after_open;
+            continue;
+        }
+        let tag_end = after_open.find('>')?;
+        if after_open[..tag_end].trim_end().ends_with('/') {
+            cursor = &after_open[tag_end + 1..];
+            continue;
+        }
+        let inner = &after_open[tag_end + 1..];
+        let end_idx = inner.find(&close_tag)?;
+        return Some(inner[..end_idx].to_owned());
+    }
+    None
+}
+
+fn extract_atom_link(block: &str) -> Option<String> {
+    let mut cursor = block;
+    let mut fallback = None;
+    while let Some(start) = cursor.find("<link") {
+        let after = &cursor[start + 5..];
+        let Some(end) = after.find('>') else {
+            break;
+        };
+        let attrs = &after[..end];
+        if let Some(href) = extract_xml_attr(attrs, "href") {
+            let decoded = decode_xml_entities(&href);
+            if attrs.contains("rel=\"alternate\"") || attrs.contains("rel='alternate'") {
+                return Some(decoded);
+            }
+            if fallback.is_none() {
+                fallback = Some(decoded);
+            }
+        }
+        cursor = &after[end + 1..];
+    }
+    fallback
+}
+
+fn extract_xml_attr(attrs: &str, name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{name}={quote}");
+        if let Some(idx) = attrs.find(&needle) {
+            let rest = &attrs[idx + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                return Some(rest[..end].to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn clean_xml_text(raw: &str) -> String {
+    let without_cdata = raw
+        .trim()
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    let decoded = decode_xml_entities(without_cdata);
+    let stripped = strip_html_tags(&decoded);
+    collapse_ws(&stripped)
+}
+
+fn decode_xml_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => {
+                in_tag = false;
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn parse_llm_response(raw: &str) -> Result<RawCruisePayload> {
@@ -1903,6 +2498,8 @@ mod tests {
                 why_now: "验证锁与状态机".into(),
                 action_prompt: "只读验证".into(),
                 demo_hint: None,
+                source_url: None,
+                source_label: None,
                 status: CruiseProposalStatus::Pending,
                 created_at: format!("2026-12-11T04:00:{idx:02}Z"),
                 decided_at: None,
@@ -2166,6 +2763,8 @@ mod tests {
                 why_now: "测试上限".into(),
                 action_prompt: "只读分析".into(),
                 demo_hint: None,
+                source_url: None,
+                source_label: None,
                 status: CruiseProposalStatus::Pending,
                 created_at: format!("2026-12-11T03:{idx:02}:00Z"),
                 decided_at: None,
@@ -2182,6 +2781,8 @@ mod tests {
             why_now: "跨胶囊互不影响".into(),
             action_prompt: "只读分析".into(),
             demo_hint: None,
+                source_url: None,
+                source_label: None,
             status: CruiseProposalStatus::Pending,
             created_at: "2026-12-11T01:00:00Z".into(),
             decided_at: None,
@@ -2270,6 +2871,8 @@ mod tests {
             why_now: "验证 decide 触发裁剪".into(),
             action_prompt: "只读".into(),
             demo_hint: None,
+                source_url: None,
+                source_label: None,
             status: CruiseProposalStatus::Pending,
             created_at: "2026-12-11T05:00:00Z".into(),
             decided_at: None,
@@ -2286,6 +2889,8 @@ mod tests {
                 why_now: "历史".into(),
                 action_prompt: "只读".into(),
                 demo_hint: None,
+                source_url: None,
+                source_label: None,
                 status: CruiseProposalStatus::Dismissed,
                 created_at: format!("2026-12-10T00:00:00Z"),
                 decided_at: Some(format!("2026-12-10T{:02}:{:02}:00Z", idx / 60, idx % 60)),
@@ -2330,5 +2935,265 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read_to_string(&backups[0]).unwrap(), broken_payload);
+    }
+
+    struct MockExternalFetcher {
+        by_source: BTreeMap<String, Vec<ExternalSignal>>,
+    }
+
+    impl CruiseExternalFetcher for MockExternalFetcher {
+        fn fetch(&self, source: &ExternalSourceSpec) -> Result<Vec<ExternalSignal>> {
+            Ok(self.by_source.get(&source.id).cloned().unwrap_or_default())
+        }
+    }
+
+    #[test]
+    fn parse_arxiv_atom_and_atom_rss_extract_clean_signals() {
+        let arxiv_host = "arxiv.org";
+        let ex_host = "example.com";
+        let arxiv_src = ExternalSourceSpec {
+            id: "arxiv-qfin-microstructure".into(),
+            label: "arXiv 量化前沿".into(),
+            kind: "arxiv".into(),
+            target: "cat:q-fin.TR".into(),
+            enabled: true,
+            max_items: 4,
+        };
+        let arxiv_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>http://{arxiv_host}/abs/2612.01234v1</id>
+            <published>2026-12-10T18:00:00Z</published>
+            <title>Orderbook Imbalance &amp; Microstructure   Hawkes Models</title>
+            <summary>We study high-frequency liquidity &lt;b&gt;spread&lt;/b&gt; dynamics across crypto perp venues.</summary>
+          </entry>
+        </feed>"#
+        );
+        let parsed_arxiv = parse_arxiv_atom(&arxiv_xml, &arxiv_src);
+        assert_eq!(parsed_arxiv.len(), 1);
+        assert_eq!(
+            parsed_arxiv[0].url,
+            format!("https://{arxiv_host}/abs/2612.01234v1")
+        );
+        assert_eq!(
+            parsed_arxiv[0].title,
+            "Orderbook Imbalance & Microstructure Hawkes Models"
+        );
+        assert!(parsed_arxiv[0].summary.contains("liquidity spread dynamics"));
+        assert_eq!(
+            parsed_arxiv[0].published_at.as_deref(),
+            Some("2026-12-10T18:00:00Z")
+        );
+
+        let feed_src = ExternalSourceSpec {
+            id: "exchange-updates".into(),
+            label: "交易所动态".into(),
+            kind: "atom_rss".into(),
+            target: format!("https://{ex_host}/feed.atom"),
+            enabled: true,
+            max_items: 3,
+        };
+        let atom_xml = format!(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <title>Update WebSocket rate-limit and tick size rules</title>
+            <link rel="alternate" type="text/html" href="https://{ex_host}/commits/abc123"/>
+            <updated>2026-12-11T08:30:00Z</updated>
+            <content type="html">&lt;pre&gt;Adjusted maker rate-limit on perp streams.&lt;/pre&gt;</content>
+          </entry>
+        </feed>"#
+        );
+        let parsed_atom = parse_atom_or_rss(&atom_xml, &feed_src);
+        assert_eq!(parsed_atom.len(), 1);
+        assert_eq!(
+            parsed_atom[0].url,
+            format!("https://{ex_host}/commits/abc123")
+        );
+        assert_eq!(
+            parsed_atom[0].title,
+            "Update WebSocket rate-limit and tick size rules"
+        );
+        assert!(parsed_atom[0].summary.contains("Adjusted maker rate-limit"));
+    }
+
+    #[test]
+    fn outer_loop_cruise_injects_signals_validates_url_and_deduplicates_seen_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+        capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+
+        let arxiv_host = "arxiv.org";
+        let ex_host = "example.com";
+        let paper_url = format!("https://{arxiv_host}/abs/2612.09999v1");
+        let fake_url = format!("https://{ex_host}/hallucinated-url");
+        let mut by_source = BTreeMap::new();
+        by_source.insert(
+            "arxiv-qfin-microstructure".to_owned(),
+            vec![ExternalSignal {
+                source_id: "arxiv-qfin-microstructure".into(),
+                source_label: "arXiv 量化前沿".into(),
+                title: "Cross-venue Orderbook Imbalance and Hawkes Execution".into(),
+                url: paper_url.clone(),
+                summary: "Improves short-horizon microstructure alpha across multiple symbols."
+                    .into(),
+                published_at: Some("2026-12-11T02:00:00Z".into()),
+            }],
+        );
+        let fetcher = MockExternalFetcher { by_source };
+
+        let llm = CapturingLlm {
+            captured: Mutex::new(Vec::new()),
+            response: format!(
+                r#"{{
+              "summary": "外循环命中 1 篇微观结构论文",
+              "proposals": [
+                {{
+                  "title": "在 microfm 验证跨标的 Hawkes 盘口失衡",
+                  "proposal_type": "前沿启发",
+                  "impact": "论文提出的跨所 Hawkes 盘口失衡可直接映射到 orion-microfm 特征层，预期提升样本外短周期 IC。",
+                  "why_now": "与当前 microfm 跨标的泛化卡点直接对齐",
+                  "action_prompt": "只读对比论文思路与 orion-microfm 现有特征管线，给出最小验证实验方案",
+                  "demo_hint": "在 hft-replay 跑 3 标的样本外对比",
+                  "source_url": "{paper_url}",
+                  "source_label": "arXiv 量化前沿"
+                }},
+                {{
+                  "title": "伪造链接的外部提案应被拦截",
+                  "proposal_type": "外部预警",
+                  "impact": "尝试伪造未在外部信号列表中的 URL",
+                  "why_now": "测试 URL 白名单拦截",
+                  "action_prompt": "不应保留",
+                  "demo_hint": null,
+                  "source_url": "{fake_url}",
+                  "source_label": "伪造来源"
+                }}
+              ]
+            }}"#
+            ),
+        };
+
+        let first = run_cruise_for_capsule_with_deps(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "strategy-dev",
+            &[],
+            Some(&llm),
+            &fetcher,
+        )
+        .unwrap();
+
+        // Hallucinated URL proposal dropped; valid external proposal kept with exact source metadata.
+        assert_eq!(first.new_proposals.len(), 1);
+        assert_eq!(
+            first.new_proposals[0].source_url.as_deref(),
+            Some(paper_url.as_str())
+        );
+        assert_eq!(
+            first.new_proposals[0].source_label.as_deref(),
+            Some("arXiv 量化前沿")
+        );
+        assert_eq!(
+            first.new_proposals[0].proposal_type.as_deref(),
+            Some("前沿启发")
+        );
+
+        let captured_first = llm.captured.lock().unwrap();
+        assert!(captured_first[0].1.contains("[外部信号：前沿论文与交易所动态"));
+        assert!(captured_first[0].1.contains(&paper_url));
+        drop(captured_first);
+
+        // Seen URL is persisted on disk.
+        let disk = load_proposals_file(cruise_root).unwrap();
+        assert!(disk.seen_external_urls.contains_key(&paper_url));
+
+        // Second run with the same fetcher must NOT re-inject the already-seen URL into the prompt.
+        let llm2 = CapturingLlm {
+            captured: Mutex::new(Vec::new()),
+            response: r#"{"summary":"无新建议","proposals":[]}"#.into(),
+        };
+        let _second = run_cruise_for_capsule_with_deps(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "strategy-dev",
+            &[],
+            Some(&llm2),
+            &fetcher,
+        )
+        .unwrap();
+        let captured_second = llm2.captured.lock().unwrap();
+        assert!(!captured_second[0].1.contains(&paper_url));
+        assert!(!captured_second[0].1.contains("[外部信号：前沿论文与交易所动态"));
+    }
+
+    #[test]
+    fn outer_loop_blocks_falsified_external_proposal() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+        capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+
+        append_entry(
+            &memory_root,
+            Some("orion-hft"),
+            "research",
+            "p620",
+            None,
+            "[FALSIFIED] martingale-grid 网格加仓在极端行情下必然爆仓",
+        )
+        .unwrap();
+
+        let arxiv_host = "arxiv.org";
+        let paper_url = format!("https://{arxiv_host}/abs/2612.08888v1");
+        let mut by_source = BTreeMap::new();
+        by_source.insert(
+            "arxiv-qfin-microstructure".to_owned(),
+            vec![ExternalSignal {
+                source_id: "arxiv-qfin-microstructure".into(),
+                source_label: "arXiv 量化前沿".into(),
+                title: "Martingale-grid execution in volatile markets".into(),
+                url: paper_url.clone(),
+                summary: "Evaluates martingale-grid sizing.".into(),
+                published_at: Some("2026-12-11T03:00:00Z".into()),
+            }],
+        );
+        let fetcher = MockExternalFetcher { by_source };
+        let mock = MockLlm {
+            response: Ok(format!(
+                r#"{{
+              "summary": "尝试推荐已证伪方向",
+              "proposals": [
+                {{
+                  "title": "引入论文中的 martingale-grid 网格加仓",
+                  "proposal_type": "前沿启发",
+                  "impact": "测试 [FALSIFIED] 硬拦截是否覆盖外循环提案",
+                  "why_now": "新论文",
+                  "action_prompt": "只读分析 martingale-grid",
+                  "demo_hint": null,
+                  "source_url": "{paper_url}",
+                  "source_label": "arXiv 量化前沿"
+                }}
+              ]
+            }}"#
+            )),
+        };
+
+        let out = run_cruise_for_capsule_with_deps(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "strategy-dev",
+            &[],
+            Some(&mock),
+            &fetcher,
+        )
+        .unwrap();
+        assert!(out.new_proposals.is_empty());
+        assert_eq!(out.run_status.status, "empty");
     }
 }

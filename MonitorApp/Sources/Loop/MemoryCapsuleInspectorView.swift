@@ -1241,6 +1241,31 @@ private struct InspectorCruiseProposalRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
+                    if let url = proposal.validSourceURL {
+                        detailRow(label: "来源") {
+                            Button {
+                                NSWorkspace.shared.open(url)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(proposal.displaySourceLabel)
+                                        .font(DS.Font.mono(9.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 8, weight: .semibold))
+                                }
+                                .foregroundStyle(DS.Palette.accent)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .onHover { inside in
+                                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                            }
+                            .help(url.absoluteString)
+                        }
+                    }
+
                     HStack(spacing: 6) {
                         Spacer()
                         Button("忽略", action: onDismiss)

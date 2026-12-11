@@ -150,17 +150,30 @@ fn update_cruise_config(
 fn run_cruise(store: &Store, arguments: &Value) -> std::result::Result<Value, (u16, &'static str)> {
     let sup_cfg = crate::engine::supervisor::SupervisorConfig::load();
     let llm = cruise::OpenCodeCruiseLlm::from_supervisor_config(&sup_cfg);
-    run_cruise_with_llm(
+    let fetcher = cruise::LiveCruiseExternalFetcher;
+    run_cruise_with_deps(
         store,
         arguments,
         llm.as_ref().map(|v| v as &dyn cruise::CruiseLlm),
+        &fetcher,
     )
 }
 
+#[cfg(test)]
 fn run_cruise_with_llm(
     store: &Store,
     arguments: &Value,
     llm: Option<&dyn cruise::CruiseLlm>,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let noop = cruise::NoopExternalFetcher;
+    run_cruise_with_deps(store, arguments, llm, &noop)
+}
+
+fn run_cruise_with_deps(
+    store: &Store,
+    arguments: &Value,
+    llm: Option<&dyn cruise::CruiseLlm>,
+    external_fetcher: &dyn cruise::CruiseExternalFetcher,
 ) -> std::result::Result<Value, (u16, &'static str)> {
     let capsule_id = match &arguments["capsule_id"] {
         Value::Null => "auto",
@@ -174,13 +187,14 @@ fn run_cruise_with_llm(
     let capsules_dir = capsules::capsules_root_for_db(store.path());
     let mem_dir = memory::memory_root_for_db(store.path());
     let known_workspaces = store.list_workspace_memory(50).unwrap_or_default();
-    let outcome = cruise::run_cruise_for_capsule_with_llm(
+    let outcome = cruise::run_cruise_for_capsule_with_deps(
         &cruise_dir,
         &capsules_dir,
         &mem_dir,
         capsule_id,
         &known_workspaces,
         llm,
+        external_fetcher,
     )
     .map_err(|err| {
         if err.starts_with("CAPSULE_NOT_FOUND") {
@@ -854,12 +868,15 @@ mod tests {
                 why_now: "闭环验证".into(),
                 action_prompt: "只读检查 CruiseView".into(),
                 demo_hint: None,
+                source_url: None,
+                source_label: None,
                 status: cruise::CruiseProposalStatus::Pending,
                 created_at: model::now(),
                 decided_at: None,
                 dismiss_reason: None,
             }],
             last_runs: Default::default(),
+            seen_external_urls: Default::default(),
         };
         std::fs::write(
             cruise::proposals_path(dir.path()),
@@ -943,12 +960,15 @@ mod tests {
                 why_now: "验证 503 不产生部分提交".into(),
                 action_prompt: "只读".into(),
                 demo_hint: None,
+                source_url: None,
+                source_label: None,
                 status: cruise::CruiseProposalStatus::Pending,
                 created_at: model::now(),
                 decided_at: None,
                 dismiss_reason: None,
             }],
             last_runs: Default::default(),
+            seen_external_urls: Default::default(),
         };
         std::fs::write(
             cruise::proposals_path(dir.path()),
