@@ -820,8 +820,11 @@ fn get_v1_capsules_and_task_capsule_metadata_projection() {
     let (status, body) = request(port, "GET", "/v1/capsules", None);
     assert_eq!(status, 401, "{body}");
 
-    let (status, body) = request(port, "POST", "/v1/capsules", Some(TOKEN));
+    let (status, body) = request(port, "PUT", "/v1/capsules", Some(TOKEN));
     assert_eq!(status, 405, "{body}");
+
+    let (status, body) = request(port, "POST", "/v1/capsules", Some(TOKEN));
+    assert_eq!(status, 400, "{body}");
 
     let (status, body) = request(port, "GET", "/v1/capsules", Some(TOKEN));
     assert_eq!(status, 200, "{body}");

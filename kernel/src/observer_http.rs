@@ -413,6 +413,35 @@ fn cruise(
     Err(Failure::api(404, "NOT_FOUND"))
 }
 
+fn capsules_route(
+    call: &Callback,
+    method: &str,
+    path: &str,
+    query: &BTreeMap<String, Value>,
+    body: &Value,
+) -> Response {
+    if !query.is_empty() {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    match (method, path) {
+        ("GET", "/v1/capsules") => read(call, "store", "list_capsules", json!({})),
+        ("POST", "/v1/capsules") => {
+            let parsed = cruise_json_body(body)?;
+            write(call, "store", "upsert_capsule", parsed)
+        }
+        ("DELETE", _) => {
+            let Some(capsule_id) = path.strip_prefix("/v1/capsules/") else {
+                return Err(Failure::api(404, "NOT_FOUND"));
+            };
+            if capsule_id.is_empty() || !IDENTIFIER.is_match(capsule_id) {
+                return Err(Failure::api(400, "INVALID_QUERY"));
+            }
+            write(call, "store", "delete_capsule", json!({"id": capsule_id}))
+        }
+        _ => Err(Failure::api(405, "READ_ONLY")),
+    }
+}
+
 /// The only writable routes: a server-side archive preference shared by every
 /// macOS client. All other routes keep the strict GET-only boundary.
 fn archives(
@@ -563,6 +592,9 @@ fn request(a: &Value, call: &Callback) -> Response {
     if path == "/v1/cruise" || path.starts_with("/v1/cruise/") {
         return cruise(call, method, &path, &query, &a["body"]);
     }
+    if path == "/v1/capsules" || path.starts_with("/v1/capsules/") {
+        return capsules_route(call, method, &path, &query, &a["body"]);
+    }
     if method != "GET" {
         return Err(Failure::api(405, "READ_ONLY"));
     }
@@ -648,9 +680,6 @@ fn request(a: &Value, call: &Callback) -> Response {
     }
     if path == "/v1/health" && query.is_empty() {
         return read(call, "store", "health", json!({}));
-    }
-    if path == "/v1/capsules" && query.is_empty() {
-        return read(call, "store", "list_capsules", json!({}));
     }
     if path == "/v1/tasks" {
         if !allowed(&query, &["state", "offset"])
@@ -1130,6 +1159,7 @@ fn serve_client(mut socket: TcpStream, guard: ActiveClient, call: Callback) {
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
@@ -1746,5 +1776,76 @@ mod tests {
             )),
             (405, "READ_ONLY".into())
         );
+    }
+
+    #[test]
+    fn capsules_routes_dispatch_read_upsert_and_delete() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let call = callback(log.clone());
+
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/capsules", None, "")),
+            (401, "UNAUTHORIZED".into())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "GET", "/v1/capsules", Some(TOKEN), "")),
+            (200, String::new())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "POST",
+                "/v1/capsules",
+                Some(TOKEN),
+                r#"{"id":"my-cap","name":"My Cap"}"#
+            )),
+            (200, String::new())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "DELETE",
+                "/v1/capsules/my-cap",
+                Some(TOKEN),
+                ""
+            )),
+            (200, String::new())
+        );
+        assert_eq!(
+            status(&dispatch(&call, "PUT", "/v1/capsules", Some(TOKEN), "")),
+            (405, "READ_ONLY".into())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "POST",
+                "/v1/capsules",
+                Some(TOKEN),
+                "[]"
+            )),
+            (400, "INVALID_QUERY".into())
+        );
+        assert_eq!(
+            status(&dispatch(
+                &call,
+                "DELETE",
+                "/v1/capsules/bad%id",
+                Some(TOKEN),
+                ""
+            )),
+            (400, "INVALID_REQUEST".into())
+        );
+
+        let logged = log.lock().unwrap();
+        let writes: Vec<_> = logged
+            .iter()
+            .filter(|(op, _)| op == "observer_http.write")
+            .map(|(_, v)| v.clone())
+            .collect();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0]["method"], "upsert_capsule");
+        assert_eq!(writes[0]["arguments"]["id"], "my-cap");
+        assert_eq!(writes[1]["method"], "delete_capsule");
+        assert_eq!(writes[1]["arguments"]["id"], "my-cap");
     }
 }

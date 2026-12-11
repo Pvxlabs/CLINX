@@ -1,0 +1,1108 @@
+import AppKit
+import SwiftUI
+
+struct MemoryCapsuleInspectorView: View {
+    @ObservedObject var store: MonitorStore
+    @ObservedObject var memoryStore: MemoryStore
+
+    let selection: MemoryGraphSelection
+    let sshAlias: String
+    let activeScope: MemoryScope
+    let searchText: String
+    let onSelectCapsule: (String) -> Void
+    let onOpenTask: (String) -> Void
+    let onCopyText: (String, String) -> Void
+    let onClose: () -> Void
+
+    @State private var draftID = ""
+    @State private var draftName = ""
+    @State private var draftIcon = "sparkles"
+    @State private var draftOrigin: MemoryCapsule.Origin = .custom
+    @State private var draftDescription = ""
+    @State private var draftRepos: [String] = []
+    @State private var draftMemoryProjects: [String] = []
+    @State private var draftMcps: [String] = []
+    @State private var draftSkills: [String] = []
+    @State private var draftKeywords: [String] = []
+    @State private var draftRoutingHint = ""
+    @State private var draftLiked: [String] = []
+    @State private var draftDisliked: [String] = []
+    @State private var draftUseCount: UInt64 = 0
+    @State private var confirmDelete = false
+    @State private var savedToast = false
+
+    @State private var isEditingEntry = false
+    @State private var entryDraftText = ""
+
+    private static let iconOptions = [
+        "sparkles",
+        "brain",
+        "chart.line.uptrend.xyaxis",
+        "arrow.triangle.2.circlepath",
+        "server.rack",
+        "cpu",
+        "terminal",
+        "doc.text",
+        "folder",
+        "globe",
+    ]
+
+    private var selectedCapsule: MemoryCapsule? {
+        guard case .capsule(let id) = selection else { return nil }
+        return store.capsules.first { $0.id == id }
+    }
+
+    private var selectedEntry: MemoryEntryItem? {
+        guard case .entry(let id) = selection else { return nil }
+        return memoryStore.entries.first { $0.id == id }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch selection {
+            case .capsule:
+                if let capsule = selectedCapsule {
+                    capsuleInspectorContent(capsule: capsule, isNew: false)
+                } else {
+                    missingTargetState(title: "未找到记忆体")
+                }
+            case .newCapsule:
+                capsuleInspectorContent(capsule: nil, isNew: true)
+            case .entry:
+                if let entry = selectedEntry {
+                    entryInspectorContent(entry: entry)
+                } else {
+                    missingTargetState(title: "未找到记忆条目")
+                }
+            case .repo(let repoName, let capsuleIDs):
+                repoInspectorContent(repoName: repoName, capsuleIDs: capsuleIDs)
+            case .tool(let nodeID):
+                toolInspectorContent(nodeID: nodeID)
+            }
+        }
+        .frame(width: 332)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(DS.Palette.border.opacity(0.9), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 6)
+        .onAppear { syncDraftFromSelection() }
+        .onChange(of: selection) { syncDraftFromSelection() }
+    }
+
+    // MARK: - Capsule Inspector & Editor
+
+    @ViewBuilder
+    private func capsuleInspectorContent(capsule: MemoryCapsule?, isNew: Bool) -> some View {
+        capsuleHeader(capsule: capsule, isNew: isNew)
+        Divider().overlay(DS.Palette.divider)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let err = store.capsuleError {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(DS.Palette.warning)
+                        Text(err)
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.warning.opacity(0.10)))
+                }
+
+                if !isNew, let capsule {
+                    let pending = store.cruiseProposals.filter {
+                        $0.capsuleId == capsule.id && $0.status.lowercased() == "pending"
+                    }
+                    if !pending.isEmpty {
+                        pendingProposalsSection(pending)
+                    }
+
+                    repoFactsSection(capsule: capsule)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionLabel("简介与路由提示")
+                    TextField("领域描述…", text: $draftDescription, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .lineLimit(2...4)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.75)))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                    TextField("模型路由提示（可选）…", text: $draftRoutingHint, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1...3)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.75)))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border, lineWidth: 1))
+                }
+
+                CapsuleTagEditor(
+                    title: "REPOS",
+                    placeholder: "添加仓库（如 loop / ORION）",
+                    items: $draftRepos,
+                    tint: DS.Palette.success
+                )
+                CapsuleTagEditor(
+                    title: "MEMORY PROJECTS",
+                    placeholder: "添加记忆项目白名单",
+                    items: $draftMemoryProjects,
+                    tint: DS.Palette.accent
+                )
+                CapsuleTagEditor(
+                    title: "MCPS",
+                    placeholder: "添加 MCP 服务名",
+                    items: $draftMcps,
+                    tint: DS.Palette.textSecondary
+                )
+                CapsuleTagEditor(
+                    title: "SKILLS & RUNBOOKS",
+                    placeholder: "添加 Skill 或 Runbook",
+                    items: $draftSkills,
+                    tint: DS.Palette.synthetic
+                )
+                CapsuleTagEditor(
+                    title: "KEYWORDS",
+                    placeholder: "添加自动匹配关键词",
+                    items: $draftKeywords,
+                    tint: DS.Palette.warning
+                )
+
+                if !draftLiked.isEmpty || !draftDisliked.isEmpty {
+                    preferenceSignalsSection
+                }
+            }
+            .padding(14)
+        }
+
+        Divider().overlay(DS.Palette.divider)
+        capsuleFooter(capsule: capsule, isNew: isNew)
+    }
+
+    private func capsuleHeader(capsule: MemoryCapsule?, isNew: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(Self.iconOptions, id: \.self) { symbol in
+                        Button {
+                            draftIcon = symbol
+                        } label: {
+                            Label(symbol, systemImage: symbol)
+                        }
+                    }
+                } label: {
+                    Image(systemName: validatedSymbol(draftIcon))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(originColor(draftOrigin))
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(originColor(draftOrigin).opacity(0.14)))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(originColor(draftOrigin).opacity(0.35), lineWidth: 1))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+
+                TextField(isNew ? "新记忆体名称…" : "记忆体名称", text: $draftName)
+                    .textFieldStyle(.plain)
+                    .font(DS.Font.rowTitle)
+                    .foregroundStyle(DS.Palette.textPrimary)
+
+                Spacer(minLength: 4)
+
+                if !isNew, let capsule {
+                    let isCruising = store.cruiseRunningCapsules.contains(capsule.id)
+                    Button {
+                        Task { await store.triggerCruiseRun(capsuleID: capsule.id) }
+                    } label: {
+                        Group {
+                            if isCruising {
+                                ProgressView().controlSize(.mini).scaleEffect(0.68)
+                            } else {
+                                Image(systemName: "safari")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(isCruising ? DS.Palette.accent : DS.Palette.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.7)))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .disabled(isCruising)
+                    .help("定向巡航该记忆体")
+                }
+
+                closeButton
+            }
+
+            HStack(spacing: 6) {
+                if !isNew {
+                    Text(draftID)
+                        .font(DS.Font.mono(9.5))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                } else {
+                    Text("NEW CAPSULE")
+                        .font(DS.Font.mono(9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.accent)
+                }
+
+                originBadge(draftOrigin)
+
+                if !isNew && draftOrigin == .auto, let capsule {
+                    Button {
+                        Task { await promoteAutoCapsule(capsule) }
+                    } label: {
+                        Text("转正")
+                            .font(DS.Font.mono(9.5, weight: .semibold))
+                            .foregroundStyle(DS.Palette.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(DS.Palette.accent.opacity(0.14)))
+                            .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.35), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .help("将自动孵化的记忆体转为 Custom 永久记忆体")
+                }
+
+                Spacer()
+
+                if !isNew && draftUseCount > 0 {
+                    Text("\(draftUseCount) 次调用")
+                        .font(DS.Font.mono(9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private func pendingProposalsSection(_ proposals: [CruiseProposal]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionLabel("巡航提案 · \(proposals.count)")
+            ForEach(proposals) { prop in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(prop.title)
+                        .font(DS.Font.metaEmphasis)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    Text(prop.whyNow)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let demo = prop.demoHint, !demo.isEmpty {
+                        Text(demo)
+                            .font(DS.Font.mono(9.5))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .lineLimit(2)
+                    }
+                    HStack(spacing: 6) {
+                        Button("采纳") {
+                            Task { await store.decideCruiseProposal(id: prop.id, decision: "adopt") }
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.mono(9.5, weight: .semibold))
+                        .foregroundStyle(DS.Palette.success)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.success.opacity(0.14)))
+
+                        Button("忽略") {
+                            Task { await store.decideCruiseProposal(id: prop.id, decision: "dismiss") }
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.mono(9.5, weight: .medium))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+
+                        Spacer()
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surface.opacity(0.7)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+            }
+        }
+    }
+
+    private func repoFactsSection(capsule: MemoryCapsule) -> some View {
+        let items: [RepoFactsStatus] = capsule.repoFacts.isEmpty
+            ? capsule.repos.map { RepoFactsStatus(repo: $0) }
+            : capsule.repoFacts
+
+        return Group {
+            if !items.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionLabel("关联仓库 & FACTS.MD")
+                    ForEach(items) { item in
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(item.exists ? DS.Palette.success : DS.Palette.unknown)
+                                .frame(width: 6, height: 6)
+                            Text(item.repo)
+                                .font(DS.Font.mono(10.5, weight: .medium))
+                                .foregroundStyle(DS.Palette.textPrimary)
+                            Spacer(minLength: 4)
+                            if item.exists {
+                                Text("\(item.lineCount) 行")
+                                    .font(DS.Font.mono(9.5))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DS.Palette.success)
+                            } else {
+                                Text("未发现 FACTS.md")
+                                    .font(DS.Font.mono(9.5))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.6)))
+                        .help(item.path ?? item.repo)
+                    }
+                }
+            }
+        }
+    }
+
+    private var preferenceSignalsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionLabel("偏好信号")
+            if !draftLiked.isEmpty {
+                preferenceChipList(title: "Liked", items: $draftLiked, tint: DS.Palette.success)
+            }
+            if !draftDisliked.isEmpty {
+                preferenceChipList(title: "Disliked", items: $draftDisliked, tint: DS.Palette.warning)
+            }
+        }
+    }
+
+    private func preferenceChipList(title: String, items: Binding<[String]>, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(DS.Font.mono(9, weight: .medium))
+                .foregroundStyle(DS.Palette.textTertiary)
+            FlowWrapLayout(spacing: 5) {
+                ForEach(Array(items.wrappedValue.enumerated()), id: \.offset) { idx, val in
+                    HStack(spacing: 4) {
+                        Circle().fill(tint).frame(width: 4.5, height: 4.5)
+                        Text(val)
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .lineLimit(1)
+                        Button {
+                            items.wrappedValue.remove(at: idx)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(tint.opacity(0.10)))
+                    .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 0.8))
+                }
+            }
+        }
+    }
+
+    private func capsuleFooter(capsule: MemoryCapsule?, isNew: Bool) -> some View {
+        HStack(spacing: 8) {
+            if !isNew, let capsule, capsule.origin != .builtin {
+                if confirmDelete {
+                    Button("确认删除") {
+                        Task {
+                            if await store.deleteCapsule(id: capsule.id) {
+                                onClose()
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.metaEmphasis)
+                    .foregroundStyle(DS.Palette.error)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.error.opacity(0.14)))
+
+                    Button("取消") {
+                        confirmDelete = false
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textSecondary)
+                } else {
+                    Button {
+                        confirmDelete = true
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DS.Palette.error.opacity(0.85))
+                            .frame(width: 28, height: 28)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.error.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除记忆体")
+                }
+            }
+
+            Spacer()
+
+            if savedToast {
+                Text("已保存")
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .foregroundStyle(DS.Palette.success)
+            }
+
+            let canSave = !draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isMutatingCapsule
+            Button {
+                Task { await saveCapsuleDraft(existing: capsule, isNew: isNew) }
+            } label: {
+                HStack(spacing: 5) {
+                    if store.isMutatingCapsule {
+                        ProgressView().controlSize(.mini).scaleEffect(0.7)
+                    }
+                    Text(isNew ? "创建记忆体" : "保存更改")
+                        .font(DS.Font.metaEmphasis)
+                }
+                .foregroundStyle(canSave ? Color.white : DS.Palette.textTertiary)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(canSave ? DS.Palette.accent : DS.Palette.surfaceSecondary))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSave)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Memory Entry Inspector
+
+    private func entryInspectorContent(entry: MemoryEntryItem) -> some View {
+        let bucketColor = entry.bucket == .decisions ? DS.Palette.accent : Color(nsColor: NSColor(name: nil) { app in
+            app.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? NSColor(srgbRed: 0.30, green: 0.72, blue: 0.67, alpha: 1.0)
+                : NSColor(srgbRed: 0.16, green: 0.61, blue: 0.56, alpha: 1.0)
+        })
+        return Group {
+            HStack(spacing: 8) {
+                Circle().fill(bucketColor).frame(width: 8, height: 8)
+                Text(entry.bucket.title)
+                    .font(DS.Font.metaEmphasis)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Text(entry.scopeLabel)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                Spacer()
+                closeButton
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider().overlay(DS.Palette.divider)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if isEditingEntry {
+                        TextEditor(text: $entryDraftText)
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .frame(minHeight: 110)
+                            .padding(6)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(DS.Palette.surface.opacity(0.85)))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DS.Palette.accent.opacity(0.6), lineWidth: 1))
+                    } else {
+                        Text(entry.text)
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surface.opacity(0.65)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionLabel("元数据")
+                        metaRow("ID", entry.id)
+                        metaRow("节点", entry.host)
+                        metaRow("时间", entry.shortDay)
+                        metaRow("更新", entry.effectiveUpdatedAt)
+                        if let taskRef = entry.taskRef {
+                            HStack {
+                                Text("关联任务")
+                                    .font(DS.Font.mono(9.5))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                Spacer()
+                                Button {
+                                    onOpenTask(taskRef)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(taskRef)
+                                            .font(DS.Font.mono(10, weight: .semibold))
+                                        Image(systemName: "arrow.up.right.square")
+                                            .font(.system(size: 9.5))
+                                    }
+                                    .foregroundStyle(DS.Palette.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+
+            Divider().overlay(DS.Palette.divider)
+
+            HStack(spacing: 8) {
+                if isEditingEntry {
+                    Button("保存") {
+                        let text = entryDraftText
+                        Task {
+                            let ok = await memoryStore.editEntry(
+                                entry,
+                                newText: text,
+                                sshAlias: sshAlias,
+                                activeScope: activeScope,
+                                query: searchText
+                            )
+                            if ok { isEditingEntry = false }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.metaEmphasis)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.accent))
+
+                    Button("取消") {
+                        isEditingEntry = false
+                        entryDraftText = entry.text
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textSecondary)
+                } else {
+                    Button {
+                        entryDraftText = entry.text
+                        isEditingEntry = true
+                    } label: {
+                        Label("编辑", systemImage: "pencil")
+                            .font(DS.Font.metaEmphasis)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DS.Palette.textPrimary)
+
+                    Button {
+                        onCopyText(entry.text, entry.id)
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                            .font(DS.Font.meta)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DS.Palette.textSecondary)
+
+                    Spacer()
+
+                    Button {
+                        Task {
+                            let ok = await memoryStore.deleteEntry(
+                                entry,
+                                sshAlias: sshAlias,
+                                activeScope: activeScope,
+                                query: searchText
+                            )
+                            if ok { onClose() }
+                        }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DS.Palette.error)
+                            .frame(width: 26, height: 26)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.error.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+    }
+
+    // MARK: - Repo & Tool Inspectors
+
+    private func repoInspectorContent(repoName: String, capsuleIDs: [String]) -> some View {
+        let matchedFacts = store.capsules
+            .flatMap(\.repoFacts)
+            .first { $0.repo.caseInsensitiveCompare(repoName) == .orderedSame }
+
+        return Group {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(matchedFacts?.exists == true ? DS.Palette.success : DS.Palette.unknown)
+                    .frame(width: 8, height: 8)
+                Text(repoName)
+                    .font(DS.Font.rowTitle)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Spacer()
+                closeButton
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider().overlay(DS.Palette.divider)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionLabel("FACTS.MD 状态")
+                        metaRow("存在", matchedFacts?.exists == true ? "是" : "未找到")
+                        if let facts = matchedFacts, facts.exists {
+                            metaRow("行数", "\(facts.lineCount) 行")
+                            if let upd = facts.updatedAt {
+                                metaRow("更新", upd)
+                            }
+                        }
+                        if let path = matchedFacts?.path {
+                            Text(path)
+                                .font(DS.Font.mono(9.5))
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.65)))
+
+                            HStack(spacing: 8) {
+                                Button("复制路径") {
+                                    onCopyText(path, "路径")
+                                }
+                                .buttonStyle(.plain)
+                                .font(DS.Font.mono(9.5, weight: .medium))
+                                .foregroundStyle(DS.Palette.accent)
+
+                                if FileManager.default.fileExists(atPath: path) {
+                                    Button("在 Finder 中显示") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(DS.Font.mono(9.5, weight: .medium))
+                                    .foregroundStyle(DS.Palette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    owningCapsulesSection(capsuleIDs: capsuleIDs)
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    private func toolInspectorContent(nodeID: String) -> some View {
+        let isMCP = nodeID.hasPrefix("mcp:")
+        let key = nodeID.replacingOccurrences(of: "mcp:", with: "").replacingOccurrences(of: "skill:", with: "")
+        let matchingCapsules = store.capsules.filter { cap in
+            if isMCP {
+                return cap.mcps.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }
+            } else {
+                return cap.skillsAndRunbooks.contains {
+                    TaskSummaryContext.shortSkillTitle(from: $0).lowercased() == key
+                }
+            }
+        }
+        let displayTitle: String = {
+            if isMCP {
+                return matchingCapsules.flatMap(\.mcps).first { $0.lowercased() == key } ?? key
+            } else {
+                return matchingCapsules.flatMap(\.skillsAndRunbooks)
+                    .map(TaskSummaryContext.shortSkillTitle(from:))
+                    .first { $0.lowercased() == key } ?? key
+            }
+        }()
+        let fullDescriptions: [String] = isMCP
+            ? ["通过 Capsule MCP 白名单挂载到任务上下文的 MCP 服务。"]
+            : matchingCapsules.flatMap(\.skillsAndRunbooks).filter {
+                TaskSummaryContext.shortSkillTitle(from: $0).lowercased() == key
+            }
+
+        return Group {
+            HStack(spacing: 8) {
+                Text(isMCP ? "MCP" : "SKILL")
+                    .font(DS.Font.mono(9, weight: .semibold))
+                    .foregroundStyle(isMCP ? DS.Palette.textSecondary : DS.Palette.synthetic)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill((isMCP ? DS.Palette.textSecondary : DS.Palette.synthetic).opacity(0.14)))
+                Text(displayTitle)
+                    .font(DS.Font.rowTitle)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                closeButton
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider().overlay(DS.Palette.divider)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionLabel("工具说明")
+                        ForEach(Array(Set(fullDescriptions)).sorted(), id: \.self) { desc in
+                            Text(desc)
+                                .font(DS.Font.body)
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .textSelection(.enabled)
+                                .padding(9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(DS.Palette.surface.opacity(0.65)))
+                        }
+                    }
+
+                    owningCapsulesSection(capsuleIDs: matchingCapsules.map(\.id))
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    private func owningCapsulesSection(capsuleIDs: [String]) -> some View {
+        let caps = store.capsules.filter { capsuleIDs.contains($0.id) }
+        return VStack(alignment: .leading, spacing: 6) {
+            sectionLabel("所属记忆体")
+            FlowWrapLayout(spacing: 6) {
+                ForEach(caps) { cap in
+                    Button {
+                        onSelectCapsule(cap.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: validatedSymbol(cap.icon))
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(cap.name)
+                                .font(DS.Font.metaEmphasis)
+                        }
+                        .foregroundStyle(DS.Palette.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(DS.Palette.accent.opacity(0.12)))
+                        .overlay(Capsule().strokeBorder(DS.Palette.accent.opacity(0.35), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers & Draft Actions
+
+    private func missingTargetState(title: String) -> some View {
+        VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                closeButton
+            }
+            Spacer()
+            Text(title)
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textSecondary)
+            Spacer()
+        }
+        .padding(14)
+    }
+
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(DS.Palette.textSecondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(DS.Palette.surfaceSecondary.opacity(0.7)))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(DS.Font.mono(9, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(DS.Palette.textTertiary)
+    }
+
+    private func metaRow(_ key: String, _ value: String) -> some View {
+        HStack {
+            Text(key)
+                .font(DS.Font.mono(9.5))
+                .foregroundStyle(DS.Palette.textTertiary)
+            Spacer()
+            Text(value)
+                .font(DS.Font.mono(10))
+                .foregroundStyle(DS.Palette.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func originColor(_ origin: MemoryCapsule.Origin) -> Color {
+        switch origin {
+        case .builtin: return DS.Palette.accent
+        case .auto: return DS.Palette.warning
+        case .custom: return DS.Palette.synthetic
+        }
+    }
+
+    private func originBadge(_ origin: MemoryCapsule.Origin) -> some View {
+        let label: String = {
+            switch origin {
+            case .builtin: return "Builtin"
+            case .auto: return "Auto"
+            case .custom: return "Custom"
+            }
+        }()
+        let color = originColor(origin)
+        return Text(label)
+            .font(DS.Font.mono(9, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+
+    private func validatedSymbol(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              NSImage(systemSymbolName: trimmed, accessibilityDescription: nil) != nil else {
+            return "sparkles"
+        }
+        return trimmed
+    }
+
+    private func syncDraftFromSelection() {
+        confirmDelete = false
+        savedToast = false
+        isEditingEntry = false
+
+        switch selection {
+        case .capsule:
+            if let cap = selectedCapsule {
+                draftID = cap.id
+                draftName = cap.name
+                draftIcon = cap.icon
+                draftOrigin = cap.origin
+                draftDescription = cap.description
+                draftRepos = cap.repos
+                draftMemoryProjects = cap.memoryProjects
+                draftMcps = cap.mcps
+                draftSkills = cap.skillsAndRunbooks
+                draftKeywords = cap.keywords
+                draftRoutingHint = cap.routingHint
+                draftLiked = cap.preferenceSignals.liked
+                draftDisliked = cap.preferenceSignals.disliked
+                draftUseCount = cap.useCount
+            }
+        case .newCapsule:
+            draftID = ""
+            draftName = ""
+            draftIcon = "sparkles"
+            draftOrigin = .custom
+            draftDescription = ""
+            draftRepos = []
+            draftMemoryProjects = []
+            draftMcps = []
+            draftSkills = []
+            draftKeywords = []
+            draftRoutingHint = ""
+            draftLiked = []
+            draftDisliked = []
+            draftUseCount = 0
+        case .entry:
+            if let entry = selectedEntry {
+                entryDraftText = entry.text
+            }
+        case .repo, .tool:
+            break
+        }
+    }
+
+    private func promoteAutoCapsule(_ capsule: MemoryCapsule) async {
+        draftOrigin = .custom
+        await saveCapsuleDraft(existing: capsule, isNew: false, overrideOrigin: .custom)
+    }
+
+    private func saveCapsuleDraft(
+        existing: MemoryCapsule?,
+        isNew: Bool,
+        overrideOrigin: MemoryCapsule.Origin? = nil
+    ) async {
+        let payload = MemoryCapsule(
+            id: isNew ? "" : (existing?.id ?? draftID),
+            name: draftName.trimmingCharacters(in: .whitespacesAndNewlines),
+            icon: draftIcon,
+            origin: overrideOrigin ?? (isNew ? .custom : draftOrigin),
+            description: draftDescription.trimmingCharacters(in: .whitespacesAndNewlines),
+            repos: draftRepos,
+            memoryProjects: draftMemoryProjects,
+            mcps: draftMcps,
+            skillsAndRunbooks: draftSkills,
+            routingHint: draftRoutingHint.trimmingCharacters(in: .whitespacesAndNewlines),
+            keywords: draftKeywords,
+            useCount: draftUseCount,
+            updatedAt: existing?.updatedAt ?? "",
+            preferenceSignals: CapsulePreferences(liked: draftLiked, disliked: draftDisliked)
+        )
+        let ok = await store.upsertCapsule(payload)
+        if ok {
+            if isNew {
+                let targetName = payload.name
+                if let created = store.capsules.first(where: { $0.name.caseInsensitiveCompare(targetName) == .orderedSame }) {
+                    onSelectCapsule(created.id)
+                }
+            }
+            savedToast = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                savedToast = false
+            }
+        }
+    }
+}
+
+// MARK: - Inline Tag Editor & Flow Layout
+
+private struct CapsuleTagEditor: View {
+    let title: String
+    let placeholder: String
+    @Binding var items: [String]
+    let tint: Color
+
+    @State private var input = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(DS.Font.mono(9, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(DS.Palette.textTertiary)
+
+            if !items.isEmpty {
+                FlowWrapLayout(spacing: 5) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                        HStack(spacing: 4) {
+                            Text(item)
+                                .font(DS.Font.mono(10))
+                                .foregroundStyle(DS.Palette.textPrimary)
+                                .lineLimit(1)
+                            Button {
+                                items.remove(at: idx)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(tint.opacity(0.11)))
+                        .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 0.8))
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField(placeholder, text: $input)
+                    .textFieldStyle(.plain)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .onSubmit { appendInput() }
+                Button {
+                    appendInput()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? DS.Palette.textTertiary : DS.Palette.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.75)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Palette.border, lineWidth: 1))
+        }
+    }
+
+    private func appendInput() {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !items.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            items.append(trimmed)
+        }
+        input = ""
+    }
+}
+
+private struct FlowWrapLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? 280
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x + size.width > maxWidth && x > 0 {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x + size.width > bounds.maxX && x > bounds.minX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}

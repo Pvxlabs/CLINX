@@ -1132,8 +1132,13 @@ pub fn merge_markdown_map_locked(
     Ok(merged_map)
 }
 
+const CAPSULE_SYNC_PREFIX: &str = "__capsules__/";
+const CAPSULE_SYNC_MANIFEST_KEY: &str = "__capsules__/.manifest";
+
 /// Execute `memory-merge-stdin` semantics: decode JSON map from `stdin_raw`, atomically merge
 /// under `<root>/.sync.lock`, and encode the complete merged map as JSON.
+/// When `__capsules__/` keys are present, also bidirectionally merges sibling `capsules/*.json`
+/// while preserving full backwards compatibility with legacy `.md`-only callers.
 pub fn merge_markdown_stdin_json(root: &Path, stdin_raw: &str) -> Result<String> {
     let trimmed = stdin_raw.trim();
     let incoming: BTreeMap<String, String> = if trimmed.is_empty() {
@@ -1141,7 +1146,33 @@ pub fn merge_markdown_stdin_json(root: &Path, stdin_raw: &str) -> Result<String>
     } else {
         serde_json::from_str(trimmed).map_err(|e| format!("MEMORY_MERGE_STDIN_DECODE:{e}"))?
     };
-    let merged = merge_markdown_map_locked(root, &incoming)?;
+
+    let mut incoming_md = BTreeMap::new();
+    let mut incoming_caps = BTreeMap::new();
+    let mut wants_capsules = false;
+    for (key, value) in incoming {
+        if let Some(cap_name) = key.strip_prefix(CAPSULE_SYNC_PREFIX) {
+            wants_capsules = true;
+            if cap_name != ".manifest"
+                && crate::engine::capsules::is_safe_capsule_filename(cap_name)
+            {
+                incoming_caps.insert(cap_name.to_owned(), value);
+            }
+        } else {
+            incoming_md.insert(key, value);
+        }
+    }
+
+    let mut merged = merge_markdown_map_locked(root, &incoming_md)?;
+    if wants_capsules {
+        let cap_root = crate::engine::capsules::capsules_root_for_memory_root(root);
+        let merged_caps =
+            crate::engine::capsules::merge_capsule_map_locked(&cap_root, &incoming_caps)?;
+        merged.insert(CAPSULE_SYNC_MANIFEST_KEY.to_owned(), "{}".to_owned());
+        for (name, content) in merged_caps {
+            merged.insert(format!("{CAPSULE_SYNC_PREFIX}{name}"), content);
+        }
+    }
     serde_json::to_string(&merged).map_err(|e| format!("MEMORY_MERGE_STDIN_ENCODE:{e}"))
 }
 
@@ -1704,10 +1735,16 @@ pub fn sync_with_peer(root: &Path, peer_alias: &str) -> Result<SyncReport> {
     if peer.is_empty() {
         return Err("MEMORY_SYNC_PEER_REQUIRED".into());
     }
-    let local_snapshot = {
+    let cap_root = crate::engine::capsules::capsules_root_for_memory_root(root);
+    let mut local_snapshot = {
         let _lock = acquire_sync_lock(root)?;
         collect_local_markdown(root)
     };
+    let local_caps = crate::engine::capsules::collect_local_capsules(&cap_root);
+    local_snapshot.insert(CAPSULE_SYNC_MANIFEST_KEY.to_owned(), "{}".to_owned());
+    for (filename, content) in local_caps {
+        local_snapshot.insert(format!("{CAPSULE_SYNC_PREFIX}{filename}"), content);
+    }
 
     let payload =
         serde_json::to_vec(&local_snapshot).map_err(|e| format!("MEMORY_SYNC_ENCODE:{e}"))?;
@@ -1739,7 +1776,25 @@ pub fn sync_with_peer(root: &Path, peer_alias: &str) -> Result<SyncReport> {
     if out.status.success() {
         let remote_merged: BTreeMap<String, String> = serde_json::from_slice(&out.stdout)
             .map_err(|e| format!("MEMORY_SYNC_MERGE_DECODE:{e}"))?;
-        let final_map = merge_markdown_map_locked(root, &remote_merged)?;
+        let mut remote_md = BTreeMap::new();
+        let mut remote_caps = BTreeMap::new();
+        let mut remote_supports_capsules = false;
+        for (key, value) in remote_merged {
+            if let Some(cap_name) = key.strip_prefix(CAPSULE_SYNC_PREFIX) {
+                remote_supports_capsules = true;
+                if cap_name != ".manifest"
+                    && crate::engine::capsules::is_safe_capsule_filename(cap_name)
+                {
+                    remote_caps.insert(cap_name.to_owned(), value);
+                }
+            } else {
+                remote_md.insert(key, value);
+            }
+        }
+        let final_map = merge_markdown_map_locked(root, &remote_md)?;
+        if remote_supports_capsules {
+            let _ = crate::engine::capsules::merge_capsule_map_locked(&cap_root, &remote_caps)?;
+        }
         let entries_total = count_active_entries_in_map(&final_map);
         return Ok(SyncReport {
             peer: peer.to_owned(),
@@ -3154,5 +3209,87 @@ mod tests {
             DEFAULT_PROMPT_MEMORY_CHARS,
         );
         assert_eq!(bare, "纯裸奔测试");
+    }
+
+    #[test]
+    fn merge_markdown_stdin_json_syncs_capsules_when_requested_and_stays_backwards_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub_mem = dir.path().join("hub/memory");
+        let hub_caps = crate::engine::capsules::capsules_root_for_memory_root(&hub_mem);
+        let peer_mem = dir.path().join("peer/memory");
+        let peer_caps = crate::engine::capsules::capsules_root_for_memory_root(&peer_mem);
+
+        append_entry(
+            &hub_mem,
+            Some("loop"),
+            "decisions",
+            "p620",
+            None,
+            "Hub decision",
+        )
+        .unwrap();
+        crate::engine::capsules::upsert_capsule(
+            &hub_caps,
+            crate::engine::capsules::MemoryCapsule {
+                id: "hub-custom".to_owned(),
+                name: "Hub Custom".to_owned(),
+                icon: "sparkles".to_owned(),
+                origin: crate::engine::capsules::CapsuleOrigin::Custom,
+                description: "Created on hub".to_owned(),
+                repos: vec!["loop".to_owned()],
+                memory_projects: vec!["loop".to_owned()],
+                mcps: Vec::new(),
+                skills_and_runbooks: Vec::new(),
+                routing_hint: String::new(),
+                keywords: Vec::new(),
+                use_count: 3,
+                updated_at: String::new(),
+                preference_signals: Default::default(),
+            },
+        )
+        .unwrap();
+
+        // 1. Legacy caller sends only `.md` keys -> response contains NO `__capsules__/` keys.
+        let legacy_payload = serde_json::to_string(&collect_local_markdown(&peer_mem)).unwrap();
+        let legacy_resp: BTreeMap<String, String> =
+            serde_json::from_str(&merge_markdown_stdin_json(&hub_mem, &legacy_payload).unwrap())
+                .unwrap();
+        assert!(legacy_resp.keys().all(|k| !k.starts_with(CAPSULE_SYNC_PREFIX)));
+        assert!(legacy_resp.contains_key("projects/loop/decisions.md"));
+
+        // 2. Capsule-aware caller includes `__capsules__/` -> bidirectional capsule merge occurs.
+        crate::engine::capsules::upsert_capsule(
+            &peer_caps,
+            crate::engine::capsules::MemoryCapsule {
+                id: "peer-custom".to_owned(),
+                name: "Peer Custom".to_owned(),
+                icon: "cpu".to_owned(),
+                origin: crate::engine::capsules::CapsuleOrigin::Custom,
+                description: "Created on peer".to_owned(),
+                repos: Vec::new(),
+                memory_projects: vec!["peer".to_owned()],
+                mcps: Vec::new(),
+                skills_and_runbooks: Vec::new(),
+                routing_hint: String::new(),
+                keywords: Vec::new(),
+                use_count: 2,
+                updated_at: String::new(),
+                preference_signals: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let mut wire = collect_local_markdown(&peer_mem);
+        wire.insert(CAPSULE_SYNC_MANIFEST_KEY.to_owned(), "{}".to_owned());
+        for (name, content) in crate::engine::capsules::collect_local_capsules(&peer_caps) {
+            wire.insert(format!("{CAPSULE_SYNC_PREFIX}{name}"), content);
+        }
+        let resp: BTreeMap<String, String> = serde_json::from_str(
+            &merge_markdown_stdin_json(&hub_mem, &serde_json::to_string(&wire).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(resp.contains_key("__capsules__/hub-custom.json"));
+        assert!(resp.contains_key("__capsules__/peer-custom.json"));
+        assert!(hub_caps.join("peer-custom.json").is_file());
     }
 }

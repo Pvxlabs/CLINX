@@ -530,6 +530,42 @@ public struct CapsulePreferences: Codable, Sendable, Equatable {
     }
 }
 
+public struct RepoFactsStatus: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { repo }
+    public let repo: String
+    public let path: String?
+    public let exists: Bool
+    public let lineCount: Int
+    public let updatedAt: String?
+
+    public init(
+        repo: String,
+        path: String? = nil,
+        exists: Bool = false,
+        lineCount: Int = 0,
+        updatedAt: String? = nil
+    ) {
+        self.repo = repo
+        self.path = path
+        self.exists = exists
+        self.lineCount = lineCount
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case repo, path, exists, lineCount, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repo = try c.decode(String.self, forKey: .repo)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        exists = try c.decodeIfPresent(Bool.self, forKey: .exists) ?? false
+        lineCount = try c.decodeIfPresent(Int.self, forKey: .lineCount) ?? 0
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
 public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
     public enum Origin: String, Codable, Sendable, Equatable {
         case builtin
@@ -557,6 +593,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
     public let useCount: UInt64
     public let updatedAt: String
     public let preferenceSignals: CapsulePreferences
+    public let repoFacts: [RepoFactsStatus]
 
     public init(
         id: String,
@@ -572,7 +609,8 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         keywords: [String] = [],
         useCount: UInt64 = 0,
         updatedAt: String = "",
-        preferenceSignals: CapsulePreferences = CapsulePreferences()
+        preferenceSignals: CapsulePreferences = CapsulePreferences(),
+        repoFacts: [RepoFactsStatus] = []
     ) {
         self.id = id
         self.name = name
@@ -588,12 +626,13 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         self.useCount = useCount
         self.updatedAt = updatedAt
         self.preferenceSignals = preferenceSignals
+        self.repoFacts = repoFacts
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, icon, origin, description, repos
         case memoryProjects, mcps, skillsAndRunbooks, routingHint, keywords, useCount, updatedAt
-        case preferenceSignals
+        case preferenceSignals, repoFacts
     }
 
     public init(from decoder: Decoder) throws {
@@ -612,6 +651,25 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         useCount = try c.decodeIfPresent(UInt64.self, forKey: .useCount) ?? 0
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
         preferenceSignals = try c.decodeIfPresent(CapsulePreferences.self, forKey: .preferenceSignals) ?? CapsulePreferences()
+        repoFacts = try c.decodeIfPresent([RepoFactsStatus].self, forKey: .repoFacts) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(icon, forKey: .icon)
+        try c.encode(origin, forKey: .origin)
+        try c.encode(description, forKey: .description)
+        try c.encode(repos, forKey: .repos)
+        try c.encode(memoryProjects, forKey: .memoryProjects)
+        try c.encode(mcps, forKey: .mcps)
+        try c.encode(skillsAndRunbooks, forKey: .skillsAndRunbooks)
+        try c.encode(routingHint, forKey: .routingHint)
+        try c.encode(keywords, forKey: .keywords)
+        try c.encode(useCount, forKey: .useCount)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(preferenceSignals, forKey: .preferenceSignals)
     }
 
     /// Fallback built-in presets matching the kernel defaults before the first `/v1/capsules` poll.

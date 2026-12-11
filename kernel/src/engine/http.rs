@@ -53,6 +53,8 @@ fn write(store: &Store, args: &Value) -> Value {
         ("store", "cruise_config") => update_cruise_config(store, arguments),
         ("store", "cruise_run") => run_cruise(store, arguments),
         ("store", "cruise_decide") => decide_cruise(store, arguments),
+        ("store", "upsert_capsule") => upsert_capsule(store, arguments),
+        ("store", "delete_capsule") => delete_capsule(store, arguments),
         _ => Err((404, "NOT_FOUND")),
     };
     match outcome {
@@ -75,7 +77,45 @@ fn archive_page(rows: &[ArchivedTaskRow]) -> Value {
 
 fn list_capsules(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
     let dir = capsules::capsules_root_for_db(store.path());
-    capsules::list_capsules_page(&dir).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+    let known_workspaces = store.list_workspace_memory(100).unwrap_or_default();
+    capsules::list_capsules_page_with_workspaces(&dir, &known_workspaces)
+        .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn upsert_capsule(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let input: capsules::MemoryCapsule =
+        serde_json::from_value(arguments.clone()).map_err(|_| (400, "INVALID_QUERY"))?;
+    let dir = capsules::capsules_root_for_db(store.path());
+    capsules::upsert_capsule(&dir, input).map_err(|err| {
+        if err.contains("INVALID") || err.contains("REQUIRED") {
+            (400, "INVALID_QUERY")
+        } else {
+            (503, "PROJECTION_UNAVAILABLE")
+        }
+    })?;
+    list_capsules(store)
+}
+
+fn delete_capsule(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let id = arguments["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or((400, "INVALID_QUERY"))?;
+    let dir = capsules::capsules_root_for_db(store.path());
+    capsules::delete_capsule(&dir, id).map_err(|err| match err.as_str() {
+        "CAPSULE_BUILTIN_PROTECTED" => (403, "CAPSULE_BUILTIN_PROTECTED"),
+        "CAPSULE_NOT_FOUND" => (404, "NOT_FOUND"),
+        "CAPSULE_ID_INVALID" => (400, "INVALID_QUERY"),
+        _ => (503, "PROJECTION_UNAVAILABLE"),
+    })?;
+    list_capsules(store)
 }
 
 fn cruise_state(
@@ -833,6 +873,138 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cap.preference_signals.liked, vec!["极简提案卡验证"]);
+
+        runtime
+            .invoke("observer_http.close", &bound, make())
+            .unwrap();
+    }
+
+    #[test]
+    fn http_capsules_crud_and_builtin_protection() {
+        use std::{
+            io::{Read, Write},
+            net::TcpStream,
+            time::Duration,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("neural-lab");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::write(repo_dir.join("FACTS.md"), "# Neural Lab\n- line 2\n").unwrap();
+
+        let store = Arc::new(Store::open(&dir.path().join("capsules_crud.sqlite3")).unwrap());
+        let token = "abcdefghijklmnopqrstuvwxyz012345";
+        let runtime = crate::observer_http::Runtime::default();
+        let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+        let make = || callback(store.clone(), token.into(), heartbeat.clone());
+        let bound = runtime
+            .invoke(
+                "observer_http.bind",
+                &json!({"port": 0, "audit_methods": false}),
+                make(),
+            )
+            .unwrap();
+        runtime
+            .invoke("observer_http.start", &bound, make())
+            .unwrap();
+        let port = bound["address"][1].as_u64().unwrap() as u16;
+
+        let http_call = |method: &str, path: &str, body: Option<&str>| -> (u16, Value) {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let req = match body {
+                Some(b) => format!(
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                ),
+                None => format!(
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                ),
+            };
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).unwrap();
+            let (head, resp_body) = buf.split_once("\r\n\r\n").unwrap();
+            let status: u16 = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            (status, serde_json::from_str(resp_body).unwrap())
+        };
+
+        // 1. POST /v1/capsules creates a custom capsule and probes FACTS.md
+        let create_payload = json!({
+            "id": "",
+            "name": "Neural Lab",
+            "icon": "brain",
+            "origin": "auto",
+            "description": "Neural graph workspace",
+            "repos": [repo_dir.to_string_lossy()],
+            "memory_projects": ["neural-lab"],
+            "mcps": ["loop"],
+            "skills_and_runbooks": ["Linear UI"],
+            "routing_hint": "Hydrogen",
+            "keywords": ["neural"]
+        })
+        .to_string();
+        let (status, page) = http_call("POST", "/v1/capsules", Some(&create_payload));
+        assert_eq!(status, 200);
+        let created = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "neural-lab")
+            .unwrap();
+        assert_eq!(created["origin"], "auto");
+        assert_eq!(created["repo_facts"][0]["exists"], true);
+        assert_eq!(created["repo_facts"][0]["line_count"], 2);
+
+        // 2. Promote Auto -> Custom
+        let promote_payload = json!({
+            "id": "neural-lab",
+            "name": "Neural Lab",
+            "icon": "brain",
+            "origin": "custom",
+            "description": "Promoted neural workspace",
+            "repos": [repo_dir.to_string_lossy()],
+            "memory_projects": ["neural-lab"]
+        })
+        .to_string();
+        let (status, promoted_page) = http_call("POST", "/v1/capsules", Some(&promote_payload));
+        assert_eq!(status, 200);
+        let promoted = promoted_page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "neural-lab")
+            .unwrap();
+        assert_eq!(promoted["origin"], "custom");
+
+        // 3. Builtin capsule cannot be deleted (403 CAPSULE_BUILTIN_PROTECTED)
+        let (status, err) = http_call("DELETE", "/v1/capsules/loop-dev", None);
+        assert_eq!(status, 403);
+        assert_eq!(err["error"], "CAPSULE_BUILTIN_PROTECTED");
+
+        // 4. Custom capsule can be deleted (200)
+        let (status, after_del) = http_call("DELETE", "/v1/capsules/neural-lab", None);
+        assert_eq!(status, 200);
+        assert!(
+            after_del["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "neural-lab")
+        );
+
+        // 5. Deleting nonexistent capsule returns 404
+        let (status, _) = http_call("DELETE", "/v1/capsules/neural-lab", None);
+        assert_eq!(status, 404);
 
         runtime
             .invoke("observer_http.close", &bound, make())

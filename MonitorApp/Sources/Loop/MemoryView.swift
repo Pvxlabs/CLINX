@@ -1,6 +1,22 @@
 import AppKit
 import SwiftUI
 
+enum MemoryCanvasMode: String, CaseIterable, Identifiable, Sendable {
+    case graph
+    case list
+    case preview
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .graph: return "图谱"
+        case .list: return "列表"
+        case .preview: return "注入预览"
+        }
+    }
+}
+
 /// Top-level single-canvas Shared Memory dashboard (Linear style).
 ///
 /// Strict layout rules:
@@ -19,7 +35,9 @@ struct MemoryView: View {
     @State private var last24hOnly = false
     @State private var nodeFilter: MemoryNodeFilter = .all
     @State private var searchText = ""
-    @State private var showPromptPreview = false
+    @State private var canvasMode: MemoryCanvasMode = .graph
+    @State private var graphSelection: MemoryGraphSelection?
+    @State private var previewCapsuleID: String?
 
     @State private var draftProject: String = "global"
     @State private var draftBucket: MemoryBucket = .decisions
@@ -113,6 +131,56 @@ struct MemoryView: View {
         }
     }
 
+    private var filteredEntriesForGraph: [MemoryEntryItem] {
+        let now = Date()
+        return memoryStore.entries.filter { entry in
+            if entry.deleted || entry.isArchived {
+                return false
+            }
+            if let bucket = bucketFilter.bucket, entry.bucket != bucket {
+                return false
+            }
+            if last24hOnly && !entry.isWithin24Hours(now: now) {
+                return false
+            }
+            if nodeFilter != .all && entry.host.lowercased() != nodeFilter.rawValue {
+                return false
+            }
+            return true
+        }
+    }
+
+    private var pendingProposalsByCapsule: [String: Int] {
+        var counts: [String: Int] = [:]
+        for prop in store.cruiseProposals where prop.status.lowercased() == "pending" {
+            counts[prop.capsuleId, default: 0] += 1
+        }
+        return counts
+    }
+
+    private var activePreviewCapsule: MemoryCapsule? {
+        if let id = previewCapsuleID,
+           let matched = store.capsules.first(where: { $0.id == id }) {
+            return matched
+        }
+        if case .capsule(let id) = graphSelection,
+           let matched = store.capsules.first(where: { $0.id == id }) {
+            return matched
+        }
+        return nil
+    }
+
+    private var effectivePromptPreview: MemoryPromptPreview? {
+        if let capsule = activePreviewCapsule {
+            return MemoryMarkdownCodec.renderCapsulePromptPreview(
+                entries: memoryStore.entries,
+                capsule: capsule,
+                query: searchText
+            )
+        }
+        return memoryStore.promptPreview
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
@@ -126,10 +194,13 @@ struct MemoryView: View {
                     Divider().overlay(DS.Palette.divider)
                 }
 
-                if showPromptPreview {
-                    promptPreviewCanvas
-                } else {
+                switch canvasMode {
+                case .graph:
+                    neuralGraphCanvas
+                case .list:
                     entriesCanvas
+                case .preview:
+                    promptPreviewCanvas
                 }
             }
 
@@ -146,6 +217,10 @@ struct MemoryView: View {
             syncComposerScopeWithSelection()
             installCmdNMonitor()
             memoryStore.startPolling(sshAlias: p620Alias, scope: selectedScope, query: searchText)
+            Task {
+                await store.refreshCapsules()
+                await store.refreshCruise()
+            }
         }
         .onDisappear {
             memoryStore.stopPolling()
@@ -153,8 +228,15 @@ struct MemoryView: View {
             removeCmdNMonitor()
         }
         .onReceive(NotificationCenter.default.publisher(for: .loopFocusMemorySearch)) { _ in
-            showPromptPreview = false
+            if canvasMode == .preview {
+                canvasMode = .graph
+            }
             searchFocused = true
+        }
+        .onChange(of: graphSelection) {
+            if case .capsule(let id) = graphSelection {
+                previewCapsuleID = id
+            }
         }
         .onChange(of: selectedScope) {
             syncComposerScopeWithSelection()
@@ -179,6 +261,8 @@ struct MemoryView: View {
                     .interfaceFont(size: 15, weight: .semibold)
                     .foregroundStyle(DS.Palette.textPrimary)
             }
+
+            modeSegmentedSwitcher
 
             Spacer(minLength: 8)
 
@@ -207,6 +291,35 @@ struct MemoryView: View {
         }
         .padding(.horizontal, 24)
         .frame(height: 46)
+    }
+
+    private var modeSegmentedSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(MemoryCanvasMode.allCases) { mode in
+                let selected = canvasMode == mode
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        canvasMode = mode
+                    }
+                    if mode == .preview {
+                        memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText)
+                    }
+                } label: {
+                    Text(mode.title)
+                        .font(DS.Font.metaEmphasis)
+                        .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .fill(selected ? DS.Palette.surface : Color.clear))
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.surfaceSecondary))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
     }
 
     private func scopePill(_ scope: MemoryScope, label: String, count: Int) -> some View {
@@ -239,7 +352,9 @@ struct MemoryView: View {
     private var secondaryToolbar: some View {
         VStack(alignment: .leading, spacing: 8) {
             filterToolbarRow
-            scopeCapsulesRow
+            if canvasMode != .graph {
+                scopeCapsulesRow
+            }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
@@ -346,30 +461,19 @@ struct MemoryView: View {
 
             Spacer(minLength: 4)
 
-            // Prompt Preview toggle
-            Button {
-                showPromptPreview.toggle()
-                if showPromptPreview {
-                    memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText)
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "doc.plaintext")
-                        .font(.system(size: 10))
-                    Text("Preview")
-                        .font(DS.Font.metaEmphasis)
-                }
-                .foregroundStyle(showPromptPreview ? DS.Palette.accent : DS.Palette.textSecondary)
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(showPromptPreview ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(showPromptPreview ? DS.Palette.accent.opacity(0.45) : DS.Palette.border, lineWidth: 1))
+            if canvasMode == .graph && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let matchCount = MemoryNeuralGraphModel.build(
+                    capsules: store.capsules,
+                    entries: filteredEntriesForGraph,
+                    settleIterations: 0
+                ).matchingNodeIDs(for: searchText).count
+                Text("高亮 \(matchCount) 个节点")
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Capsule().fill(DS.Palette.accent.opacity(0.12)))
             }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .help("查看 Prompt 注入预览与预算截断")
         }
     }
 
@@ -387,10 +491,11 @@ struct MemoryView: View {
     }
 
     private var promptBudgetIndicator: some View {
-        let used = memoryStore.promptPreview?.usedChars ?? 0
-        let maxChars = max(1, memoryStore.promptPreview?.maxChars ?? MemoryMarkdownCodec.defaultMaxPromptChars)
+        let preview = effectivePromptPreview
+        let used = preview?.usedChars ?? 0
+        let maxChars = max(1, preview?.maxChars ?? MemoryMarkdownCodec.defaultMaxPromptChars)
         let ratio = min(1.0, Double(used) / Double(maxChars))
-        let truncated = memoryStore.promptPreview?.truncatedCount ?? 0
+        let truncated = preview?.truncatedCount ?? 0
         let barColor: Color = truncated > 0 ? DS.Palette.error : (ratio >= 0.8 ? DS.Palette.warning : DS.Palette.accent)
 
         return HStack(spacing: 6) {
@@ -637,23 +742,71 @@ struct MemoryView: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
     }
 
+    // MARK: - Neural Memory Graph Canvas
+
+    private var neuralGraphCanvas: some View {
+        ZStack(alignment: .trailing) {
+            MemoryNeuralGraphView(
+                capsules: store.capsules,
+                entries: filteredEntriesForGraph,
+                pendingProposalsByCapsule: pendingProposalsByCapsule,
+                cruisingCapsuleIDs: store.cruiseRunningCapsules,
+                searchText: searchText,
+                lastSyncDate: memoryStore.lastSyncDate,
+                selection: $graphSelection
+            )
+
+            if let selection = graphSelection {
+                MemoryCapsuleInspectorView(
+                    store: store,
+                    memoryStore: memoryStore,
+                    selection: selection,
+                    sshAlias: p620Alias,
+                    activeScope: selectedScope,
+                    searchText: searchText,
+                    onSelectCapsule: { capID in
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            graphSelection = .capsule(id: capID)
+                        }
+                    },
+                    onOpenTask: { taskRef in
+                        openTaskRef(taskRef)
+                    },
+                    onCopyText: { value, label in
+                        copyValue(value, label: label)
+                    },
+                    onClose: {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            graphSelection = nil
+                        }
+                    }
+                )
+                .padding(.trailing, 14)
+                .padding(.vertical, 14)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: - Prompt Preview Canvas
 
     private var promptPreviewCanvas: some View {
-        let preview = memoryStore.promptPreview
+        let preview = effectivePromptPreview
+        let selectedCapsule = activePreviewCapsule
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text("PROMPT INJECTION PREVIEW")
                     .font(DS.Font.mono(9.5, weight: .semibold))
                     .tracking(0.8)
                     .foregroundStyle(DS.Palette.textTertiary)
 
-                Text(selectedScope.title)
+                Text(selectedCapsule?.name ?? selectedScope.title)
                     .font(DS.Font.mono(10, weight: .medium))
-                    .foregroundStyle(DS.Palette.textSecondary)
+                    .foregroundStyle(selectedCapsule != nil ? DS.Palette.accent : DS.Palette.textSecondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+                    .background(RoundedRectangle(cornerRadius: 4).fill(selectedCapsule != nil ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
 
                 if let preview {
                     Text("\(preview.usedChars) / \(preview.maxChars) chars · \(preview.includedIDs.count)/\(preview.activeCount) 条注入")
@@ -687,6 +840,20 @@ struct MemoryView: View {
                 }
             }
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    capsulePreviewPill(title: "仅 Shared Memory (\(selectedScope.title))", selected: previewCapsuleID == nil) {
+                        previewCapsuleID = nil
+                    }
+                    ForEach(store.capsules) { cap in
+                        capsulePreviewPill(title: cap.name, selected: activePreviewCapsule?.id == cap.id) {
+                            previewCapsuleID = cap.id
+                        }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+
             ScrollView {
                 let text = preview?.renderedText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 Text(text.isEmpty ? "（当前作用域无可注入的活跃记忆）" : text)
@@ -703,6 +870,20 @@ struct MemoryView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func capsulePreviewPill(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(DS.Font.mono(10, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(Capsule().fill(selected ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
+                .overlay(Capsule().strokeBorder(selected ? DS.Palette.accent.opacity(0.45) : DS.Palette.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
     }
 
     // MARK: - Mesh Status Popover
@@ -990,7 +1171,7 @@ struct MemoryView: View {
     }
 
     private func focusComposer() {
-        showPromptPreview = false
+        canvasMode = .list
         DispatchQueue.main.async {
             composerFocused = true
         }

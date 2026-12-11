@@ -447,6 +447,112 @@ enum MemoryMarkdownCodec {
         )
     }
 
+    /// Render the combined `[Loop Shared Memory]` + `[Active Memory Capsule]` prompt preview
+    /// strictly filtered by `capsule.memoryProjects` whitelist.
+    static func renderCapsulePromptPreview(
+        entries: [MemoryEntryItem],
+        capsule: MemoryCapsule,
+        query: String? = nil,
+        maxChars: Int = defaultMaxPromptChars
+    ) -> MemoryPromptPreview {
+        let whitelist = Set(capsule.memoryProjects.map { sanitizeProject($0).lowercased() })
+        var byID: [String: MemoryEntryItem] = [:]
+        for entry in entries where !entry.isArchived {
+            let projKey = sanitizeProject(entry.project).lowercased()
+            let matches = whitelist.contains(projKey)
+                || capsule.memoryProjects.contains { $0.caseInsensitiveCompare(entry.project) == .orderedSame }
+            guard matches else { continue }
+            if let existing = byID[entry.id] {
+                if compareLWW(entry, existing) == .orderedDescending {
+                    byID[entry.id] = entry
+                }
+            } else {
+                byID[entry.id] = entry
+            }
+        }
+
+        let queryTokens = query.map(extractKeywords)?.map { $0.lowercased() } ?? []
+        let ranked = byID.values
+            .filter { !$0.deleted }
+            .sorted { lhs, rhs in
+                let sl = relevanceScore(lhs, normalizedProject: capsule.memoryProjects.first, queryTokens: queryTokens)
+                let sr = relevanceScore(rhs, normalizedProject: capsule.memoryProjects.first, queryTokens: queryTokens)
+                if sl != sr { return sl > sr }
+                let updOrder = compareTimestamps(rhs.effectiveUpdatedAt, lhs.effectiveUpdatedAt)
+                if updOrder != .orderedSame { return updOrder == .orderedAscending }
+                return lhs.id < rhs.id
+            }
+
+        let headerChars = promptHeader.unicodeScalars.count
+        var memLines = [promptHeader]
+        var used = headerChars
+        var includedIDs: [String] = []
+        var truncatedIDs: [String] = []
+        var saturated = maxChars <= headerChars
+
+        for entry in ranked {
+            if saturated || includedIDs.count >= maxActiveEntriesPerFile {
+                saturated = true
+                truncatedIDs.append(entry.id)
+                continue
+            }
+            let scopeLabel = entry.project == "global" ? "global" : "\(entry.project)/\(entry.bucket.rawValue)"
+            let line = "- [\(entry.shortDay) · \(entry.host) · \(scopeLabel)] \(entry.text)"
+            let lineChars = line.unicodeScalars.count
+            if used + 1 + lineChars > maxChars {
+                saturated = true
+                truncatedIDs.append(entry.id)
+                continue
+            }
+            used += 1 + lineChars
+            memLines.append(line)
+            includedIDs.append(entry.id)
+        }
+
+        var capLines = [
+            "[Active Memory Capsule: \(capsule.name)]",
+            "- Capsule: \(capsule.id) (\(capsule.origin.rawValue)) — \(capsule.description)",
+        ]
+        for (idx, repo) in capsule.repos.enumerated() {
+            let role = idx == 0 ? "Primary Repo" : "Linked Repo"
+            if let facts = capsule.repoFacts.first(where: { $0.repo.caseInsensitiveCompare(repo) == .orderedSame }) {
+                let note = facts.exists ? "FACTS.md (\(facts.lineCount) lines)" : "FACTS.md not found"
+                capLines.append("- \(role): \(repo)\(facts.path.map { " (\($0))" } ?? "") — \(note)")
+            } else {
+                capLines.append("- \(role): \(repo)")
+            }
+        }
+        if capsule.memoryProjects.isEmpty {
+            capLines.append("- Memory Scope (whitelist): (isolated empty)")
+        } else {
+            capLines.append("- Memory Scope (whitelist): \(capsule.memoryProjects.joined(separator: ", "))")
+        }
+        if !capsule.mcps.isEmpty {
+            capLines.append("- MCP Whitelist: \(capsule.mcps.joined(separator: ", "))")
+        }
+        for skill in capsule.skillsAndRunbooks where !skill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            capLines.append("- Skill/Runbook: \(skill.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        if !capsule.routingHint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            capLines.append("- Routing Hint: \(capsule.routingHint.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+
+        let memBlock = includedIDs.isEmpty ? "" : memLines.joined(separator: "\n")
+        let capBlock = capLines.joined(separator: "\n")
+        let combined = memBlock.isEmpty ? capBlock : "\(memBlock)\n\n\(capBlock)"
+
+        return MemoryPromptPreview(
+            renderedText: combined,
+            usedChars: combined.unicodeScalars.count,
+            maxChars: maxChars,
+            activeCount: ranked.count,
+            maxActiveEntries: maxActiveEntriesPerFile,
+            truncatedCount: truncatedIDs.count,
+            includedIDs: includedIDs,
+            truncatedIDs: truncatedIDs
+        )
+    }
+
     static func defaultMemoryRoot(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser

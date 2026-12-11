@@ -62,9 +62,11 @@ public protocol ArchiveSyncServing: Sendable {
     func unarchiveTask(_ taskRef: String) async throws -> ArchiveListPage
 }
 
-/// Server-published Memory Capsule list (`GET /v1/capsules`).
+/// Server-published Memory Capsule list & management (`GET|POST|DELETE /v1/capsules`).
 public protocol CapsuleServing: Sendable {
     func fetchCapsules() async throws -> [MemoryCapsule]
+    func upsertCapsule(_ capsule: MemoryCapsule) async throws -> [MemoryCapsule]
+    func deleteCapsule(id: String) async throws -> [MemoryCapsule]
 }
 
 /// Proactive Cruise endpoints (`/v1/cruise*`).
@@ -1083,6 +1085,22 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing
         return page.items
     }
 
+    public func upsertCapsule(_ capsule: MemoryCapsule) async throws -> [MemoryCapsule] {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(capsule)
+        let page: CapsuleListPage = try await send("POST", "v1/capsules", body: body)
+        guard page.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return page.items
+    }
+
+    public func deleteCapsule(id: String) async throws -> [MemoryCapsule] {
+        let checked = try checkedRef(id)
+        let page: CapsuleListPage = try await send("DELETE", "v1/capsules/\(checked)")
+        guard page.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return page.items
+    }
+
     // MARK: - Proactive Cruise
 
     public func fetchCruise(capsuleID: String? = nil) async throws -> CruiseStateSnapshot {
@@ -1540,6 +1558,7 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, Cr
                         if let existing = byID[item.id] {
                             let useCount = max(existing.useCount, item.useCount)
                             let newer = item.updatedAt > existing.updatedAt ? item : existing
+                            let mergedFacts = Self.mergeRepoFacts(primary: newer.repoFacts, secondary: (item.updatedAt > existing.updatedAt ? existing.repoFacts : item.repoFacts))
                             byID[item.id] = MemoryCapsule(
                                 id: newer.id,
                                 name: newer.name,
@@ -1554,7 +1573,8 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, Cr
                                 keywords: newer.keywords,
                                 useCount: useCount,
                                 updatedAt: newer.updatedAt,
-                                preferenceSignals: newer.preferenceSignals
+                                preferenceSignals: newer.preferenceSignals,
+                                repoFacts: mergedFacts
                             )
                         } else {
                             byID[item.id] = item
@@ -1582,6 +1602,68 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, Cr
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
             return a.id < b.id
         }
+    }
+
+    func upsertCapsule(_ capsule: MemoryCapsule) async throws -> [MemoryCapsule] {
+        var firstError: Error?
+        var fallbackItems: [MemoryCapsule]?
+        for client in clients {
+            do {
+                let items = try await client.upsertCapsule(capsule)
+                if fallbackItems == nil {
+                    fallbackItems = items
+                }
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        guard let fallbackItems else {
+            throw firstError ?? MonitorError.invalidEndpoint
+        }
+        return (try? await fetchCapsules()) ?? fallbackItems
+    }
+
+    func deleteCapsule(id: String) async throws -> [MemoryCapsule] {
+        var firstError: Error?
+        var fallbackItems: [MemoryCapsule]?
+        for client in clients {
+            do {
+                let items = try await client.deleteCapsule(id: id)
+                if fallbackItems == nil {
+                    fallbackItems = items
+                }
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        guard let fallbackItems else {
+            throw firstError ?? MonitorError.invalidEndpoint
+        }
+        return (try? await fetchCapsules()) ?? fallbackItems
+    }
+
+    private static func mergeRepoFacts(primary: [RepoFactsStatus], secondary: [RepoFactsStatus]) -> [RepoFactsStatus] {
+        var byRepo: [String: RepoFactsStatus] = [:]
+        for item in secondary {
+            byRepo[item.repo.lowercased()] = item
+        }
+        for item in primary {
+            let key = item.repo.lowercased()
+            if let existing = byRepo[key] {
+                byRepo[key] = (existing.exists && !item.exists) ? existing : item
+            } else {
+                byRepo[key] = item
+            }
+        }
+        var ordered: [RepoFactsStatus] = []
+        var seen = Set<String>()
+        for item in primary + secondary {
+            let key = item.repo.lowercased()
+            if seen.insert(key).inserted, let chosen = byRepo[key] {
+                ordered.append(chosen)
+            }
+        }
+        return ordered
     }
 
     // MARK: - Proactive Cruise

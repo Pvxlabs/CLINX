@@ -22,6 +22,7 @@ use crate::engine::{
     },
     workspace_memory::{self, WorkspaceMemoryRow},
 };
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -64,6 +65,24 @@ pub struct CapsulePreferences {
     pub liked: Vec<String>,
     #[serde(default)]
     pub disliked: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoFactsStatus {
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub exists: bool,
+    pub line_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CapsulePageItem {
+    #[serde(flatten)]
+    pub capsule: MemoryCapsule,
+    pub repo_facts: Vec<RepoFactsStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,11 +355,201 @@ pub fn list_capsules(root: &Path) -> Result<Vec<MemoryCapsule>> {
 
 /// Ensure builtins exist and return a `/v1/capsules` HTTP envelope.
 pub fn list_capsules_page(root: &Path) -> Result<serde_json::Value> {
+    list_capsules_page_with_workspaces(root, &[])
+}
+
+/// Ensure builtins exist and return a `/v1/capsules` HTTP envelope enriched with local
+/// `FACTS.md` status for each capsule's associated repositories.
+pub fn list_capsules_page_with_workspaces(
+    root: &Path,
+    known_workspaces: &[WorkspaceMemoryRow],
+) -> Result<serde_json::Value> {
     let items = ensure_builtin_capsules(root)?;
+    let enriched: Vec<CapsulePageItem> = items
+        .into_iter()
+        .map(|capsule| {
+            let repo_facts = probe_repo_facts_for_capsule(&capsule, known_workspaces);
+            CapsulePageItem {
+                capsule,
+                repo_facts,
+            }
+        })
+        .collect();
     Ok(json!({
         "schema_version": "1",
-        "items": items,
+        "items": enriched,
     }))
+}
+
+pub fn probe_repo_facts_for_capsule(
+    capsule: &MemoryCapsule,
+    known_workspaces: &[WorkspaceMemoryRow],
+) -> Vec<RepoFactsStatus> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw_repo in &capsule.repos {
+        let repo = raw_repo.trim();
+        if repo.is_empty() || !seen.insert(repo.to_ascii_lowercase()) {
+            continue;
+        }
+        let resolved = resolve_repo_path(repo, None, known_workspaces);
+        let status = match resolved {
+            Some(dir) => {
+                let facts_path = dir.join("FACTS.md");
+                if let Ok(meta) = fs::metadata(&facts_path)
+                    && meta.is_file()
+                {
+                    let line_count = fs::read_to_string(&facts_path)
+                        .map(|raw| raw.lines().count())
+                        .unwrap_or(0);
+                    let updated_at = meta.modified().ok().map(|t| {
+                        DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true)
+                    });
+                    RepoFactsStatus {
+                        repo: repo.to_owned(),
+                        path: Some(facts_path.to_string_lossy().into_owned()),
+                        exists: true,
+                        line_count,
+                        updated_at,
+                    }
+                } else {
+                    RepoFactsStatus {
+                        repo: repo.to_owned(),
+                        path: Some(facts_path.to_string_lossy().into_owned()),
+                        exists: false,
+                        line_count: 0,
+                        updated_at: None,
+                    }
+                }
+            }
+            None => RepoFactsStatus {
+                repo: repo.to_owned(),
+                path: None,
+                exists: false,
+                line_count: 0,
+                updated_at: None,
+            },
+        };
+        out.push(status);
+    }
+    out
+}
+
+fn clean_capsule_list(values: Vec<String>, limit: Option<usize>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in values {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_owned());
+            if let Some(max) = limit
+                && out.len() >= max
+            {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Create or update a Memory Capsule on disk, preserving `use_count` (unless a higher
+/// value is explicitly provided) and supporting promoting `origin: Auto` -> `Custom`.
+pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule> {
+    let name = input.name.trim().to_owned();
+    if name.is_empty() {
+        return Err("CAPSULE_NAME_REQUIRED".into());
+    }
+    let raw_id = input.id.trim();
+    let slug = if raw_id.is_empty() {
+        let derived = sanitize_capsule_slug(&name);
+        if derived.is_empty() {
+            format!("capsule-{}", &model::sha(name.as_bytes())[..6])
+        } else {
+            derived
+        }
+    } else {
+        sanitize_capsule_slug(raw_id)
+    };
+    if slug.is_empty() || slug == "auto" || slug == "none" {
+        return Err("CAPSULE_ID_INVALID".into());
+    }
+
+    let _ = ensure_builtin_capsules(root)?;
+    let existing = load_capsule(root, &slug)?;
+    let origin = match existing.as_ref().map(|e| &e.origin) {
+        Some(CapsuleOrigin::Builtin) => CapsuleOrigin::Builtin,
+        Some(CapsuleOrigin::Auto) => match input.origin {
+            CapsuleOrigin::Custom => CapsuleOrigin::Custom,
+            CapsuleOrigin::Auto | CapsuleOrigin::Builtin => CapsuleOrigin::Auto,
+        },
+        Some(CapsuleOrigin::Custom) | None => match input.origin {
+            CapsuleOrigin::Builtin => CapsuleOrigin::Custom,
+            other => other,
+        },
+    };
+    let use_count = existing
+        .as_ref()
+        .map(|e| e.use_count.max(input.use_count))
+        .unwrap_or(input.use_count);
+    let icon = {
+        let trimmed = input.icon.trim();
+        if trimmed.is_empty() {
+            "sparkles".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+
+    let capsule = MemoryCapsule {
+        id: slug,
+        name,
+        icon,
+        origin,
+        description: input.description.trim().to_owned(),
+        repos: clean_capsule_list(input.repos, None),
+        memory_projects: clean_capsule_list(input.memory_projects, None),
+        mcps: clean_capsule_list(input.mcps, None),
+        skills_and_runbooks: clean_capsule_list(input.skills_and_runbooks, None),
+        routing_hint: input.routing_hint.trim().to_owned(),
+        keywords: clean_capsule_list(input.keywords, None),
+        use_count,
+        updated_at: model::now(),
+        preference_signals: CapsulePreferences {
+            liked: clean_capsule_list(
+                input.preference_signals.liked,
+                Some(MAX_CAPSULE_PREFERENCES),
+            ),
+            disliked: clean_capsule_list(
+                input.preference_signals.disliked,
+                Some(MAX_CAPSULE_PREFERENCES),
+            ),
+        },
+    };
+    save_capsule(root, &capsule)?;
+    Ok(capsule)
+}
+
+/// Delete a non-builtin Memory Capsule `<id>.json` from disk.
+pub fn delete_capsule(root: &Path, id: &str) -> Result<()> {
+    let slug = sanitize_capsule_slug(id);
+    if slug.is_empty() {
+        return Err("CAPSULE_ID_INVALID".into());
+    }
+    let _ = ensure_builtin_capsules(root)?;
+    let Some(existing) = load_capsule(root, &slug)? else {
+        return Err("CAPSULE_NOT_FOUND".into());
+    };
+    if existing.origin == CapsuleOrigin::Builtin {
+        return Err("CAPSULE_BUILTIN_PROTECTED".into());
+    }
+    let path = capsule_file_path(root, &slug);
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("CAPSULE_DELETE:{e}"))?;
+    }
+    Ok(())
 }
 
 pub fn load_capsule(root: &Path, id: &str) -> Result<Option<MemoryCapsule>> {
@@ -1168,6 +1377,85 @@ pub fn merge_capsule_documents(local_raw: &str, remote_raw: &str) -> Option<Memo
     }
 }
 
+pub fn is_safe_capsule_filename(name: &str) -> bool {
+    if name.is_empty()
+        || !name.ends_with(".json")
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return false;
+    }
+    let stem = &name[..name.len() - 5];
+    !stem.is_empty() && sanitize_capsule_slug(stem) == stem
+}
+
+fn acquire_capsule_sync_lock(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root).map_err(|e| format!("CAPSULE_DIR_CREATE:{e}"))?;
+    let _ = fs::set_permissions(root, fs::Permissions::from_mode(0o700));
+    let lock_path = root.join(".sync.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("CAPSULE_LOCK_OPEN:{e}"))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|e| format!("CAPSULE_LOCK_FLOCK:{e}"))?;
+    Ok(file)
+}
+
+/// Atomically merge incoming `{ "<id>.json": "<content>" }` capsule documents into `root`
+/// under `<root>/.sync.lock` using `merge_capsule_documents`, returning the complete merged map.
+pub fn merge_capsule_map_locked(
+    root: &Path,
+    incoming: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    let _lock = acquire_capsule_sync_lock(root)?;
+    let mut disk_map = collect_local_capsules(root);
+
+    let mut all_names: BTreeSet<String> = BTreeSet::new();
+    for name in disk_map.keys() {
+        if is_safe_capsule_filename(name) {
+            all_names.insert(name.clone());
+        }
+    }
+    for name in incoming.keys() {
+        if is_safe_capsule_filename(name) {
+            all_names.insert(name.clone());
+        }
+    }
+
+    let mut merged_map = BTreeMap::new();
+    for name in all_names {
+        let local_raw = disk_map.remove(&name).unwrap_or_default();
+        let remote_raw = incoming.get(&name).map(String::as_str).unwrap_or("");
+        let merged_cap = if local_raw.is_empty() {
+            serde_json::from_str::<MemoryCapsule>(remote_raw).ok()
+        } else if remote_raw.is_empty() {
+            serde_json::from_str::<MemoryCapsule>(&local_raw).ok()
+        } else {
+            merge_capsule_documents(&local_raw, remote_raw)
+        };
+        let Some(mut cap) = merged_cap else {
+            continue;
+        };
+        let stem = &name[..name.len() - 5];
+        cap.id = stem.to_owned();
+        let serialized = serde_json::to_string_pretty(&cap)
+            .map(|s| format!("{s}\n"))
+            .map_err(|e| format!("CAPSULE_ENCODE:{e}"))?;
+        if serialized != local_raw {
+            write_atomic(&root.join(&name), &serialized)?;
+        }
+        merged_map.insert(name, serialized);
+    }
+    Ok(merged_map)
+}
+
 fn write_atomic(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("CAPSULE_DIR_CREATE:{e}"))?;
@@ -1416,6 +1704,124 @@ mod tests {
         assert_eq!(
             merged.preference_signals.disliked,
             vec!["冗余卡片", "过度设计 UI"]
+        );
+    }
+
+    #[test]
+    fn upsert_delete_and_repo_facts_probing_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+        let repo_dir = dir.path().join("alpha-sim");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::write(repo_dir.join("FACTS.md"), "# Alpha Sim\n- line 2\n- line 3\n").unwrap();
+
+        // 1. Upsert with empty id generates slug from name and preserves use_count on update.
+        let created = upsert_capsule(
+            &root,
+            MemoryCapsule {
+                id: String::new(),
+                name: "Alpha Sim".to_owned(),
+                icon: "cpu".to_owned(),
+                origin: CapsuleOrigin::Auto,
+                description: "Physics simulation".to_owned(),
+                repos: vec![repo_dir.to_string_lossy().into_owned()],
+                memory_projects: vec!["alpha-sim".to_owned()],
+                mcps: vec!["loop".to_owned(), "LOOP".to_owned()],
+                skills_and_runbooks: vec!["Runbook A".to_owned()],
+                routing_hint: "Hydrogen".to_owned(),
+                keywords: vec!["alpha".to_owned()],
+                use_count: 4,
+                updated_at: String::new(),
+                preference_signals: CapsulePreferences::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.id, "alpha-sim");
+        assert_eq!(created.origin, CapsuleOrigin::Auto);
+        assert_eq!(created.mcps, vec!["loop"]);
+        assert_eq!(created.use_count, 4);
+
+        // Promote Auto -> Custom and verify smaller input use_count preserves disk value.
+        let mut promoted_input = created.clone();
+        promoted_input.origin = CapsuleOrigin::Custom;
+        promoted_input.use_count = 1;
+        let promoted = upsert_capsule(&root, promoted_input).unwrap();
+        assert_eq!(promoted.origin, CapsuleOrigin::Custom);
+        assert_eq!(promoted.use_count, 4);
+
+        // 2. list_capsules_page attaches repo_facts with FACTS.md line_count.
+        let page = list_capsules_page(&root).unwrap();
+        let alpha_json = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "alpha-sim")
+            .unwrap();
+        let facts = alpha_json["repo_facts"].as_array().unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0]["exists"], true);
+        assert_eq!(facts[0]["line_count"], 3);
+        assert!(facts[0]["updated_at"].as_str().is_some());
+
+        // 3. Builtin deletion is protected; custom deletion removes file.
+        let builtin_err = delete_capsule(&root, "loop-dev").unwrap_err();
+        assert_eq!(builtin_err, "CAPSULE_BUILTIN_PROTECTED");
+        assert!(root.join("loop-dev.json").is_file());
+
+        delete_capsule(&root, "alpha-sim").unwrap();
+        assert!(!root.join("alpha-sim.json").is_file());
+        assert_eq!(delete_capsule(&root, "alpha-sim").unwrap_err(), "CAPSULE_NOT_FOUND");
+    }
+
+    #[test]
+    fn merge_capsule_map_locked_merges_lww_and_ignores_unsafe_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+        ensure_builtin_capsules(&root).unwrap();
+
+        let local_custom = MemoryCapsule {
+            id: "quant-alpha".to_owned(),
+            name: "Quant Alpha".to_owned(),
+            icon: "sparkles".to_owned(),
+            origin: CapsuleOrigin::Custom,
+            description: "Old desc".to_owned(),
+            repos: vec!["ORION".to_owned()],
+            memory_projects: vec!["orion".to_owned()],
+            mcps: Vec::new(),
+            skills_and_runbooks: Vec::new(),
+            routing_hint: String::new(),
+            keywords: Vec::new(),
+            use_count: 5,
+            updated_at: "2026-12-10T00:00:00Z".to_owned(),
+            preference_signals: CapsulePreferences {
+                liked: vec!["local idea".to_owned()],
+                disliked: Vec::new(),
+            },
+        };
+        save_capsule(&root, &local_custom).unwrap();
+
+        let mut remote_custom = local_custom.clone();
+        remote_custom.description = "New desc".to_owned();
+        remote_custom.use_count = 2;
+        remote_custom.updated_at = "2026-12-11T00:00:00Z".to_owned();
+        remote_custom.preference_signals.liked = vec!["remote idea".to_owned()];
+
+        let mut incoming = BTreeMap::new();
+        incoming.insert(
+            "quant-alpha.json".to_owned(),
+            serde_json::to_string(&remote_custom).unwrap(),
+        );
+        incoming.insert("../escape.json".to_owned(), "{}".to_owned());
+
+        let merged = merge_capsule_map_locked(&root, &incoming).unwrap();
+        assert!(!merged.contains_key("../escape.json"));
+        let merged_cap: MemoryCapsule =
+            serde_json::from_str(merged.get("quant-alpha.json").unwrap()).unwrap();
+        assert_eq!(merged_cap.description, "New desc");
+        assert_eq!(merged_cap.use_count, 5);
+        assert_eq!(
+            merged_cap.preference_signals.liked,
+            vec!["remote idea", "local idea"]
         );
     }
 }

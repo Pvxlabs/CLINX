@@ -145,6 +145,8 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var archiveSyncActive = false { didSet { bumpDataRevision() } }
     /// Available Memory Capsules fetched from `GET /v1/capsules` (seeded with built-in defaults).
     @Published private(set) var capsules: [MemoryCapsule] = MemoryCapsule.builtinDefaults
+    @Published private(set) var isMutatingCapsule = false
+    @Published private(set) var capsuleError: String? = nil
     /// Proactive Cruise configuration, proposals, and per-capsule run status (`/v1/cruise`).
     @Published private(set) var cruiseConfig: CruiseConfig = .defaultConfig
     @Published private(set) var cruiseProposals: [CruiseProposal] = []
@@ -176,6 +178,7 @@ final class MonitorStore: ObservableObject {
     var observationService: (any NetworkObservationServing)? { networkService }
     /// Current endpoint's app-release channel; `nil` for synthetic sources.
     var appUpdateService: (any AppUpdateServing)? { service as? any AppUpdateServing }
+    var capsuleService: (any CapsuleServing)? { service as? any CapsuleServing }
     var cruiseService: (any CruiseServing)? { service as? any CruiseServing }
     var isCruiseActiveOrRunning: Bool { cruiseActivated || !cruiseRunningCapsules.isEmpty }
     var activitySource: String { archiveSource }
@@ -475,6 +478,96 @@ final class MonitorStore: ObservableObject {
             }
         } catch {
             // Older Observers or transient network faults keep builtin defaults.
+        }
+    }
+
+    @discardableResult
+    func upsertCapsule(_ capsule: MemoryCapsule) async -> Bool {
+        isMutatingCapsule = true
+        capsuleError = nil
+        defer { isMutatingCapsule = false }
+
+        if syntheticScenario != nil {
+            let cleanID = capsule.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedID = cleanID.isEmpty
+                ? capsule.name.lowercased().replacingOccurrences(of: " ", with: "-")
+                : cleanID
+            let next = MemoryCapsule(
+                id: resolvedID,
+                name: capsule.name,
+                icon: capsule.icon.isEmpty ? "sparkles" : capsule.icon,
+                origin: capsule.origin,
+                description: capsule.description,
+                repos: capsule.repos,
+                memoryProjects: capsule.memoryProjects,
+                mcps: capsule.mcps,
+                skillsAndRunbooks: capsule.skillsAndRunbooks,
+                routingHint: capsule.routingHint,
+                keywords: capsule.keywords,
+                useCount: capsule.useCount,
+                updatedAt: ISO8601DateFormatter().string(from: Date()),
+                preferenceSignals: capsule.preferenceSignals,
+                repoFacts: capsule.repoFacts
+            )
+            if let idx = capsules.firstIndex(where: { $0.id == resolvedID }) {
+                capsules[idx] = next
+            } else {
+                capsules.append(next)
+            }
+            return true
+        }
+
+        guard let provider = capsuleService else {
+            capsuleError = "Observer 不可用"
+            return false
+        }
+        do {
+            let updated = try await provider.upsertCapsule(capsule)
+            if !updated.isEmpty {
+                capsules = updated
+            } else {
+                await refreshCapsules()
+            }
+            return true
+        } catch {
+            capsuleError = Self.category(error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteCapsule(id: String) async -> Bool {
+        isMutatingCapsule = true
+        capsuleError = nil
+        defer { isMutatingCapsule = false }
+
+        if syntheticScenario != nil {
+            if let target = capsules.first(where: { $0.id == id }), target.origin == .builtin {
+                capsuleError = "内置记忆体不可删除"
+                return false
+            }
+            capsules.removeAll { $0.id == id }
+            return true
+        }
+
+        guard let provider = capsuleService else {
+            capsuleError = "Observer 不可用"
+            return false
+        }
+        do {
+            let updated = try await provider.deleteCapsule(id: id)
+            if !updated.isEmpty {
+                capsules = updated
+            } else {
+                await refreshCapsules()
+            }
+            return true
+        } catch MonitorError.server(403) {
+            capsuleError = "内置记忆体受保护，不可删除"
+            return false
+        } catch {
+            capsuleError = Self.category(error)
+            return false
         }
     }
 
