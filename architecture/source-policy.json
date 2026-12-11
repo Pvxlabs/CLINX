@@ -1882,6 +1882,9 @@
   "MonitorApp/Sources/Loop/TaskPresentation.swift": {
    "role": "ui"
   },
+  "MonitorApp/Sources/Loop/TaskSummaryPopoverView.swift": {
+   "role": "ui"
+  },
   "MonitorApp/Sources/Loop/TextSettingsView.swift": {
    "role": "ui"
   },
@@ -1949,6 +1952,9 @@
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/RedesignTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/TaskSummaryPopoverTests.swift": {
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/TimelineArchiveTests.swift": {

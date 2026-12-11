@@ -55,6 +55,21 @@ final class ActivityStore: ObservableObject {
     private var retained: [ActivityMessage] = []
     private var visibleLimit = ActivityStore.liveWindowLimit
 
+    /// Returns cached retained messages for a turn when already loaded by `ActivityView`.
+    static func cachedMessages(
+        taskRef: String,
+        executionRef: String?,
+        service: (any ActivityServing)?
+    ) -> [ActivityMessage] {
+        guard let serviceObj = service as AnyObject?,
+              let exec = executionRef?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !exec.isEmpty else {
+            return []
+        }
+        let key = "\(ObjectIdentifier(serviceObj))::\(taskRef)::\(exec)"
+        return snapshotCache[key]?.retained ?? []
+    }
+
     init(taskRef: String, executionRef: String, service: (any ActivityServing)?, terminal: Bool = false,
          sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }) {
         self.taskRef = taskRef

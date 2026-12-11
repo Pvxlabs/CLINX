@@ -389,7 +389,6 @@ struct WorkspacePaneView: View {
     let paneHeight: CGFloat
 
     @State private var infoOpen = false
-    @State private var originDraft = ""
     @State private var handoffFlash = false
 
     init(store: MonitorStore,
@@ -477,23 +476,22 @@ struct WorkspacePaneView: View {
         .glassEffect(.regular, in: .capsule)
     }
 
-    private func summaryControlButton(latest: ObservedTask, threadID: String) -> some View {
-        PaneFloatingIconButton(
+    private func summaryControlButton(latest: ObservedTask) -> some View {
+        let turns = store.conversationTurns(for: latest)
+        return PaneFloatingIconButton(
             systemName: "list.bullet",
             iconSize: 12,
             active: infoOpen,
-            help: "摘要 · Git 与 Worktree"
+            help: "记忆体与调用上下文"
         ) {
             focusWithoutAnimation()
-            originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
             infoOpen.toggle()
         }
         .nativeFloatingPopover(isPresented: $infoOpen, preferredEdge: .minY) {
             TaskSummaryPopoverView(
+                store: store,
                 latest: latest,
-                threadID: threadID,
-                originDraft: $originDraft,
-                onSaveOrigin: { turnMetaStore.setGeminiOrigin($0, for: threadID) },
+                turns: turns,
                 onCopy: { copyToPasteboard($0) }
             )
         }
@@ -513,7 +511,7 @@ struct WorkspacePaneView: View {
                 }
 
                 frostedControlPill {
-                    summaryControlButton(latest: latest, threadID: threadID)
+                    summaryControlButton(latest: latest)
                     splitControlButtons
                 }
             }
@@ -532,7 +530,7 @@ struct WorkspacePaneView: View {
                          turnCount: turns.count, originTitle: originTitle,
                          embedded: true)
         }
-        summaryControlButton(latest: latest, threadID: threadID)
+        summaryControlButton(latest: latest)
         splitControlButtons
     }
 
