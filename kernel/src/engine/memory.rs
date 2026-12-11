@@ -878,7 +878,7 @@ pub const RUNTIME_CAPABILITIES_BLOCK: &str = "\
 [Loop Runtime Capabilities]
 - Unified long-task & experiment spine (`loop-job` / `loop-exp`): launch >30s backtests, replays (`hft-replay`/`orion-sim`), GPU training, or sweeps via `loop-job run --name \"<title>\" [--tag <tag>] [--progress-file <p.json>] [--metrics-file <m.json>] -- <cmd>` (child scripts can self-report via `loop-job update --progress <json> --metrics <json>`), and query/annotate history via `loop-exp list|show|compare|note`. Reuse this shared pipeline instead of ad-hoc polling loops or separate status files.
 - Live repo snapshot (`[Live Repo Facts (FACTS.md)]`): automatically maintained in the background by Loop (JEV fact-change gate + DeepSeek in-place rewrite). Trust the paths, core modules, versions, and conclusions in `FACTS.md` to skip cold-start repo exploration (avoid redundant `ls`/`find` scans); do NOT manually append dated logs to `FACTS.md`, and do NOT put volatile runtime state into `AGENTS.md`.
-- Repo Steward & worktree hygiene: develop directly in your assigned workspace by default; NEVER create ad-hoc `git worktree` directories (e.g. `.claude/worktrees/`) or extra throwaway branches on your own. If Loop assigned you an isolated worktree, leave changes clean/committed before finishing—Loop's Repo Steward automatically archives non-empty worktrees to `/cold` before merging back to the main branch and removing the worktree.";
+- Repo Steward & worktree hygiene: develop directly in your assigned workspace by default; NEVER create ad-hoc `git worktree` directories (e.g. `.claude/worktrees/`) on your own. If you need branch isolation in the main repo and want Loop to automatically archive to `/cold`, merge back into `main`, and delete the branch upon task completion, name the branch `loop-auto/<slug>` and leave the working tree clean/committed; use ordinary branch names (`fix/*`, `feat/*`) only when you intentionally want to keep the branch for manual review. If Loop assigned you an isolated worktree, leave changes clean/committed before finishing—Loop's Repo Steward automatically archives non-empty worktrees to `/cold` before merging back to the main branch and removing the worktree.";
 
 pub fn render_live_repo_facts_block(workspace: &Path) -> Option<String> {
     let body = crate::engine::repo_steward::read_live_repo_facts(workspace)?;
@@ -3509,6 +3509,7 @@ mod tests {
         assert!(RUNTIME_CAPABILITIES_BLOCK.contains(".claude/worktrees/"));
         assert!(RUNTIME_CAPABILITIES_BLOCK.contains("/cold"));
         assert!(RUNTIME_CAPABILITIES_BLOCK.contains("Repo Steward"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("loop-auto/"));
     }
 
     #[test]

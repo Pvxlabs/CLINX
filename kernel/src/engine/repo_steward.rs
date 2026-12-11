@@ -42,6 +42,7 @@ pub const COLD_ARCHIVE_SUBDIR: &str = "loop-worktree-archive";
 pub const FACTS_FILE_NAME: &str = "FACTS.md";
 pub const MAX_FACTS_LINES: usize = 60;
 pub const MAX_FACTS_CHARS: usize = 3200;
+pub const AUTO_CONVERGE_BRANCH_PREFIX: &str = "loop-auto/";
 
 pub const REQUIRED_FACTS_SECTIONS: [&str; 4] = [
     "## Core Modules & Entry Points",
@@ -631,6 +632,18 @@ pub fn converge_and_sweep_worktrees(
                 keep_paths.insert(ws_canon.clone());
             }
         }
+    } else if final_state == model::TASK_COMPLETED {
+        let outcome = converge_main_auto_branch(
+            store,
+            task,
+            &main_root,
+            &main_canon,
+            &base_branch,
+            &dest.root,
+            &protected,
+        )?;
+        task_action = outcome.action;
+        task_archive_dir = outcome.archive_dir;
     }
 
     // Sweep residual worktrees on main_root.
@@ -966,6 +979,291 @@ fn converge_single_task_worktree(
         archive_dir: arch.archive_dir,
         keep_worktree: false,
     })
+}
+
+fn converge_main_auto_branch(
+    store: &Store,
+    task: &model::TaskRow,
+    main_root: &Path,
+    main_canon: &Path,
+    base_branch: &str,
+    archive_root: &Path,
+    protected: &HashSet<PathBuf>,
+) -> Result<SingleConvergeResult> {
+    let state = inspect_worktree_state(main_root, base_branch)?;
+    let Some(branch) = state
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    else {
+        return Ok(SingleConvergeResult {
+            action: "main_worktree".into(),
+            archive_dir: None,
+            keep_worktree: false,
+        });
+    };
+    if !branch.starts_with(AUTO_CONVERGE_BRANCH_PREFIX) || branch == base_branch {
+        return Ok(SingleConvergeResult {
+            action: "main_worktree".into(),
+            archive_dir: None,
+            keep_worktree: false,
+        });
+    }
+    if git_rev_parse(main_root, &format!("refs/heads/{base_branch}")).is_none() {
+        let _ = store.append_event(
+            &task.task_ref,
+            None,
+            "repo_steward.auto_branch_skipped",
+            "exact",
+            None,
+            &json!({
+                "repo_root": main_root.to_string_lossy(),
+                "branch": branch,
+                "base_branch": base_branch,
+                "reason": "missing_base_branch",
+            }),
+        );
+        return Ok(SingleConvergeResult {
+            action: "auto_branch_missing_base_kept".into(),
+            archive_dir: None,
+            keep_worktree: true,
+        });
+    }
+
+    // Gate 2: zero concurrency on main_root.
+    if is_path_protected(main_canon, protected) {
+        let _ = store.append_event(
+            &task.task_ref,
+            None,
+            "repo_steward.auto_branch_skipped",
+            "exact",
+            None,
+            &json!({
+                "repo_root": main_root.to_string_lossy(),
+                "branch": branch,
+                "base_branch": base_branch,
+                "reason": "protected_active",
+            }),
+        );
+        return Ok(SingleConvergeResult {
+            action: "auto_branch_protected_active".into(),
+            archive_dir: None,
+            keep_worktree: true,
+        });
+    }
+
+    // Gate 3: clean working tree & no git operation in progress.
+    if is_git_operation_in_progress(main_root) {
+        let _ = store.append_event(
+            &task.task_ref,
+            None,
+            "repo_steward.auto_branch_skipped",
+            "exact",
+            None,
+            &json!({
+                "repo_root": main_root.to_string_lossy(),
+                "branch": branch,
+                "base_branch": base_branch,
+                "reason": "git_op_in_progress",
+            }),
+        );
+        return Ok(SingleConvergeResult {
+            action: "auto_branch_dirty_kept".into(),
+            archive_dir: None,
+            keep_worktree: true,
+        });
+    }
+    if state.has_uncommitted || !state.untracked_files.is_empty() {
+        let _ = store.append_event(
+            &task.task_ref,
+            None,
+            "repo_steward.auto_branch_skipped",
+            "exact",
+            None,
+            &json!({
+                "repo_root": main_root.to_string_lossy(),
+                "branch": branch,
+                "base_branch": base_branch,
+                "reason": "dirty_worktree",
+                "has_uncommitted": state.has_uncommitted,
+                "untracked_count": state.untracked_files.len(),
+            }),
+        );
+        return Ok(SingleConvergeResult {
+            action: "auto_branch_dirty_kept".into(),
+            archive_dir: None,
+            keep_worktree: true,
+        });
+    }
+
+    // Empty auto-branch (0 commits ahead): switch back to base_branch and delete branch.
+    if state.commits_ahead == 0 {
+        if let Err(err) = git_checkout_branch(main_root, base_branch) {
+            let _ = store.append_event(
+                &task.task_ref,
+                None,
+                "repo_steward.auto_branch_skipped",
+                "exact",
+                None,
+                &json!({
+                    "repo_root": main_root.to_string_lossy(),
+                    "branch": branch,
+                    "base_branch": base_branch,
+                    "reason": "checkout_failed",
+                    "error": err,
+                }),
+            );
+            return Ok(SingleConvergeResult {
+                action: "auto_branch_checkout_failed_kept".into(),
+                archive_dir: None,
+                keep_worktree: true,
+            });
+        }
+        let _ = Command::new("git")
+            .args(["branch", "-D", branch])
+            .current_dir(main_root)
+            .output();
+        let _ = store.append_event(
+            &task.task_ref,
+            None,
+            "repo_steward.auto_branch_removed",
+            "exact",
+            None,
+            &json!({
+                "repo_root": main_root.to_string_lossy(),
+                "branch": branch,
+                "base_branch": base_branch,
+                "reason": "no_commits_ahead",
+            }),
+        );
+        return Ok(SingleConvergeResult {
+            action: "auto_branch_removed_empty".into(),
+            archive_dir: None,
+            keep_worktree: false,
+        });
+    }
+
+    // Gate 4: archive to /cold BEFORE merging or deleting the branch.
+    let arch = match archive_worktree_before_remove(
+        main_root,
+        main_root,
+        base_branch,
+        &task.project,
+        Some(&task.task_ref),
+        Some(&task.title),
+        "auto_branch_merged",
+        archive_root,
+    ) {
+        Ok(arch) => arch,
+        Err(err) => {
+            let _ = store.append_event(
+                &task.task_ref,
+                None,
+                "repo_steward.archive_failed",
+                "exact",
+                None,
+                &json!({
+                    "repo_root": main_root.to_string_lossy(),
+                    "branch": branch,
+                    "reason": "auto_branch_merged",
+                    "error": err,
+                }),
+            );
+            return Ok(SingleConvergeResult {
+                action: "archive_failed_kept".into(),
+                archive_dir: None,
+                keep_worktree: true,
+            });
+        }
+    };
+
+    // Gate 5: checkout base_branch and safely merge; on conflict, abort & restore original branch.
+    if let Err(err) = git_checkout_branch(main_root, base_branch) {
+        let _ = store.append_event(
+            &task.task_ref,
+            None,
+            "repo_steward.auto_branch_skipped",
+            "exact",
+            None,
+            &json!({
+                "repo_root": main_root.to_string_lossy(),
+                "branch": branch,
+                "base_branch": base_branch,
+                "reason": "checkout_failed",
+                "error": err,
+            }),
+        );
+        return Ok(SingleConvergeResult {
+            action: "auto_branch_checkout_failed_kept".into(),
+            archive_dir: arch.archive_dir,
+            keep_worktree: true,
+        });
+    }
+
+    match merge_ref_into_main(main_root, branch) {
+        Ok(strategy) => {
+            let _ = Command::new("git")
+                .args(["branch", "-D", branch])
+                .current_dir(main_root)
+                .output();
+            let _ = store.append_event(
+                &task.task_ref,
+                None,
+                "repo_steward.auto_branch_merged",
+                "exact",
+                None,
+                &json!({
+                    "repo_root": main_root.to_string_lossy(),
+                    "branch": branch,
+                    "base_branch": base_branch,
+                    "strategy": strategy,
+                    "archive_dir": arch.archive_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                }),
+            );
+            Ok(SingleConvergeResult {
+                action: "auto_branch_merged".into(),
+                archive_dir: arch.archive_dir,
+                keep_worktree: false,
+            })
+        }
+        Err(err) => {
+            abort_merge_if_in_progress(main_root);
+            let _ = git_checkout_branch(main_root, branch);
+            let _ = store.append_event(
+                &task.task_ref,
+                None,
+                "repo_steward.merge_conflict",
+                "exact",
+                None,
+                &json!({
+                    "repo_root": main_root.to_string_lossy(),
+                    "branch": branch,
+                    "base_branch": base_branch,
+                    "archive_dir": arch.archive_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    "error": err,
+                }),
+            );
+            Ok(SingleConvergeResult {
+                action: "merge_conflict_kept".into(),
+                archive_dir: arch.archive_dir,
+                keep_worktree: true,
+            })
+        }
+    }
+}
+
+fn git_checkout_branch(repo_root: &Path, branch: &str) -> Result<()> {
+    let out = Command::new("git")
+        .args(["checkout", branch])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| format!("STEWARD_GIT_CHECKOUT_EXEC:{e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(format!("STEWARD_GIT_CHECKOUT_FAILED:{stderr}"));
+    }
+    Ok(())
 }
 
 fn auto_commit_worktree(worktree_path: &Path, title: &str, task_ref: &str) -> Result<()> {
@@ -1640,7 +1938,10 @@ fn parse_worktree_porcelain(raw: &str) -> Vec<WorktreeInfo> {
 }
 
 pub fn detect_default_branch(main_root: &Path, main_wt_branch: Option<&str>) -> String {
-    if let Some(br) = main_wt_branch.map(str::trim).filter(|b| !b.is_empty()) {
+    if let Some(br) = main_wt_branch
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && !b.starts_with(AUTO_CONVERGE_BRANCH_PREFIX))
+    {
         return br.to_owned();
     }
     if let Ok(out) = Command::new("git")
@@ -1650,7 +1951,7 @@ pub fn detect_default_branch(main_root: &Path, main_wt_branch: Option<&str>) -> 
         && out.status.success()
     {
         let br = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !br.is_empty() {
+        if !br.is_empty() && !br.starts_with(AUTO_CONVERGE_BRANCH_PREFIX) {
             return br;
         }
     }
@@ -2524,5 +2825,216 @@ mod tests {
             count_staged_archive_dirs(&isolated_archive) >= 1,
             "expected verified archive in isolated store archive dir"
         );
+    }
+
+    #[test]
+    fn completed_main_loop_auto_branch_archives_merges_and_cleans_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(tmp.path());
+        let archive_root = tmp.path().join("cold-archive");
+        let store = open_test_store(tmp.path());
+
+        // Case 1: loop-auto/* branch with commits -> archived, merged into main, branch deleted.
+        run_git(&repo, &["checkout", "-b", "loop-auto/upgrade-backtest"]);
+        fs::write(repo.join("upgrade.txt"), "unified backtest base\n").unwrap();
+        run_git(&repo, &["add", "upgrade.txt"]);
+        run_git(&repo, &["commit", "-m", "upgrade backtest"]);
+
+        let task = create_finished_task(&store, &repo, "Upgrade backtest", model::TASK_COMPLETED);
+        let outcome = converge_and_sweep_worktrees(
+            &store,
+            &task,
+            model::TASK_COMPLETED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root.clone()),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome.task_worktree_action, "auto_branch_merged");
+        let arch = outcome.archive_dir.expect("must archive before merge");
+        assert!(arch.join("branch.bundle").is_file());
+        assert!(arch.join("meta.json").is_file());
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert!(run_git(&repo, &["branch", "--list", "loop-auto/upgrade-backtest"]).is_empty());
+        assert_eq!(
+            fs::read_to_string(repo.join("upgrade.txt")).unwrap(),
+            "unified backtest base\n"
+        );
+        let (events, _) = store.events_after(&task.task_ref, 0, 50).unwrap();
+        assert!(events.iter().any(|e| e.kind == "repo_steward.auto_branch_merged"));
+
+        // Case 2: empty loop-auto/* branch (0 commits ahead) -> switch to main & delete branch.
+        run_git(&repo, &["checkout", "-b", "loop-auto/empty-check"]);
+        let empty_task = create_finished_task(&store, &repo, "Empty check", model::TASK_COMPLETED);
+        let empty_out = converge_and_sweep_worktrees(
+            &store,
+            &empty_task,
+            model::TASK_COMPLETED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(empty_out.task_worktree_action, "auto_branch_removed_empty");
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert!(run_git(&repo, &["branch", "--list", "loop-auto/empty-check"]).is_empty());
+    }
+
+    #[test]
+    fn main_normal_branch_and_failed_loop_auto_branch_are_left_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(tmp.path());
+        let archive_root = tmp.path().join("cold-archive");
+        let store = open_test_store(tmp.path());
+
+        // Normal branch (feat/*) on TASK_COMPLETED -> untouched for manual review.
+        run_git(&repo, &["checkout", "-b", "feat/manual-review"]);
+        fs::write(repo.join("manual.txt"), "needs review\n").unwrap();
+        run_git(&repo, &["add", "manual.txt"]);
+        run_git(&repo, &["commit", "-m", "manual feature"]);
+
+        let ok_task = create_finished_task(&store, &repo, "Manual feature", model::TASK_COMPLETED);
+        let ok_out = converge_and_sweep_worktrees(
+            &store,
+            &ok_task,
+            model::TASK_COMPLETED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root.clone()),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_out.task_worktree_action, "main_worktree");
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "feat/manual-review");
+        assert!(!run_git(&repo, &["branch", "--list", "feat/manual-review"]).is_empty());
+
+        // loop-auto/* branch on TASK_FAILED -> untouched.
+        run_git(&repo, &["checkout", "-b", "loop-auto/failed-run", "main"]);
+        fs::write(repo.join("partial.txt"), "wip\n").unwrap();
+        run_git(&repo, &["add", "partial.txt"]);
+        run_git(&repo, &["commit", "-m", "partial commit"]);
+
+        let fail_task = create_finished_task(&store, &repo, "Failed run", model::TASK_FAILED);
+        let fail_out = converge_and_sweep_worktrees(
+            &store,
+            &fail_task,
+            model::TASK_FAILED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(fail_out.task_worktree_action, "main_worktree");
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "loop-auto/failed-run");
+        assert!(!run_git(&repo, &["branch", "--list", "loop-auto/failed-run"]).is_empty());
+    }
+
+    #[test]
+    fn main_loop_auto_branch_skips_when_dirty_or_concurrent_task_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(tmp.path());
+        let archive_root = tmp.path().join("cold-archive");
+        let store = open_test_store(tmp.path());
+
+        run_git(&repo, &["checkout", "-b", "loop-auto/guarded-run"]);
+        fs::write(repo.join("guarded.txt"), "committed\n").unwrap();
+        run_git(&repo, &["add", "guarded.txt"]);
+        run_git(&repo, &["commit", "-m", "guarded commit"]);
+
+        // Case 1: dirty working tree -> skipped.
+        fs::write(repo.join("untracked.txt"), "dirty\n").unwrap();
+        let dirty_task = create_finished_task(&store, &repo, "Dirty run", model::TASK_COMPLETED);
+        let dirty_out = converge_and_sweep_worktrees(
+            &store,
+            &dirty_task,
+            model::TASK_COMPLETED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root.clone()),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(dirty_out.task_worktree_action, "auto_branch_dirty_kept");
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "loop-auto/guarded-run");
+        fs::remove_file(repo.join("untracked.txt")).unwrap();
+
+        // Case 2: concurrent active RUNNING task on same repo -> skipped.
+        let active = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: repo.to_string_lossy().into_owned(),
+                prompt: "concurrent task".into(),
+                title: Some("Concurrent".into()),
+                project: Some("demo-proj".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some(model::MODE_STDIO.into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: None,
+            })
+            .unwrap();
+        assert!(store.claim(&active.task_ref, "exec_concurrent_1").unwrap());
+
+        let task2 = create_finished_task(&store, &repo, "Clean but concurrent", model::TASK_COMPLETED);
+        let conc_out = converge_and_sweep_worktrees(
+            &store,
+            &task2,
+            model::TASK_COMPLETED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(conc_out.task_worktree_action, "auto_branch_protected_active");
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "loop-auto/guarded-run");
+        let (events, _) = store.events_after(&task2.task_ref, 0, 50).unwrap();
+        assert!(events.iter().any(|e| e.kind == "repo_steward.auto_branch_skipped"));
+    }
+
+    #[test]
+    fn main_loop_auto_branch_conflict_aborts_and_restores_original_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_test_repo(tmp.path());
+        let archive_root = tmp.path().join("cold-archive");
+        let store = open_test_store(tmp.path());
+
+        // Divergent edit on loop-auto/* vs main.
+        run_git(&repo, &["checkout", "-b", "loop-auto/conflict-run"]);
+        fs::write(repo.join("shared.txt"), "auto-branch-version\nline2\n").unwrap();
+        run_git(&repo, &["add", "shared.txt"]);
+        run_git(&repo, &["commit", "-m", "auto branch edit"]);
+
+        run_git(&repo, &["checkout", "main"]);
+        fs::write(repo.join("shared.txt"), "main-version\nline2\n").unwrap();
+        run_git(&repo, &["add", "shared.txt"]);
+        run_git(&repo, &["commit", "-m", "main edit"]);
+
+        run_git(&repo, &["checkout", "loop-auto/conflict-run"]);
+
+        let task = create_finished_task(&store, &repo, "Conflicting auto branch", model::TASK_COMPLETED);
+        let outcome = converge_and_sweep_worktrees(
+            &store,
+            &task,
+            model::TASK_COMPLETED,
+            &StewardOptions {
+                archive_root_override: Some(archive_root),
+                allow_remote_sync: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome.task_worktree_action, "merge_conflict_kept");
+        assert_eq!(run_git(&repo, &["symbolic-ref", "--short", "HEAD"]), "loop-auto/conflict-run");
+        assert!(git_rev_parse(&repo, "MERGE_HEAD").is_none());
+        assert!(run_git(&repo, &["status", "--porcelain", "--untracked-files=no"]).is_empty());
+        assert!(!run_git(&repo, &["branch", "--list", "loop-auto/conflict-run"]).is_empty());
+        let (events, _) = store.events_after(&task.task_ref, 0, 50).unwrap();
+        assert!(events.iter().any(|e| e.kind == "repo_steward.merge_conflict"));
     }
 }
