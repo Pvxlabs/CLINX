@@ -1339,17 +1339,26 @@ pub struct ConsolidateReport {
     pub actions: Vec<ConsolidateAction>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct ConsolidationPlan {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     archive_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     demote: Vec<ConsolidationDemote>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     merge: Vec<ConsolidationMerge>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     promote_to_global: Vec<ConsolidationMerge>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     summary: String,
 }
 
@@ -1363,10 +1372,10 @@ struct ConsolidationDemote {
 
 #[derive(Clone, Debug, Deserialize)]
 struct ConsolidationMerge {
-    #[serde(default = "default_decisions_bucket")]
+    #[serde(default = "default_decisions_bucket", deserialize_with = "deserialize_null_default")]
     bucket: String,
     text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     replaces_ids: Vec<String>,
 }
 
@@ -1422,7 +1431,7 @@ pub fn consolidate_memory(
             Return ONLY a valid JSON object:\n\
             {\"demote\": [{\"id\": \"...\", \"target_project\": \"loop|orion-hft|orion-microfm|orion-research|...\", \"bucket\": \"decisions|research\"}], \"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"极简简体中文铁律（<= 100字）\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"obsolete_id\"], \"summary\": \"一句简短中文总结\"}\n\
             Rules:\n\
-            - Language & Style: ALWAYS write `merge[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English paths, CLI commands, symbol names, and numbers verbatim. Use `merge` (even 1-to-1 with a single `replaces_ids`) to rewrite English-only or verbose entries into crisp Simplified Chinese.\n\
+            - Language & Style: ALWAYS write `merge[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English paths, CLI commands, symbol names, and numbers verbatim. Every entry currently written mostly in English MUST be rewritten into concise Simplified Chinese via `merge` (using `replaces_ids: [id]` even for a single entry).\n\
             - Only reference IDs that appear verbatim in the input.\n\
             - Prefer known project names when demoting (e.g. `loop`, `orion-hft`, `orion-microfm`, `orion-research`, `orion-mkt-recorder`).\n\
             - Never invent facts or lose concrete numbers/paths when merging.\n\
@@ -1433,7 +1442,7 @@ pub fn consolidate_memory(
             Return ONLY a valid JSON object:\n\
             {\"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"极简简体中文结论（<= 100字）\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"superseded_or_duplicate_id\"], \"promote_to_global\": [{\"bucket\": \"decisions\", \"text\": \"极简简体中文跨项目铁律（<= 90字）\", \"replaces_ids\": [\"id\"]}], \"summary\": \"一句简短中文总结\"}\n\
             Rules:\n\
-            - Language & Style: ALWAYS write `merge[].text` and `promote_to_global[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English file paths, CLI commands, symbol/field names, error codes, and concrete numbers verbatim. Use `merge` (even 1-to-1 with a single `replaces_ids`) to convert English-only or verbose entries into crisp Simplified Chinese.\n\
+            - Language & Style: ALWAYS write `merge[].text` and `promote_to_global[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English file paths, CLI commands, symbol/field names, error codes, and concrete numbers verbatim. Every entry currently written mostly in English MUST be rewritten into concise Simplified Chinese via `merge` (using `replaces_ids: [id]` even for a single entry) or merged with related entries.\n\
             - Only reference IDs that appear verbatim in the input.\n\
             - Only use `promote_to_global` for rare universal cross-project rules with ZERO repo/file/strategy specifics (usually []).\n\
             - When newer entries supersede older ones on the same topic, archive the older IDs or merge them into one crisp current truth.\n\
@@ -1441,28 +1450,73 @@ pub fn consolidate_memory(
             - Output valid JSON only."
         };
 
-        let mut lines = Vec::with_capacity(entries.len() + 2);
-        lines.push(format!("scope: {scope}"));
-        if !known_projects.is_empty() {
-            lines.push(format!("known_projects: {}", known_projects.join(", ")));
+        // Process in batches of 8 entries with generous max_tokens so reasoning models
+        // (deepseek-v4.1-flash) never exhaust token budget on reasoning_content before JSON output.
+        const CHUNK_SIZE: usize = 8;
+        let chunks: Vec<&[MemoryEntry]> = entries.chunks(CHUNK_SIZE).collect();
+        let mut combined = ConsolidationPlan::default();
+        let mut summaries = Vec::new();
+        let mut part_plans: Vec<Result<ConsolidationPlan>> = Vec::with_capacity(chunks.len());
+        // Run up to 4 chunks concurrently per wave to keep latency low without tripping rate limits.
+        for (wave_idx, wave) in chunks.chunks(4).enumerate() {
+            let wave_results: Vec<Result<ConsolidationPlan>> = std::thread::scope(|s| {
+                let handles: Vec<_> = wave
+                    .iter()
+                    .enumerate()
+                    .map(|(j, chunk)| {
+                        let chunk_idx = wave_idx * 4 + j;
+                        let client_ref = &client;
+                        let sys_ref = sys;
+                        let scope_ref = scope;
+                        let known_ref = known_projects;
+                        s.spawn(move || {
+                            let mut lines = Vec::with_capacity(chunk.len() + 3);
+                            lines.push(format!("scope: {scope_ref}"));
+                            if !known_ref.is_empty() {
+                                lines.push(format!("known_projects: {}", known_ref.join(", ")));
+                            }
+                            lines.push("[Active Entries]".to_owned());
+                            for entry in *chunk {
+                                let day = entry.timestamp.get(..10).unwrap_or("unknown");
+                                lines.push(format!(
+                                    "- id={} day={} host={} bucket={} text={}",
+                                    entry.id, day, entry.host, entry.bucket, entry.text
+                                ));
+                            }
+                            let user = lines.join("\n");
+                            let session_id =
+                                format!("loop-mem-consolidate-{scope_ref}-{chunk_idx}-{}", model::now());
+                            let completion = client_ref.chat(
+                                &session_id,
+                                &[ChatMessage::system(sys_ref), ChatMessage::user(user)],
+                                &[],
+                                Some(8192),
+                            )?;
+                            Ok(parse_consolidation_plan(&completion.content.unwrap_or_default()))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|_| Err("CONSOLIDATE_THREAD_PANIC".into())))
+                    .collect()
+            });
+            part_plans.extend(wave_results);
         }
-        lines.push("[Active Entries]".to_owned());
-        for entry in entries {
-            let day = entry.timestamp.get(..10).unwrap_or("unknown");
-            lines.push(format!(
-                "- id={} day={} host={} bucket={} text={}",
-                entry.id, day, entry.host, entry.bucket, entry.text
-            ));
+        for res in part_plans {
+            let part = res?;
+            combined.archive_ids.extend(part.archive_ids);
+            combined.demote.extend(part.demote);
+            combined.merge.extend(part.merge);
+            combined.promote_to_global.extend(part.promote_to_global);
+            if !part.summary.trim().is_empty() {
+                summaries.push(part.summary.trim().to_owned());
+            }
         }
-        let user = lines.join("\n");
-        let session_id = format!("loop-mem-consolidate-{scope}-{}", model::now());
-        let completion = client.chat(
-            &session_id,
-            &[ChatMessage::system(sys), ChatMessage::user(user)],
-            &[],
-            Some(4096),
-        )?;
-        Ok(parse_consolidation_plan(&completion.content.unwrap_or_default()))
+        if !summaries.is_empty() {
+            combined.summary = summaries.join("；");
+        }
+        Ok(combined)
     })
 }
 
