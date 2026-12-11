@@ -28,12 +28,37 @@ use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CAPSULES_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn io_lock() -> &'static Mutex<()> {
+    CAPSULES_IO_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct CapsuleWriteGuard {
+    _flock: fs::File,
+    _mutex: MutexGuard<'static, ()>,
+}
+
+fn acquire_capsule_write_lock(root: &Path) -> Result<CapsuleWriteGuard> {
+    let mutex = io_lock()
+        .lock()
+        .map_err(|_| "CAPSULE_LOCK_POISONED".to_owned())?;
+    let flock = acquire_capsule_sync_lock(root)?;
+    Ok(CapsuleWriteGuard {
+        _flock: flock,
+        _mutex: mutex,
+    })
+}
 
 const JEV_MATCH_CONFIDENCE: f64 = 0.65;
 const HEURISTIC_MATCH_THRESHOLD: usize = 30;
@@ -309,12 +334,17 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
 /// Seed missing built-in presets into `root/<id>.json` without overwriting
 /// existing files, then return all capsules in canonical display order.
 pub fn ensure_builtin_capsules(root: &Path) -> Result<Vec<MemoryCapsule>> {
+    let _lock = acquire_capsule_write_lock(root)?;
+    ensure_builtin_capsules_unlocked(root)
+}
+
+fn ensure_builtin_capsules_unlocked(root: &Path) -> Result<Vec<MemoryCapsule>> {
     fs::create_dir_all(root).map_err(|e| format!("CAPSULE_DIR_CREATE:{e}"))?;
     let _ = fs::set_permissions(root, fs::Permissions::from_mode(0o700));
     for preset in builtin_capsules() {
         let path = capsule_file_path(root, &preset.id);
         if !path.exists() {
-            save_capsule(root, &preset)?;
+            save_capsule_unlocked(root, &preset)?;
         }
     }
     list_capsules(root)
@@ -477,8 +507,9 @@ pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule
         return Err("CAPSULE_ID_INVALID".into());
     }
 
-    let _ = ensure_builtin_capsules(root)?;
-    let existing = load_capsule(root, &slug)?;
+    let _lock = acquire_capsule_write_lock(root)?;
+    let _ = ensure_builtin_capsules_unlocked(root)?;
+    let existing = load_capsule_unlocked(root, &slug)?;
     let origin = match existing.as_ref().map(|e| &e.origin) {
         Some(CapsuleOrigin::Builtin) => CapsuleOrigin::Builtin,
         Some(CapsuleOrigin::Auto) => match input.origin {
@@ -528,7 +559,7 @@ pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule
             ),
         },
     };
-    save_capsule(root, &capsule)?;
+    save_capsule_unlocked(root, &capsule)?;
     Ok(capsule)
 }
 
@@ -538,8 +569,9 @@ pub fn delete_capsule(root: &Path, id: &str) -> Result<()> {
     if slug.is_empty() {
         return Err("CAPSULE_ID_INVALID".into());
     }
-    let _ = ensure_builtin_capsules(root)?;
-    let Some(existing) = load_capsule(root, &slug)? else {
+    let _lock = acquire_capsule_write_lock(root)?;
+    let _ = ensure_builtin_capsules_unlocked(root)?;
+    let Some(existing) = load_capsule_unlocked(root, &slug)? else {
         return Err("CAPSULE_NOT_FOUND".into());
     };
     if existing.origin == CapsuleOrigin::Builtin {
@@ -553,21 +585,31 @@ pub fn delete_capsule(root: &Path, id: &str) -> Result<()> {
 }
 
 pub fn load_capsule(root: &Path, id: &str) -> Result<Option<MemoryCapsule>> {
+    load_capsule_unlocked(root, id)
+}
+
+fn load_capsule_unlocked(root: &Path, id: &str) -> Result<Option<MemoryCapsule>> {
     let slug = sanitize_capsule_slug(id);
     if slug.is_empty() {
         return Ok(None);
     }
     let path = capsule_file_path(root, &slug);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("CAPSULE_READ:{e}"))?;
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("CAPSULE_READ:{e}")),
+    };
     let cap: MemoryCapsule =
         serde_json::from_str(&raw).map_err(|e| format!("CAPSULE_DECODE:{e}"))?;
     Ok(Some(cap))
 }
 
 pub fn save_capsule(root: &Path, capsule: &MemoryCapsule) -> Result<PathBuf> {
+    let _lock = acquire_capsule_write_lock(root)?;
+    save_capsule_unlocked(root, capsule)
+}
+
+fn save_capsule_unlocked(root: &Path, capsule: &MemoryCapsule) -> Result<PathBuf> {
     let slug = sanitize_capsule_slug(&capsule.id);
     if slug.is_empty() {
         return Err("CAPSULE_ID_INVALID".into());
@@ -762,10 +804,12 @@ pub fn resolve_capsule_for_prompt(
     })
 }
 
-fn bump_capsule_usage(capsules_root: &Path, mut cap: MemoryCapsule) -> Result<MemoryCapsule> {
+fn bump_capsule_usage(capsules_root: &Path, fallback: MemoryCapsule) -> Result<MemoryCapsule> {
+    let _lock = acquire_capsule_write_lock(capsules_root)?;
+    let mut cap = load_capsule_unlocked(capsules_root, &fallback.id)?.unwrap_or(fallback);
     cap.use_count = cap.use_count.saturating_add(1);
     cap.updated_at = model::now();
-    save_capsule(capsules_root, &cap)?;
+    save_capsule_unlocked(capsules_root, &cap)?;
     Ok(cap)
 }
 
@@ -1003,12 +1047,28 @@ fn best_heuristic_match(
 /// repository or domain, persisting `<capsules_root>/<slug>.json`.
 fn incubate_capsule(
     capsules_root: &Path,
-    existing: &[MemoryCapsule],
+    _existing_snapshot: &[MemoryCapsule],
     prompt: &str,
     workspace: Option<&Path>,
 ) -> Result<MemoryCapsule> {
     let (base_slug, display_name, repos, mem_projects, keywords) =
         derive_auto_capsule_identity(prompt, workspace);
+
+    let _lock = acquire_capsule_write_lock(capsules_root)?;
+    let existing = list_capsules(capsules_root)?;
+    if let Some(repo_name) = workspace_repo_name(workspace)
+        && let Some(mut concurrent) = existing
+            .iter()
+            .find(|c| {
+                c.id == base_slug && c.repos.iter().any(|r| r.eq_ignore_ascii_case(&repo_name))
+            })
+            .cloned()
+    {
+        concurrent.use_count = concurrent.use_count.saturating_add(1);
+        concurrent.updated_at = model::now();
+        save_capsule_unlocked(capsules_root, &concurrent)?;
+        return Ok(concurrent);
+    }
 
     let existing_ids: BTreeSet<&str> = existing.iter().map(|c| c.id.as_str()).collect();
     let slug = if !existing_ids.contains(base_slug.as_str()) {
@@ -1040,7 +1100,7 @@ fn incubate_capsule(
         updated_at: model::now(),
         preference_signals: CapsulePreferences::default(),
     };
-    save_capsule(capsules_root, &capsule)?;
+    save_capsule_unlocked(capsules_root, &capsule)?;
     Ok(capsule)
 }
 
@@ -1307,8 +1367,9 @@ pub fn record_preference_signal(
     if clean.is_empty() {
         return Err("CAPSULE_PREFERENCE_EMPTY".into());
     }
-    let _ = ensure_builtin_capsules(root)?;
-    let mut capsule = load_capsule(root, capsule_id)?
+    let _lock = acquire_capsule_write_lock(root)?;
+    let _ = ensure_builtin_capsules_unlocked(root)?;
+    let mut capsule = load_capsule_unlocked(root, capsule_id)?
         .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{capsule_id}"))?;
     let list = if liked {
         &mut capsule.preference_signals.liked
@@ -1317,7 +1378,7 @@ pub fn record_preference_signal(
     };
     push_dedup_preference(list, clean);
     capsule.updated_at = model::now();
-    save_capsule(root, &capsule)?;
+    save_capsule_unlocked(root, &capsule)?;
     Ok(capsule)
 }
 
@@ -1414,7 +1475,7 @@ pub fn merge_capsule_map_locked(
     root: &Path,
     incoming: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
-    let _lock = acquire_capsule_sync_lock(root)?;
+    let _lock = acquire_capsule_write_lock(root)?;
     let mut disk_map = collect_local_capsules(root);
 
     let mut all_names: BTreeSet<String> = BTreeSet::new();
@@ -1463,9 +1524,28 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
     }
     let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
-    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("CAPSULE_TMP_WRITE:{e}"))?;
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    fs::rename(&tmp, path).map_err(|e| format!("CAPSULE_RENAME:{e}"))?;
+    let write_res = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|e| format!("CAPSULE_TMP_WRITE:{e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("CAPSULE_TMP_WRITE:{e}"))?;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        file.sync_all()
+            .map_err(|e| format!("CAPSULE_TMP_SYNC:{e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("CAPSULE_RENAME:{err}"));
+    }
     Ok(())
 }
 
@@ -1713,7 +1793,11 @@ mod tests {
         let root = dir.path().join("capsules");
         let repo_dir = dir.path().join("alpha-sim");
         fs::create_dir_all(&repo_dir).unwrap();
-        fs::write(repo_dir.join("FACTS.md"), "# Alpha Sim\n- line 2\n- line 3\n").unwrap();
+        fs::write(
+            repo_dir.join("FACTS.md"),
+            "# Alpha Sim\n- line 2\n- line 3\n",
+        )
+        .unwrap();
 
         // 1. Upsert with empty id generates slug from name and preserves use_count on update.
         let created = upsert_capsule(
@@ -1770,7 +1854,10 @@ mod tests {
 
         delete_capsule(&root, "alpha-sim").unwrap();
         assert!(!root.join("alpha-sim.json").is_file());
-        assert_eq!(delete_capsule(&root, "alpha-sim").unwrap_err(), "CAPSULE_NOT_FOUND");
+        assert_eq!(
+            delete_capsule(&root, "alpha-sim").unwrap_err(),
+            "CAPSULE_NOT_FOUND"
+        );
     }
 
     #[test]
@@ -1823,5 +1910,87 @@ mod tests {
             merged_cap.preference_signals.liked,
             vec!["remote idea", "local idea"]
         );
+    }
+
+    #[test]
+    fn concurrent_capsule_preference_and_usage_updates_do_not_lose_writes() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = Arc::new(dir.path().join("capsules"));
+        ensure_builtin_capsules(&root).unwrap();
+
+        let workers = 16usize;
+        let barrier = Arc::new(Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+
+        for idx in 0..8 {
+            let root = Arc::clone(&root);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                record_preference_signal(&root, "loop-dev", true, &format!("Liked Signal {idx}"))
+                    .unwrap();
+                if idx < 4 {
+                    record_preference_signal(
+                        &root,
+                        "loop-dev",
+                        false,
+                        &format!("Disliked Signal {idx}"),
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+
+        for _ in 0..8 {
+            let root = Arc::clone(&root);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let res = resolve_capsule_for_prompt(
+                    &root,
+                    Some("loop-dev"),
+                    "concurrent usage bump",
+                    None,
+                    false,
+                )
+                .unwrap();
+                assert_eq!(res.mode, "explicit");
+            }));
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let final_cap = load_capsule(&root, "loop-dev").unwrap().unwrap();
+        assert_eq!(final_cap.use_count, 8);
+        assert_eq!(final_cap.preference_signals.liked.len(), 8);
+        assert_eq!(final_cap.preference_signals.disliked.len(), 4);
+        for idx in 0..8 {
+            assert!(
+                final_cap
+                    .preference_signals
+                    .liked
+                    .contains(&format!("Liked Signal {idx}"))
+            );
+        }
+        for idx in 0..4 {
+            assert!(
+                final_cap
+                    .preference_signals
+                    .disliked
+                    .contains(&format!("Disliked Signal {idx}"))
+            );
+        }
+
+        // Verify no orphan .tmp files remain after concurrent atomic writes.
+        let leftover_tmps = fs::read_dir(&*root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .count();
+        assert_eq!(leftover_tmps, 0);
     }
 }

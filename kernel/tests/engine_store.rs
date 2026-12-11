@@ -29,7 +29,7 @@ fn submit(
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
-            capsule_id: None,
+            capsule_id: Some("none".into()),
         })
         .unwrap()
 }
@@ -169,7 +169,7 @@ fn unknown_parent_is_rejected() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
-            capsule_id: None,
+            capsule_id: Some("none".into()),
         })
         .unwrap_err();
     assert_eq!(error, "PARENT_TASK_NOT_FOUND");

@@ -487,7 +487,7 @@ impl Surface {
             "state": task.state,
             "queue_reason": task.queue_reason,
             "created_at": task.created_at,
-            "upstream_context_injected": task.effective_prompt != task.prompt,
+            "upstream_context_injected": task.effective_prompt.contains("[Upstream Task Context:"),
             "execution_mode": task.execution_mode,
             "capsule_id": task.capsule_id,
             "capsule_name": task.capsule_name,

@@ -124,8 +124,8 @@ fn cruise_state(
 ) -> std::result::Result<Value, (u16, &'static str)> {
     let dir = cruise::cruise_dir_for_db(store.path());
     let capsule_id = arguments["capsule_id"].as_str();
-    let snap = cruise::get_cruise_state(&dir, capsule_id)
-        .map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
+    let snap =
+        cruise::get_cruise_state(&dir, capsule_id).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))?;
     serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
 }
 
@@ -147,13 +147,14 @@ fn update_cruise_config(
     serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
 }
 
-fn run_cruise(
-    store: &Store,
-    arguments: &Value,
-) -> std::result::Result<Value, (u16, &'static str)> {
+fn run_cruise(store: &Store, arguments: &Value) -> std::result::Result<Value, (u16, &'static str)> {
     let sup_cfg = crate::engine::supervisor::SupervisorConfig::load();
     let llm = cruise::OpenCodeCruiseLlm::from_supervisor_config(&sup_cfg);
-    run_cruise_with_llm(store, arguments, llm.as_ref().map(|v| v as &dyn cruise::CruiseLlm))
+    run_cruise_with_llm(
+        store,
+        arguments,
+        llm.as_ref().map(|v| v as &dyn cruise::CruiseLlm),
+    )
 }
 
 fn run_cruise_with_llm(
@@ -210,13 +211,14 @@ fn decide_cruise(
     let reason = arguments["reason"].as_str();
     let cruise_dir = cruise::cruise_dir_for_db(store.path());
     let capsules_dir = capsules::capsules_root_for_db(store.path());
-    let snap = cruise::decide_proposal(&cruise_dir, &capsules_dir, id, decision, reason)
-        .map_err(|err| match err.as_str() {
+    let snap = cruise::decide_proposal(&cruise_dir, &capsules_dir, id, decision, reason).map_err(
+        |err| match err.as_str() {
             "PROPOSAL_NOT_FOUND" => (404, "NOT_FOUND"),
             "PROPOSAL_ALREADY_DECIDED" => (409, "CONFLICT"),
             "PROPOSAL_DECISION_INVALID" | "PROPOSAL_ID_REQUIRED" => (400, "INVALID_QUERY"),
             _ => (503, "PROJECTION_UNAVAILABLE"),
-        })?;
+        },
+    )?;
     serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
 }
 
@@ -772,11 +774,13 @@ mod tests {
         assert_eq!(snap["config"]["idle_threshold_minutes"], 30);
         assert_eq!(snap["config"]["max_proposals_per_run"], 2);
 
-        // 2. POST /v1/cruise/config clamps max_proposals_per_run and persists
+        // 2. POST /v1/cruise/config clamps max_proposals_per_run (upper 9 -> 2, lower 0 -> 1, omitted -> 2) and persists
         let (status, updated) = http_call(
             "POST",
             "/v1/cruise/config",
-            Some(r#"{"auto_idle_enabled":true,"frequency":"hourly","idle_threshold_minutes":60,"max_proposals_per_run":9}"#),
+            Some(
+                r#"{"auto_idle_enabled":true,"frequency":"hourly","idle_threshold_minutes":60,"max_proposals_per_run":9}"#,
+            ),
         );
         assert_eq!(status, 200);
         assert_eq!(updated["config"]["auto_idle_enabled"], true);
@@ -784,11 +788,31 @@ mod tests {
         assert_eq!(updated["config"]["idle_threshold_minutes"], 60);
         assert_eq!(updated["config"]["max_proposals_per_run"], 2);
 
+        let (status, clamped_low) = http_call(
+            "POST",
+            "/v1/cruise/config",
+            Some(
+                r#"{"auto_idle_enabled":false,"frequency":"manual","idle_threshold_minutes":30,"max_proposals_per_run":0}"#,
+            ),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(clamped_low["config"]["max_proposals_per_run"], 1);
+
+        let (status, omitted_max) = http_call(
+            "POST",
+            "/v1/cruise/config",
+            Some(r#"{"auto_idle_enabled":true,"frequency":"hourly","idle_threshold_minutes":60}"#),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(omitted_max["config"]["max_proposals_per_run"], 2);
+
         // Invalid frequency rejected with 400
         let (status, _) = http_call(
             "POST",
             "/v1/cruise/config",
-            Some(r#"{"auto_idle_enabled":true,"frequency":"minutely","idle_threshold_minutes":30,"max_proposals_per_run":2}"#),
+            Some(
+                r#"{"auto_idle_enabled":true,"frequency":"minutely","idle_threshold_minutes":30,"max_proposals_per_run":2}"#,
+            ),
         );
         assert_eq!(status, 400);
 
@@ -805,11 +829,7 @@ mod tests {
         assert_eq!(status, 404);
 
         // Non-string capsule_id on POST /v1/cruise/run -> 400
-        let (status, _) = http_call(
-            "POST",
-            "/v1/cruise/run",
-            Some(r#"{"capsule_id":123}"#),
-        );
+        let (status, _) = http_call("POST", "/v1/cruise/run", Some(r#"{"capsule_id":123}"#));
         assert_eq!(status, 400);
 
         // "auto", empty, and omitted capsule_id resolve automatically without 400/404.
@@ -853,6 +873,14 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(auto_filtered["proposals"].as_array().unwrap().len(), 1);
 
+        // Non-existent proposal ID -> 404 NOT_FOUND
+        let (status, _) = http_call(
+            "POST",
+            "/v1/cruise/proposals/crp_does_not_exist/decide",
+            Some(r#"{"decision":"adopt","reason":null}"#),
+        );
+        assert_eq!(status, 404);
+
         let (status, decided) = http_call(
             "POST",
             "/v1/cruise/proposals/crp_test1234/decide",
@@ -860,8 +888,23 @@ mod tests {
         );
         assert_eq!(status, 200);
         assert_eq!(decided["proposals"][0]["status"], "adopted");
+        let first_decided_at = decided["proposals"][0]["decided_at"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
-        // Second decision -> 409 CONFLICT
+        // Same-direction replay -> 200 OK idempotent, decided_at unchanged
+        std::thread::sleep(Duration::from_millis(5));
+        let (status, replayed) = http_call(
+            "POST",
+            "/v1/cruise/proposals/crp_test1234/decide",
+            Some(r#"{"decision":"adopt","reason":"replay"}"#),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(replayed["proposals"][0]["status"], "adopted");
+        assert_eq!(replayed["proposals"][0]["decided_at"], first_decided_at);
+
+        // Opposite decision -> 409 CONFLICT
         let (status, _) = http_call(
             "POST",
             "/v1/cruise/proposals/crp_test1234/decide",
@@ -873,6 +916,53 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cap.preference_signals.liked, vec!["极简提案卡验证"]);
+
+        // Corrupt cruise-proposals.json recovers cleanly on GET /v1/cruise with 200 + .corrupt.* backup
+        std::fs::write(cruise::proposals_path(dir.path()), "{corrupt-http-json").unwrap();
+        let (status, recovered) = http_call("GET", "/v1/cruise", None);
+        assert_eq!(status, 200);
+        assert_eq!(recovered["proposals"].as_array().unwrap().len(), 0);
+        let has_corrupt_backup = std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("cruise-proposals.json.corrupt.")
+        });
+        assert!(has_corrupt_backup);
+
+        // Capsule write failure on decide returns 503 without mutating cruise-proposals.json
+        let atomic_seed = cruise::CruiseProposalsFile {
+            proposals: vec![cruise::CruiseProposal {
+                id: "crp_atomic_http".into(),
+                capsule_id: "broken-cap".into(),
+                capsule_name: "Broken".into(),
+                title: "原子性 HTTP 验证".into(),
+                why_now: "验证 503 不产生部分提交".into(),
+                action_prompt: "只读".into(),
+                demo_hint: None,
+                status: cruise::CruiseProposalStatus::Pending,
+                created_at: model::now(),
+                decided_at: None,
+                dismiss_reason: None,
+            }],
+            last_runs: Default::default(),
+        };
+        std::fs::write(
+            cruise::proposals_path(dir.path()),
+            serde_json::to_string_pretty(&atomic_seed).unwrap(),
+        )
+        .unwrap();
+        let bad_cap_path = capsules::capsules_root_for_db(store.path()).join("broken-cap.json");
+        std::fs::create_dir_all(&bad_cap_path).unwrap();
+        let (status, _) = http_call(
+            "POST",
+            "/v1/cruise/proposals/crp_atomic_http/decide",
+            Some(r#"{"decision":"adopt","reason":null}"#),
+        );
+        assert_eq!(status, 503);
+        let (status, after_503) = http_call("GET", "/v1/cruise", None);
+        assert_eq!(status, 200);
+        assert_eq!(after_503["proposals"][0]["status"], "pending");
+        assert!(after_503["proposals"][0]["decided_at"].is_null());
 
         runtime
             .invoke("observer_http.close", &bound, make())

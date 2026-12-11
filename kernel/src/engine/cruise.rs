@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
@@ -40,6 +41,7 @@ use std::{
 pub const ALLOWED_FREQUENCIES: [&str; 3] = ["manual", "hourly", "daily"];
 pub const ALLOWED_IDLE_THRESHOLDS: [u32; 4] = [15, 30, 60, 120];
 pub const MAX_PROPOSALS_CAP: u8 = 2;
+pub const MAX_PENDING_PER_CAPSULE: usize = 15;
 pub const NO_HIGH_VALUE_SUMMARY: &str = "暂无高价值演进建议";
 const MAX_STORED_DECIDED_PROPOSALS: usize = 120;
 
@@ -284,13 +286,34 @@ pub fn save_config(root: &Path, input: &CruiseConfig) -> Result<CruiseConfig> {
 
 pub fn load_proposals_file(root: &Path) -> Result<CruiseProposalsFile> {
     let path = proposals_path(root);
-    if !path.is_file() {
-        return Ok(CruiseProposalsFile::default());
+    let raw = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CruiseProposalsFile::default());
+        }
+        Err(e) => return Err(format!("CRUISE_PROPOSALS_READ:{e}")),
+    };
+    match serde_json::from_slice::<CruiseProposalsFile>(&raw) {
+        Ok(file) => Ok(file),
+        Err(_) => {
+            backup_corrupt_proposals_file(&path);
+            Ok(CruiseProposalsFile::default())
+        }
     }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("CRUISE_PROPOSALS_READ:{e}"))?;
-    let file: CruiseProposalsFile =
-        serde_json::from_str(&raw).map_err(|e| format!("CRUISE_PROPOSALS_DECODE:{e}"))?;
-    Ok(file)
+}
+
+fn backup_corrupt_proposals_file(path: &Path) {
+    let ts = model::unix_now();
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("cruise-proposals.json");
+    let mut backup = path.with_file_name(format!("{base_name}.corrupt.{ts}"));
+    if backup.exists() {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        backup = path.with_file_name(format!("{base_name}.corrupt.{ts}-{seq}"));
+    }
+    let _ = fs::rename(path, &backup);
 }
 
 fn save_proposals_file(root: &Path, file: &CruiseProposalsFile) -> Result<()> {
@@ -367,9 +390,7 @@ impl CruiseLlm for OpenCodeCruiseLlm {
             ChatMessage::system(system_prompt),
             ChatMessage::user(user_prompt),
         ];
-        let completion = self
-            .client
-            .chat(session_id, &messages, &[], Some(1400))?;
+        let completion = self.client.chat(session_id, &messages, &[], Some(1400))?;
         Ok(completion.content.unwrap_or_default())
     }
 }
@@ -435,8 +456,7 @@ fn resolve_cruise_capsule(
     if slug.is_empty() {
         return Err("CAPSULE_ID_INVALID".into());
     }
-    capsules::load_capsule(capsules_root, &slug)?
-        .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{slug}"))
+    capsules::load_capsule(capsules_root, &slug)?.ok_or_else(|| format!("CAPSULE_NOT_FOUND:{slug}"))
 }
 
 fn select_auto_cruise_capsule(
@@ -464,9 +484,9 @@ fn select_auto_cruise_capsule(
             .and_then(|s| s.to_str())
             .unwrap_or(ws.name.as_str());
         if let Some(matched) = capsules.iter().find(|cap| {
-            cap.repos
-                .iter()
-                .any(|repo| repo.eq_ignore_ascii_case(ws_name) || repo.eq_ignore_ascii_case(&ws.name))
+            cap.repos.iter().any(|repo| {
+                repo.eq_ignore_ascii_case(ws_name) || repo.eq_ignore_ascii_case(&ws.name)
+            })
         }) {
             return Some(matched.clone());
         }
@@ -516,7 +536,10 @@ pub fn run_cruise_for_capsule_with_llm(
         .iter()
         .filter(|p| p.capsule_id == capsule.id && p.status == CruiseProposalStatus::Pending)
         .map(|p| normalize_title_key(&p.title))
+        .filter(|k| !k.is_empty())
         .collect();
+    let prompt_pending_titles =
+        recent_pending_titles_for_prompt(&existing_file.proposals, &capsule.id);
 
     let (raw_summary, raw_candidates, run_mode) = match llm {
         Some(client) => {
@@ -525,7 +548,7 @@ pub fn run_cruise_for_capsule_with_llm(
                 &facts_blocks,
                 &recent_entries,
                 &falsified_entries,
-                &existing_pending_titles,
+                &prompt_pending_titles,
                 config.max_proposals_per_run.clamp(1, MAX_PROPOSALS_CAP),
             );
             let session_id = format!("loop-cruise-{}", capsule.id);
@@ -612,40 +635,41 @@ pub fn run_cruise_for_capsule_with_llm(
         });
     }
 
-    // Filter 3: empty list is valid and preferable to filler.
-    let (status_label, summary) = if new_proposals.is_empty() {
-        (
-            if run_mode == "offline" {
-                "offline".to_owned()
-            } else {
-                "empty".to_owned()
-            },
-            NO_HIGH_VALUE_SUMMARY.to_owned(),
-        )
-    } else {
-        let s = raw_summary
-            .as_deref()
-            .map(collapse_ws)
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| format!("生成 {} 条演进建议", new_proposals.len()));
-        ("ok".to_owned(), clip_chars(&s, 200))
-    };
-
-    let run_status = CruiseRunStatus {
-        ran_at: created_at,
-        status: status_label,
-        summary,
-        proposal_count: new_proposals.len(),
-    };
-
     let _guard = io_lock().lock().map_err(|_| "CRUISE_LOCK_POISONED")?;
     let _flock = acquire_lock(cruise_root)?;
     let mut file = load_proposals_file(cruise_root)?;
+
+    // Second deduplication pass under the exclusive cruise lock to eliminate duplicate
+    // pending titles produced by concurrent cruise runs.
+    let locked_pending_titles: BTreeSet<String> = file
+        .proposals
+        .iter()
+        .filter(|p| p.capsule_id == capsule.id && p.status == CruiseProposalStatus::Pending)
+        .map(|p| normalize_title_key(&p.title))
+        .filter(|k| !k.is_empty())
+        .collect();
+    new_proposals.retain(|p| {
+        let key = normalize_title_key(&p.title);
+        !key.is_empty() && !locked_pending_titles.contains(&key)
+    });
+
+    // Filter 3: empty list is valid and preferable to filler; synchronize run_status with
+    // the post-dedup proposal count.
+    let run_status = build_run_status(
+        created_at,
+        run_mode,
+        raw_summary.as_deref(),
+        new_proposals.len(),
+    );
+
     for prop in new_proposals.iter().rev() {
         file.proposals.insert(0, prop.clone());
     }
+    let archive_now = model::now();
+    archive_excess_pending(&mut file.proposals, &archive_now);
     trim_old_decided(&mut file.proposals);
-    file.last_runs.insert(capsule.id.clone(), run_status.clone());
+    file.last_runs
+        .insert(capsule.id.clone(), run_status.clone());
     save_proposals_file(cruise_root, &file)?;
 
     let snapshot = build_snapshot(config, file, None);
@@ -656,6 +680,36 @@ pub fn run_cruise_for_capsule_with_llm(
         new_proposals,
         snapshot,
     })
+}
+
+fn build_run_status(
+    ran_at: String,
+    run_mode: &str,
+    raw_summary: Option<&str>,
+    proposal_count: usize,
+) -> CruiseRunStatus {
+    let (status_label, summary) = if proposal_count == 0 {
+        (
+            if run_mode == "offline" {
+                "offline".to_owned()
+            } else {
+                "empty".to_owned()
+            },
+            NO_HIGH_VALUE_SUMMARY.to_owned(),
+        )
+    } else {
+        let s = raw_summary
+            .map(collapse_ws)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("生成 {proposal_count} 条演进建议"));
+        ("ok".to_owned(), clip_chars(&s, 200))
+    };
+    CruiseRunStatus {
+        ran_at,
+        status: status_label,
+        summary,
+        proposal_count,
+    }
 }
 
 /// Apply an `adopt` or `dismiss` decision to a pending proposal and distill the preference
@@ -677,13 +731,20 @@ pub fn decide_proposal(
         "dismiss" | "dismissed" => false,
         _ => return Err("PROPOSAL_DECISION_INVALID".into()),
     };
+    let target_status = if liked {
+        CruiseProposalStatus::Adopted
+    } else {
+        CruiseProposalStatus::Dismissed
+    };
     let clean_reason = reason
         .map(collapse_ws)
         .filter(|s| !s.is_empty())
         .map(|s| clip_chars(&s, 180));
 
+    // Fixed lock ordering: cruise -> capsules.
     let _guard = io_lock().lock().map_err(|_| "CRUISE_LOCK_POISONED")?;
     let _flock = acquire_lock(cruise_root)?;
+    let config = load_config(cruise_root)?;
     let mut file = load_proposals_file(cruise_root)?;
     let idx = file
         .proposals
@@ -691,34 +752,36 @@ pub fn decide_proposal(
         .position(|p| p.id == target_id)
         .ok_or_else(|| "PROPOSAL_NOT_FOUND".to_owned())?;
 
+    if file.proposals[idx].status == target_status {
+        // Idempotent same-direction replay: preserve decided_at and do not re-record preferences.
+        return Ok(build_snapshot(config, file, None));
+    }
     if file.proposals[idx].status != CruiseProposalStatus::Pending {
         return Err("PROPOSAL_ALREADY_DECIDED".into());
     }
 
+    let capsule_id = file.proposals[idx].capsule_id.clone();
+    let signal =
+        distill_preference_signal(&file.proposals[idx].title, clean_reason.as_deref(), liked);
+
+    // Commit capsule preference first so any capsule write failure aborts before mutating
+    // cruise-proposals.json (eliminating partial commits on 503).
+    match capsules::record_preference_signal(capsules_root, &capsule_id, liked, &signal) {
+        Ok(_) => {}
+        Err(err) if err.starts_with("CAPSULE_NOT_FOUND:") => {}
+        Err(err) => return Err(err),
+    }
+
     let now = model::now();
-    file.proposals[idx].status = if liked {
-        CruiseProposalStatus::Adopted
-    } else {
-        CruiseProposalStatus::Dismissed
-    };
+    file.proposals[idx].status = target_status;
     file.proposals[idx].decided_at = Some(now);
     if !liked {
-        file.proposals[idx].dismiss_reason = clean_reason.clone();
+        file.proposals[idx].dismiss_reason = clean_reason;
     }
 
-    let capsule_id = file.proposals[idx].capsule_id.clone();
-    let signal = distill_preference_signal(&file.proposals[idx].title, clean_reason.as_deref(), liked);
-
+    trim_old_decided(&mut file.proposals);
     save_proposals_file(cruise_root, &file)?;
 
-    // Distill preference into the MemoryCapsule (best effort if custom capsule deleted, error only if write fails).
-    if capsules::load_capsule(capsules_root, &capsule_id)?.is_some()
-        || matches!(capsule_id.as_str(), "strategy-dev" | "loop-dev" | "infra-ops")
-    {
-        let _ = capsules::record_preference_signal(capsules_root, &capsule_id, liked, &signal)?;
-    }
-
-    let config = load_config(cruise_root)?;
     Ok(build_snapshot(config, file, None))
 }
 
@@ -732,25 +795,83 @@ fn distill_preference_signal(title: &str, reason: Option<&str>, liked: bool) -> 
     clip_chars(&text, 120)
 }
 
-fn trim_old_decided(proposals: &mut Vec<CruiseProposal>) {
-    let decided_count = proposals
+fn pending_indices_newest_first(proposals: &[CruiseProposal], capsule_id: &str) -> Vec<usize> {
+    let mut indices: Vec<usize> = proposals
         .iter()
-        .filter(|p| p.status != CruiseProposalStatus::Pending)
-        .count();
-    if decided_count <= MAX_STORED_DECIDED_PROPOSALS {
+        .enumerate()
+        .filter(|(_, p)| p.capsule_id == capsule_id && p.status == CruiseProposalStatus::Pending)
+        .map(|(idx, _)| idx)
+        .collect();
+    indices.sort_by(|&a, &b| {
+        proposals[b]
+            .created_at
+            .cmp(&proposals[a].created_at)
+            .then_with(|| a.cmp(&b))
+    });
+    indices
+}
+
+fn recent_pending_titles_for_prompt(proposals: &[CruiseProposal], capsule_id: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for idx in pending_indices_newest_first(proposals, capsule_id) {
+        let clean = collapse_ws(&proposals[idx].title);
+        let key = normalize_title_key(&clean);
+        if !clean.is_empty() && !key.is_empty() && seen.insert(key) {
+            out.push(clean);
+            if out.len() >= MAX_PENDING_PER_CAPSULE {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn archive_excess_pending(proposals: &mut [CruiseProposal], now: &str) {
+    let capsule_ids: BTreeSet<String> = proposals
+        .iter()
+        .filter(|p| p.status == CruiseProposalStatus::Pending)
+        .map(|p| p.capsule_id.clone())
+        .collect();
+    for cap_id in capsule_ids {
+        let ordered = pending_indices_newest_first(proposals, &cap_id);
+        for &idx in ordered.iter().skip(MAX_PENDING_PER_CAPSULE) {
+            proposals[idx].status = CruiseProposalStatus::Dismissed;
+            proposals[idx].decided_at = Some(now.to_owned());
+            proposals[idx].dismiss_reason = Some("superseded".to_owned());
+        }
+    }
+}
+
+fn trim_old_decided(proposals: &mut Vec<CruiseProposal>) {
+    let mut decided_indices: Vec<usize> = proposals
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.status != CruiseProposalStatus::Pending)
+        .map(|(idx, _)| idx)
+        .collect();
+    if decided_indices.len() <= MAX_STORED_DECIDED_PROPOSALS {
         return;
     }
-    let mut to_drop = decided_count - MAX_STORED_DECIDED_PROPOSALS;
-    let mut kept_rev = Vec::with_capacity(proposals.len());
-    for prop in proposals.iter().rev() {
-        if to_drop > 0 && prop.status != CruiseProposalStatus::Pending {
-            to_drop -= 1;
-            continue;
-        }
-        kept_rev.push(prop.clone());
-    }
-    kept_rev.reverse();
-    *proposals = kept_rev;
+    let to_drop = decided_indices.len() - MAX_STORED_DECIDED_PROPOSALS;
+    decided_indices.sort_by(|&a, &b| {
+        let ta = proposals[a]
+            .decided_at
+            .as_deref()
+            .unwrap_or(proposals[a].created_at.as_str());
+        let tb = proposals[b]
+            .decided_at
+            .as_deref()
+            .unwrap_or(proposals[b].created_at.as_str());
+        ta.cmp(tb).then_with(|| b.cmp(&a))
+    });
+    let drop_set: BTreeSet<usize> = decided_indices.into_iter().take(to_drop).collect();
+    let mut idx = 0usize;
+    proposals.retain(|_| {
+        let keep = !drop_set.contains(&idx);
+        idx += 1;
+        keep
+    });
 }
 
 fn collect_capsule_facts(
@@ -800,7 +921,7 @@ fn build_cruise_prompts(
     facts_blocks: &[(String, String)],
     recent_entries: &[String],
     falsified_entries: &[String],
-    existing_pending_titles: &BTreeSet<String>,
+    existing_pending_titles: &[String],
     max_proposals: u8,
 ) -> (String, String) {
     let system_prompt = format!(
@@ -875,6 +996,7 @@ fn build_cruise_prompts(
             "[已存在的 pending 提案标题（避免重复）]\n{}",
             existing_pending_titles
                 .iter()
+                .take(MAX_PENDING_PER_CAPSULE)
                 .map(|t| format!("- {t}"))
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -1136,9 +1258,28 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
     }
     let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
-    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("CRUISE_TMP_WRITE:{e}"))?;
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    fs::rename(&tmp, path).map_err(|e| format!("CRUISE_RENAME:{e}"))?;
+    let write_res = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|e| format!("CRUISE_TMP_WRITE:{e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("CRUISE_TMP_WRITE:{e}"))?;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        file.sync_all()
+            .map_err(|e| format!("CRUISE_TMP_SYNC:{e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("CRUISE_RENAME:{err}"));
+    }
     Ok(())
 }
 
@@ -1393,7 +1534,7 @@ mod tests {
               ]
             }
             ```"#
-            .into()),
+                .into()),
         };
 
         let out = run_cruise_for_capsule_with_llm(
@@ -1408,8 +1549,14 @@ mod tests {
 
         // First proposal hit [FALSIFIED] (`rsi-14` / `均线交叉`), fourth exceeded cap of 2.
         assert_eq!(out.new_proposals.len(), 2);
-        assert_eq!(out.new_proposals[0].title, "ORION Stage 4 跨标的微秒延迟基线");
-        assert_eq!(out.new_proposals[1].title, "microfm 盘口失衡物理量纲归一检查");
+        assert_eq!(
+            out.new_proposals[0].title,
+            "ORION Stage 4 跨标的微秒延迟基线"
+        );
+        assert_eq!(
+            out.new_proposals[1].title,
+            "microfm 盘口失衡物理量纲归一检查"
+        );
         assert_eq!(out.run_status.proposal_count, 2);
         assert_eq!(out.run_status.status, "ok");
 
@@ -1500,16 +1647,14 @@ mod tests {
 
         let snap1 =
             decide_proposal(cruise_root, &capsules_root, &adopted_id, "adopt", None).unwrap();
-        let p1 = snap1
-            .proposals
-            .iter()
-            .find(|p| p.id == adopted_id)
-            .unwrap();
+        let p1 = snap1.proposals.iter().find(|p| p.id == adopted_id).unwrap();
         assert_eq!(p1.status, CruiseProposalStatus::Adopted);
         assert!(p1.decided_at.is_some());
 
         // Deciding twice is rejected cleanly.
-        assert!(decide_proposal(cruise_root, &capsules_root, &adopted_id, "dismiss", None).is_err());
+        assert!(
+            decide_proposal(cruise_root, &capsules_root, &adopted_id, "dismiss", None).is_err()
+        );
 
         let snap2 = decide_proposal(
             cruise_root,
@@ -1601,5 +1746,553 @@ mod tests {
         let snap = get_cruise_state(cruise_root, Some("auto")).unwrap();
         assert_eq!(snap.proposals.len(), 1);
         assert_eq!(snap.proposals[0].capsule_id, "loop-dev");
+    }
+
+    struct CapturingLlm {
+        captured: Mutex<Vec<(String, String)>>,
+        response: String,
+    }
+
+    impl CruiseLlm for CapturingLlm {
+        fn complete(&self, sys: &str, user: &str, _session_id: &str) -> Result<String> {
+            self.captured
+                .lock()
+                .unwrap()
+                .push((sys.to_owned(), user.to_owned()));
+            Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn config_lower_bound_zero_clamps_to_one_missing_defaults_to_two_and_max_one_limits_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+
+        // 1. save_config clamps 0 -> 1.
+        let zero_cfg = CruiseConfig {
+            auto_idle_enabled: false,
+            frequency: "manual".into(),
+            idle_threshold_minutes: 30,
+            max_proposals_per_run: 0,
+        };
+        let saved = save_config(cruise_root, &zero_cfg).unwrap();
+        assert_eq!(saved.max_proposals_per_run, 1);
+        assert_eq!(load_config(cruise_root).unwrap().max_proposals_per_run, 1);
+
+        // 2. Raw 0 on disk clamps 0 -> 1 on load_config.
+        fs::write(
+            config_path(cruise_root),
+            r#"{"auto_idle_enabled":false,"frequency":"manual","idle_threshold_minutes":30,"max_proposals_per_run":0}"#,
+        )
+        .unwrap();
+        assert_eq!(load_config(cruise_root).unwrap().max_proposals_per_run, 1);
+
+        // 3. Omitted max_proposals_per_run falls back to 2.
+        fs::write(
+            config_path(cruise_root),
+            r#"{"auto_idle_enabled":true,"frequency":"hourly","idle_threshold_minutes":60}"#,
+        )
+        .unwrap();
+        let defaulted = load_config(cruise_root).unwrap();
+        assert_eq!(defaulted.max_proposals_per_run, 2);
+        assert!(defaulted.auto_idle_enabled);
+        assert_eq!(defaulted.frequency, "hourly");
+
+        // 4. max_proposals_per_run = 1 injects "最多返回 1 条提案" in prompt and truncates output to 1.
+        save_config(
+            cruise_root,
+            &CruiseConfig {
+                max_proposals_per_run: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let llm = CapturingLlm {
+            captured: Mutex::new(Vec::new()),
+            response: r#"{
+              "summary": "返回两条但配置上限为 1",
+              "proposals": [
+                {
+                  "title": "第一条高优提案应保留",
+                  "why_now": "高价值",
+                  "action_prompt": "只读检查第一条",
+                  "demo_hint": null
+                },
+                {
+                  "title": "第二条提案应被 max=1 截断",
+                  "why_now": "超出 max=1",
+                  "action_prompt": "不应保留",
+                  "demo_hint": null
+                }
+              ]
+            }"#
+            .into(),
+        };
+
+        let out = run_cruise_for_capsule_with_llm(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "loop-dev",
+            &[],
+            Some(&llm),
+        )
+        .unwrap();
+        assert_eq!(out.new_proposals.len(), 1);
+        assert_eq!(out.new_proposals[0].title, "第一条高优提案应保留");
+        assert_eq!(out.run_status.proposal_count, 1);
+
+        let prompts = llm.captured.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].0.contains("最多返回 1 条提案"));
+    }
+
+    #[test]
+    fn decide_proposal_idempotency_conflict_not_found_concurrency_and_no_partial_commit() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+
+        // 1. Unknown proposal ID -> PROPOSAL_NOT_FOUND.
+        let err =
+            decide_proposal(cruise_root, &capsules_root, "crp_missing", "adopt", None).unwrap_err();
+        assert_eq!(err, "PROPOSAL_NOT_FOUND");
+
+        // Seed proposals for idempotency, conflict, and concurrency tests.
+        let mut seeded = CruiseProposalsFile::default();
+        for idx in 0..10 {
+            seeded.proposals.push(CruiseProposal {
+                id: format!("crp_p{idx}"),
+                capsule_id: "loop-dev".into(),
+                capsule_name: "Loop 开发".into(),
+                title: format!("并发与幂等提案 {idx}"),
+                why_now: "验证锁与状态机".into(),
+                action_prompt: "只读验证".into(),
+                demo_hint: None,
+                status: CruiseProposalStatus::Pending,
+                created_at: format!("2026-12-11T04:00:{idx:02}Z"),
+                decided_at: None,
+                dismiss_reason: None,
+            });
+        }
+        save_proposals_file(cruise_root, &seeded).unwrap();
+
+        // 2. Adopt -> same-direction replay is idempotent (200) and keeps decided_at & preferences intact.
+        let snap1 = decide_proposal(cruise_root, &capsules_root, "crp_p0", "adopt", None).unwrap();
+        let decided_p0 = snap1
+            .proposals
+            .iter()
+            .find(|p| p.id == "crp_p0")
+            .unwrap()
+            .clone();
+        assert_eq!(decided_p0.status, CruiseProposalStatus::Adopted);
+        let first_decided_at = decided_p0.decided_at.clone().unwrap();
+
+        thread::sleep(Duration::from_millis(5));
+        let replay = decide_proposal(
+            cruise_root,
+            &capsules_root,
+            "crp_p0",
+            "adopted",
+            Some("重放不应覆盖偏好"),
+        )
+        .unwrap();
+        let replay_p0 = replay.proposals.iter().find(|p| p.id == "crp_p0").unwrap();
+        assert_eq!(replay_p0.status, CruiseProposalStatus::Adopted);
+        assert_eq!(
+            replay_p0.decided_at.as_deref(),
+            Some(first_decided_at.as_str())
+        );
+
+        let cap = capsules::load_capsule(&capsules_root, "loop-dev")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cap.preference_signals.liked, vec!["并发与幂等提案 0"]);
+
+        // Opposite decision on already-Adopted -> PROPOSAL_ALREADY_DECIDED (409).
+        let conflict =
+            decide_proposal(cruise_root, &capsules_root, "crp_p0", "dismiss", None).unwrap_err();
+        assert_eq!(conflict, "PROPOSAL_ALREADY_DECIDED");
+
+        // Same check for Dismissed -> dismiss replay idempotent, adopt -> conflict.
+        let dis1 = decide_proposal(
+            cruise_root,
+            &capsules_root,
+            "crp_p1",
+            "dismiss",
+            Some("原因一"),
+        )
+        .unwrap();
+        let dis_ts = dis1
+            .proposals
+            .iter()
+            .find(|p| p.id == "crp_p1")
+            .unwrap()
+            .decided_at
+            .clone()
+            .unwrap();
+        thread::sleep(Duration::from_millis(5));
+        let dis_replay = decide_proposal(
+            cruise_root,
+            &capsules_root,
+            "crp_p1",
+            "dismissed",
+            Some("原因二"),
+        )
+        .unwrap();
+        let dis_p1 = dis_replay
+            .proposals
+            .iter()
+            .find(|p| p.id == "crp_p1")
+            .unwrap();
+        assert_eq!(dis_p1.decided_at.as_deref(), Some(dis_ts.as_str()));
+        assert_eq!(dis_p1.dismiss_reason.as_deref(), Some("原因一"));
+        assert_eq!(
+            decide_proposal(cruise_root, &capsules_root, "crp_p1", "adopt", None).unwrap_err(),
+            "PROPOSAL_ALREADY_DECIDED"
+        );
+
+        // 3. Concurrent decide across distinct proposals + racing on a single proposal.
+        let barrier = Arc::new(Barrier::new(12));
+        let mut handles = Vec::new();
+        // 6 threads deciding crp_p2..crp_p7 concurrently.
+        for idx in 2..8 {
+            let c_root = cruise_root.to_path_buf();
+            let cap_root = capsules_root.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                decide_proposal(&c_root, &cap_root, &format!("crp_p{idx}"), "adopt", None)
+                    .map(|_| ())
+            }));
+        }
+        // 6 threads racing on crp_p8 (3 adopt, 3 dismiss).
+        for t in 0..6 {
+            let c_root = cruise_root.to_path_buf();
+            let cap_root = capsules_root.clone();
+            let b = Arc::clone(&barrier);
+            let dir_choice = if t % 2 == 0 { "adopt" } else { "dismiss" };
+            handles.push(thread::spawn(move || {
+                b.wait();
+                decide_proposal(&c_root, &cap_root, "crp_p8", dir_choice, None).map(|_| ())
+            }));
+        }
+
+        let mut outcomes = Vec::new();
+        for h in handles {
+            outcomes.push(h.join().unwrap());
+        }
+        // First 6 distinct proposals must all succeed; of the 6 racing on crp_p8, the 3 matching
+        // the winning direction succeed (1 initial + 2 idempotent replays) and 3 opposite fail.
+        assert!(outcomes[..6].iter().all(std::result::Result::is_ok));
+        let race_ok = outcomes[6..].iter().filter(|r| r.is_ok()).count();
+        let race_conflict = outcomes[6..]
+            .iter()
+            .filter(|r| r.as_ref().err().map(String::as_str) == Some("PROPOSAL_ALREADY_DECIDED"))
+            .count();
+        assert_eq!(race_ok, 3);
+        assert_eq!(race_conflict, 3);
+
+        let reloaded_cap = capsules::load_capsule(&capsules_root, "loop-dev")
+            .unwrap()
+            .unwrap();
+        for idx in 2..8 {
+            assert!(
+                reloaded_cap
+                    .preference_signals
+                    .liked
+                    .contains(&format!("并发与幂等提案 {idx}"))
+            );
+        }
+
+        // 4. Capsule write failure must NOT partially commit cruise-proposals.json.
+        let broken_capsules_root = dir.path().join("broken-capsules-file");
+        fs::write(&broken_capsules_root, "not a directory").unwrap();
+        let before_bytes = fs::read(proposals_path(cruise_root)).unwrap();
+
+        let write_err =
+            decide_proposal(cruise_root, &broken_capsules_root, "crp_p9", "adopt", None);
+        assert!(write_err.is_err());
+
+        let after_bytes = fs::read(proposals_path(cruise_root)).unwrap();
+        assert_eq!(before_bytes, after_bytes);
+        let file_after = load_proposals_file(cruise_root).unwrap();
+        let p9 = file_after
+            .proposals
+            .iter()
+            .find(|p| p.id == "crp_p9")
+            .unwrap();
+        assert_eq!(p9.status, CruiseProposalStatus::Pending);
+        assert!(p9.decided_at.is_none());
+    }
+
+    #[test]
+    fn concurrent_cruise_runs_deduplicate_under_lock_without_duplicate_pending() {
+        use std::sync::Barrier;
+
+        struct BarrierLlm {
+            barrier: Arc<Barrier>,
+            payload: String,
+        }
+
+        impl CruiseLlm for BarrierLlm {
+            fn complete(&self, _sys: &str, _user: &str, _session_id: &str) -> Result<String> {
+                // Force both runs to pass pre-LLM unlocked read before either writes to disk.
+                self.barrier.wait();
+                Ok(self.payload.clone())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path().to_path_buf();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+        capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+
+        let llm = Arc::new(BarrierLlm {
+            barrier: Arc::new(Barrier::new(2)),
+            payload: r#"{
+              "summary": "并发生成相同标题",
+              "proposals": [
+                {
+                  "title": "并发巡航锁内二次去重标题",
+                  "why_now": "两个并发 run 同时通过预检查",
+                  "action_prompt": "只读检查 cruise.rs",
+                  "demo_hint": null
+                }
+              ]
+            }"#
+            .into(),
+        });
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let c_root = cruise_root.clone();
+            let cap_root = capsules_root.clone();
+            let mem_root = memory_root.clone();
+            let llm = Arc::clone(&llm);
+            handles.push(thread::spawn(move || {
+                run_cruise_for_capsule_with_llm(
+                    &c_root,
+                    &cap_root,
+                    &mem_root,
+                    "loop-dev",
+                    &[],
+                    Some(&*llm),
+                )
+                .unwrap()
+            }));
+        }
+
+        let out1 = handles.remove(0).join().unwrap();
+        let out2 = handles.remove(0).join().unwrap();
+
+        let counts = [out1.new_proposals.len(), out2.new_proposals.len()];
+        assert!(
+            counts == [1, 0] || counts == [0, 1],
+            "expected one winner and one deduplicated empty run, got {counts:?}"
+        );
+
+        let empty_out = if out1.new_proposals.is_empty() {
+            &out1
+        } else {
+            &out2
+        };
+        assert_eq!(empty_out.run_status.proposal_count, 0);
+        assert_eq!(empty_out.run_status.status, "empty");
+        assert_eq!(empty_out.run_status.summary, NO_HIGH_VALUE_SUMMARY);
+
+        let disk = load_proposals_file(&cruise_root).unwrap();
+        let pending_count = disk
+            .proposals
+            .iter()
+            .filter(|p| p.capsule_id == "loop-dev" && p.status == CruiseProposalStatus::Pending)
+            .count();
+        assert_eq!(pending_count, 1);
+    }
+
+    #[test]
+    fn pending_cap_supersedes_oldest_limits_prompt_to_fifteen_and_trims_decided() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+        capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+
+        // Seed 17 pending proposals for loop-dev (01 oldest .. 17 newest) + 1 for strategy-dev.
+        let mut seeded = CruiseProposalsFile::default();
+        for idx in (1..=17).rev() {
+            seeded.proposals.push(CruiseProposal {
+                id: format!("crp_loop_{idx:02}"),
+                capsule_id: "loop-dev".into(),
+                capsule_name: "Loop 开发".into(),
+                title: format!("历史待决提案 {idx:02}"),
+                why_now: "测试上限".into(),
+                action_prompt: "只读分析".into(),
+                demo_hint: None,
+                status: CruiseProposalStatus::Pending,
+                created_at: format!("2026-12-11T03:{idx:02}:00Z"),
+                decided_at: None,
+                dismiss_reason: None,
+            });
+        }
+        seeded.proposals.push(CruiseProposal {
+            id: "crp_strategy_01".into(),
+            capsule_id: "strategy-dev".into(),
+            capsule_name: "策略研发".into(),
+            title: "策略研发独立待决提案".into(),
+            why_now: "跨胶囊互不影响".into(),
+            action_prompt: "只读分析".into(),
+            demo_hint: None,
+            status: CruiseProposalStatus::Pending,
+            created_at: "2026-12-11T01:00:00Z".into(),
+            decided_at: None,
+            dismiss_reason: None,
+        });
+        save_proposals_file(cruise_root, &seeded).unwrap();
+
+        let llm = CapturingLlm {
+            captured: Mutex::new(Vec::new()),
+            response: r#"{
+              "summary": "新增第 18 条提案",
+              "proposals": [
+                {
+                  "title": "全新提案 18",
+                  "why_now": "触发 pending 超限归档",
+                  "action_prompt": "只读检查",
+                  "demo_hint": null
+                }
+              ]
+            }"#
+            .into(),
+        };
+
+        let out = run_cruise_for_capsule_with_llm(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "loop-dev",
+            &[],
+            Some(&llm),
+        )
+        .unwrap();
+        assert_eq!(out.new_proposals.len(), 1);
+
+        // Prompt must inject at most 15 most-recent pending titles (17..=03), omitting 01 & 02.
+        let captured = llm.captured.lock().unwrap();
+        let user_prompt = &captured[0].1;
+        let pending_section = user_prompt
+            .split("[已存在的 pending 提案标题（避免重复）]\n")
+            .nth(1)
+            .unwrap();
+        let prompt_lines: Vec<&str> = pending_section.lines().collect();
+        assert_eq!(prompt_lines.len(), MAX_PENDING_PER_CAPSULE);
+        assert!(user_prompt.contains("- 历史待决提案 17"));
+        assert!(user_prompt.contains("- 历史待决提案 03"));
+        assert!(!user_prompt.contains("历史待决提案 02"));
+        assert!(!user_prompt.contains("历史待决提案 01"));
+
+        // Disk must now hold at most 15 Pending for loop-dev; 01..=03 superseded as Dismissed.
+        let after_run = load_proposals_file(cruise_root).unwrap();
+        let loop_pending: Vec<&CruiseProposal> = after_run
+            .proposals
+            .iter()
+            .filter(|p| p.capsule_id == "loop-dev" && p.status == CruiseProposalStatus::Pending)
+            .collect();
+        assert_eq!(loop_pending.len(), MAX_PENDING_PER_CAPSULE);
+
+        for old_idx in 1..=3 {
+            let old = after_run
+                .proposals
+                .iter()
+                .find(|p| p.id == format!("crp_loop_{old_idx:02}"))
+                .unwrap();
+            assert_eq!(old.status, CruiseProposalStatus::Dismissed);
+            assert!(old.decided_at.is_some());
+            assert_eq!(old.dismiss_reason.as_deref(), Some("superseded"));
+        }
+
+        // Unrelated capsule pending proposal remains untouched.
+        let strat = after_run
+            .proposals
+            .iter()
+            .find(|p| p.id == "crp_strategy_01")
+            .unwrap();
+        assert_eq!(strat.status, CruiseProposalStatus::Pending);
+
+        // Verify decide_proposal also invokes trim_old_decided before saving.
+        let mut many = CruiseProposalsFile::default();
+        many.proposals.push(CruiseProposal {
+            id: "crp_decide_now".into(),
+            capsule_id: "loop-dev".into(),
+            capsule_name: "Loop 开发".into(),
+            title: "即将被决定的新提案".into(),
+            why_now: "验证 decide 触发裁剪".into(),
+            action_prompt: "只读".into(),
+            demo_hint: None,
+            status: CruiseProposalStatus::Pending,
+            created_at: "2026-12-11T05:00:00Z".into(),
+            decided_at: None,
+            dismiss_reason: None,
+        });
+        for idx in (0..MAX_STORED_DECIDED_PROPOSALS).rev() {
+            many.proposals.push(CruiseProposal {
+                id: format!("crp_old_decided_{idx:03}"),
+                capsule_id: "loop-dev".into(),
+                capsule_name: "Loop 开发".into(),
+                title: format!("历史已决 {idx:03}"),
+                why_now: "历史".into(),
+                action_prompt: "只读".into(),
+                demo_hint: None,
+                status: CruiseProposalStatus::Dismissed,
+                created_at: format!("2026-12-10T00:00:00Z"),
+                decided_at: Some(format!("2026-12-10T{:02}:{:02}:00Z", idx / 60, idx % 60)),
+                dismiss_reason: None,
+            });
+        }
+        save_proposals_file(cruise_root, &many).unwrap();
+
+        let snap =
+            decide_proposal(cruise_root, &capsules_root, "crp_decide_now", "adopt", None).unwrap();
+        let decided_total = snap
+            .proposals
+            .iter()
+            .filter(|p| p.status != CruiseProposalStatus::Pending)
+            .count();
+        assert_eq!(decided_total, MAX_STORED_DECIDED_PROPOSALS);
+        assert!(snap.proposals.iter().any(|p| p.id == "crp_decide_now"));
+        assert!(!snap.proposals.iter().any(|p| p.id == "crp_old_decided_000"));
+    }
+
+    #[test]
+    fn corrupt_proposals_file_backs_up_and_recovers_empty_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let broken_payload = "{corrupt-cruise-proposals-json";
+        fs::write(proposals_path(cruise_root), broken_payload).unwrap();
+
+        let recovered = load_proposals_file(cruise_root).unwrap();
+        assert!(recovered.proposals.is_empty());
+        assert!(recovered.last_runs.is_empty());
+        assert!(!proposals_path(cruise_root).exists());
+
+        let backups: Vec<PathBuf> = fs::read_dir(cruise_root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("cruise-proposals.json.corrupt."))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), broken_payload);
     }
 }
