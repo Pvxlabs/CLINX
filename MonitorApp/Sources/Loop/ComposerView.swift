@@ -687,7 +687,7 @@ struct TaskComposerCard: View {
             SafariCruiseIconView(
                 isActive: isActive,
                 isHovering: cruiseButtonHovering,
-                size: 16.5
+                size: 16
             )
             .frame(width: 22, height: 22)
             .contentShape(Rectangle())
@@ -804,48 +804,36 @@ struct TaskComposerCard: View {
 private struct SafariCruiseIconView: View {
     let isActive: Bool
     let isHovering: Bool
-    var size: CGFloat = 16.5
+    var size: CGFloat = 16
 
-    @State private var spinActive = false
+    /// Calm, steady revolution period (seconds per full 360° turn).
+    private static let revolutionPeriod: TimeInterval = 6.0
 
     var body: some View {
-        Group {
+        ZStack {
             if isActive {
-                coloredSafariDisc
+                SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSinceReferenceDate
+                    let degrees = (elapsed.truncatingRemainder(dividingBy: Self.revolutionPeriod) / Self.revolutionPeriod) * 360.0
+                    coloredSafariDisc(angle: .degrees(degrees))
+                }
             } else {
                 Image(systemName: "safari")
-                    .font(.system(size: size - 2.0, weight: .regular))
+                    .font(.system(size: size - 1.5, weight: .regular))
                     .foregroundStyle(isHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
             }
         }
         .frame(width: size, height: size)
-        .rotationEffect(.degrees(spinActive ? 360 : 0))
-        .animation(
-            spinActive
-                ? .linear(duration: 1.8).repeatForever(autoreverses: false)
-                : .easeOut(duration: 0.25),
-            value: spinActive
-        )
-        .onAppear {
-            if isActive {
-                DispatchQueue.main.async {
-                    spinActive = true
-                }
-            }
-        }
-        .onChange(of: isActive) { _, active in
-            spinActive = active
-        }
     }
 
-    private var coloredSafariDisc: some View {
+    private func coloredSafariDisc(angle: Angle) -> some View {
         Canvas { context, canvasSize in
             let rect = CGRect(origin: .zero, size: canvasSize)
             let center = CGPoint(x: rect.midX, y: rect.midY)
             let radius = min(rect.width, rect.height) * 0.5
             let discRect = rect.insetBy(dx: 0.25, dy: 0.25)
 
-            // Blue linear gradient disc (#19D7FF top -> #1E64F0 bottom)
+            // Blue linear gradient disc (#19D7FF top -> #1E64F0 bottom), anchored upright
             let discPath = Path(ellipseIn: discRect)
             context.fill(
                 discPath,
@@ -859,23 +847,30 @@ private struct SafariCruiseIconView: View {
                 )
             )
 
+            // Rotate dial ticks and compass needle strictly around the exact geometric center
+            // inside Canvas (avoids AppKit CALayer anchorPoint drift from SwiftUI .rotationEffect).
+            var rotated = context
+            rotated.translateBy(x: center.x, y: center.y)
+            rotated.rotate(by: angle)
+            rotated.translateBy(x: -center.x, y: -center.y)
+
             // Circular white tick marks
             let tickCount = 24
             for idx in 0..<tickCount {
-                let angle = Double(idx) * (.pi * 2.0 / Double(tickCount))
+                let tickAngle = Double(idx) * (.pi * 2.0 / Double(tickCount))
                 let isMajor = idx.isMultiple(of: 2)
                 let outerR = radius * 0.87
                 let innerR = radius * (isMajor ? 0.67 : 0.76)
                 var tick = Path()
                 tick.move(to: CGPoint(
-                    x: center.x + CGFloat(cos(angle)) * innerR,
-                    y: center.y + CGFloat(sin(angle)) * innerR
+                    x: center.x + CGFloat(cos(tickAngle)) * innerR,
+                    y: center.y + CGFloat(sin(tickAngle)) * innerR
                 ))
                 tick.addLine(to: CGPoint(
-                    x: center.x + CGFloat(cos(angle)) * outerR,
-                    y: center.y + CGFloat(sin(angle)) * outerR
+                    x: center.x + CGFloat(cos(tickAngle)) * outerR,
+                    y: center.y + CGFloat(sin(tickAngle)) * outerR
                 ))
-                context.stroke(
+                rotated.stroke(
                     tick,
                     with: .color(Color.white.opacity(isMajor ? 0.92 : 0.72)),
                     style: StrokeStyle(lineWidth: isMajor ? 0.75 : 0.55, lineCap: .round)
@@ -897,35 +892,35 @@ private struct SafariCruiseIconView: View {
             shadow.addLine(to: CGPoint(x: tipBL.x, y: tipBL.y + 0.35))
             shadow.addLine(to: CGPoint(x: waistUL.x, y: waistUL.y + 0.35))
             shadow.closeSubpath()
-            context.fill(shadow, with: .color(Color.black.opacity(0.22)))
+            rotated.fill(shadow, with: .color(Color.black.opacity(0.22)))
 
             var redLight = Path()
             redLight.move(to: center)
             redLight.addLine(to: waistUL)
             redLight.addLine(to: tipTR)
             redLight.closeSubpath()
-            context.fill(redLight, with: .color(Color(red: 1.0, green: 0.0, blue: 0.0)))
+            rotated.fill(redLight, with: .color(Color(red: 1.0, green: 0.0, blue: 0.0)))
 
             var redDark = Path()
             redDark.move(to: center)
             redDark.addLine(to: tipTR)
             redDark.addLine(to: waistLR)
             redDark.closeSubpath()
-            context.fill(redDark, with: .color(Color(red: 0xD0 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0)))
+            rotated.fill(redDark, with: .color(Color(red: 0xD0 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0)))
 
             var whiteLight = Path()
             whiteLight.move(to: center)
             whiteLight.addLine(to: waistUL)
             whiteLight.addLine(to: tipBL)
             whiteLight.closeSubpath()
-            context.fill(whiteLight, with: .color(Color.white))
+            rotated.fill(whiteLight, with: .color(Color.white))
 
             var grayDark = Path()
             grayDark.move(to: center)
             grayDark.addLine(to: tipBL)
             grayDark.addLine(to: waistLR)
             grayDark.closeSubpath()
-            context.fill(grayDark, with: .color(Color(red: 0xAC / 255.0, green: 0xAC / 255.0, blue: 0xAC / 255.0)))
+            rotated.fill(grayDark, with: .color(Color(red: 0xAC / 255.0, green: 0xAC / 255.0, blue: 0xAC / 255.0)))
         }
         .frame(width: size, height: size)
     }
