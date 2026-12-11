@@ -879,7 +879,7 @@ struct MemoryView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
+        .loopPopoverGlassSurface(cornerRadius: DS.Glass.cornerRadius)
     }
 
     private func headerActionButton(

@@ -333,7 +333,7 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
         }
         .padding(20)
         .frame(width: width)
-        .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
+        .loopPopoverGlassSurface(cornerRadius: DS.Glass.cornerRadius)
     }
 }
 
@@ -354,8 +354,8 @@ extension LinearSettingsModal where FooterLeading == EmptyView {
     }
 }
 
-/// Flat grouped inner card inside a `LinearSettingsModal` — zero drop shadows,
-/// translucent glass-compatible fill with crisp 1px hairline border.
+/// Flat transparent field group inside a `LinearSettingsModal` — inherits the modal's
+/// single unified translucent light-gray frosted-glass surface with no nested card box.
 struct LinearModalCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -363,14 +363,6 @@ struct LinearModalCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             content()
         }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(DS.Palette.surface.opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 1)
-        )
     }
 }
 
@@ -395,9 +387,8 @@ struct LinearModalFieldRow<Control: View>: View {
             Spacer(minLength: 10)
             control()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .frame(minHeight: 46)
+        .padding(.vertical, 10)
+        .frame(minHeight: 42)
     }
 }
 
@@ -423,7 +414,7 @@ struct LinearModalStackedField<Control: View>: View {
             }
             control()
         }
-        .padding(14)
+        .padding(.vertical, 10)
     }
 }
 
@@ -468,7 +459,7 @@ private struct LinearModalOverlayModifier<ModalContent: View>: ViewModifier {
         ZStack {
             content
             if isPresented {
-                Color.black.opacity(0.24)
+                Color.clear
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { onDismiss() }

@@ -105,6 +105,8 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         XCTAssertEqual(DS.Glass.elevatedShadowOpacity, 0.14)
         XCTAssertEqual(DS.Glass.elevatedShadowRadius, 14)
         XCTAssertEqual(DS.Glass.elevatedShadowY, 6)
-        XCTAssertGreaterThanOrEqual(DS.Glass.popoverShadowPadding, DS.Glass.elevatedShadowRadius + DS.Glass.elevatedShadowY)
+        XCTAssertLessThan(DS.Glass.popoverShadowOpacity, DS.Glass.elevatedShadowOpacity)
+        XCTAssertLessThan(DS.Glass.popoverShadowRadius, DS.Glass.elevatedShadowRadius)
+        XCTAssertGreaterThanOrEqual(DS.Glass.popoverShadowPadding, DS.Glass.popoverShadowRadius + DS.Glass.popoverShadowY)
     }
 }
