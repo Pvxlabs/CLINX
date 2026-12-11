@@ -300,6 +300,8 @@ pub fn task_json(
         "execution_state": execution_state,
         "execution_stage": task.stage,
         "execution_mode": task.execution_mode,
+        "capsule_id": task.capsule_id,
+        "capsule_name": task.capsule_name,
         "tmux_session": task.tmux_session,
         "attach_command": task.tmux_session.as_deref().map(attach_command),
         "attach_new_command": task.tmux_session.as_deref().map(attach_new_command),
@@ -1143,6 +1145,8 @@ fn user_text_for_task(payload: &Value, task_prompt: Option<&str>) -> String {
     let stripped = strip_task_notification_blocks(&agy);
     let trimmed = stripped.trim();
     let has_injected_header = trimmed.starts_with("[Loop Shared Memory")
+        || trimmed.starts_with(crate::engine::memory::ACTIVE_MEMORY_CAPSULE_PREFIX)
+        || trimmed.starts_with(crate::engine::memory::LIVE_REPO_FACTS_HEADER)
         || trimmed.starts_with("[Loop Runtime Capabilities]")
         || trimmed.starts_with("[Upstream Task Context:");
     let cleaned = crate::engine::memory::strip_injected_memory_prefix(trimmed).to_owned();
@@ -1153,6 +1157,7 @@ fn user_text_for_task(payload: &Value, task_prompt: Option<&str>) -> String {
     {
         let leaked = cleaned.is_empty()
             || cleaned.contains("[Loop Shared Memory")
+            || cleaned.contains(crate::engine::memory::ACTIVE_MEMORY_CAPSULE_PREFIX)
             || cleaned.contains("[Loop Runtime Capabilities]")
             || (auth.len() >= 8 && trimmed.contains(auth));
         if leaked {
@@ -1966,6 +1971,8 @@ mod tests {
             continue_session: false,
             parent_session_id: None,
             pending_question: None,
+            capsule_id: None,
+            capsule_name: None,
         }
     }
 

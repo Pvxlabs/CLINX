@@ -135,6 +135,7 @@ struct TaskComposerCard: View {
     @State private var projectMenuHovering = false
     @State private var clearProjectHovering = false
     @State private var sendButtonHovering = false
+    @State private var capsuleMenuHovering = false
     @State private var usageStripHovering = false
     @State private var usagePopoverOpen = false
 
@@ -388,6 +389,7 @@ struct TaskComposerCard: View {
                     }
 
                     Spacer(minLength: 8)
+                    capsuleSelector
                     cliSelector
                     sendButton
                 }
@@ -399,6 +401,9 @@ struct TaskComposerCard: View {
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DS.Palette.border, lineWidth: 1))
             .shadow(color: .black.opacity(0.022), radius: 5, y: 1.5)
             .zIndex(1)
+        }
+        .task {
+            await store.refreshCapsules()
         }
     }
 
@@ -813,6 +818,99 @@ struct TaskComposerCard: View {
                 }
             }
         }
+    }
+
+    private var capsuleSelector: some View {
+        let selectedID = dispatch.selectedCapsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let availableCapsules = store.capsules.isEmpty ? MemoryCapsule.builtinDefaults : store.capsules
+        let builtinCapsules = availableCapsules.filter { $0.origin == .builtin }
+        let dynamicCapsules = availableCapsules.filter { $0.origin != .builtin }
+
+        let badge: (icon: String, label: String, help: String) = {
+            if selectedID.isEmpty || selectedID.caseInsensitiveCompare("auto") == .orderedSame {
+                return ("sparkles", "Auto", "记忆体胶囊：Auto（JEV 自动识别或按需孵化）")
+            }
+            if selectedID.caseInsensitiveCompare("none") == .orderedSame {
+                return ("circle.slash", "无记忆体", "记忆体胶囊：无记忆体（裸奔模式）")
+            }
+            if let matched = availableCapsules.first(where: { $0.id == selectedID }) {
+                return (matched.icon, matched.name, "记忆体胶囊：\(matched.name)")
+            }
+            return ("sparkles", selectedID, "记忆体胶囊：\(selectedID)")
+        }()
+
+        return Menu {
+            Button {
+                dispatch.selectedCapsuleID = "auto"
+            } label: {
+                let isSelected = selectedID.isEmpty || selectedID.caseInsensitiveCompare("auto") == .orderedSame
+                Label("Auto", systemImage: isSelected ? "checkmark" : "sparkles")
+            }
+
+            Divider()
+
+            ForEach(builtinCapsules) { cap in
+                Button {
+                    dispatch.selectedCapsuleID = cap.id
+                } label: {
+                    Label(cap.name, systemImage: selectedID == cap.id ? "checkmark" : cap.icon)
+                }
+            }
+
+            if !dynamicCapsules.isEmpty {
+                Divider()
+                ForEach(dynamicCapsules) { cap in
+                    Button {
+                        dispatch.selectedCapsuleID = cap.id
+                    } label: {
+                        Label(cap.name, systemImage: selectedID == cap.id ? "checkmark" : cap.icon)
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                dispatch.selectedCapsuleID = "none"
+            } label: {
+                let isSelected = selectedID.caseInsensitiveCompare("none") == .orderedSame
+                Label("无记忆体", systemImage: isSelected ? "checkmark" : "circle.slash")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: badge.icon)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(
+                        selectedID.caseInsensitiveCompare("none") == .orderedSame
+                            ? DS.Palette.textTertiary
+                            : DS.Palette.textSecondary
+                    )
+                Text(badge.label)
+                    .interfaceFont(size: 12, weight: .regular)
+                    .foregroundStyle(
+                        selectedID.caseInsensitiveCompare("none") == .orderedSame
+                            ? DS.Palette.textSecondary
+                            : DS.Palette.textPrimary
+                    )
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 27)
+            .contentShape(Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(capsuleMenuHovering ? 0.08 : 0.04))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(capsuleMenuHovering ? 0.14 : 0.07), lineWidth: 1)
+        )
+        .onHover { capsuleMenuHovering = $0 }
+        .help(badge.help)
     }
 
     private var cliSelector: some View {

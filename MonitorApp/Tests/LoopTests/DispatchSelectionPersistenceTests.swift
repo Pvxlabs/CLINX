@@ -206,4 +206,69 @@ final class DispatchSelectionPersistenceTests: XCTestCase {
         XCTAssertEqual(store.effectiveModelPreset(for: carbonTask, threadIdentity: threadID).compactBadge, "4 Carbon")
         XCTAssertEqual(store.effectiveEffort(for: carbonTask, threadIdentity: threadID), .high)
     }
+
+    func testSelectedCapsuleIDPersistsAndDefaultsToAuto() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = DispatchStore(defaults: defaults)
+        XCTAssertEqual(store.selectedCapsuleID, "auto")
+
+        store.selectedCapsuleID = "strategy-dev"
+        let reloaded = DispatchStore(defaults: defaults)
+        XCTAssertEqual(reloaded.selectedCapsuleID, "strategy-dev")
+
+        reloaded.selectedCapsuleID = "none"
+        let reloadedNone = DispatchStore(defaults: defaults)
+        XCTAssertEqual(reloadedNone.selectedCapsuleID, "none")
+    }
+
+    func testCapsuleListPageDecodesSnakeCaseJSONAndStripsActiveCapsulePrefix() throws {
+        let json = """
+        {
+          "schema_version": "1",
+          "items": [
+            {
+              "id": "strategy-dev",
+              "name": "策略研发",
+              "icon": "chart.line.uptrend.xyaxis",
+              "origin": "builtin",
+              "description": "量化策略研究",
+              "repos": ["ORION", "orion-microfm"],
+              "memory_projects": ["orion", "orion-hft"],
+              "mcps": ["orion-hft"],
+              "skills_and_runbooks": ["零样本防过拟合门禁"],
+              "routing_hint": "优先高推理档位",
+              "keywords": ["orion", "alpha"],
+              "use_count": 7,
+              "updated_at": "2026-12-11T00:00:00Z"
+            }
+          ]
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let page = try decoder.decode(CapsuleListPage.self, from: Data(json.utf8))
+        XCTAssertEqual(page.schemaVersion, "1")
+        XCTAssertEqual(page.items.count, 1)
+        XCTAssertEqual(page.items[0].id, "strategy-dev")
+        XCTAssertEqual(page.items[0].origin, .builtin)
+        XCTAssertEqual(page.items[0].memoryProjects, ["orion", "orion-hft"])
+        XCTAssertEqual(page.items[0].useCount, 7)
+
+        let wrappedPrompt = """
+        [Active Memory Capsule: 策略研发]
+        - Capsule: strategy-dev (builtin)
+
+        [Loop Runtime Capabilities]
+        - spine
+
+        [User Task]
+        回测 leadmm 滑点
+        """
+        XCTAssertEqual(
+            ChatTranscriptBuilder.stripInjectedLoopPromptPrefix(wrappedPrompt),
+            "回测 leadmm 滑点"
+        )
+    }
 }

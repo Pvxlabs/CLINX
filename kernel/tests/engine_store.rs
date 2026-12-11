@@ -29,6 +29,7 @@ fn submit(
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap()
 }
@@ -168,6 +169,7 @@ fn unknown_parent_is_rejected() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap_err();
     assert_eq!(error, "PARENT_TASK_NOT_FOUND");
@@ -235,6 +237,7 @@ fn submit_continue(
         execution_mode: execution_mode.map(str::to_owned),
         tmux_tag: None,
         continue_session: true,
+        capsule_id: None,
     })
 }
 
@@ -256,6 +259,7 @@ fn continue_session_requires_a_terminal_same_provider_parent() {
             execution_mode: Some("tmux".into()),
             tmux_tag: None,
             continue_session: true,
+            capsule_id: None,
         })
         .unwrap_err();
     assert_eq!(no_parent, "CONTINUE_SESSION_REQUIRES_PARENT");

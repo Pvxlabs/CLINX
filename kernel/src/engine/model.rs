@@ -102,7 +102,7 @@ pub const TASK_COLUMNS: &str = "task_ref, workspace, project, title, host, provi
      effective_prompt, state, stage, queue_reason, priority, retry_required, created_at, \
      updated_at, started_at, last_progress_at, completed_at, cancel_requested_at, error_code, \
      error_message, result_status, result_text, parent_task_id, tmux_session, tmux_tag, \
-     execution_mode, continue_session, parent_session_id, pending_question";
+     execution_mode, continue_session, parent_session_id, pending_question, capsule_id, capsule_name";
 
 pub const EXEC_COLUMNS: &str = "execution_ref, task_ref, attempt, provider, provider_handle, \
      connection_generation, state, pid, started_at, completed_at, exit_code, cancel_requested, \
@@ -149,6 +149,11 @@ pub struct TaskRow {
     /// Stored as JSON so `loop_get_task` can return it without re-reading the
     /// transcript; `None` in every other stage.
     pub pending_question: Option<String>,
+    /// Resolved Memory Capsule identifier (`strategy-dev`, `loop-dev`, `infra-ops`,
+    /// auto-incubated slug, or `"none"` for bare mode).
+    pub capsule_id: Option<String>,
+    /// Human-readable Memory Capsule display name.
+    pub capsule_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -328,6 +333,8 @@ pub fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         continue_session: row.get::<_, i64>(28)? != 0,
         parent_session_id: row.get(29)?,
         pending_question: row.get(30)?,
+        capsule_id: row.get(31)?,
+        capsule_name: row.get(32)?,
     })
 }
 
@@ -804,6 +811,8 @@ mod tests {
             continue_session: false,
             parent_session_id: None,
             pending_question: None,
+            capsule_id: None,
+            capsule_name: None,
         };
         let composed = compose_prompt("do work", Some(&parent));
         assert!(composed.starts_with("[Upstream Task Context: tsk_parent]"));

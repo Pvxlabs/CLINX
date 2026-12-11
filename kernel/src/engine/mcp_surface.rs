@@ -312,6 +312,7 @@ impl Surface {
         let execution_mode = optional_str(arguments, "execution_mode")?;
         let tmux_tag = optional_str(arguments, "tmux_tag")?;
         let continue_session = optional_bool(arguments, "continue_session")?.unwrap_or(false);
+        let capsule_id = optional_str(arguments, "capsule_id")?;
         let mut raw_model = optional_str(arguments, "model")?;
         let mut raw_effort = optional_str(arguments, "effort")?;
         let routing_decision = if is_auto {
@@ -351,6 +352,7 @@ impl Surface {
             execution_mode,
             tmux_tag,
             continue_session,
+            capsule_id,
         })?;
         workspace_memory::record_task_usage(&self.store, &task.workspace, &task.prompt);
         let (clean_model, clean_effort) = model::split_model_effort(task.model.as_deref());
@@ -483,6 +485,8 @@ impl Surface {
             "created_at": task.created_at,
             "upstream_context_injected": task.effective_prompt != task.prompt,
             "execution_mode": task.execution_mode,
+            "capsule_id": task.capsule_id,
+            "capsule_name": task.capsule_name,
             "continue_session": task.continue_session,
             "session_reused": session_reused,
             "tmux_session": session,
@@ -679,6 +683,8 @@ impl Surface {
             "result_status": task.result_status,
             "result_text": task.result_text,
             "execution_mode": task.execution_mode,
+            "capsule_id": task.capsule_id,
+            "capsule_name": task.capsule_name,
             "continue_session": task.continue_session,
             "tmux_session": task.tmux_session,
             "attach_command": task.tmux_session.as_deref().map(attach_command),
@@ -1632,6 +1638,7 @@ mod tests {
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&task.task_ref, "exec_ask_test_1").unwrap());
@@ -1743,6 +1750,7 @@ mod tests {
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         let surface = Surface::new(store.clone());
@@ -1896,5 +1904,100 @@ esac
                 .iter()
                 .any(|event| event.kind == "provider.tmux.session_avoided")
         );
+    }
+
+    #[test]
+    fn submit_task_forwards_capsule_id_isolates_memory_and_incubates_on_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("engine.sqlite3");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let surface = Surface::new(store.clone());
+
+        let mem_root = crate::engine::memory::memory_root_for_db(store.path());
+        crate::engine::memory::append_entry(
+            &mem_root,
+            Some("orion-hft"),
+            "research",
+            "p620",
+            Some("tsk_orion"),
+            "leadmm slippage alpha only",
+        )
+        .unwrap();
+        crate::engine::memory::append_entry(
+            &mem_root,
+            Some("loop"),
+            "decisions",
+            "imac",
+            Some("tsk_loop"),
+            "ADR-007 Rust only",
+        )
+        .unwrap();
+
+        let strategy_ws = dir.path().join("orion-microfm");
+        std::fs::create_dir_all(&strategy_ws).unwrap();
+        let res = surface
+            .invoke(
+                "loop_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": strategy_ws.to_string_lossy(),
+                    "prompt": "分析 leadmm 滑点特征",
+                    "execution_mode": "stdio",
+                    "capsule_id": "strategy-dev"
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["capsule_id"], "strategy-dev");
+        assert_eq!(res["capsule_name"], "策略研发");
+        let row = store
+            .get_task(res["task_ref"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(row.effective_prompt.contains("leadmm slippage alpha only"));
+        assert!(!row.effective_prompt.contains("ADR-007 Rust only"));
+        assert!(row
+            .effective_prompt
+            .contains("[Active Memory Capsule: 策略研发]"));
+
+        // Bare mode ("none")
+        let bare = surface
+            .invoke(
+                "loop_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": strategy_ws.to_string_lossy(),
+                    "prompt": "纯裸奔验证",
+                    "execution_mode": "stdio",
+                    "capsule_id": "none"
+                }),
+            )
+            .unwrap();
+        assert_eq!(bare["capsule_id"], "none");
+        assert!(bare["capsule_name"].is_null());
+        let bare_row = store
+            .get_task(bare["task_ref"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(bare_row.effective_prompt, "纯裸奔验证");
+
+        // Auto mode on an unseen repo auto-incubates a fresh capsule.
+        let new_repo = dir.path().join("solar-grid-planner");
+        std::fs::create_dir_all(&new_repo).unwrap();
+        let auto = surface
+            .invoke(
+                "loop_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": new_repo.to_string_lossy(),
+                    "prompt": "Build photovoltaic battery optimizer",
+                    "execution_mode": "stdio",
+                    "capsule_id": "auto"
+                }),
+            )
+            .unwrap();
+        assert_eq!(auto["capsule_id"], "solar-grid-planner");
+        assert_eq!(auto["capsule_name"], "solar-grid-planner");
+        let cap_root = crate::engine::capsules::capsules_root_for_db(store.path());
+        assert!(cap_root.join("solar-grid-planner.json").is_file());
     }
 }

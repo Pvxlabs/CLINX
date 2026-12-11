@@ -1508,6 +1508,8 @@ enum ChatTranscriptBuilder {
 
         if lowerKind != "result" && (
             trimmed.hasPrefix("[Loop Shared Memory") ||
+            trimmed.hasPrefix("[Active Memory Capsule:") ||
+            trimmed.hasPrefix("[Live Repo Facts") ||
             trimmed.hasPrefix("[Loop Runtime Capabilities]") ||
             trimmed.hasPrefix("[Upstream Task Context") ||
             (trimmed.contains("\n[Loop Runtime Capabilities]\n") && trimmed.contains("\n[User Task]\n"))
@@ -1607,6 +1609,8 @@ enum ChatTranscriptBuilder {
         }
         let lines = text.components(separatedBy: "\n")
         let hasInjectedHeader = text.hasPrefix("[Loop Shared Memory") ||
+            text.hasPrefix("[Active Memory Capsule:") ||
+            text.hasPrefix("[Live Repo Facts") ||
             text.hasPrefix("[Loop Runtime Capabilities]") ||
             lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "[Loop Runtime Capabilities]" })
         if hasInjectedHeader {

@@ -80,6 +80,9 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     /// Managed long-running child jobs. Only `GET /v1/tasks/{ref}` projects
     /// `jobs`; list pages and older servers omit the key, which decodes as `[]`.
     public let jobs: [ManagedJob]
+    /// Resolved Memory Capsule identifier and display name.
+    public var capsuleId: String? = nil
+    public var capsuleName: String? = nil
 
     public init(
         schemaVersion: String,
@@ -124,7 +127,9 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         attachNewCommand: String? = nil,
         parentTaskId: String? = nil,
         pendingQuestion: PendingQuestion? = nil,
-        jobs: [ManagedJob] = []
+        jobs: [ManagedJob] = [],
+        capsuleId: String? = nil,
+        capsuleName: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.taskRef = taskRef
@@ -169,6 +174,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         self.parentTaskId = parentTaskId
         self.pendingQuestion = pendingQuestion
         self.jobs = jobs
+        self.capsuleId = capsuleId
+        self.capsuleName = capsuleName
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -180,7 +187,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         case menuState, observationId, nativeConversation, codexUri, observationFreshness
         case observationLivenessReason, observationLivenessValidUntil
         case executionMode, tmuxSession, attachCommand, attachNewCommand
-        case parentTaskId, pendingQuestion, jobs
+        case parentTaskId, pendingQuestion, jobs, capsuleId, capsuleName
     }
 
     public init(from decoder: Decoder) throws {
@@ -234,6 +241,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         parentTaskId = try? c.decodeIfPresent(String.self, forKey: .parentTaskId)
         pendingQuestion = try? c.decodeIfPresent(PendingQuestion.self, forKey: .pendingQuestion)
         jobs = try c.decodeIfPresent([ManagedJob].self, forKey: .jobs) ?? []
+        capsuleId = try? c.decodeIfPresent(String.self, forKey: .capsuleId)
+        capsuleName = try? c.decodeIfPresent(String.self, forKey: .capsuleName)
     }
 }
 
@@ -501,6 +510,133 @@ public struct ArchiveListPage: Codable, Sendable {
 /// `POST /v1/archives` request body.
 struct ArchiveWriteRequest: Encodable, Sendable {
     let items: [RemoteArchiveEntry]
+}
+
+// MARK: - Memory Capsules (`GET /v1/capsules`)
+
+public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
+    public enum Origin: String, Codable, Sendable, Equatable {
+        case builtin
+        case auto
+        case custom
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            let raw = (try? container.decode(String.self))?.lowercased() ?? "custom"
+            self = Origin(rawValue: raw) ?? .custom
+        }
+    }
+
+    public let id: String
+    public let name: String
+    public let icon: String
+    public let origin: Origin
+    public let description: String
+    public let repos: [String]
+    public let memoryProjects: [String]
+    public let mcps: [String]
+    public let skillsAndRunbooks: [String]
+    public let routingHint: String
+    public let keywords: [String]
+    public let useCount: UInt64
+    public let updatedAt: String
+
+    public init(
+        id: String,
+        name: String,
+        icon: String,
+        origin: Origin,
+        description: String,
+        repos: [String] = [],
+        memoryProjects: [String] = [],
+        mcps: [String] = [],
+        skillsAndRunbooks: [String] = [],
+        routingHint: String = "",
+        keywords: [String] = [],
+        useCount: UInt64 = 0,
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.origin = origin
+        self.description = description
+        self.repos = repos
+        self.memoryProjects = memoryProjects
+        self.mcps = mcps
+        self.skillsAndRunbooks = skillsAndRunbooks
+        self.routingHint = routingHint
+        self.keywords = keywords
+        self.useCount = useCount
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, icon, origin, description, repos
+        case memoryProjects, mcps, skillsAndRunbooks, routingHint, keywords, useCount, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "sparkles"
+        origin = try c.decodeIfPresent(Origin.self, forKey: .origin) ?? .custom
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        repos = try c.decodeIfPresent([String].self, forKey: .repos) ?? []
+        memoryProjects = try c.decodeIfPresent([String].self, forKey: .memoryProjects) ?? []
+        mcps = try c.decodeIfPresent([String].self, forKey: .mcps) ?? []
+        skillsAndRunbooks = try c.decodeIfPresent([String].self, forKey: .skillsAndRunbooks) ?? []
+        routingHint = try c.decodeIfPresent(String.self, forKey: .routingHint) ?? ""
+        keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
+        useCount = try c.decodeIfPresent(UInt64.self, forKey: .useCount) ?? 0
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+
+    /// Fallback built-in presets matching the kernel defaults before the first `/v1/capsules` poll.
+    public static let builtinDefaults: [MemoryCapsule] = [
+        MemoryCapsule(
+            id: "strategy-dev",
+            name: "策略研发",
+            icon: "chart.line.uptrend.xyaxis",
+            origin: .builtin,
+            description: "量化策略研究、ORION/microfm 建模、回测与特征工程",
+            repos: ["ORION", "orion-microfm"],
+            memoryProjects: ["orion", "orion-hft", "orion-microfm", "regime_x"],
+            mcps: ["orion-hft"]
+        ),
+        MemoryCapsule(
+            id: "loop-dev",
+            name: "Loop 开发",
+            icon: "arrow.triangle.2.circlepath",
+            origin: .builtin,
+            description: "LOOP 引擎 Rust 内核、macOS SwiftUI 客户端与多 Agent 协作开发",
+            repos: ["loop"],
+            memoryProjects: ["loop"],
+            mcps: ["github", "imac-loop", "loop"]
+        ),
+        MemoryCapsule(
+            id: "infra-ops",
+            name: "数据与运维",
+            icon: "server.rack",
+            origin: .builtin,
+            description: "多节点基础设施拓扑、行情录制、存储同步与运维巡检",
+            repos: ["orion-mkt-recorder", "infra"],
+            memoryProjects: ["imac", "p620", "orion-mkt-recorder", "infra"],
+            mcps: ["imac-loop", "loop"]
+        ),
+    ]
+}
+
+/// `GET /v1/capsules` envelope.
+public struct CapsuleListPage: Codable, Sendable {
+    public let schemaVersion: String
+    public let items: [MemoryCapsule]
+
+    public init(schemaVersion: String, items: [MemoryCapsule]) {
+        self.schemaVersion = schemaVersion
+        self.items = items
+    }
 }
 
 /// `GET /v1/app/latest` — the server-published app release manifest.

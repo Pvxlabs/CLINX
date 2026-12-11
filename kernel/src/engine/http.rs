@@ -6,7 +6,7 @@
 //! shares one server-side archive preference.
 
 use crate::engine::{
-    Result, Store, model, projection,
+    Result, Store, capsules, model, projection,
     store::{ArchiveWrite, ArchivedTaskRow},
 };
 use serde_json::{Value, json};
@@ -68,6 +68,11 @@ fn archive_page(rows: &[ArchivedTaskRow]) -> Value {
             "archived_at": row.archived_at,
         })).collect::<Vec<_>>()
     })
+}
+
+fn list_capsules(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
+    let dir = capsules::capsules_root_for_db(store.path());
+    capsules::list_capsules_page(&dir).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
 }
 
 fn list_archives(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
@@ -178,6 +183,7 @@ fn read(store: &Store, heartbeat: &AtomicU64, args: &Value) -> Value {
         ("store", "task_events") => events(store, arguments, &now),
         ("store", "task_activity") => activity(store, arguments, &now),
         ("store", "list_archives") => list_archives(store),
+        ("store", "list_capsules") => list_capsules(store),
         ("network", "list") => Ok(projection::observation_page()),
         ("network", _) => Err((404, "OBSERVATION_NOT_FOUND")),
         _ => Err((503, "PROJECTION_UNAVAILABLE")),
@@ -456,5 +462,103 @@ mod tests {
         let fault = write_call(&call, "unarchive_task", json!({"task_ref":"bad/ref"}));
         assert_eq!(fault["fault"]["status"], 400);
         assert_eq!(fault["fault"]["code"], "INVALID_QUERY");
+    }
+
+    #[test]
+    fn list_capsules_returns_three_builtin_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = engine_callback(dir.path());
+        let resp = &read_call(&call, "list_capsules")["value"];
+        assert_eq!(resp["schema_version"], "1");
+        let items = resp["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        let ids: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["strategy-dev", "loop-dev", "infra-ops"]);
+    }
+
+    #[test]
+    fn http_get_v1_capsules_and_task_capsule_metadata_over_loopback() {
+        use std::{
+            io::{Read, Write},
+            net::TcpStream,
+            time::Duration,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("capsules_http.sqlite3")).unwrap());
+        let task = store
+            .submit(crate::engine::store::SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().to_string_lossy().into_owned(),
+                prompt: "回测 leadmm 滑点".into(),
+                title: Some("LeadMM".into()),
+                project: Some("orion-hft".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: Some("strategy-dev".into()),
+            })
+            .unwrap();
+        assert_eq!(task.capsule_id.as_deref(), Some("strategy-dev"));
+        assert_eq!(task.capsule_name.as_deref(), Some("策略研发"));
+
+        let token = "abcdefghijklmnopqrstuvwxyz012345";
+        let runtime = crate::observer_http::Runtime::default();
+        let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+        let make = || callback(store.clone(), token.into(), heartbeat.clone());
+        let bound = runtime
+            .invoke(
+                "observer_http.bind",
+                &json!({"port": 0, "audit_methods": false}),
+                make(),
+            )
+            .unwrap();
+        runtime
+            .invoke("observer_http.start", &bound, make())
+            .unwrap();
+        let port = bound["address"][1].as_u64().unwrap() as u16;
+
+        let http_get = |path: &str| -> (u16, Value) {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).unwrap();
+            let (head, body) = buf.split_once("\r\n\r\n").unwrap();
+            let status: u16 = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            (status, serde_json::from_str(body).unwrap())
+        };
+
+        let (status, cap_page) = http_get("/v1/capsules");
+        assert_eq!(status, 200);
+        assert_eq!(cap_page["schema_version"], "1");
+        assert_eq!(cap_page["items"][0]["id"], "strategy-dev");
+        assert_eq!(cap_page["items"][0]["use_count"], 1);
+
+        let (status, detail) = http_get(&format!("/v1/tasks/{}", task.task_ref));
+        assert_eq!(status, 200);
+        assert_eq!(detail["capsule_id"], "strategy-dev");
+        assert_eq!(detail["capsule_name"], "策略研发");
+
+        runtime
+            .invoke("observer_http.close", &bound, make())
+            .unwrap();
     }
 }

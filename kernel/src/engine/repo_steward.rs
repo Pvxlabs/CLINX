@@ -1992,6 +1992,7 @@ mod tests {
                 execution_mode: Some(model::MODE_STDIO.into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         let exec_ref = format!("exec_{}", task.task_ref);
@@ -2314,6 +2315,7 @@ mod tests {
                 execution_mode: Some(model::MODE_STDIO.into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&active_task.task_ref, "exec_active_1").unwrap());
@@ -2489,6 +2491,7 @@ mod tests {
                 execution_mode: Some(model::MODE_STDIO.into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         let exec_ref = "exec_e2e_hook";

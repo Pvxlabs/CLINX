@@ -603,6 +603,53 @@ fn collect_ranked_scope_entries(
         }
     }
 
+    collect_ranked_entries_from_files(files, project, query, include_deleted)
+}
+
+fn collect_ranked_whitelist_entries(
+    root: &Path,
+    projects: &[String],
+    primary_project: Option<&str>,
+    query: Option<&str>,
+    include_deleted: bool,
+) -> Vec<MemoryEntry> {
+    if projects.is_empty() {
+        return Vec::new();
+    }
+    let buckets = ["decisions", "research"];
+    let mut seen_scopes: BTreeSet<String> = BTreeSet::new();
+    let mut files: Vec<(String, &'static str, PathBuf)> = Vec::new();
+
+    for raw_proj in projects {
+        let trimmed = raw_proj.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("global") {
+            if seen_scopes.insert("global".to_owned()) {
+                for b in buckets {
+                    files.push(("global".to_owned(), b, memory_file_path(root, None, b)));
+                }
+            }
+        } else {
+            let clean = sanitize_project(trimmed);
+            if seen_scopes.insert(clean.clone()) {
+                for b in buckets {
+                    files.push((clean.clone(), b, memory_file_path(root, Some(&clean), b)));
+                }
+            }
+        }
+    }
+
+    collect_ranked_entries_from_files(files, primary_project, query, include_deleted)
+}
+
+fn collect_ranked_entries_from_files(
+    files: Vec<(String, &'static str, PathBuf)>,
+    project: Option<&str>,
+    query: Option<&str>,
+    include_deleted: bool,
+) -> Vec<MemoryEntry> {
     let mut by_id: BTreeMap<String, MemoryEntry> = BTreeMap::new();
     for (proj_name, b, path) in files {
         if let Ok(raw) = fs::read_to_string(&path) {
@@ -658,6 +705,10 @@ fn build_prompt_render(
     max_chars: usize,
 ) -> PromptRenderOutcome {
     let entries = collect_ranked_scope_entries(root, project, None, query, false);
+    format_prompt_render(entries, max_chars)
+}
+
+fn format_prompt_render(entries: Vec<MemoryEntry>, max_chars: usize) -> PromptRenderOutcome {
     let active_count = entries.len();
     if entries.is_empty() {
         return PromptRenderOutcome {
@@ -760,6 +811,23 @@ pub fn render_prompt_preview_with_query(
     })
 }
 
+/// Format a compact `[Loop Shared Memory]` context block strictly from a capsule's
+/// `memory_projects` whitelist. Always filters `deleted=1` tombstones.
+pub fn render_prompt_context_for_projects(
+    root: &Path,
+    projects: &[String],
+    primary_project: Option<&str>,
+    prompt: &str,
+    max_chars: usize,
+) -> Option<String> {
+    let entries = collect_ranked_whitelist_entries(root, projects, primary_project, Some(prompt), false);
+    let outcome = format_prompt_render(entries, max_chars);
+    (!outcome.included_ids.is_empty()).then_some(outcome.rendered_text)
+}
+
+/// Section header prefix injected when a Memory Capsule is active.
+pub const ACTIVE_MEMORY_CAPSULE_PREFIX: &str = "[Active Memory Capsule:";
+
 /// Section header injected into fresh prompts when `<repo_root>/FACTS.md` exists.
 pub const LIVE_REPO_FACTS_HEADER: &str = "[Live Repo Facts (FACTS.md)]";
 
@@ -786,6 +854,61 @@ pub fn inject_memory_into_prompt(
     inject_memory_into_prompt_with_workspace(root, project, None, prompt, max_chars)
 }
 
+/// Compose a prompt with `[Loop Shared Memory]` (strictly filtered by capsule whitelist),
+/// `[Active Memory Capsule: <name>]`, `[Live Repo Facts (FACTS.md)]`, and
+/// `[Loop Runtime Capabilities]` injected before `[User Task]`.
+#[allow(clippy::too_many_arguments)]
+pub fn inject_memory_into_prompt_with_capsule(
+    root: &Path,
+    project: Option<&str>,
+    workspace: Option<&Path>,
+    capsule: Option<&crate::engine::capsules::MemoryCapsule>,
+    bare_mode: bool,
+    known_workspaces: &[workspace_memory::WorkspaceMemoryRow],
+    prompt: &str,
+    max_chars: usize,
+) -> String {
+    let lead = prompt.trim_start();
+    if lead.starts_with("[Loop Shared Memory")
+        || lead.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
+        || lead.starts_with(LIVE_REPO_FACTS_HEADER)
+        || lead.starts_with("[Loop Runtime Capabilities]")
+    {
+        return prompt.to_owned();
+    }
+    if bare_mode {
+        return prompt.to_owned();
+    }
+    let Some(cap) = capsule else {
+        return inject_memory_into_prompt_with_workspace(root, project, workspace, prompt, max_chars);
+    };
+    let memory_block = render_prompt_context_for_projects(
+        root,
+        &cap.memory_projects,
+        project,
+        prompt,
+        max_chars,
+    );
+    let facts_block = workspace.and_then(render_live_repo_facts_block);
+    let capsule_block = crate::engine::capsules::render_capsule_block(
+        cap,
+        workspace,
+        known_workspaces,
+        facts_block.is_some(),
+    );
+    let mut sections: Vec<String> = Vec::with_capacity(5);
+    if let Some(mem) = memory_block {
+        sections.push(mem);
+    }
+    sections.push(capsule_block);
+    if let Some(facts) = facts_block {
+        sections.push(facts);
+    }
+    sections.push(RUNTIME_CAPABILITIES_BLOCK.to_owned());
+    sections.push(format!("[User Task]\n{prompt}"));
+    sections.join("\n\n")
+}
+
 /// Compose a prompt with `[Loop Shared Memory]`, `[Live Repo Facts (FACTS.md)]`, and
 /// `[Loop Runtime Capabilities]` injected before `[User Task]`.
 pub fn inject_memory_into_prompt_with_workspace(
@@ -797,6 +920,7 @@ pub fn inject_memory_into_prompt_with_workspace(
 ) -> String {
     let lead = prompt.trim_start();
     if lead.starts_with("[Loop Shared Memory")
+        || lead.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
         || lead.starts_with(LIVE_REPO_FACTS_HEADER)
         || lead.starts_with("[Loop Runtime Capabilities]")
     {
@@ -854,7 +978,9 @@ pub fn with_runtime_capabilities_for_workspace(
         return prompt.to_owned();
     }
 
-    if (lead.starts_with("[Loop Shared Memory") || lead.starts_with(LIVE_REPO_FACTS_HEADER))
+    if (lead.starts_with("[Loop Shared Memory")
+        || lead.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
+        || lead.starts_with(LIVE_REPO_FACTS_HEADER))
         && let Some((line_start, _)) = find_standalone_line_marker(prompt, "[User Task]", 0)
     {
         let head = prompt[..line_start].trim_end();
@@ -1154,6 +1280,7 @@ pub struct BackfillReport {
 pub fn strip_injected_memory_prefix(prompt: &str) -> &str {
     let mut rest = prompt.trim();
     if rest.starts_with("[Loop Shared Memory")
+        || rest.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
         || rest.starts_with(LIVE_REPO_FACTS_HEADER)
         || rest.starts_with("[Loop Runtime Capabilities]")
     {
@@ -2936,5 +3063,83 @@ mod tests {
         let c_pos = fallback_wire.find("[Loop Runtime Capabilities]").unwrap();
         assert!(f_pos < c_pos);
         assert_eq!(strip_injected_memory_prefix(&fallback_wire), "继续验证");
+    }
+
+    #[test]
+    fn capsule_whitelist_isolates_memory_and_strips_active_capsule_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        let loop_ws = dir.path().join("loop");
+        fs::create_dir_all(&loop_ws).unwrap();
+        fs::write(loop_ws.join("FACTS.md"), "# LOOP Facts\n").unwrap();
+
+        append_entry(
+            &mem_root,
+            Some("loop"),
+            "decisions",
+            "imac",
+            Some("tsk_loop"),
+            "ADR-007 Rust is sole backend runtime",
+        )
+        .unwrap();
+        append_entry(
+            &mem_root,
+            Some("orion-hft"),
+            "research",
+            "p620",
+            Some("tsk_orion"),
+            "leadmm slippage alpha only for ORION",
+        )
+        .unwrap();
+        append_entry(
+            &mem_root,
+            None,
+            "decisions",
+            "p620",
+            Some("tsk_global"),
+            "global memory excluded unless whitelisted",
+        )
+        .unwrap();
+
+        let loop_cap = crate::engine::capsules::builtin_capsules()
+            .into_iter()
+            .find(|c| c.id == "loop-dev")
+            .unwrap();
+
+        let injected = inject_memory_into_prompt_with_capsule(
+            &mem_root,
+            Some("loop"),
+            Some(&loop_ws),
+            Some(&loop_cap),
+            false,
+            &[],
+            "给 MonitorApp 加一个胶囊按钮",
+            DEFAULT_PROMPT_MEMORY_CHARS,
+        );
+
+        assert!(injected.contains("ADR-007 Rust is sole backend runtime"));
+        assert!(!injected.contains("leadmm slippage alpha only for ORION"));
+        assert!(!injected.contains("global memory excluded unless whitelisted"));
+        assert!(injected.contains("[Active Memory Capsule: Loop 开发]"));
+        assert!(injected.contains("MCP Whitelist: github, imac-loop, loop"));
+        assert!(injected.contains(LIVE_REPO_FACTS_HEADER));
+        assert!(injected.contains("[Loop Runtime Capabilities]"));
+        assert_eq!(
+            strip_injected_memory_prefix(&injected),
+            "给 MonitorApp 加一个胶囊按钮"
+        );
+
+        // Bare mode skips shared memory and capsule block completely.
+        let bare = inject_memory_into_prompt_with_capsule(
+            &mem_root,
+            Some("loop"),
+            Some(&loop_ws),
+            None,
+            true,
+            &[],
+            "纯裸奔测试",
+            DEFAULT_PROMPT_MEMORY_CHARS,
+        );
+        assert_eq!(bare, "纯裸奔测试");
     }
 }

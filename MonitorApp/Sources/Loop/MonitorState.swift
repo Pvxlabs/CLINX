@@ -143,6 +143,8 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var remoteArchives: [RemoteArchiveEntry] = [] { didSet { bumpDataRevision() } }
     /// True when the connected Observer persists archives (`/v1/archives`).
     @Published private(set) var archiveSyncActive = false { didSet { bumpDataRevision() } }
+    /// Available Memory Capsules fetched from `GET /v1/capsules` (seeded with built-in defaults).
+    @Published private(set) var capsules: [MemoryCapsule] = MemoryCapsule.builtinDefaults
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
     /// Distilled concise titles (~10 CJK chars) extracted from P620 task transcripts.
@@ -443,6 +445,26 @@ final class MonitorStore: ObservableObject {
             if !remoteArchives.isEmpty { remoteArchives = [] }
         } catch {
             // Archive sync must never fail the task list refresh.
+        }
+    }
+
+    func refreshCapsules() async {
+        guard let service else { return }
+        await syncCapsules(using: service)
+    }
+
+    private func syncCapsules(using service: any ObserverServing) async {
+        guard syntheticScenario == nil,
+              let provider = service as? any CapsuleServing else {
+            return
+        }
+        do {
+            let fetched = try await provider.fetchCapsules()
+            if !fetched.isEmpty && capsules != fetched {
+                capsules = fetched
+            }
+        } catch {
+            // Older Observers or transient network faults keep builtin defaults.
         }
     }
 
@@ -1755,6 +1777,8 @@ final class MonitorStore: ObservableObject {
 
             if fullRefreshDue {
                 await syncArchives(using: service)
+                guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
+                await syncCapsules(using: service)
                 guard token == sourceToken, requestGeneration == listRequestGeneration else { return }
             }
             if syntheticScenario == nil && !endpointText.isEmpty && (fullRefreshDue || activeSetChanged) {

@@ -61,6 +61,8 @@ pub fn task_row(session: &ExternalSessionRow) -> TaskRow {
         continue_session: false,
         parent_session_id: Some(session.session_identity.clone()),
         pending_question: None,
+        capsule_id: None,
+        capsule_name: None,
     }
 }
 

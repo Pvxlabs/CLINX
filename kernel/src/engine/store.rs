@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   tmux_tag        TEXT,
   execution_mode  TEXT NOT NULL DEFAULT 'stdio',
   continue_session INTEGER NOT NULL DEFAULT 0,
-  parent_session_id TEXT
+  parent_session_id TEXT,
+  capsule_id      TEXT,
+  capsule_name    TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS executions (
@@ -361,7 +363,7 @@ const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'exe
 /// Columns added after `engine-1`. `Store::open` replays these with
 /// `ALTER TABLE ... ADD COLUMN` inside an IMMEDIATE transaction so an existing
 /// database upgrades in place without a destructive migration.
-const ADDED_COLUMNS: [(&str, &str, &str); 11] = [
+const ADDED_COLUMNS: [(&str, &str, &str); 13] = [
     ("tasks", "tmux_session", "TEXT"),
     ("tasks", "tmux_tag", "TEXT"),
     ("tasks", "execution_mode", "TEXT NOT NULL DEFAULT 'stdio'"),
@@ -382,6 +384,8 @@ const ADDED_COLUMNS: [(&str, &str, &str); 11] = [
     // Structured operator answer written by `loop_send_input` when replying to
     // a cross-CLI `loop_ask_user` / `loop-ask` question card.
     ("tasks", "pending_answer", "TEXT"),
+    ("tasks", "capsule_id", "TEXT"),
+    ("tasks", "capsule_name", "TEXT"),
 ];
 
 /// A follow-up task may share the parent's live tmux session, so the session
@@ -479,6 +483,8 @@ pub struct SubmitRequest {
     pub tmux_tag: Option<String>,
     /// Submit a follow-up turn in the terminal parent's native session.
     pub continue_session: bool,
+    /// Optional Memory Capsule selector (`"auto"`, `"none"`, or explicit slug).
+    pub capsule_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -693,7 +699,7 @@ pub struct ExternalSessionRow {
 const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, provider, \
      NULL, '', '', state, stage, NULL, 0, 0, created_at, updated_at, started_at, \
      last_progress_at, completed_at, NULL, error_code, NULL, result_status, result_text, \
-     NULL, tmux_session, NULL, 'external', 0, session_identity, NULL";
+     NULL, tmux_session, NULL, 'external', 0, session_identity, NULL, NULL, NULL";
 
 /// The recent page files an alive-but-idle session under `COMPLETED` so the
 /// client shows it in Recent. `stage` stays `IDLE` and `result_status` /
@@ -702,7 +708,7 @@ const EXTERNAL_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, pro
 const EXTERNAL_RECENT_TASK_SELECT: &str = "task_ref, workspace, project, title, ?2, provider, \
      NULL, '', '', CASE WHEN stage = 'IDLE' THEN 'COMPLETED' ELSE state END, stage, NULL, 0, 0, \
      created_at, updated_at, started_at, last_progress_at, completed_at, NULL, error_code, NULL, \
-     result_status, result_text, NULL, tmux_session, NULL, 'external', 0, session_identity, NULL";
+     result_status, result_text, NULL, tmux_session, NULL, 'external', 0, session_identity, NULL, NULL, NULL";
 
 const EXTERNAL_SESSION_COLUMNS: &str = "task_ref, execution_ref, provider, session_identity, \
      project, workspace, title, tmux_session, tty, pid, pid_start_ticks, boot_id, \
@@ -885,18 +891,50 @@ impl Store {
         // Context]` or `[Loop Shared Memory]` block is composed here; the tmux
         // runner only injects the upstream summary when it must fall back to a
         // fresh conversation.
-        let effective_prompt = if request.continue_session {
-            prompt.clone()
-        } else {
-            let base_effective = model::compose_prompt(&prompt, parent.as_ref());
-            crate::engine::memory::inject_memory_into_prompt_with_workspace(
-                &crate::engine::memory::memory_root_for_db(&self.path),
-                Some(&project),
-                Some(Path::new(&workspace)),
-                &base_effective,
-                crate::engine::memory::DEFAULT_PROMPT_MEMORY_CHARS,
-            )
-        };
+        let (effective_prompt, resolved_capsule_id, resolved_capsule_name) =
+            if request.continue_session {
+                let cap_id = request
+                    .capsule_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| parent.as_ref().and_then(|p| p.capsule_id.clone()));
+                let cap_name = if cap_id.as_deref() == Some("none") {
+                    None
+                } else {
+                    parent.as_ref().and_then(|p| p.capsule_name.clone())
+                };
+                (prompt.clone(), cap_id, cap_name)
+            } else {
+                let capsules_dir = crate::engine::capsules::capsules_root_for_db(&self.path);
+                let resolution = crate::engine::capsules::resolve_capsule_for_prompt(
+                    &capsules_dir,
+                    request.capsule_id.as_deref(),
+                    &prompt,
+                    Some(Path::new(&workspace)),
+                    !cfg!(test),
+                )?;
+                let bare_mode = resolution.mode == "none";
+                let known_workspaces = self.list_workspace_memory(32).unwrap_or_default();
+                let base_effective = model::compose_prompt(&prompt, parent.as_ref());
+                let composed = crate::engine::memory::inject_memory_into_prompt_with_capsule(
+                    &crate::engine::memory::memory_root_for_db(&self.path),
+                    Some(&project),
+                    Some(Path::new(&workspace)),
+                    resolution.capsule.as_ref(),
+                    bare_mode,
+                    &known_workspaces,
+                    &base_effective,
+                    crate::engine::memory::DEFAULT_PROMPT_MEMORY_CHARS,
+                );
+                let (cap_id, cap_name) = match resolution.capsule {
+                    Some(cap) => (Some(cap.id), Some(cap.name)),
+                    None if bare_mode => (Some("none".to_owned()), None),
+                    None => (None, None),
+                };
+                (composed, cap_id, cap_name)
+            };
         let parent_session_id = match (request.continue_session, parent.as_ref()) {
             (true, Some(parent)) => self.native_session_id(&parent.provider, &parent.task_ref)?,
             _ => None,
@@ -924,7 +962,7 @@ impl Store {
             &format!(
                 "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1,?2,?3,?4,?16,?5,?6,?7,?8,'QUEUED',\
                  'SUBMITTED',NULL,0,0,?9,?9,NULL,?9,NULL,NULL,NULL,NULL,NULL,NULL,?10,?11,?12,?13,\
-                 ?14,?15,NULL)"
+                 ?14,?15,NULL,?17,?18)"
             ),
             params![
                 task_ref,
@@ -943,6 +981,8 @@ impl Store {
                 i64::from(request.continue_session),
                 parent_session_id,
                 &self.host,
+                resolved_capsule_id,
+                resolved_capsule_name,
             ],
         );
         if let Err(error) = inserted {
@@ -964,6 +1004,8 @@ impl Store {
                 "continue_session": request.continue_session,
                 "parent_session_id": parent_session_id,
                 "auto_title": auto_title,
+                "capsule_id": resolved_capsule_id,
+                "capsule_name": resolved_capsule_name,
             }),
         )?;
         db(transaction.commit())?;
@@ -5016,6 +5058,7 @@ mod tests {
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         let exec_ref = "exe_retention_1";
@@ -5120,6 +5163,7 @@ mod tests {
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
 
@@ -5244,6 +5288,7 @@ value = 0.0
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&task.task_ref, "exe_gate_1").unwrap());
@@ -5342,6 +5387,7 @@ value = 0.0
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&t_result.task_ref, "exe_rec_result").unwrap());
@@ -5369,6 +5415,7 @@ value = 0.0
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&t_agy.task_ref, "exe_rec_agy").unwrap());
@@ -5412,6 +5459,7 @@ value = 0.0
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&t_interrupted.task_ref, "exe_rec_fail").unwrap());
@@ -5456,6 +5504,7 @@ value = 0.0
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&t1.task_ref, "exe_t1").unwrap());
@@ -5514,6 +5563,7 @@ value = 0.0
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: true,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&t2.task_ref, "exe_t2").unwrap());
@@ -5554,6 +5604,7 @@ value = 0.0
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: true,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&t3.task_ref, "exe_t3").unwrap());
@@ -5684,6 +5735,7 @@ value = 0.0
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.needs_auto_title(&untitled.task_ref).unwrap());
@@ -5711,6 +5763,7 @@ value = 0.0
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert_eq!(explicit.title, "Orion-MicroFM Stage 4");
@@ -5729,6 +5782,7 @@ value = 0.0
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert_eq!(child.title, "Stage 4 热路径推理库");

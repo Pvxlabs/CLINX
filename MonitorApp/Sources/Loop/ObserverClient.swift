@@ -62,6 +62,11 @@ public protocol ArchiveSyncServing: Sendable {
     func unarchiveTask(_ taskRef: String) async throws -> ArchiveListPage
 }
 
+/// Server-published Memory Capsule list (`GET /v1/capsules`).
+public protocol CapsuleServing: Sendable {
+    func fetchCapsules() async throws -> [MemoryCapsule]
+}
+
 /// Server-published desktop app releases. `latestAppRelease` answers `nil` when
 /// the Observer has no release (HTTP 404); download streams the signed zip to
 /// disk so it is not constrained by the 16 MiB JSON response bound.
@@ -533,7 +538,7 @@ enum ObserverHostChannel {
     }
 }
 
-public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServing,
+public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing, ActivityServing,
                             NetworkObservationServing, AppUpdateServing {
     private let baseURL: URL
     private let session: URLSession
@@ -1060,6 +1065,14 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, ActivityServin
         return page
     }
 
+    // MARK: - Memory Capsules
+
+    public func fetchCapsules() async throws -> [MemoryCapsule] {
+        let page: CapsuleListPage = try await get("v1/capsules")
+        guard page.schemaVersion == "1" else { throw MonitorError.incompatibleSchema }
+        return page.items
+    }
+
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {
         var query = filters.query
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -1207,7 +1220,7 @@ struct ManualObserverNode: Codable, Identifiable, Equatable, Sendable {
 
 /// Aggregates multiple independent unified-engine Observers (for example P620 + iMac)
 /// behind the existing single-observer protocols without altering the read-only contract.
-actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
+actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, CapsuleServing, ActivityServing,
                          NetworkObservationServing, AppUpdateServing {
     private let clients: [ObserverClient]
     private var taskOwners: [String: Int] = [:]
@@ -1445,6 +1458,70 @@ actor MultiNodeObserver: ObserverServing, ArchiveSyncServing, ActivityServing,
             throw firstError ?? MonitorError.invalidEndpoint
         }
         return try await archives()
+    }
+
+    // MARK: - Memory Capsules
+
+    func fetchCapsules() async throws -> [MemoryCapsule] {
+        var byID: [String: MemoryCapsule] = [:]
+        var succeeded = 0
+        var firstError: Error?
+        await withTaskGroup(of: Result<[MemoryCapsule], Error>.self) { group in
+            for client in clients {
+                group.addTask {
+                    do { return .success(try await client.fetchCapsules()) }
+                    catch { return .failure(error) }
+                }
+            }
+            for await outcome in group {
+                switch outcome {
+                case .success(let items):
+                    succeeded += 1
+                    for item in items {
+                        if let existing = byID[item.id] {
+                            let useCount = max(existing.useCount, item.useCount)
+                            let newer = item.updatedAt > existing.updatedAt ? item : existing
+                            byID[item.id] = MemoryCapsule(
+                                id: newer.id,
+                                name: newer.name,
+                                icon: newer.icon,
+                                origin: newer.origin,
+                                description: newer.description,
+                                repos: newer.repos,
+                                memoryProjects: newer.memoryProjects,
+                                mcps: newer.mcps,
+                                skillsAndRunbooks: newer.skillsAndRunbooks,
+                                routingHint: newer.routingHint,
+                                keywords: newer.keywords,
+                                useCount: useCount,
+                                updatedAt: newer.updatedAt
+                            )
+                        } else {
+                            byID[item.id] = item
+                        }
+                    }
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+            }
+        }
+        if succeeded == 0 {
+            throw firstError ?? MonitorError.invalidResponse
+        }
+        let builtinOrder = ["strategy-dev": 0, "loop-dev": 1, "infra-ops": 2]
+        return byID.values.sorted { a, b in
+            let aBuiltin = a.origin == .builtin
+            let bBuiltin = b.origin == .builtin
+            if aBuiltin != bBuiltin { return aBuiltin }
+            if aBuiltin, bBuiltin {
+                let ra = builtinOrder[a.id] ?? 99
+                let rb = builtinOrder[b.id] ?? 99
+                if ra != rb { return ra < rb }
+            }
+            if a.useCount != b.useCount { return a.useCount > b.useCount }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.id < b.id
+        }
     }
 
     func observations(filters: ObservationFilters, cursor: String?) async throws -> ObservationPage {

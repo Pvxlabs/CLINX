@@ -560,6 +560,9 @@ fn request(a: &Value, call: &Callback) -> Response {
     if path == "/v1/health" && query.is_empty() {
         return read(call, "store", "health", json!({}));
     }
+    if path == "/v1/capsules" && query.is_empty() {
+        return read(call, "store", "list_capsules", json!({}));
+    }
     if path == "/v1/tasks" {
         if !allowed(&query, &["state", "offset"])
             || !matches!(query.get("state").map(text), Some("active" | "recent"))

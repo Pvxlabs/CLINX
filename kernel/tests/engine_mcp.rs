@@ -179,6 +179,7 @@ fn parent_task_context_and_full_result_are_returned() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     store
@@ -309,6 +310,7 @@ fn continue_session_validates_parent_and_provider() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     assert_eq!(
@@ -372,6 +374,7 @@ fn continue_session_submits_without_upstream_header() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     assert!(store.claim(&parent.task_ref, "exe_parent").unwrap());
@@ -439,6 +442,7 @@ fn submit_queued(store: &Store, workspace: &str) -> String {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap()
         .task_ref
@@ -933,4 +937,96 @@ fn loop_exec_blocks_catastrophic_commands() {
             .unwrap_err(),
         "COMMAND_BLOCKED_CATASTROPHIC_RM"
     );
+}
+
+#[test]
+fn submit_task_forwards_capsule_id_isolates_memory_and_incubates_on_miss() {
+    let (dir, store, surface) = setup();
+    let mem_root = loop_decision_kernel::engine::memory::memory_root_for_db(store.path());
+    loop_decision_kernel::engine::memory::append_entry(
+        &mem_root,
+        Some("orion-hft"),
+        "research",
+        "p620",
+        Some("tsk_orion"),
+        "leadmm slippage alpha only",
+    )
+    .unwrap();
+    loop_decision_kernel::engine::memory::append_entry(
+        &mem_root,
+        Some("loop"),
+        "decisions",
+        "imac",
+        Some("tsk_loop"),
+        "ADR-007 Rust only",
+    )
+    .unwrap();
+
+    // 1. Explicit strategy-dev capsule includes orion-hft memory, excludes loop memory.
+    let strategy_ws = dir.path().join("orion-microfm");
+    std::fs::create_dir_all(&strategy_ws).unwrap();
+    let res = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({
+                "provider": "claude",
+                "workspace": strategy_ws.to_string_lossy(),
+                "prompt": "分析 leadmm 滑点特征",
+                "execution_mode": "stdio",
+                "capsule_id": "strategy-dev"
+            }),
+        )
+        .unwrap();
+    assert_eq!(res["capsule_id"], "strategy-dev");
+    assert_eq!(res["capsule_name"], "策略研发");
+    let row = store
+        .get_task(res["task_ref"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(row.effective_prompt.contains("leadmm slippage alpha only"));
+    assert!(!row.effective_prompt.contains("ADR-007 Rust only"));
+    assert!(row
+        .effective_prompt
+        .contains("[Active Memory Capsule: 策略研发]"));
+
+    // 2. Bare mode ("none") injects neither shared memory nor capsule block.
+    let bare = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({
+                "provider": "claude",
+                "workspace": strategy_ws.to_string_lossy(),
+                "prompt": "纯裸奔验证",
+                "execution_mode": "stdio",
+                "capsule_id": "none"
+            }),
+        )
+        .unwrap();
+    assert_eq!(bare["capsule_id"], "none");
+    assert!(bare["capsule_name"].is_null());
+    let bare_row = store
+        .get_task(bare["task_ref"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(bare_row.effective_prompt, "纯裸奔验证");
+
+    // 3. Auto mode on an unseen repo auto-incubates a fresh capsule.
+    let new_repo = dir.path().join("solar-grid-planner");
+    std::fs::create_dir_all(&new_repo).unwrap();
+    let auto = surface
+        .invoke(
+            "loop_submit_task",
+            &json!({
+                "provider": "claude",
+                "workspace": new_repo.to_string_lossy(),
+                "prompt": "Build photovoltaic battery optimizer",
+                "execution_mode": "stdio",
+                "capsule_id": "auto"
+            }),
+        )
+        .unwrap();
+    assert_eq!(auto["capsule_id"], "solar-grid-planner");
+    assert_eq!(auto["capsule_name"], "solar-grid-planner");
+    let cap_root = loop_decision_kernel::engine::capsules::capsules_root_for_db(store.path());
+    assert!(cap_root.join("solar-grid-planner.json").is_file());
 }

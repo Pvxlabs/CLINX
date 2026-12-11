@@ -359,6 +359,7 @@ impl Fixture {
                 execution_mode: mode.map(str::to_owned),
                 tmux_tag: tag.map(str::to_owned),
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap()
     }
@@ -376,6 +377,7 @@ impl Fixture {
                 execution_mode: None,
                 tmux_tag: tag.map(str::to_owned),
                 continue_session: true,
+                capsule_id: None,
             })
             .unwrap()
     }
@@ -523,6 +525,7 @@ fn execution_mode_defaults_route_both_providers_to_tmux() {
             execution_mode: Some("batch".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap_err();
     assert_eq!(invalid, "EXECUTION_MODE_INVALID");
@@ -547,6 +550,7 @@ fn execution_mode_defaults_route_both_providers_to_tmux() {
             execution_mode: Some("tmux".into()),
             tmux_tag: Some("demo-1".into()),
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap_err();
     assert_eq!(duplicate, "TMUX_SESSION_CONFLICT");

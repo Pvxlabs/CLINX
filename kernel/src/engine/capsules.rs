@@ -1,0 +1,1311 @@
+//! Domain-scoped Memory Capsules (`~/.local/share/loop/capsules/<id>.json`).
+//!
+//! Each capsule isolates shared Markdown memory recall (`memory_projects`),
+//! repository pointers (`repos`), preferred MCPs (`mcps`), domain
+//! skills/runbooks (`skills_and_runbooks`), and routing hints (`routing_hint`)
+//! so unrelated projects never bleed into a task's prompt context.
+//!
+//! Design invariants:
+//! - Single human-readable JSON file per capsule under `<capsules_root>/<id>.json`.
+//! - Three built-in presets (`strategy-dev`, `loop-dev`, `infra-ops`) are seeded
+//!   on demand when absent; existing user edits on disk are never overwritten.
+//! - Auto resolution (`auto` / `None`) uses System 1 JEV (when enabled and
+//!   configured) with deterministic keyword + workspace heuristics, and
+//!   auto-incubates a fresh `origin = "auto"` capsule on domain miss so new
+//!   repos/domains never pollute existing capsules.
+
+use crate::engine::{
+    Result, model, repo_steward,
+    supervisor::{
+        SupervisorConfig,
+        jev::{JevAnswer, JevClient, JevQuestion},
+    },
+    workspace_memory::{self, WorkspaceMemoryRow},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+const JEV_MATCH_CONFIDENCE: f64 = 0.65;
+const HEURISTIC_MATCH_THRESHOLD: usize = 30;
+const NEW_DOMAIN_CHOICE: &str = "__new_domain__";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapsuleOrigin {
+    Builtin,
+    Auto,
+    Custom,
+}
+
+impl CapsuleOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Auto => "auto",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryCapsule {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub origin: CapsuleOrigin,
+    pub description: String,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub memory_projects: Vec<String>,
+    #[serde(default)]
+    pub mcps: Vec<String>,
+    #[serde(default)]
+    pub skills_and_runbooks: Vec<String>,
+    #[serde(default)]
+    pub routing_hint: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub use_count: u64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CapsuleResolution {
+    pub mode: String,
+    pub capsule: Option<MemoryCapsule>,
+    pub confidence: f64,
+    pub reason: String,
+}
+
+/// Resolve the capsules directory colocated with a specific `engine.sqlite3`
+/// path (respecting `LOOP_CAPSULES_DIR` and `LOOP_MEMORY_DIR` overrides).
+pub fn capsules_root_for_db(db_path: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os("LOOP_CAPSULES_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    if let Some(mem_custom) = std::env::var_os("LOOP_MEMORY_DIR").filter(|v| !v.is_empty()) {
+        let mem_path = PathBuf::from(mem_custom);
+        if let Some(parent) = mem_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            return parent.join("capsules");
+        }
+    }
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        return parent.join("capsules");
+    }
+    capsules_root()
+}
+
+/// Default capsules directory (`~/.local/share/loop/capsules`).
+pub fn capsules_root() -> PathBuf {
+    if let Some(custom) = std::env::var_os("LOOP_CAPSULES_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    if let Some(mem_custom) = std::env::var_os("LOOP_MEMORY_DIR").filter(|v| !v.is_empty()) {
+        let mem_path = PathBuf::from(mem_custom);
+        if let Some(parent) = mem_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            return parent.join("capsules");
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("loop/capsules");
+    }
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share/loop/capsules"))
+        .unwrap_or_else(|| std::env::temp_dir().join("loop-capsules"))
+}
+
+/// Derive the sibling capsules directory for a given memory root directory.
+pub fn capsules_root_for_memory_root(memory_root: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os("LOOP_CAPSULES_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+    memory_root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("capsules"))
+        .unwrap_or_else(capsules_root)
+}
+
+/// Built-in preset definitions in canonical display order.
+pub fn builtin_capsules() -> Vec<MemoryCapsule> {
+    let ts = model::now();
+    vec![
+        MemoryCapsule {
+            id: "strategy-dev".to_owned(),
+            name: "策略研发".to_owned(),
+            icon: "chart.line.uptrend.xyaxis".to_owned(),
+            origin: CapsuleOrigin::Builtin,
+            description: "量化策略研究、ORION/microfm 建模、回测与特征工程".to_owned(),
+            repos: vec!["ORION".to_owned(), "orion-microfm".to_owned()],
+            memory_projects: vec![
+                "orion".to_owned(),
+                "orion-hft".to_owned(),
+                "orion-microfm".to_owned(),
+                "regime_x".to_owned(),
+            ],
+            mcps: vec!["orion-hft".to_owned()],
+            skills_and_runbooks: vec![
+                "服务器 Runbook：长耗时（>30s）回测、hft-replay/orion-sim、训练统一走 loop-job / loop-exp，禁止手工轮询与散落状态文件".to_owned(),
+                "RAW 数据调用与展开：按统一数据契约读取与展开原始逐笔/订单簿 RAW 数据".to_owned(),
+                "交易所标的分类：严格区分交易所与合约/现货标的分组、费率及滑点假设".to_owned(),
+                "训练数据类型与零样本防过拟合门禁：校验训练数据类型、样本内外时间切分与零样本防过拟合门禁（PASS / MARGINAL / NO_GO）".to_owned(),
+            ],
+            routing_hint: "复杂策略建模与零样本评估优先高推理档位（Neon / Carbon high），长耗时回测走 loop-job".to_owned(),
+            keywords: vec![
+                "orion".to_owned(),
+                "orion-hft".to_owned(),
+                "orion-microfm".to_owned(),
+                "microfm".to_owned(),
+                "regime_x".to_owned(),
+                "strategy".to_owned(),
+                "backtest".to_owned(),
+                "hft-replay".to_owned(),
+                "orion-sim".to_owned(),
+                "leadmm".to_owned(),
+                "alpha".to_owned(),
+                "策略".to_owned(),
+                "回测".to_owned(),
+                "因子".to_owned(),
+                "特征".to_owned(),
+                "滑点".to_owned(),
+                "零样本".to_owned(),
+                "过拟合".to_owned(),
+                "标的".to_owned(),
+            ],
+            use_count: 0,
+            updated_at: ts.clone(),
+        },
+        MemoryCapsule {
+            id: "loop-dev".to_owned(),
+            name: "Loop 开发".to_owned(),
+            icon: "arrow.triangle.2.circlepath".to_owned(),
+            origin: CapsuleOrigin::Builtin,
+            description: "LOOP 引擎 Rust 内核、macOS SwiftUI 客户端与多 Agent 协作开发".to_owned(),
+            repos: vec!["loop".to_owned()],
+            memory_projects: vec!["loop".to_owned()],
+            mcps: vec![
+                "github".to_owned(),
+                "imac-loop".to_owned(),
+                "loop".to_owned(),
+            ],
+            skills_and_runbooks: vec![
+                "Linear 极简 UI：MonitorApp 严格遵循 DesignTokens.swift 与 Linear 极简美学，零冗余副标题与花哨卡片".to_owned(),
+                "ADR-007 纯 Rust 后端：Rust 为唯一后端运行时与状态权威，Swift 仅负责 macOS UI，禁止新增 Python 运行时或业务逻辑；新增模块须更新 architecture/source-policy.json 并跑 loop-source-audit --check-project".to_owned(),
+                "Repo Steward 与 FACTS.md：直接信赖根目录 FACTS.md，禁止私建临时 git worktree；FACTS.md 仅由 Repo Steward 自动原地覆写（<=60行）".to_owned(),
+                "Gemini Desktop 协作契约与模型路由：遵循 L0 DeepSeek Flash -> L1 Hydrogen -> L2 Neon -> L3 Carbon 路由与 loop-mcp 工具契约".to_owned(),
+            ],
+            routing_hint: "Rust 内核与 SwiftUI UI 按改动范围路由 Hydrogen / Neon / Carbon，保持既有 Store/Projection 契约".to_owned(),
+            keywords: vec![
+                "loop".to_owned(),
+                "loop-engine".to_owned(),
+                "loop-mcp".to_owned(),
+                "loop-supervisor".to_owned(),
+                "monitorapp".to_owned(),
+                "swiftui".to_owned(),
+                "adr-007".to_owned(),
+                "repo_steward".to_owned(),
+                "facts.md".to_owned(),
+                "source-policy".to_owned(),
+                "composer".to_owned(),
+                "observer".to_owned(),
+                "capsule".to_owned(),
+                "记忆体".to_owned(),
+                "胶囊".to_owned(),
+            ],
+            use_count: 0,
+            updated_at: ts.clone(),
+        },
+        MemoryCapsule {
+            id: "infra-ops".to_owned(),
+            name: "数据与运维".to_owned(),
+            icon: "server.rack".to_owned(),
+            origin: CapsuleOrigin::Builtin,
+            description: "多节点基础设施拓扑、行情录制、存储同步与运维巡检".to_owned(),
+            repos: vec!["orion-mkt-recorder".to_owned(), "infra".to_owned()],
+            memory_projects: vec![
+                "imac".to_owned(),
+                "p620".to_owned(),
+                "orion-mkt-recorder".to_owned(),
+                "infra".to_owned(),
+            ],
+            mcps: vec!["imac-loop".to_owned(), "loop".to_owned()],
+            skills_and_runbooks: vec![
+                "iMac / Air / P620 / 东京 / GCP 拓扑：P620 为主算力与记忆 Hub，iMac 为主开发与客户端，Air 为便携节点，东京/GCP 为远端行情与执行节点".to_owned(),
+                "/cold 与 /hot 盘同步清理 Runbook：历史大文件归档走 /cold，热数据与缓存关注 /hot 与 /work/cache 配额，清理前确认归档完整且无进程占用".to_owned(),
+            ],
+            routing_hint: "常规巡检与只读诊断优先 L0/L1（DeepSeek Flash / Hydrogen），生产配置或跨机同步变更须审慎校验".to_owned(),
+            keywords: vec![
+                "imac".to_owned(),
+                "p620".to_owned(),
+                "air".to_owned(),
+                "gcp".to_owned(),
+                "tokyo".to_owned(),
+                "orion-mkt-recorder".to_owned(),
+                "recorder".to_owned(),
+                "infra".to_owned(),
+                "tailscale".to_owned(),
+                "systemd".to_owned(),
+                "launchd".to_owned(),
+                "/cold".to_owned(),
+                "/hot".to_owned(),
+                "东京".to_owned(),
+                "运维".to_owned(),
+                "磁盘".to_owned(),
+                "巡检".to_owned(),
+                "录制".to_owned(),
+            ],
+            use_count: 0,
+            updated_at: ts,
+        },
+    ]
+}
+
+/// Seed missing built-in presets into `root/<id>.json` without overwriting
+/// existing files, then return all capsules in canonical display order.
+pub fn ensure_builtin_capsules(root: &Path) -> Result<Vec<MemoryCapsule>> {
+    fs::create_dir_all(root).map_err(|e| format!("CAPSULE_DIR_CREATE:{e}"))?;
+    let _ = fs::set_permissions(root, fs::Permissions::from_mode(0o700));
+    for preset in builtin_capsules() {
+        let path = capsule_file_path(root, &preset.id);
+        if !path.exists() {
+            save_capsule(root, &preset)?;
+        }
+    }
+    list_capsules(root)
+}
+
+/// Read all valid `<root>/<id>.json` files without creating missing builtins.
+/// If `root` does not exist yet, callers needing presets should call
+/// `ensure_builtin_capsules` first.
+pub fn list_capsules(root: &Path) -> Result<Vec<MemoryCapsule>> {
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    let entries = fs::read_dir(root).map_err(|e| format!("CAPSULE_DIR_READ:{e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut cap) = serde_json::from_str::<MemoryCapsule>(&raw) else {
+            continue;
+        };
+        if cap.id.trim().is_empty() {
+            continue;
+        }
+        cap.id = sanitize_capsule_slug(&cap.id);
+        if cap.id.is_empty() {
+            continue;
+        }
+        items.push(cap);
+    }
+    sort_capsules(&mut items);
+    Ok(items)
+}
+
+/// Ensure builtins exist and return a `/v1/capsules` HTTP envelope.
+pub fn list_capsules_page(root: &Path) -> Result<serde_json::Value> {
+    let items = ensure_builtin_capsules(root)?;
+    Ok(json!({
+        "schema_version": "1",
+        "items": items,
+    }))
+}
+
+pub fn load_capsule(root: &Path, id: &str) -> Result<Option<MemoryCapsule>> {
+    let slug = sanitize_capsule_slug(id);
+    if slug.is_empty() {
+        return Ok(None);
+    }
+    let path = capsule_file_path(root, &slug);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("CAPSULE_READ:{e}"))?;
+    let cap: MemoryCapsule =
+        serde_json::from_str(&raw).map_err(|e| format!("CAPSULE_DECODE:{e}"))?;
+    Ok(Some(cap))
+}
+
+pub fn save_capsule(root: &Path, capsule: &MemoryCapsule) -> Result<PathBuf> {
+    let slug = sanitize_capsule_slug(&capsule.id);
+    if slug.is_empty() {
+        return Err("CAPSULE_ID_INVALID".into());
+    }
+    let mut normalized = capsule.clone();
+    normalized.id = slug.clone();
+    if normalized.updated_at.trim().is_empty() {
+        normalized.updated_at = model::now();
+    }
+    let path = capsule_file_path(root, &slug);
+    let json =
+        serde_json::to_string_pretty(&normalized).map_err(|e| format!("CAPSULE_ENCODE:{e}"))?;
+    write_atomic(&path, &format!("{json}\n"))?;
+    Ok(path)
+}
+
+fn capsule_file_path(root: &Path, id: &str) -> PathBuf {
+    root.join(format!("{id}.json"))
+}
+
+fn sort_capsules(items: &mut Vec<MemoryCapsule>) {
+    let builtin_rank = |id: &str| -> usize {
+        match id {
+            "strategy-dev" => 0,
+            "loop-dev" => 1,
+            "infra-ops" => 2,
+            _ => 3,
+        }
+    };
+    items.sort_by(|a, b| {
+        let oa = matches!(a.origin, CapsuleOrigin::Builtin);
+        let ob = matches!(b.origin, CapsuleOrigin::Builtin);
+        ob.cmp(&oa)
+            .then_with(|| builtin_rank(&a.id).cmp(&builtin_rank(&b.id)))
+            .then_with(|| b.use_count.cmp(&a.use_count))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Sanitize a candidate string into a safe lowercase kebab-case slug (`[a-z0-9-]`).
+pub fn sanitize_capsule_slug(raw: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+/// Resolve the active Memory Capsule for a fresh prompt + workspace.
+///
+/// - `capsule_id == Some("none")`: bare mode (no capsule bound).
+/// - `capsule_id == Some(explicit_id)`: load that capsule and bump `use_count`.
+/// - `capsule_id == None | Some("auto")`: score existing capsules using JEV
+///   (when `allow_jev` and API key are available) with deterministic keyword +
+///   workspace heuristics; on miss, auto-incubate a fresh `origin = "auto"`
+///   capsule on disk so new domains never pollute existing ones.
+pub fn resolve_capsule_for_prompt(
+    capsules_root: &Path,
+    capsule_id: Option<&str>,
+    prompt: &str,
+    workspace: Option<&Path>,
+    allow_jev: bool,
+) -> Result<CapsuleResolution> {
+    let capsules = ensure_builtin_capsules(capsules_root)?;
+    let requested = capsule_id.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(req) = requested {
+        if req.eq_ignore_ascii_case("none") {
+            return Ok(CapsuleResolution {
+                mode: "none".to_owned(),
+                capsule: None,
+                confidence: 1.0,
+                reason: "caller selected bare mode (none)".to_owned(),
+            });
+        }
+        if !req.eq_ignore_ascii_case("auto") {
+            let slug = sanitize_capsule_slug(req);
+            let matched = capsules
+                .into_iter()
+                .find(|c| c.id == slug || c.id.eq_ignore_ascii_case(req))
+                .ok_or_else(|| "CAPSULE_NOT_FOUND".to_owned())?;
+            let updated = bump_capsule_usage(capsules_root, matched)?;
+            return Ok(CapsuleResolution {
+                mode: "explicit".to_owned(),
+                capsule: Some(updated),
+                confidence: 1.0,
+                reason: format!("explicit capsule '{req}'"),
+            });
+        }
+    }
+
+    // Auto mode: first evaluate deterministic workspace + keyword scores so we
+    // understand whether `workspace` is an already-known repo or a brand-new one.
+    let heuristic = best_heuristic_match(&capsules, prompt, workspace);
+
+    // Strong workspace repo match or high-confidence heuristic hit can also be
+    // cross-checked with JEV when enabled; when JEV is available, let JEV make
+    // the primary classification unless workspace explicitly belongs to a known repo.
+    let ws_is_concrete_unknown_repo = is_concrete_unknown_repo(workspace, &capsules);
+
+    if allow_jev {
+        let cfg = SupervisorConfig::load();
+        if let Some(key) = cfg.typesafe_api_key.filter(|k| !k.trim().is_empty()) {
+            let client = JevClient::new(key).with_model(cfg.jev_model);
+            if let Ok(Some(decision)) =
+                route_capsule_with_jev(&client, &capsules, prompt, workspace)
+            {
+                match decision {
+                    JevCapsuleChoice::Existing {
+                        capsule,
+                        confidence,
+                        elapsed_ms,
+                    } => {
+                        // Guard against JEV shoehorning a brand-new repository into an old capsule.
+                        if !ws_is_concrete_unknown_repo || heuristic.is_some() {
+                            let updated = bump_capsule_usage(capsules_root, capsule)?;
+                            return Ok(CapsuleResolution {
+                                mode: "jev_matched".to_owned(),
+                                capsule: Some(updated),
+                                confidence,
+                                reason: format!(
+                                    "JEV matched capsule (confidence={confidence:.2}, {elapsed_ms}ms)"
+                                ),
+                            });
+                        }
+                    }
+                    JevCapsuleChoice::NewDomain {
+                        confidence,
+                        elapsed_ms,
+                    } => {
+                        if let Some((best, score)) = heuristic
+                            && score >= HEURISTIC_MATCH_THRESHOLD + 25
+                            && !ws_is_concrete_unknown_repo
+                        {
+                            let updated = bump_capsule_usage(capsules_root, best)?;
+                            return Ok(CapsuleResolution {
+                                mode: "heuristic_matched".to_owned(),
+                                capsule: Some(updated),
+                                confidence: ((score as f64) / 100.0).min(0.99),
+                                reason: format!(
+                                    "strong heuristic override over JEV new_domain (score={score})"
+                                ),
+                            });
+                        }
+                        let incubated =
+                            incubate_capsule(capsules_root, &capsules, prompt, workspace)?;
+                        return Ok(CapsuleResolution {
+                            mode: "auto_incubated".to_owned(),
+                            capsule: Some(incubated),
+                            confidence,
+                            reason: format!(
+                                "JEV detected new domain (confidence={confidence:.2}, {elapsed_ms}ms); incubated fresh capsule"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((best, score)) = heuristic
+        && (!ws_is_concrete_unknown_repo || score >= HEURISTIC_MATCH_THRESHOLD + 40)
+    {
+        let confidence = ((score as f64) / 100.0).clamp(0.6, 0.99);
+        let updated = bump_capsule_usage(capsules_root, best)?;
+        return Ok(CapsuleResolution {
+            mode: "heuristic_matched".to_owned(),
+            capsule: Some(updated),
+            confidence,
+            reason: format!("matched capsule heuristics (score={score})"),
+        });
+    }
+
+    // Miss on all existing capsules -> auto-incubate a clean domain capsule.
+    let incubated = incubate_capsule(capsules_root, &capsules, prompt, workspace)?;
+    Ok(CapsuleResolution {
+        mode: "auto_incubated".to_owned(),
+        capsule: Some(incubated),
+        confidence: 1.0,
+        reason: "no existing capsule matched; auto-incubated fresh domain capsule".to_owned(),
+    })
+}
+
+fn bump_capsule_usage(capsules_root: &Path, mut cap: MemoryCapsule) -> Result<MemoryCapsule> {
+    cap.use_count = cap.use_count.saturating_add(1);
+    cap.updated_at = model::now();
+    save_capsule(capsules_root, &cap)?;
+    Ok(cap)
+}
+
+enum JevCapsuleChoice {
+    Existing {
+        capsule: MemoryCapsule,
+        confidence: f64,
+        elapsed_ms: u64,
+    },
+    NewDomain {
+        confidence: f64,
+        elapsed_ms: u64,
+    },
+}
+
+fn route_capsule_with_jev(
+    client: &JevClient,
+    capsules: &[MemoryCapsule],
+    prompt: &str,
+    workspace: Option<&Path>,
+) -> Result<Option<JevCapsuleChoice>> {
+    let mut criteria = BTreeMap::new();
+    let mut by_key: BTreeMap<String, MemoryCapsule> = BTreeMap::new();
+
+    criteria.insert(
+        NEW_DOMAIN_CHOICE.to_owned(),
+        json!(
+            "None of the existing capsules fit well: the prompt or workspace introduces a brand-new repository, project, or distinct technical domain that should get its own isolated memory capsule."
+        ),
+    );
+
+    for cap in capsules.iter().take(24) {
+        let desc = format!(
+            "{} ({}). Repos: [{}]. Memory projects: [{}]. Keywords: [{}].",
+            cap.name,
+            cap.description,
+            cap.repos.join(", "),
+            cap.memory_projects.join(", "),
+            cap.keywords
+                .iter()
+                .take(12)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        criteria.insert(cap.id.clone(), json!(desc));
+        by_key.insert(cap.id.clone(), cap.clone());
+    }
+
+    let mut questions = BTreeMap::new();
+    questions.insert(
+        "capsule_id".to_owned(),
+        JevQuestion::Choice {
+            instructions: json!(
+                "Select the best Memory Capsule for this task based on its prompt and workspace, or choose __new_domain__ if it does not clearly belong to any existing capsule."
+            ),
+            criteria,
+        },
+    );
+
+    let ws_display = workspace
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ws_name = workspace
+        .filter(|p| !is_node_root_path(p))
+        .map(model::project_name)
+        .unwrap_or_default();
+    let state = json!({
+        "prompt": prompt.chars().take(1200).collect::<String>(),
+        "workspace": ws_display,
+        "repo_name": ws_name,
+    });
+    let resp = client.evaluate(state, questions)?;
+    Ok(interpret_jev_capsule_response(&resp, &by_key))
+}
+
+fn interpret_jev_capsule_response(
+    resp: &crate::engine::supervisor::jev::JevResponse,
+    by_key: &BTreeMap<String, MemoryCapsule>,
+) -> Option<JevCapsuleChoice> {
+    let Some(JevAnswer::Choice {
+        choice, confidence, ..
+    }) = resp.answers.get("capsule_id")
+    else {
+        return None;
+    };
+    if choice == NEW_DOMAIN_CHOICE {
+        return Some(JevCapsuleChoice::NewDomain {
+            confidence: *confidence,
+            elapsed_ms: resp.elapsed_ms,
+        });
+    }
+    if *confidence >= JEV_MATCH_CONFIDENCE
+        && let Some(cap) = by_key.get(choice)
+    {
+        return Some(JevCapsuleChoice::Existing {
+            capsule: cap.clone(),
+            confidence: *confidence,
+            elapsed_ms: resp.elapsed_ms,
+        });
+    }
+    if *confidence < JEV_MATCH_CONFIDENCE {
+        return Some(JevCapsuleChoice::NewDomain {
+            confidence: *confidence,
+            elapsed_ms: resp.elapsed_ms,
+        });
+    }
+    None
+}
+
+fn is_node_root_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    workspace_memory::is_node_root(&raw) || raw == "/"
+}
+
+fn workspace_repo_name(workspace: Option<&Path>) -> Option<String> {
+    let ws = workspace?;
+    if is_node_root_path(ws) {
+        return None;
+    }
+    let name = model::project_name(ws);
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn matches_repo_entry(entry: &str, repo_name: &str, workspace_str: &str) -> bool {
+    let clean = entry.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    if clean.eq_ignore_ascii_case(repo_name) {
+        return true;
+    }
+    if !workspace_str.is_empty()
+        && (workspace_str.eq_ignore_ascii_case(clean)
+            || workspace_str
+                .to_ascii_lowercase()
+                .ends_with(&format!("/{}", clean.to_ascii_lowercase())))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_concrete_unknown_repo(workspace: Option<&Path>, capsules: &[MemoryCapsule]) -> bool {
+    let Some(ws) = workspace else {
+        return false;
+    };
+    let Some(repo_name) = workspace_repo_name(Some(ws)) else {
+        return false;
+    };
+    let ws_str = ws.to_string_lossy();
+    !capsules.iter().any(|cap| {
+        cap.repos
+            .iter()
+            .chain(cap.memory_projects.iter())
+            .any(|r| matches_repo_entry(r, &repo_name, &ws_str))
+    })
+}
+
+fn best_heuristic_match(
+    capsules: &[MemoryCapsule],
+    prompt: &str,
+    workspace: Option<&Path>,
+) -> Option<(MemoryCapsule, usize)> {
+    let lower_prompt = prompt.to_ascii_lowercase();
+    let repo_name = workspace_repo_name(workspace);
+    let ws_str = workspace
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tokens: BTreeSet<String> = workspace_memory::extract_keywords(prompt)
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+
+    let mut best: Option<(MemoryCapsule, usize)> = None;
+    for cap in capsules {
+        let mut score = 0usize;
+        if let Some(ref rn) = repo_name
+            && cap
+                .repos
+                .iter()
+                .chain(cap.memory_projects.iter())
+                .any(|entry| matches_repo_entry(entry, rn, &ws_str))
+        {
+            score += 70;
+        }
+        if !cap.name.is_empty() && lower_prompt.contains(&cap.name.to_ascii_lowercase()) {
+            score += 35;
+        }
+        let mut kw_hits = 0usize;
+        for kw in &cap.keywords {
+            let k = kw.trim().to_ascii_lowercase();
+            if k.is_empty() {
+                continue;
+            }
+            let matched = if k.is_ascii() && k.len() <= 4 && !k.starts_with('/') {
+                tokens.contains(&k)
+            } else {
+                tokens.contains(&k) || lower_prompt.contains(&k)
+            };
+            if matched {
+                kw_hits += 1;
+            }
+        }
+        for repo in &cap.repos {
+            let r = repo.trim().to_ascii_lowercase();
+            if !r.is_empty() && (tokens.contains(&r) || lower_prompt.contains(&r)) {
+                kw_hits += 2;
+            }
+        }
+        score += kw_hits * 15;
+
+        if score >= HEURISTIC_MATCH_THRESHOLD {
+            let replace = match &best {
+                None => true,
+                Some((prev_cap, prev_score)) => {
+                    score > *prev_score
+                        || (score == *prev_score && cap.use_count > prev_cap.use_count)
+                }
+            };
+            if replace {
+                best = Some((cap.clone(), score));
+            }
+        }
+    }
+    best
+}
+
+/// Auto-incubate a fresh `origin = "auto"` capsule for a previously unseen
+/// repository or domain, persisting `<capsules_root>/<slug>.json`.
+fn incubate_capsule(
+    capsules_root: &Path,
+    existing: &[MemoryCapsule],
+    prompt: &str,
+    workspace: Option<&Path>,
+) -> Result<MemoryCapsule> {
+    let (base_slug, display_name, repos, mem_projects, keywords) =
+        derive_auto_capsule_identity(prompt, workspace);
+
+    let existing_ids: BTreeSet<&str> = existing.iter().map(|c| c.id.as_str()).collect();
+    let slug = if !existing_ids.contains(base_slug.as_str()) {
+        base_slug
+    } else {
+        // Collision with an unrelated existing capsule slug: disambiguate cleanly.
+        let suffix = &model::sha(prompt.as_bytes())[..4];
+        let candidate = sanitize_capsule_slug(&format!("{base_slug}-{suffix}"));
+        if candidate.is_empty() {
+            format!("auto-{suffix}")
+        } else {
+            candidate
+        }
+    };
+
+    let capsule = MemoryCapsule {
+        id: slug.clone(),
+        name: display_name.clone(),
+        icon: "sparkles".to_owned(),
+        origin: CapsuleOrigin::Auto,
+        description: format!("自动孵化的领域记忆体：{}", display_name),
+        repos,
+        memory_projects: mem_projects,
+        mcps: Vec::new(),
+        skills_and_runbooks: Vec::new(),
+        routing_hint: String::new(),
+        keywords,
+        use_count: 1,
+        updated_at: model::now(),
+    };
+    save_capsule(capsules_root, &capsule)?;
+    Ok(capsule)
+}
+
+fn derive_auto_capsule_identity(
+    prompt: &str,
+    workspace: Option<&Path>,
+) -> (String, String, Vec<String>, Vec<String>, Vec<String>) {
+    let extracted = workspace_memory::extract_keywords(prompt);
+
+    if let Some(repo_name) = workspace_repo_name(workspace) {
+        let mut slug = sanitize_capsule_slug(&repo_name);
+        if slug.is_empty() {
+            let short = &model::sha(repo_name.as_bytes())[..6];
+            slug = format!("repo-{short}");
+        }
+        let proj_key = crate::engine::memory::sanitize_project(&repo_name);
+        let mut keywords = vec![repo_name.to_ascii_lowercase()];
+        for kw in extracted.into_iter().take(10) {
+            let low = kw.to_ascii_lowercase();
+            if !keywords.contains(&low) {
+                keywords.push(low);
+            }
+        }
+        return (
+            slug,
+            repo_name.clone(),
+            vec![repo_name],
+            vec![proj_key],
+            keywords,
+        );
+    }
+
+    // Node-root / workspace-less prompt: derive a crisp domain name and slug.
+    let ascii_terms: Vec<String> = extracted
+        .iter()
+        .filter(|t| t.is_ascii() && t.len() >= 3)
+        .take(2)
+        .cloned()
+        .collect();
+    let mut slug = if !ascii_terms.is_empty() {
+        sanitize_capsule_slug(&ascii_terms.join("-"))
+    } else {
+        String::new()
+    };
+    if slug.is_empty() {
+        let short = &model::sha(prompt.as_bytes())[..6];
+        slug = format!("domain-{short}");
+    }
+
+    let display_name = derive_short_domain_name(prompt, &ascii_terms, &slug);
+    let keywords: Vec<String> = extracted
+        .into_iter()
+        .map(|k| k.to_ascii_lowercase())
+        .take(12)
+        .collect();
+    let mem_proj = crate::engine::memory::sanitize_project(&slug);
+    (slug, display_name, Vec::new(), vec![mem_proj], keywords)
+}
+
+fn derive_short_domain_name(prompt: &str, ascii_terms: &[String], fallback_slug: &str) -> String {
+    let first_line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let cleaned = first_line
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '-' | '>' | '`'))
+        .trim();
+    if !cleaned.is_empty() {
+        let short: String = cleaned.chars().take(16).collect();
+        let trimmed = short.trim().to_owned();
+        if trimmed.chars().count() >= 2 {
+            return trimmed;
+        }
+    }
+    if !ascii_terms.is_empty() {
+        return ascii_terms.join(" ");
+    }
+    fallback_slug.to_owned()
+}
+
+/// Format `[Active Memory Capsule: <name>]` block for fresh prompt injection.
+///
+/// Primary repository automatically references/attaches `FACTS.md`; secondary
+/// associated repositories list their path pointers (and `FACTS.md` pointer when
+/// discoverable on disk).
+pub fn render_capsule_block(
+    capsule: &MemoryCapsule,
+    current_workspace: Option<&Path>,
+    known_workspaces: &[WorkspaceMemoryRow],
+    current_workspace_has_facts: bool,
+) -> String {
+    let mut lines = vec![format!("[Active Memory Capsule: {}]", capsule.name)];
+    lines.push(format!(
+        "- Capsule: {} ({}) — {}",
+        capsule.id,
+        capsule.origin.as_str(),
+        capsule.description
+    ));
+
+    let cur_repo_name = current_workspace.map(model::project_name);
+    let mut primary_facts_attached = false;
+
+    for (idx, repo) in capsule.repos.iter().enumerate() {
+        let resolved_path = resolve_repo_path(repo, current_workspace, known_workspaces);
+        let is_current = cur_repo_name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case(repo))
+            || resolved_path
+                .as_ref()
+                .zip(current_workspace)
+                .is_some_and(|(rp, cw)| rp == cw);
+        let is_primary = is_current || (idx == 0 && !primary_facts_attached);
+
+        if is_primary {
+            primary_facts_attached = true;
+            if is_current && current_workspace_has_facts {
+                let path_note = resolved_path
+                    .as_ref()
+                    .map(|p| format!(" ({})", p.display()))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "- Primary Repo: {repo}{path_note} — FACTS.md loaded in [Live Repo Facts (FACTS.md)]"
+                ));
+            } else if let Some(ref path) = resolved_path {
+                if let Some(facts) = repo_steward::read_live_repo_facts(path) {
+                    let facts_file = path.join("FACTS.md");
+                    lines.push(format!(
+                        "- Primary Repo: {repo} ({}) — FACTS.md attached below:",
+                        facts_file.display()
+                    ));
+                    for fl in facts.lines().take(24) {
+                        lines.push(format!("  {fl}"));
+                    }
+                } else {
+                    lines.push(format!("- Primary Repo: {repo} -> {}", path.display()));
+                }
+            } else {
+                lines.push(format!("- Primary Repo: {repo}"));
+            }
+        } else if let Some(ref path) = resolved_path {
+            let facts_file = path.join("FACTS.md");
+            if facts_file.is_file() {
+                lines.push(format!(
+                    "- Linked Repo: {repo} -> {} (FACTS: {})",
+                    path.display(),
+                    facts_file.display()
+                ));
+            } else {
+                lines.push(format!("- Linked Repo: {repo} -> {}", path.display()));
+            }
+        } else {
+            lines.push(format!("- Linked Repo: {repo}"));
+        }
+    }
+
+    if !capsule.memory_projects.is_empty() {
+        lines.push(format!(
+            "- Memory Scope (whitelist): {}",
+            capsule.memory_projects.join(", ")
+        ));
+    } else {
+        lines.push("- Memory Scope (whitelist): (isolated empty)".to_owned());
+    }
+
+    if !capsule.mcps.is_empty() {
+        lines.push(format!("- MCP Whitelist: {}", capsule.mcps.join(", ")));
+    }
+
+    for skill in &capsule.skills_and_runbooks {
+        let clean = skill.trim();
+        if !clean.is_empty() {
+            lines.push(format!("- Skill/Runbook: {clean}"));
+        }
+    }
+
+    if !capsule.routing_hint.trim().is_empty() {
+        lines.push(format!("- Routing Hint: {}", capsule.routing_hint.trim()));
+    }
+
+    lines.join("\n")
+}
+
+fn resolve_repo_path(
+    repo: &str,
+    current_workspace: Option<&Path>,
+    known_workspaces: &[WorkspaceMemoryRow],
+) -> Option<PathBuf> {
+    let trimmed = repo.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let as_path = Path::new(trimmed);
+    if as_path.is_absolute() && as_path.is_dir() {
+        return Some(as_path.to_path_buf());
+    }
+    if let Some(ws) = current_workspace
+        && model::project_name(ws).eq_ignore_ascii_case(trimmed)
+        && ws.is_dir()
+    {
+        return Some(ws.to_path_buf());
+    }
+    if let Some(found) = known_workspaces
+        .iter()
+        .find(|row| row.name.eq_ignore_ascii_case(trimmed))
+    {
+        let p = PathBuf::from(&found.workspace);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    for root in workspace_memory::default_scan_roots() {
+        let candidate = root.join(trimmed);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        // Case-insensitive directory match under standard scan roots.
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(trimmed))
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Collect local `<id>.json` capsule files as `{ "<id>.json": "<content>" }` for peer sync.
+pub fn collect_local_capsules(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(entries) = fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !name.starts_with('.')
+            && let Ok(content) = fs::read_to_string(&path)
+        {
+            out.insert(name.to_owned(), content);
+        }
+    }
+    out
+}
+
+/// Merge two capsule versions using `updated_at` LWW and max `use_count`.
+pub fn merge_capsule_documents(local_raw: &str, remote_raw: &str) -> Option<MemoryCapsule> {
+    let local = serde_json::from_str::<MemoryCapsule>(local_raw).ok();
+    let remote = serde_json::from_str::<MemoryCapsule>(remote_raw).ok();
+    match (local, remote) {
+        (Some(l), Some(r)) => {
+            let mut winner = if r.updated_at > l.updated_at {
+                r.clone()
+            } else {
+                l.clone()
+            };
+            winner.use_count = l.use_count.max(r.use_count);
+            Some(winner)
+        }
+        (Some(l), None) => Some(l),
+        (None, Some(r)) => Some(r),
+        (None, None) => None,
+    }
+}
+
+fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("CAPSULE_DIR_CREATE:{e}"))?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
+    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("CAPSULE_TMP_WRITE:{e}"))?;
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    fs::rename(&tmp, path).map_err(|e| format!("CAPSULE_RENAME:{e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::supervisor::jev::JevResponse;
+
+    #[test]
+    fn ensure_builtin_capsules_seeds_three_presets_and_preserves_user_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+
+        let seeded = ensure_builtin_capsules(&root).unwrap();
+        assert_eq!(seeded.len(), 3);
+        assert_eq!(
+            seeded.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["strategy-dev", "loop-dev", "infra-ops"]
+        );
+        assert!(root.join("strategy-dev.json").is_file());
+        assert!(root.join("loop-dev.json").is_file());
+        assert!(root.join("infra-ops.json").is_file());
+
+        // User edits loop-dev on disk -> subsequent ensure_builtin_capsules must NOT overwrite.
+        let mut edited = load_capsule(&root, "loop-dev").unwrap().unwrap();
+        edited.routing_hint = "custom user routing hint".to_owned();
+        edited.mcps.push("custom-mcp".to_owned());
+        save_capsule(&root, &edited).unwrap();
+
+        let reloaded = ensure_builtin_capsules(&root).unwrap();
+        let loop_cap = reloaded.into_iter().find(|c| c.id == "loop-dev").unwrap();
+        assert_eq!(loop_cap.routing_hint, "custom user routing hint");
+        assert!(loop_cap.mcps.contains(&"custom-mcp".to_owned()));
+    }
+
+    #[test]
+    fn resolve_handles_none_explicit_and_heuristic_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+
+        // 1. Bare mode ("none")
+        let bare =
+            resolve_capsule_for_prompt(&root, Some("none"), "任何任务", None, false).unwrap();
+        assert_eq!(bare.mode, "none");
+        assert!(bare.capsule.is_none());
+
+        // 2. Explicit capsule selection bumps use_count
+        let explicit =
+            resolve_capsule_for_prompt(&root, Some("strategy-dev"), "check alpha", None, false)
+                .unwrap();
+        assert_eq!(explicit.mode, "explicit");
+        let cap = explicit.capsule.unwrap();
+        assert_eq!(cap.id, "strategy-dev");
+        assert_eq!(cap.use_count, 1);
+
+        // 3. Auto mode matches infra-ops from keywords
+        let infra_ws = dir.path().join("orion-mkt-recorder");
+        fs::create_dir_all(&infra_ws).unwrap();
+        let auto_infra = resolve_capsule_for_prompt(
+            &root,
+            Some("auto"),
+            "检查 P620 /cold 磁盘同步与 recorder 服务",
+            Some(&infra_ws),
+            false,
+        )
+        .unwrap();
+        assert_eq!(auto_infra.mode, "heuristic_matched");
+        assert_eq!(auto_infra.capsule.unwrap().id, "infra-ops");
+    }
+
+    #[test]
+    fn auto_incubates_fresh_capsule_on_domain_or_repo_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+        let new_repo = dir.path().join("quantum-photonics-sim");
+        fs::create_dir_all(&new_repo).unwrap();
+
+        let res = resolve_capsule_for_prompt(
+            &root,
+            None,
+            "Implement FDTD waveguide solver benchmarks",
+            Some(&new_repo),
+            false,
+        )
+        .unwrap();
+        assert_eq!(res.mode, "auto_incubated");
+        let cap = res.capsule.unwrap();
+        assert_eq!(cap.origin, CapsuleOrigin::Auto);
+        assert_eq!(cap.id, "quantum-photonics-sim");
+        assert_eq!(cap.repos, vec!["quantum-photonics-sim".to_owned()]);
+        assert_eq!(
+            cap.memory_projects,
+            vec!["quantum-photonics-sim".to_owned()]
+        );
+        assert_eq!(cap.use_count, 1);
+        assert!(root.join("quantum-photonics-sim.json").is_file());
+
+        // A second task in the same new repo hits the incubated capsule rather than re-incubating.
+        let second = resolve_capsule_for_prompt(
+            &root,
+            Some("auto"),
+            "Optimize FDTD grid boundary",
+            Some(&new_repo),
+            false,
+        )
+        .unwrap();
+        assert_eq!(second.mode, "heuristic_matched");
+        let second_cap = second.capsule.unwrap();
+        assert_eq!(second_cap.id, "quantum-photonics-sim");
+        assert_eq!(second_cap.use_count, 2);
+    }
+
+    #[test]
+    fn jev_response_interpretation_supports_match_and_new_domain() {
+        let builtins = builtin_capsules();
+        let by_key: BTreeMap<String, MemoryCapsule> =
+            builtins.into_iter().map(|c| (c.id.clone(), c)).collect();
+
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "capsule_id".to_owned(),
+            JevAnswer::Choice {
+                choice: "strategy-dev".to_owned(),
+                confidence: 0.91,
+                probabilities: BTreeMap::new(),
+            },
+        );
+        let resp = JevResponse {
+            model: "jev-latest".to_owned(),
+            answers,
+            usage: None,
+            elapsed_ms: 120,
+        };
+        match interpret_jev_capsule_response(&resp, &by_key) {
+            Some(JevCapsuleChoice::Existing { capsule, .. }) => {
+                assert_eq!(capsule.id, "strategy-dev");
+            }
+            _ => panic!("expected Existing strategy-dev"),
+        }
+
+        let mut new_answers = BTreeMap::new();
+        new_answers.insert(
+            "capsule_id".to_owned(),
+            JevAnswer::Choice {
+                choice: NEW_DOMAIN_CHOICE.to_owned(),
+                confidence: 0.84,
+                probabilities: BTreeMap::new(),
+            },
+        );
+        let new_resp = JevResponse {
+            model: "jev-latest".to_owned(),
+            answers: new_answers,
+            usage: None,
+            elapsed_ms: 95,
+        };
+        assert!(matches!(
+            interpret_jev_capsule_response(&new_resp, &by_key),
+            Some(JevCapsuleChoice::NewDomain { .. })
+        ));
+    }
+
+    #[test]
+    fn render_capsule_block_attaches_primary_facts_and_links_secondary_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let orion = dir.path().join("ORION");
+        let microfm = dir.path().join("orion-microfm");
+        fs::create_dir_all(&orion).unwrap();
+        fs::create_dir_all(&microfm).unwrap();
+        fs::write(orion.join("FACTS.md"), "# ORION Facts\n- core path\n").unwrap();
+        fs::write(microfm.join("FACTS.md"), "# microfm Facts\n").unwrap();
+
+        let cap = builtin_capsules()
+            .into_iter()
+            .find(|c| c.id == "strategy-dev")
+            .unwrap();
+        let known = vec![
+            WorkspaceMemoryRow {
+                workspace: orion.to_string_lossy().into_owned(),
+                name: "ORION".to_owned(),
+                git_remote: None,
+                summary: None,
+                keywords: String::new(),
+                use_count: 1,
+                last_used_at: None,
+                discovered_at: model::now(),
+                updated_at: model::now(),
+            },
+            WorkspaceMemoryRow {
+                workspace: microfm.to_string_lossy().into_owned(),
+                name: "orion-microfm".to_owned(),
+                git_remote: None,
+                summary: None,
+                keywords: String::new(),
+                use_count: 1,
+                last_used_at: None,
+                discovered_at: model::now(),
+                updated_at: model::now(),
+            },
+        ];
+
+        let rendered = render_capsule_block(&cap, Some(&orion), &known, true);
+        assert!(rendered.contains("[Active Memory Capsule: 策略研发]"));
+        assert!(rendered.contains("FACTS.md loaded in [Live Repo Facts (FACTS.md)]"));
+        assert!(rendered.contains("Linked Repo: orion-microfm ->"));
+        assert!(rendered.contains("MCP Whitelist: orion-hft"));
+        assert!(rendered.contains("Skill/Runbook:"));
+        assert!(rendered.contains("Routing Hint:"));
+    }
+}

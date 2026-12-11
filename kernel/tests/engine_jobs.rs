@@ -32,6 +32,7 @@ fn submit(store: &Store, workspace: &Path, prompt: &str) -> model::TaskRow {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap()
 }
@@ -548,6 +549,7 @@ fn loop_job_resolves_inherited_terminal_parent_env_to_active_running_turn() {
             execution_mode: Some("tmux".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     assert!(store.claim(&turn1.task_ref, "exe_turn1").unwrap());
@@ -578,6 +580,7 @@ fn loop_job_resolves_inherited_terminal_parent_env_to_active_running_turn() {
             execution_mode: Some("tmux".into()),
             tmux_tag: None,
             continue_session: true,
+            capsule_id: None,
         })
         .unwrap();
     assert!(store.claim(&turn2.task_ref, "exe_turn2").unwrap());

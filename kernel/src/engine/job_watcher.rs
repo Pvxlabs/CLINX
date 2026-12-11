@@ -1059,6 +1059,7 @@ mod tests {
                 execution_mode: Some("stdio".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap()
     }
@@ -1535,6 +1536,7 @@ mod tests {
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap()
     }

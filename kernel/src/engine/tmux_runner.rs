@@ -2763,6 +2763,7 @@ mod tests {
                 execution_mode: Some("tmux".into()),
                 tmux_tag: None,
                 continue_session: false,
+                capsule_id: None,
             })
             .unwrap();
         assert!(store.claim(&task.task_ref, "exe_1").unwrap());

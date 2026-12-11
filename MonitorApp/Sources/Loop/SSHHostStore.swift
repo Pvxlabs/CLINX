@@ -1405,7 +1405,8 @@ enum DispatchClient {
         title: String?,
         project: String?,
         parentTaskID: String?,
-        continueSession: Bool
+        continueSession: Bool,
+        capsuleID: String? = nil
     ) async throws -> String {
         var resolvedWorkspace = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
         if !resolvedWorkspace.hasPrefix("/"),
@@ -1431,6 +1432,9 @@ enum DispatchClient {
         if let project, !project.isEmpty { arguments["project"] = project }
         if let parentTaskID, !parentTaskID.isEmpty { arguments["parent_task_id"] = parentTaskID }
         if continueSession { arguments["continue_session"] = true }
+        if let capsuleID = capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines), !capsuleID.isEmpty {
+            arguments["capsule_id"] = capsuleID
+        }
 
         let rpc: [String: Any] = [
             "jsonrpc": "2.0",
@@ -1739,6 +1743,7 @@ final class DispatchStore: ObservableObject {
     private static let selectedTargetKey = "monitor.dispatch.selectedTarget.v1"
     private static let selectedProjectKey = "monitor.dispatch.selectedProject.v1"
     private static let selectedCLIKey = "monitor.dispatch.selectedCLI.v1"
+    private static let selectedCapsuleIDKey = "monitor.dispatch.selectedCapsuleID.v1"
     private static let selectedModelsByCLIKey = "monitor.dispatch.selectedModelsByCLI.v2"
     private static let selectedEffortsByCLIKey = "monitor.dispatch.selectedEffortsByCLI.v2"
 
@@ -1759,6 +1764,9 @@ final class DispatchStore: ObservableObject {
         didSet { saveSelection() }
     }
     @Published var selectedCLI: String = "claude" {
+        didSet { saveSelection() }
+    }
+    @Published var selectedCapsuleID: String = "auto" {
         didSet { saveSelection() }
     }
     @Published var selectedModelsByCLI: [String: String] = [:] {
@@ -1808,6 +1816,8 @@ final class DispatchStore: ObservableObject {
         let savedProject = defaults.string(forKey: Self.selectedProjectKey) ?? ""
         self.selectedProject = savedProject.hasSuffix("/Archives") ? "" : savedProject
         self.selectedCLI = defaults.string(forKey: Self.selectedCLIKey) ?? "claude"
+        let savedCapsule = defaults.string(forKey: Self.selectedCapsuleIDKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.selectedCapsuleID = (savedCapsule?.isEmpty == false ? savedCapsule : nil) ?? "auto"
         if let modelData = defaults.data(forKey: Self.selectedModelsByCLIKey),
            let decodedModels = try? JSONDecoder().decode([String: String].self, from: modelData) {
             self.selectedModelsByCLI = decodedModels
@@ -2203,8 +2213,10 @@ final class DispatchStore: ObservableObject {
                 title: attachmentOnlyTitle,
                 project: projectName,
                 parentTaskID: nil,
-                continueSession: false
+                continueSession: false,
+                capsuleID: selectedCapsuleID
             )
+            Task { await monitor.refreshCapsules() }
             ConversationTurnStore.shared.record(
                 taskRef: taskRef,
                 prompt: displayPrompt,
@@ -2499,6 +2511,7 @@ final class DispatchStore: ObservableObject {
         }
         defaults.set(selectedProject, forKey: Self.selectedProjectKey)
         defaults.set(selectedCLI, forKey: Self.selectedCLIKey)
+        defaults.set(selectedCapsuleID, forKey: Self.selectedCapsuleIDKey)
         if let modelData = try? JSONEncoder().encode(selectedModelsByCLI) {
             defaults.set(modelData, forKey: Self.selectedModelsByCLIKey)
         }

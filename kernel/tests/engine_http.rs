@@ -72,6 +72,7 @@ fn observer_http_matches_monitor_contract() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
 
@@ -180,6 +181,7 @@ fn activity_projects_running_events_and_paginates() {
             execution_mode: Some("tmux".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     let execution_ref = model::new_execution_ref().unwrap();
@@ -414,6 +416,7 @@ fn activity_trims_large_tool_outputs_but_keeps_agent_prose() {
             execution_mode: Some("tmux".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     let execution_ref = model::new_execution_ref().unwrap();
@@ -589,6 +592,7 @@ fn activity_stream_pushes_initial_and_incremental_sse_pages() {
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap();
     let execution_ref = model::new_execution_ref().unwrap();
@@ -764,6 +768,78 @@ fn activity_stream_pushes_initial_and_incremental_sse_pages() {
         .iter()
         .any(|t| t.contains("final streamed answer")));
     assert!(events.iter().any(|(ev, _)| ev == "done"));
+
+    runtime
+        .invoke("observer_http.close", &bound, make())
+        .unwrap();
+}
+
+#[test]
+fn get_v1_capsules_and_task_capsule_metadata_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = EngineConfig::for_tests(
+        dir.path().join("engine.sqlite3"),
+        TOKEN,
+        "claude".into(),
+        "agy".into(),
+    );
+    let store = Arc::new(Store::open(&config.db_path).unwrap());
+    let task = store
+        .submit(SubmitRequest {
+            provider: "claude".into(),
+            workspace: dir.path().to_string_lossy().into_owned(),
+            prompt: "回测 leadmm 滑点".into(),
+            title: Some("LeadMM".into()),
+            project: Some("orion-hft".into()),
+            model: None,
+            parent_task_id: None,
+            execution_mode: Some("stdio".into()),
+            tmux_tag: None,
+            continue_session: false,
+            capsule_id: Some("strategy-dev".into()),
+        })
+        .unwrap();
+    assert_eq!(task.capsule_id.as_deref(), Some("strategy-dev"));
+    assert_eq!(task.capsule_name.as_deref(), Some("策略研发"));
+
+    let runtime = observer_http::Runtime::default();
+    let heartbeat = Arc::new(AtomicU64::new(model::unix_now()));
+    let make = || http::callback(store.clone(), TOKEN.into(), heartbeat.clone());
+    let bound = runtime
+        .invoke(
+            "observer_http.bind",
+            &serde_json::json!({"port": 0, "audit_methods": false}),
+            make(),
+        )
+        .unwrap();
+    runtime
+        .invoke("observer_http.start", &bound, make())
+        .unwrap();
+    let port = bound["address"][1].as_u64().unwrap() as u16;
+
+    let (status, body) = request(port, "GET", "/v1/capsules", None);
+    assert_eq!(status, 401, "{body}");
+
+    let (status, body) = request(port, "POST", "/v1/capsules", Some(TOKEN));
+    assert_eq!(status, 405, "{body}");
+
+    let (status, body) = request(port, "GET", "/v1/capsules", Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let page = body_json(&body);
+    assert_eq!(page["schema_version"], "1");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["id"], "strategy-dev");
+    assert_eq!(items[0]["name"], "策略研发");
+    assert_eq!(items[0]["use_count"], 1);
+    assert_eq!(items[1]["id"], "loop-dev");
+    assert_eq!(items[2]["id"], "infra-ops");
+
+    let (status, body) = request(port, "GET", &format!("/v1/tasks/{}", task.task_ref), Some(TOKEN));
+    assert_eq!(status, 200, "{body}");
+    let detail = body_json(&body);
+    assert_eq!(detail["capsule_id"], "strategy-dev");
+    assert_eq!(detail["capsule_name"], "策略研发");
 
     runtime
         .invoke("observer_http.close", &bound, make())

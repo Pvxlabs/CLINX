@@ -48,6 +48,11 @@
             "type": "boolean",
             "default": false,
             "description": "Follow up in the terminal parent_task_id's native provider session. Requires parent_task_id and the same provider. Reuses the parent tmux pane when it is still alive, otherwise resumes the recorded session id (claude --resume / agy --resume); only a fallback fresh session repeats the upstream context."
+          },
+          "capsule_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional Memory Capsule id ('auto' default for JEV matching/auto-incubation, 'none' for bare mode without capsule memory, or an explicit capsule slug such as 'strategy-dev', 'loop-dev', 'infra-ops')."
           }
         },
         "required": ["prompt"],

@@ -47,6 +47,7 @@ fn managed(store: &Store, workspace: &std::path::Path, prompt: &str) -> model::T
             execution_mode: Some("stdio".into()),
             tmux_tag: None,
             continue_session: false,
+            capsule_id: None,
         })
         .unwrap()
 }

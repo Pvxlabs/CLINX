@@ -960,6 +960,8 @@ mod tests {
             continue_session: false,
             parent_session_id: None,
             pending_question: None,
+            capsule_id: None,
+            capsule_name: None,
         };
         let block = summary_block(&task, &[row]);
         assert!(block.contains("[Managed Jobs Summary]"));
