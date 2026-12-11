@@ -775,22 +775,20 @@ struct TaskComposerCard: View {
     @ViewBuilder
     private var cruiseProposalStrip: some View {
         let pending = store.pendingCruiseProposals(for: "auto")
-        if !pending.isEmpty {
-            VStack(spacing: 6) {
-                ForEach(pending) { proposal in
-                    CruiseProposalCard(
-                        proposal: proposal,
-                        onAdopt: {
-                            adoptCruiseProposal(proposal)
-                        },
-                        onDismiss: {
-                            Task {
-                                await store.decideCruiseProposal(id: proposal.id, decision: "dismiss")
-                            }
-                        }
-                    )
+        let isScanning = !store.cruiseRunningCapsules.isEmpty
+        if !pending.isEmpty || isScanning {
+            CruiseProposalOrbStrip(
+                proposals: pending,
+                isScanning: isScanning,
+                onAdopt: { proposal in
+                    adoptCruiseProposal(proposal)
+                },
+                onDismiss: { proposal in
+                    Task {
+                        await store.decideCruiseProposal(id: proposal.id, decision: "dismiss")
+                    }
                 }
-            }
+            )
         }
     }
 
@@ -2403,42 +2401,351 @@ private struct ComposerUsagePopoverView: View {
     }
 }
 
-private struct CruiseProposalCard: View {
+// MARK: - Cruise Proposal Circular Orbs (Giza-inspired) & 3-Field Disclosure
+
+private struct CruiseProposalOrbStrip: View {
+    let proposals: [CruiseProposal]
+    let isScanning: Bool
+    let onAdopt: (CruiseProposal) -> Void
+    let onDismiss: (CruiseProposal) -> Void
+
+    @State private var expandedProposalID: String? = nil
+
+    private var expandedProposal: CruiseProposal? {
+        guard let id = expandedProposalID else { return nil }
+        return proposals.first(where: { $0.id == id })
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 16) {
+                if isScanning {
+                    CruiseScanningOrb(size: 132)
+                }
+                ForEach(Array(proposals.enumerated()), id: \.element.id) { index, proposal in
+                    CruiseProposalOrb(
+                        proposal: proposal,
+                        isExpanded: expandedProposalID == proposal.id,
+                        warmVariant: index % 2 == 0,
+                        size: 132
+                    ) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            expandedProposalID = (expandedProposalID == proposal.id) ? nil : proposal.id
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+
+            if let proposal = expandedProposal {
+                CruiseProposalDetailCard(
+                    proposal: proposal,
+                    onAdopt: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            expandedProposalID = nil
+                        }
+                        onAdopt(proposal)
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            expandedProposalID = nil
+                        }
+                        onDismiss(proposal)
+                    },
+                    onClose: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            expandedProposalID = nil
+                        }
+                    }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            }
+        }
+        .padding(.bottom, 6)
+        .onChange(of: proposals.map(\.id)) { _, ids in
+            if let current = expandedProposalID, !ids.contains(current) {
+                expandedProposalID = nil
+            }
+        }
+    }
+}
+
+/// Atmospheric dark-indigo-to-warm-amber-horizon circular orb surface.
+struct GizaOrbBackground: View {
+    var warmVariant: Bool = true
+    var isSelected: Bool = false
+    var isHovering: Bool = false
+
+    var body: some View {
+        Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size)
+            let circle = Path(ellipseIn: rect)
+            context.clip(to: circle)
+
+            // 1. Deep midnight-indigo to misty steel-blue atmospheric base
+            let baseColors: [Color] = warmVariant
+                ? [
+                    Color(red: 0.08, green: 0.11, blue: 0.19),
+                    Color(red: 0.20, green: 0.27, blue: 0.40),
+                    Color(red: 0.36, green: 0.43, blue: 0.54),
+                    Color(red: 0.46, green: 0.50, blue: 0.56),
+                ]
+                : [
+                    Color(red: 0.07, green: 0.10, blue: 0.18),
+                    Color(red: 0.16, green: 0.23, blue: 0.36),
+                    Color(red: 0.29, green: 0.38, blue: 0.52),
+                    Color(red: 0.40, green: 0.47, blue: 0.57),
+                ]
+            context.fill(
+                circle,
+                with: .linearGradient(
+                    Gradient(colors: baseColors),
+                    startPoint: CGPoint(x: size.width * 0.45, y: 0),
+                    endPoint: CGPoint(x: size.width * 0.55, y: size.height * 0.72)
+                )
+            )
+
+            // 2. Luminous warm amber/copper horizon band in the lower third
+            let horizonCenter = CGPoint(x: size.width * 0.5, y: size.height * 0.79)
+            let horizonRadius = size.width * 0.54
+            let horizonColors: [Color] = warmVariant
+                ? [
+                    Color(red: 0.93, green: 0.66, blue: 0.42, opacity: 0.95),
+                    Color(red: 0.80, green: 0.42, blue: 0.22, opacity: 0.88),
+                    Color(red: 0.42, green: 0.20, blue: 0.16, opacity: 0.55),
+                    Color.clear,
+                ]
+                : [
+                    Color(red: 0.64, green: 0.74, blue: 0.94, opacity: 0.86),
+                    Color(red: 0.44, green: 0.50, blue: 0.82, opacity: 0.72),
+                    Color(red: 0.22, green: 0.25, blue: 0.46, opacity: 0.45),
+                    Color.clear,
+                ]
+            context.fill(
+                circle,
+                with: .radialGradient(
+                    Gradient(colors: horizonColors),
+                    center: horizonCenter,
+                    startRadius: size.width * 0.10,
+                    endRadius: horizonRadius
+                )
+            )
+
+            // 3. Deep obsidian-void eclipse nested inside the warm horizon arc
+            let voidRect = CGRect(
+                x: size.width * 0.21,
+                y: size.height * 0.65,
+                width: size.width * 0.58,
+                height: size.height * 0.26
+            )
+            var blurred = context
+            blurred.addFilter(.blur(radius: size.width * 0.055))
+            blurred.fill(
+                Path(ellipseIn: voidRect),
+                with: .color(Color(red: 0.04, green: 0.04, blue: 0.07, opacity: 0.94))
+            )
+
+            // 4. Subtle upper vignette for crisp white text contrast
+            context.fill(
+                circle,
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color.black.opacity(0.08),
+                        Color.black.opacity(0.32),
+                    ]),
+                    center: CGPoint(x: size.width * 0.5, y: size.height * 0.44),
+                    startRadius: size.width * 0.12,
+                    endRadius: size.width * 0.60
+                )
+            )
+        }
+        .overlay(
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isSelected ? 0.65 : (isHovering ? 0.48 : 0.34)),
+                            Color.white.opacity(isSelected ? 0.28 : 0.12),
+                            Color(red: 0.95, green: 0.72, blue: 0.50).opacity(isSelected ? 0.45 : 0.18),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: isSelected ? 1.5 : 1.0
+                )
+        )
+        .shadow(
+            color: Color.black.opacity(isSelected ? 0.26 : (isHovering ? 0.20 : 0.14)),
+            radius: isSelected ? 14 : (isHovering ? 11 : 8),
+            y: isSelected ? 6 : 4
+        )
+    }
+}
+
+/// Minimal 8-dot circular spinner matching the Giza scanning orb.
+private struct GizaDotSpinner: View {
+    var size: CGFloat = 15
+
+    var body: some View {
+        SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            let step = Int(timeline.date.timeIntervalSinceReferenceDate * 9.0) % 8
+            ZStack {
+                ForEach(0..<8, id: \.self) { idx in
+                    let distance = (step - idx + 8) % 8
+                    let opacity = max(0.18, 1.0 - Double(distance) * 0.12)
+                    let angle = Double(idx) * (.pi / 4.0) - (.pi / 2.0)
+                    let radius = size * 0.42
+                    Circle()
+                        .fill(Color.white.opacity(opacity))
+                        .frame(width: 2.2, height: 2.2)
+                        .offset(
+                            x: CGFloat(cos(angle)) * radius,
+                            y: CGFloat(sin(angle)) * radius
+                        )
+                }
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
+private struct CruiseScanningOrb: View {
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            GizaOrbBackground(warmVariant: true, isSelected: false, isHovering: false)
+            VStack(spacing: 7) {
+                GizaDotSpinner(size: 16)
+                Text("巡航中…")
+                    .interfaceFont(size: 11.5, weight: .medium)
+                    .foregroundStyle(Color.white.opacity(0.92))
+            }
+            .offset(y: -4)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+private struct CruiseProposalOrb: View {
+    let proposal: CruiseProposal
+    let isExpanded: Bool
+    let warmVariant: Bool
+    let size: CGFloat
+    let onTap: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                GizaOrbBackground(
+                    warmVariant: warmVariant,
+                    isSelected: isExpanded,
+                    isHovering: hovering
+                )
+
+                VStack(spacing: 5) {
+                    Text(proposal.title)
+                        .interfaceFont(size: 12, weight: .medium)
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
+
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(isExpanded || hovering ? 0.78 : 0.36))
+                }
+                .padding(.horizontal, 16)
+                .offset(y: -4)
+            }
+            .frame(width: size, height: size)
+            .scaleEffect(isExpanded ? 1.03 : (hovering ? 1.02 : 1.0))
+            .animation(.easeOut(duration: 0.16), value: hovering)
+            .animation(.spring(response: 0.26, dampingFraction: 0.84), value: isExpanded)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .help("点击展开提案说明")
+    }
+}
+
+/// Clean 3-element (标题 / 类型 / 影响) disclosure panel shown when a proposal orb is clicked.
+private struct CruiseProposalDetailCard: View {
     let proposal: CruiseProposal
     let onAdopt: () -> Void
     let onDismiss: () -> Void
+    let onClose: () -> Void
 
     @State private var adoptHovered = false
     @State private var dismissHovered = false
+    @State private var closeHovered = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(proposal.title)
-                    .interfaceFont(size: 12, weight: .medium)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                detailRow(label: "标题") {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(proposal.title)
+                            .interfaceFont(size: 13, weight: .semibold)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(closeHovered ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                                .frame(width: 20, height: 20)
+                                .background(
+                                    Circle()
+                                        .fill(Color.primary.opacity(closeHovered ? 0.08 : 0))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .onHover { closeHovered = $0 }
+                    }
+                }
 
-                Text(proposal.whyNow)
-                    .font(DS.Font.meta)
-                    .foregroundStyle(DS.Palette.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                Button(action: onDismiss) {
-                    Text("忽略")
+                detailRow(label: "类型") {
+                    Text(proposal.displayType)
                         .interfaceFont(size: 11, weight: .medium)
-                        .foregroundStyle(dismissHovered ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+                        .foregroundStyle(DS.Palette.textSecondary)
                         .padding(.horizontal, 8)
-                        .frame(height: 24)
+                        .padding(.vertical, 2.5)
                         .background(
                             Capsule()
-                                .fill(Color.primary.opacity(dismissHovered ? 0.06 : 0))
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(DS.Palette.border.opacity(0.8), lineWidth: 0.8)
+                        )
+                }
+
+                detailRow(label: "影响") {
+                    Text(proposal.displayImpact)
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Palette.textBody)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+
+                Button(action: onDismiss) {
+                    Text("忽略")
+                        .interfaceFont(size: 11.5, weight: .medium)
+                        .foregroundStyle(dismissHovered ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                        .padding(.horizontal, 11)
+                        .frame(height: 26)
+                        .background(
+                            Capsule()
+                                .fill(Color.primary.opacity(dismissHovered ? 0.07 : 0.03))
                         )
                         .contentShape(Capsule())
                 }
@@ -2448,17 +2755,17 @@ private struct CruiseProposalCard: View {
 
                 Button(action: onAdopt) {
                     Text("采纳")
-                        .interfaceFont(size: 11, weight: .medium)
+                        .interfaceFont(size: 11.5, weight: .medium)
                         .foregroundStyle(DS.Palette.accent)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
+                        .padding(.horizontal, 13)
+                        .frame(height: 26)
                         .background(
                             Capsule()
-                                .fill(DS.Palette.accent.opacity(adoptHovered ? 0.16 : 0.10))
+                                .fill(DS.Palette.accent.opacity(adoptHovered ? 0.18 : 0.11))
                         )
                         .overlay(
                             Capsule()
-                                .strokeBorder(DS.Palette.accent.opacity(0.25), lineWidth: 1)
+                                .strokeBorder(DS.Palette.accent.opacity(0.28), lineWidth: 1)
                         )
                         .contentShape(Capsule())
                 }
@@ -2467,15 +2774,27 @@ private struct CruiseProposalCard: View {
                 .onHover { adoptHovered = $0 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(DS.Palette.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(DS.Palette.border, lineWidth: 1)
         )
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+    }
+
+    private func detailRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textTertiary)
+                .frame(width: 32, alignment: .leading)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

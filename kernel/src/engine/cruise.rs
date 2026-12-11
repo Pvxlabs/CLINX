@@ -129,6 +129,10 @@ pub struct CruiseProposal {
     pub capsule_id: String,
     pub capsule_name: String,
     pub title: String,
+    #[serde(default)]
+    pub proposal_type: Option<String>,
+    #[serde(default)]
+    pub impact: Option<String>,
     pub why_now: String,
     pub action_prompt: String,
     #[serde(default)]
@@ -400,6 +404,10 @@ struct RawProposalCandidate {
     #[serde(default)]
     title: String,
     #[serde(default)]
+    proposal_type: Option<String>,
+    #[serde(default)]
+    impact: Option<String>,
+    #[serde(default)]
     why_now: String,
     #[serde(default)]
     action_prompt: String,
@@ -578,6 +586,16 @@ pub fn run_cruise_for_capsule_with_llm(
             break;
         }
         let title = collapse_ws(&cand.title);
+        let proposal_type = cand
+            .proposal_type
+            .as_deref()
+            .map(collapse_ws)
+            .filter(|s| !s.is_empty());
+        let impact = cand
+            .impact
+            .as_deref()
+            .map(collapse_ws)
+            .filter(|s| !s.is_empty());
         let why_now = collapse_ws(&cand.why_now);
         let action_prompt = cand.action_prompt.trim().to_owned();
         let demo_hint = cand
@@ -587,9 +605,14 @@ pub fn run_cruise_for_capsule_with_llm(
             .filter(|s| !s.is_empty());
 
         // Filter 1: must be anchored & concrete (no empty placeholders).
-        if title.is_empty() || why_now.is_empty() || action_prompt.is_empty() {
+        if title.is_empty() || (why_now.is_empty() && impact.is_none()) || action_prompt.is_empty() {
             continue;
         }
+        let resolved_why_now = if why_now.is_empty() {
+            impact.clone().unwrap_or_default()
+        } else {
+            why_now
+        };
         let title_key = normalize_title_key(&title);
         if title_key.is_empty()
             || existing_pending_titles.contains(&title_key)
@@ -603,7 +626,8 @@ pub fn run_cruise_for_capsule_with_llm(
 
         // Filter 2: code-level [FALSIFIED] & disliked hard block.
         let combined = format!(
-            "{title} {why_now} {action_prompt} {}",
+            "{title} {} {resolved_why_now} {action_prompt} {}",
+            impact.as_deref().unwrap_or(""),
             demo_hint.as_deref().unwrap_or("")
         );
         if hits_falsified(&combined, &falsified_patterns) {
@@ -625,7 +649,9 @@ pub fn run_cruise_for_capsule_with_llm(
             capsule_id: capsule.id.clone(),
             capsule_name: capsule.name.clone(),
             title: clip_chars(&title, 120),
-            why_now: clip_chars(&why_now, 240),
+            proposal_type: proposal_type.map(|t| clip_chars(&t, 24)),
+            impact: impact.map(|i| clip_chars(&i, 320)),
+            why_now: clip_chars(&resolved_why_now, 240),
             action_prompt: clip_chars(&action_prompt, 4000),
             demo_hint: demo_hint.map(|h| clip_chars(&h, 160)),
             status: CruiseProposalStatus::Pending,
@@ -932,7 +958,7 @@ fn build_cruise_prompts(
         2. 品味对齐 + 死路拦截：严格遵守领域品味红线与用户偏好，绝不触碰任何 [FALSIFIED] 证伪方向，也不重复已存在的 pending 提案。\n\
         3. 宁缺毋滥：最多返回 {max_proposals} 条提案；若当下没有真正高价值、可立即验证的建议，必须返回空数组 `\"proposals\": []`，绝不凑数。\n\
         输出严格 JSON：\n\
-        {{\"summary\":\"一句话概括本轮判断\",\"proposals\":[{{\"title\":\"6-18字标题\",\"why_now\":\"一句话说明为何现在值得做\",\"action_prompt\":\"可直接发给 +Loop 执行的清晰只读分析/Demo提示词\",\"demo_hint\":\"可选轻量Demo验证思路或null\"}}]}}"
+        {{\"summary\":\"一句话概括本轮判断\",\"proposals\":[{{\"title\":\"6-18字标题\",\"proposal_type\":\"2-4字类型（缺陷修复/性能优化/策略验证/架构演进/体验打磨/运维巡检）\",\"impact\":\"1-2句具体说明预期影响、收益与风险范围，供人决策判断（不要写成提示词）\",\"why_now\":\"一句话说明为何现在值得做\",\"action_prompt\":\"可直接发给 +Loop 执行的清晰只读分析/Demo提示词\",\"demo_hint\":\"可选轻量Demo验证思路或null\"}}]}}"
     );
 
     let mut user_sections = vec![
@@ -1872,6 +1898,8 @@ mod tests {
                 capsule_id: "loop-dev".into(),
                 capsule_name: "Loop 开发".into(),
                 title: format!("并发与幂等提案 {idx}"),
+                proposal_type: None,
+                impact: None,
                 why_now: "验证锁与状态机".into(),
                 action_prompt: "只读验证".into(),
                 demo_hint: None,
@@ -2133,6 +2161,8 @@ mod tests {
                 capsule_id: "loop-dev".into(),
                 capsule_name: "Loop 开发".into(),
                 title: format!("历史待决提案 {idx:02}"),
+                proposal_type: None,
+                impact: None,
                 why_now: "测试上限".into(),
                 action_prompt: "只读分析".into(),
                 demo_hint: None,
@@ -2147,6 +2177,8 @@ mod tests {
             capsule_id: "strategy-dev".into(),
             capsule_name: "策略研发".into(),
             title: "策略研发独立待决提案".into(),
+            proposal_type: None,
+            impact: None,
             why_now: "跨胶囊互不影响".into(),
             action_prompt: "只读分析".into(),
             demo_hint: None,
@@ -2233,6 +2265,8 @@ mod tests {
             capsule_id: "loop-dev".into(),
             capsule_name: "Loop 开发".into(),
             title: "即将被决定的新提案".into(),
+            proposal_type: None,
+            impact: None,
             why_now: "验证 decide 触发裁剪".into(),
             action_prompt: "只读".into(),
             demo_hint: None,
@@ -2247,6 +2281,8 @@ mod tests {
                 capsule_id: "loop-dev".into(),
                 capsule_name: "Loop 开发".into(),
                 title: format!("历史已决 {idx:03}"),
+                proposal_type: None,
+                impact: None,
                 why_now: "历史".into(),
                 action_prompt: "只读".into(),
                 demo_hint: None,

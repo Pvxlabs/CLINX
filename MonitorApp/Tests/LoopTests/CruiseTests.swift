@@ -331,4 +331,38 @@ final class CruiseTests: XCTestCase {
         XCTAssertNil(store.stagedCruiseDraft)
         XCTAssertNil(store.consumeStagedCruiseDraft())
     }
+
+    func testCruiseProposalDisplayTypeAndImpactWithLegacyFallback() throws {
+        let json = """
+        {
+          "id": "crp_typed_1",
+          "capsule_id": "loop-dev",
+          "capsule_name": "Loop 开发",
+          "title": "收敛巡航提案展示样式",
+          "proposal_type": "体验打磨",
+          "impact": "用圆形光球与三要素展开说明替代原始提示词，降低决策心智负担",
+          "why_now": "当前提案卡片信息密度过高",
+          "action_prompt": "raw internal prompt should never be shown as impact",
+          "status": "pending",
+          "created_at": "2026-12-11T11:40:00Z"
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let typed = try decoder.decode(CruiseProposal.self, from: Data(json.utf8))
+        XCTAssertEqual(typed.displayType, "体验打磨")
+        XCTAssertEqual(typed.displayImpact, "用圆形光球与三要素展开说明替代原始提示词，降低决策心智负担")
+
+        let legacy = CruiseProposal(
+            id: "crp_legacy_1",
+            capsuleId: "strategy-dev",
+            capsuleName: "策略研发",
+            title: "ORION 回测滑点基线",
+            whyNow: "当前回测缺少跨标的滑点对比基线",
+            actionPrompt: "DO NOT SHOW THIS PROMPT"
+        )
+        XCTAssertEqual(legacy.displayType, "策略验证")
+        XCTAssertEqual(legacy.displayImpact, "当前回测缺少跨标的滑点对比基线")
+        XCTAssertNotEqual(legacy.displayImpact, legacy.actionPrompt)
+    }
 }

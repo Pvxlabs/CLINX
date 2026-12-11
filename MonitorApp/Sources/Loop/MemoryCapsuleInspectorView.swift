@@ -297,48 +297,13 @@ struct MemoryCapsuleInspectorView: View {
         VStack(alignment: .leading, spacing: 6) {
             sectionLabel("巡航提案 · \(proposals.count)")
             ForEach(proposals) { prop in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(prop.title)
-                        .font(DS.Font.metaEmphasis)
-                        .foregroundStyle(DS.Palette.textPrimary)
-                    Text(prop.whyNow)
-                        .font(DS.Font.meta)
-                        .foregroundStyle(DS.Palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let demo = prop.demoHint, !demo.isEmpty {
-                        Text(demo)
-                            .font(DS.Font.mono(9.5))
-                            .foregroundStyle(DS.Palette.textTertiary)
-                            .lineLimit(2)
+                InspectorCruiseProposalRow(
+                    proposal: prop,
+                    onAdopt: { onAdoptProposal(prop) },
+                    onDismiss: {
+                        Task { await store.decideCruiseProposal(id: prop.id, decision: "dismiss") }
                     }
-                    HStack(spacing: 6) {
-                        Button("采纳") {
-                            onAdoptProposal(prop)
-                        }
-                        .buttonStyle(.plain)
-                        .font(DS.Font.mono(9.5, weight: .semibold))
-                        .foregroundStyle(DS.Palette.success)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.success.opacity(0.14)))
-
-                        Button("忽略") {
-                            Task { await store.decideCruiseProposal(id: prop.id, decision: "dismiss") }
-                        }
-                        .buttonStyle(.plain)
-                        .font(DS.Font.mono(9.5, weight: .medium))
-                        .foregroundStyle(DS.Palette.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
-
-                        Spacer()
-                    }
-                    .padding(.top, 2)
-                }
-                .padding(9)
-                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surface.opacity(0.7)))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+                )
             }
         }
     }
@@ -1208,6 +1173,116 @@ private struct FlowWrapLayout: Layout {
             subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
+private struct InspectorCruiseProposalRow: View {
+    let proposal: CruiseProposal
+    let onAdopt: () -> Void
+    let onDismiss: () -> Void
+
+    @State private var expanded = false
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    GizaOrbBackground(warmVariant: true, isSelected: expanded, isHovering: hovering)
+                        .frame(width: 18, height: 18)
+
+                    Text(proposal.title)
+                        .font(DS.Font.metaEmphasis)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .lineLimit(expanded ? 2 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .onHover { hovering = $0 }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    Divider().overlay(DS.Palette.divider)
+
+                    detailRow(label: "标题") {
+                        Text(proposal.title)
+                            .font(DS.Font.metaEmphasis)
+                            .foregroundStyle(DS.Palette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    detailRow(label: "类型") {
+                        Text(proposal.displayType)
+                            .font(DS.Font.mono(9.5, weight: .medium))
+                            .foregroundStyle(DS.Palette.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                    }
+
+                    detailRow(label: "影响") {
+                        Text(proposal.displayImpact)
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(spacing: 6) {
+                        Spacer()
+                        Button("忽略", action: onDismiss)
+                            .buttonStyle(.plain)
+                            .font(DS.Font.mono(9.5, weight: .medium))
+                            .foregroundStyle(DS.Palette.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(DS.Palette.surfaceSecondary))
+
+                        Button("采纳", action: onAdopt)
+                            .buttonStyle(.plain)
+                            .font(DS.Font.mono(9.5, weight: .semibold))
+                            .foregroundStyle(DS.Palette.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(DS.Palette.accent.opacity(0.14)))
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 9)
+                .padding(.bottom, 9)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(DS.Palette.surface.opacity(hovering || expanded ? 0.85 : 0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DS.Palette.border, lineWidth: 1)
+        )
+    }
+
+    private func detailRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(DS.Font.mono(9.5))
+                .foregroundStyle(DS.Palette.textTertiary)
+                .frame(width: 26, alignment: .leading)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

@@ -763,6 +763,8 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
     public let capsuleId: String
     public let capsuleName: String
     public let title: String
+    public let proposalType: String?
+    public let impact: String?
     public let whyNow: String
     public let actionPrompt: String
     public let demoHint: String?
@@ -776,6 +778,8 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
         capsuleId: String,
         capsuleName: String,
         title: String,
+        proposalType: String? = nil,
+        impact: String? = nil,
         whyNow: String,
         actionPrompt: String,
         demoHint: String? = nil,
@@ -788,6 +792,8 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
         self.capsuleId = capsuleId
         self.capsuleName = capsuleName
         self.title = title
+        self.proposalType = proposalType
+        self.impact = impact
         self.whyNow = whyNow
         self.actionPrompt = actionPrompt
         self.demoHint = demoHint
@@ -795,6 +801,40 @@ public struct CruiseProposal: Codable, Identifiable, Sendable, Equatable {
         self.createdAt = createdAt
         self.decidedAt = decidedAt
         self.dismissReason = dismissReason
+    }
+
+    /// Concise 2-4 char category label for decision display.
+    public var displayType: String {
+        if let explicit = proposalType?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        let combined = "\(title) \(whyNow)".lowercased()
+        if combined.contains("修复") || combined.contains("bug") || combined.contains("缺陷") || combined.contains("死锁") || combined.contains("竞态") || combined.contains("崩溃") || combined.contains("抖动") {
+            return "缺陷修复"
+        }
+        if combined.contains("延迟") || combined.contains("性能") || combined.contains("内存") || combined.contains("缓存") || combined.contains("优化") {
+            return "性能优化"
+        }
+        if capsuleId == "strategy-dev" || combined.contains("回测") || combined.contains("因子") || combined.contains("策略") || combined.contains("滑点") {
+            return "策略验证"
+        }
+        if capsuleId == "infra-ops" || combined.contains("巡检") || combined.contains("磁盘") || combined.contains("同步") || combined.contains("运维") {
+            return "运维巡检"
+        }
+        if combined.contains("架构") || combined.contains("重构") || combined.contains("协议") {
+            return "架构演进"
+        }
+        let fallback = capsuleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? "演进建议" : fallback
+    }
+
+    /// Human-readable impact summary (never exposes raw `actionPrompt`).
+    public var displayImpact: String {
+        if let explicit = impact?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        let fallback = whyNow.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? "暂无影响说明" : fallback
     }
 }
 
