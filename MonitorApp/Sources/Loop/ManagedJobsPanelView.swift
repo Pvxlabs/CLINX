@@ -466,6 +466,17 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
                 StatusGlyphView(glyph: masterStatus.glyph, color: masterStatus.color, size: 10)
             }
 
+            if displayJobs.contains(where: \.isExperiment) {
+                Text("EXP")
+                    .font(DS.Font.mono(8.5, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.accent.opacity(0.14)))
+                    .fixedSize()
+            }
+
             Text(masterTitle)
                 .interfaceFont(size: 12, weight: .medium)
                 .foregroundStyle(DS.Palette.textPrimary)
@@ -715,7 +726,34 @@ private struct ManagedJobDetailCardView: View {
         VStack(alignment: .leading, spacing: 8) {
             header
 
-            if job.isActive && !groups.isEmpty {
+            if job.isExperiment {
+                if job.fingerprint != nil || !job.baselineDeltas.isEmpty {
+                    fingerprintAndBaselineStrip
+                }
+
+                let kpis = job.scalarMetricRows
+                if !kpis.isEmpty {
+                    liveMetricGrid(kpis)
+                }
+
+                if !job.equityCurve.isEmpty || !job.anomalies.isEmpty {
+                    equityAndAnomaliesSection
+                }
+
+                if !groups.isEmpty {
+                    parallelSection
+                }
+
+                if !job.expectedArtifacts.isEmpty {
+                    artifacts
+                }
+
+                if !job.logTail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    disclosure("Log Tail", isOpen: $logOpen) {
+                        logTail
+                    }
+                }
+            } else if job.isActive && !groups.isEmpty {
                 parallelSection
             }
         }
@@ -724,7 +762,10 @@ private struct ManagedJobDetailCardView: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(DS.Palette.surface.opacity(0.82)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 0.8))
+            .strokeBorder(
+                job.isExperiment ? DS.Palette.accent.opacity(0.32) : DS.Palette.border.opacity(0.75),
+                lineWidth: 0.8
+            ))
     }
 
     // MARK: Fingerprint + Baseline delta strip
@@ -914,6 +955,15 @@ private struct ManagedJobDetailCardView: View {
     private var header: some View {
         HStack(spacing: 7) {
             StatusGlyphView(glyph: status.glyph, color: status.color, size: 9)
+            if job.isExperiment {
+                Text("EXP")
+                    .font(DS.Font.mono(8.5, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1.5)
+                    .background(RoundedRectangle(cornerRadius: 3.5).fill(DS.Palette.accent.opacity(0.14)))
+            }
             Text(status.label)
                 .font(DS.Font.mono(9, weight: .semibold))
                 .tracking(0.6)
@@ -922,6 +972,9 @@ private struct ManagedJobDetailCardView: View {
                 .font(DS.Font.bodyEmphasis)
                 .foregroundStyle(DS.Palette.textPrimary)
                 .lineLimit(1)
+            if job.isExperiment, let gate = job.advisoryGate {
+                advisoryGatePill(gate)
+            }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 if let elapsed = job.elapsedText {

@@ -3557,6 +3557,15 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
             None => (job.cwd.clone(), model::project_name(Path::new(&job.cwd))),
         };
         let existing = self.get_experiment(job_ref)?;
+        if existing.is_none()
+            && !crate::engine::experiments::is_experiment_command(
+                &job.name,
+                &job.command,
+                job.params_json.as_deref(),
+            )
+        {
+            return Ok(None);
+        }
         let git = if existing.as_ref().and_then(|row| row.git_sha.as_ref()).is_some() {
             crate::engine::experiments::GitSnapshot::default()
         } else {

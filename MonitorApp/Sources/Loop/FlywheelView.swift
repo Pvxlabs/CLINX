@@ -17,6 +17,8 @@ struct FlywheelDashboardView: View {
     @State private var expandedArmID: String?
     @State private var showReportExcerpt = false
     @State private var expandedExpRef: String?
+    @State private var selectedExpTagFilter: String? = nil
+    @State private var selectedCompareRefs: [String] = []
 
     @State private var showRejectComposer = false
     @State private var rejectArmTarget: String?
@@ -193,14 +195,15 @@ struct FlywheelDashboardView: View {
             headerActionButton(
                 title: "刷新",
                 icon: "arrow.clockwise",
-                spinning: flywheel.isLoading || flywheel.isLoadingDataPrep || flywheel.isProbingColab
+                spinning: flywheel.isLoading || flywheel.isLoadingDataPrep || flywheel.isLoadingExperiments || flywheel.isProbingColab
             ) {
                 Task {
                     async let a: Void = flywheel.refreshDataPrep(sshAlias: p620Alias)
+                    async let e: Void = flywheel.refreshStrategyExperiments(sshAlias: p620Alias)
                     async let b: Void = flywheel.refresh(sshAlias: p620Alias)
                     async let c: Void = store.refreshCruise()
                     async let d: Void = flywheel.probeColab(sshAlias: p620Alias)
-                    _ = await (a, b, c, d)
+                    _ = await (a, e, b, c, d)
                 }
             }
         }
@@ -1216,8 +1219,8 @@ struct FlywheelDashboardView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        sectionHeader("HYPOTHESIZE & RUN · 策略研发实验会话")
-                        Text("基于已封装的 Sealed + HFTTAPE 数据集发起研究假说与回测任务，或直接查看正在运行的策略研发会话。")
+                        sectionHeader("HYPOTHESIZE & RUN · 策略实验台账与会话")
+                        Text("所有通过 loop-exp run 启动的回测、扫描与 OOS 实验会自动汇入此台账，支持跨实验对比与一键定标。")
                             .font(DS.Font.meta)
                             .foregroundStyle(DS.Palette.textSecondary)
                     }
@@ -1229,6 +1232,8 @@ struct FlywheelDashboardView: View {
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.45)))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                strategyExpLedgerSection
 
                 if strategyTasks.isEmpty {
                     Text("暂无关联策略研发会话 — 可在 Stage 01 采纳巡航提案，或点击右上「发起策略实验」。")
@@ -2407,6 +2412,316 @@ struct FlywheelDashboardView: View {
                 runID: runID
             )
         }
+    }
+
+    private var strategyExpLedgerSection: some View {
+        let allExps = flywheel.strategyExperiments
+        let tags = Array(Set(allExps.compactMap(\.strategyTag).filter { !$0.isEmpty })).sorted()
+        let filtered = allExps.filter { exp in
+            guard let filter = selectedExpTagFilter else { return true }
+            return exp.strategyTag?.lowercased() == filter.lowercased()
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                sectionHeader("LOOP-EXP EXPERIMENT LEDGER")
+                Text("P620 · 结构化回测与实验台账")
+                    .font(DS.Font.mono(9))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 4)
+
+                if selectedCompareRefs.count == 2 {
+                    Button {
+                        let a = selectedCompareRefs[0]
+                        let b = selectedCompareRefs[1]
+                        Task { await flywheel.compareStrategyExperiments(sshAlias: p620Alias, refA: a, refB: b) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if flywheel.isComparingExperiments {
+                                ProgressView().controlSize(.mini).scaleEffect(0.65)
+                            } else {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            Text("对比选中 (2)")
+                                .font(DS.Font.mono(9, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(RoundedRectangle(cornerRadius: 4.5).fill(DS.Palette.accent))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(flywheel.isComparingExperiments)
+                }
+
+                if !selectedCompareRefs.isEmpty {
+                    Button("清空选择") {
+                        selectedCompareRefs = []
+                        flywheel.experimentComparison = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.mono(9))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                }
+
+                Text("\(filtered.count)")
+                    .font(DS.Font.mono(9.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+            }
+
+            if !tags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        modeChip(title: "ALL", selected: selectedExpTagFilter == nil) {
+                            selectedExpTagFilter = nil
+                        }
+                        ForEach(tags, id: \.self) { tag in
+                            modeChip(title: "#\(tag)", selected: selectedExpTagFilter == tag) {
+                                selectedExpTagFilter = (selectedExpTagFilter == tag) ? nil : tag
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let cmp = flywheel.experimentComparison {
+                strategyExpComparePanel(cmp)
+            }
+
+            if filtered.isEmpty {
+                HStack(spacing: 8) {
+                    Text(flywheel.isLoadingExperiments
+                         ? "正在加载 P620 loop-exp 实验台账…"
+                         : "暂无实验记录 — 使用 loop-exp run 启动回测后会自动出现在此台账中。")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    Spacer()
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.3)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(filtered.prefix(20)) { exp in
+                        strategyExpRowView(exp)
+                        if exp.id != filtered.prefix(20).last?.id {
+                            Divider().overlay(DS.Palette.divider.opacity(0.6))
+                        }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    private func strategyExpRowView(_ exp: StrategyExperimentRow) -> some View {
+        let isExpanded = expandedExpRef == exp.expRef
+        let isSelected = selectedCompareRefs.contains(exp.expRef)
+        let vColor = verdictColor(exp.verdict)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    if let idx = selectedCompareRefs.firstIndex(of: exp.expRef) {
+                        selectedCompareRefs.remove(at: idx)
+                    } else {
+                        if selectedCompareRefs.count >= 2 {
+                            selectedCompareRefs.removeFirst()
+                        }
+                        selectedCompareRefs.append(exp.expRef)
+                    }
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? DS.Palette.accent : DS.Palette.textTertiary)
+                }
+                .buttonStyle(.plain)
+
+                Circle().fill(runStateColor(exp.state)).frame(width: 5.5, height: 5.5)
+
+                Text(exp.name)
+                    .font(DS.Font.mono(10.5, weight: .medium))
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+
+                if let tag = exp.strategyTag, !tag.isEmpty {
+                    Text("#\(tag)")
+                        .font(DS.Font.mono(8.5, weight: .semibold))
+                        .foregroundStyle(DS.Palette.running)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(RoundedRectangle(cornerRadius: 3.5).fill(DS.Palette.running.opacity(0.10)))
+                }
+
+                if let sha = exp.gitSHA {
+                    Text(String(sha.prefix(7)) + (exp.gitDirty == true ? "*" : ""))
+                        .font(DS.Font.mono(8.5))
+                        .foregroundStyle(exp.gitDirty == true ? DS.Palette.warning : DS.Palette.textTertiary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(DS.Palette.surfaceSecondary))
+                }
+
+                Spacer(minLength: 4)
+
+                ForEach(exp.topMetrics.prefix(3)) { kv in
+                    HStack(spacing: 3) {
+                        Text(kv.key).font(DS.Font.mono(8)).foregroundStyle(DS.Palette.textTertiary)
+                        Text(kv.value).font(DS.Font.mono(9, weight: .medium)).monospacedDigit().foregroundStyle(DS.Palette.textPrimary)
+                    }
+                }
+
+                if let dur = exp.durationSeconds {
+                    Text(formatDuration(dur))
+                        .font(DS.Font.mono(9))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .frame(width: 44, alignment: .trailing)
+                }
+
+                Text(exp.verdict)
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .foregroundStyle(vColor)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(vColor.opacity(0.12)))
+                    .frame(width: 68, alignment: .trailing)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                expandedExpRef = isExpanded ? nil : exp.expRef
+            }
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let hyp = exp.hypothesis, !hyp.isEmpty {
+                        Text("假说：\(hyp)")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
+                    if let note = exp.verdictNote, !note.isEmpty {
+                        Text("备注：\(note)")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
+                    HStack(spacing: 8) {
+                        Text("定标：")
+                            .font(DS.Font.mono(8.5))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        ForEach(["PASS", "MARGINAL", "NO_GO"], id: \.self) { v in
+                            let c = verdictColor(v)
+                            Button(v) {
+                                Task {
+                                    await flywheel.annotateStrategyExperiment(
+                                        sshAlias: p620Alias,
+                                        expRef: exp.expRef,
+                                        verdict: v
+                                    )
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .foregroundStyle(c)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(c.opacity(0.12)))
+                            .disabled(flywheel.isAnnotatingExperiment)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Button("复制 ID") {
+                            copyValue(exp.expRef, label: String(exp.expRef.prefix(12)))
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.mono(9, weight: .medium))
+                        .foregroundStyle(DS.Palette.accent)
+
+                        if let taskRef = exp.taskRef {
+                            Button("打开会话") {
+                                openTaskIfAvailable(taskRef)
+                            }
+                            .buttonStyle(.plain)
+                            .font(DS.Font.mono(9, weight: .medium))
+                            .foregroundStyle(DS.Palette.accent)
+                        }
+                    }
+                }
+                .padding(.leading, 22)
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func strategyExpComparePanel(_ cmp: StrategyExperimentCompare) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("COMPARE")
+                    .font(DS.Font.mono(8.5, weight: .bold))
+                    .foregroundStyle(DS.Palette.accent)
+                Text("\(cmp.a.name) vs \(cmp.b.name)")
+                    .font(DS.Font.mono(10, weight: .semibold))
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Text(cmp.gitSame ? "same commit" : "different commit")
+                    .font(DS.Font.mono(8.5))
+                    .foregroundStyle(cmp.gitSame ? DS.Palette.success : DS.Palette.warning)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(RoundedRectangle(cornerRadius: 3.5).fill((cmp.gitSame ? DS.Palette.success : DS.Palette.warning).opacity(0.12)))
+                Spacer()
+                Button {
+                    flywheel.experimentComparison = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if cmp.metricsDelta.isEmpty {
+                Text("两次实验暂无可对比的数值指标。")
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textTertiary)
+            } else {
+                VStack(spacing: 3) {
+                    ForEach(cmp.metricsDelta.prefix(10)) { row in
+                        HStack(spacing: 8) {
+                            Text(row.metric)
+                                .font(DS.Font.mono(9))
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(row.a.map { StrategyExperimentRow.formatMetric(key: row.metric, value: $0) } ?? "—")
+                                .font(DS.Font.mono(9))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textTertiary)
+                                .frame(width: 78, alignment: .trailing)
+                            Text(row.b.map { StrategyExperimentRow.formatMetric(key: row.metric, value: $0) } ?? "—")
+                                .font(DS.Font.mono(9, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textPrimary)
+                                .frame(width: 78, alignment: .trailing)
+                            let d = row.delta ?? 0
+                            let dColor: Color = d > 0 ? DS.Palette.success : (d < 0 ? DS.Palette.error : DS.Palette.textTertiary)
+                            Text(row.delta.map { String(format: "%+.3f", $0) } ?? "—")
+                                .font(DS.Font.mono(9, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(dColor)
+                                .frame(width: 74, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 7).fill(DS.Palette.accent.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DS.Palette.accent.opacity(0.32), lineWidth: 1))
     }
 
     private func experimentLedgerSection(exps: [FlywheelExperiment]) -> some View {

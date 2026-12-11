@@ -503,6 +503,134 @@ struct FlywheelMetricKV: Codable, Identifiable, Equatable {
     var id: String { key }
 }
 
+struct StrategyExperimentRow: Codable, Identifiable, Equatable {
+    let expRef: String
+    let jobRef: String?
+    let taskRef: String?
+    let project: String?
+    let name: String
+    let strategyTag: String?
+    let hypothesis: String?
+    let gitSHA: String?
+    let gitBranch: String?
+    let gitDirty: Bool?
+    let state: String
+    let durationSeconds: Int?
+    let verdict: String
+    let verdictNote: String?
+    let createdAt: String
+    let metrics: JSONValue?
+
+    var id: String { expRef }
+
+    enum CodingKeys: String, CodingKey {
+        case expRef = "exp_ref"
+        case jobRef = "job_ref"
+        case taskRef = "task_ref"
+        case project
+        case name
+        case strategyTag = "strategy_tag"
+        case hypothesis
+        case gitSHA = "git_sha"
+        case gitBranch = "git_branch"
+        case gitDirty = "git_dirty"
+        case state
+        case durationSeconds = "duration_seconds"
+        case verdict
+        case verdictNote = "verdict_note"
+        case createdAt = "created_at"
+        case metrics
+    }
+
+    var topMetrics: [FlywheelMetricKV] {
+        guard case .object(let obj)? = metrics else { return [] }
+        var flat: [String: Double] = [:]
+        func collect(prefix: String, dict: [String: JSONValue]) {
+            for (k, v) in dict {
+                let path = prefix.isEmpty ? k : "\(prefix).\(k)"
+                if let d = v.doubleValue, d.isFinite {
+                    flat[path] = d
+                } else if case .object(let sub) = v {
+                    collect(prefix: path, dict: sub)
+                }
+            }
+        }
+        collect(prefix: "", dict: obj)
+        let preferred = ["net_bp", "net_usd", "boot_p05", "fills", "max_dd", "sharpe", "maker_pct", "inflight_pct"]
+        var picked: [String] = []
+        for pref in preferred {
+            if let match = flat.keys.sorted().first(where: { $0.lowercased() == pref || $0.lowercased().hasSuffix(".\(pref)") }),
+               !picked.contains(match) {
+                picked.append(match)
+            }
+            if picked.count >= 4 { break }
+        }
+        if picked.count < 4 {
+            for k in flat.keys.sorted() where !picked.contains(k) {
+                picked.append(k)
+                if picked.count >= 4 { break }
+            }
+        }
+        return picked.compactMap { key in
+            guard let val = flat[key] else { return nil }
+            return FlywheelMetricKV(key: key, value: Self.formatMetric(key: key, value: val))
+        }
+    }
+
+    static func formatMetric(key: String, value: Double) -> String {
+        let lower = key.lowercased()
+        if lower.contains("bp") { return String(format: "%+.2fbp", value) }
+        if lower.contains("usd") || lower.contains("pnl") {
+            return value >= 0 ? String(format: "+$%.2f", value) : String(format: "-$%.2f", abs(value))
+        }
+        if lower.contains("pct") || lower.contains("rate") { return String(format: "%.1f%%", value) }
+        if abs(value.rounded() - value) < 1e-9 && abs(value) < 1e12 { return "\(Int(value.rounded()))" }
+        return String(format: "%.3f", value)
+    }
+}
+
+struct StrategyExperimentCompare: Codable, Equatable {
+    struct Endpoint: Codable, Equatable {
+        let expRef: String
+        let name: String
+        let gitSHA: String?
+        let verdict: String
+
+        enum CodingKeys: String, CodingKey {
+            case expRef = "exp_ref"
+            case name
+            case gitSHA = "git_sha"
+            case verdict
+        }
+    }
+
+    struct MetricDelta: Codable, Identifiable, Equatable {
+        let metric: String
+        let a: Double?
+        let b: Double?
+        let delta: Double?
+        let pctChange: Double?
+
+        var id: String { metric }
+
+        enum CodingKeys: String, CodingKey {
+            case metric, a, b, delta
+            case pctChange = "pct_change"
+        }
+    }
+
+    let a: Endpoint
+    let b: Endpoint
+    let gitSame: Bool
+    let metricsDelta: [MetricDelta]
+
+    enum CodingKeys: String, CodingKey {
+        case a, b
+        case gitSame = "git_same"
+        case metricsDelta = "metrics_delta"
+    }
+}
+
 struct ColabSentinelStatus: Equatable {
     let balanceCU: Double?
     let activeAssignments: Int?
@@ -768,6 +896,12 @@ final class FlywheelStore: ObservableObject {
     @Published private(set) var isSavingSchedule = false
     @Published private(set) var dataPrepError: String?
 
+    @Published private(set) var strategyExperiments: [StrategyExperimentRow] = []
+    @Published private(set) var isLoadingExperiments = false
+    @Published private(set) var isComparingExperiments = false
+    @Published private(set) var isAnnotatingExperiment = false
+    @Published var experimentComparison: StrategyExperimentCompare?
+
     @Published private(set) var colabSentinel: ColabSentinelStatus?
     @Published private(set) var isProbingColab = false
     @Published private(set) var isStoppingColab = false
@@ -797,9 +931,10 @@ final class FlywheelStore: ObservableObject {
         pollTask = Task { [weak self] in
             guard let self else { return }
             async let dpTask: Void = self.refreshDataPrep(sshAlias: sshAlias)
+            async let expTask: Void = self.refreshStrategyExperiments(sshAlias: sshAlias)
             async let toxTask: Void = self.refresh(sshAlias: sshAlias)
             async let colabTask: Void = self.probeColab(sshAlias: sshAlias)
-            _ = await (dpTask, toxTask, colabTask)
+            _ = await (dpTask, expTask, toxTask, colabTask)
 
             var ticks = 0
             while !Task.isCancelled {
@@ -810,6 +945,7 @@ final class FlywheelStore: ObservableObject {
                 ticks += 1
                 await self.refreshDataPrep(sshAlias: sshAlias, silent: true)
                 if !fast || ticks % 6 == 0 {
+                    await self.refreshStrategyExperiments(sshAlias: sshAlias, silent: true)
                     await self.refresh(sshAlias: sshAlias, silent: true)
                 }
             }
@@ -1264,6 +1400,59 @@ final class FlywheelStore: ObservableObject {
         )
         await probeColab(sshAlias: alias)
         flashBanner("已发送 Colab GPU 运行时释放指令")
+    }
+
+    // MARK: - Cross-Strategy loop-exp Ledger (P620)
+
+    func refreshStrategyExperiments(sshAlias: String, silent: Bool = false) async {
+        if !silent { isLoadingExperiments = true }
+        defer { if !silent { isLoadingExperiments = false } }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let out = await runSSH(
+            alias: alias,
+            remoteCommand: "PATH=\"$HOME/.local/bin:$PATH\" loop-exp list --limit 40 --json 2>/dev/null",
+            timeoutSeconds: 12
+        )
+        guard out.status == 0, let data = out.stdout.data(using: .utf8), !data.isEmpty else { return }
+        if let decoded = try? JSONDecoder().decode([StrategyExperimentRow].self, from: data) {
+            self.strategyExperiments = decoded
+        }
+    }
+
+    func compareStrategyExperiments(sshAlias: String, refA: String, refB: String) async {
+        guard !isComparingExperiments else { return }
+        isComparingExperiments = true
+        defer { isComparingExperiments = false }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let cmd = "PATH=\"$HOME/.local/bin:$PATH\" loop-exp compare \(shellQuote(refA)) \(shellQuote(refB)) --json"
+        let out = await runSSH(alias: alias, remoteCommand: cmd, timeoutSeconds: 12)
+        guard out.status == 0, let data = out.stdout.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(StrategyExperimentCompare.self, from: data) else {
+            flashBanner("实验对比失败：\(parseActionError(out) ?? "无法解析对比结果")")
+            return
+        }
+        self.experimentComparison = decoded
+    }
+
+    func annotateStrategyExperiment(sshAlias: String, expRef: String, verdict: String, note: String? = nil) async {
+        guard !isAnnotatingExperiment else { return }
+        isAnnotatingExperiment = true
+        defer { isAnnotatingExperiment = false }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        var cmd = "PATH=\"$HOME/.local/bin:$PATH\" loop-exp note \(shellQuote(expRef)) --verdict \(shellQuote(verdict))"
+        if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            cmd += " --note \(shellQuote(note))"
+        }
+        let out = await runSSH(alias: alias, remoteCommand: cmd, timeoutSeconds: 10)
+        if out.status == 0 {
+            flashBanner("已将 \(expRef.prefix(12)) 标记为 \(verdict)")
+            await refreshStrategyExperiments(sshAlias: alias, silent: true)
+        } else {
+            flashBanner("实验标注失败：\(parseActionError(out) ?? "exit \(out.status)")")
+        }
     }
 
     // MARK: - Helpers

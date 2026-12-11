@@ -50,6 +50,7 @@ struct Options {
     on_complete: Option<String>,
     log: Option<PathBuf>,
     detach: bool,
+    is_experiment: bool,
     progress: Option<String>,
     metrics: Option<String>,
     command: Vec<String>,
@@ -108,8 +109,23 @@ fn main() {
     }
 }
 
+fn invoked_as_loop_exp() -> bool {
+    env::args()
+        .next()
+        .and_then(|arg0| {
+            Path::new(&arg0)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+        })
+        .is_some_and(|name| name == "loop-exp")
+}
+
 fn run() -> Result<i32> {
     let mut args = env::args().skip(1);
+    if invoked_as_loop_exp() {
+        return run_exp(args.collect());
+    }
     let Some(mode) = args.next() else {
         print_usage();
         return Ok(0);
@@ -142,10 +158,11 @@ loop-job — register managed long-running jobs & query the experiment ledger
 
 Usage:
   loop-job run [options] -- <cmd> [args...]
+  loop-job exp run [options] -- <cmd> [args...]
   loop-job status --task <ref>
   loop-job update --job <ref> [--progress <json>] [--metrics <json>]
   loop-job cancel --job <ref>
-  loop-job exp <list|show|compare|note> [options]
+  loop-job exp <run|list|show|compare|note> [options]
   loop-job campaign <start|list|show|approve|reject|cancel> [options]
   loop-job --help
 
@@ -155,6 +172,7 @@ run options:
   --name <name>              display name (default: command basename)
   --tag <tag>                optional strategy tag (auto-inferred if omitted)
   --hypothesis <text>        optional short hypothesis for the experiment ledger
+  --exp                      mark as an experiment (auto-binds progress/metrics files)
   --cwd <dir>                working directory
   --params <json|@file>      structured parameters
   --progress-file <path>     file polled into progress_json
@@ -166,7 +184,8 @@ run options:
   --detach                   return immediately; a detached supervisor owns the job
 
 Environment:
-  LOOP_TASK_REF, LOOP_EXECUTION_REF, LOOP_ENGINE_DB"
+  LOOP_TASK_REF, LOOP_EXECUTION_REF, LOOP_ENGINE_DB,
+  LOOP_EXP_MODE, LOOP_EXP_PROGRESS_FILE, LOOP_EXP_METRICS_FILE"
     );
 }
 
@@ -200,6 +219,7 @@ fn parse(args: Vec<String>) -> Result<Options> {
             "--progress" => options.progress = Some(next("--progress")?),
             "--metrics" => options.metrics = Some(next("--metrics")?),
             "--detach" => options.detach = true,
+            "--exp" => options.is_experiment = true,
             "--" => {
                 options.command = args.by_ref().collect();
                 break;
@@ -335,7 +355,151 @@ fn registration(
     }
 }
 
-fn run_foreground_or_detach(options: Options) -> Result<i32> {
+fn resolved_name(options: &Options) -> String {
+    options
+        .name
+        .clone()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            options
+                .command
+                .first()
+                .and_then(|arg| Path::new(arg).file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("job")
+                .to_owned()
+        })
+}
+
+fn should_record_experiment(options: &Options, name: &str, command: &str) -> bool {
+    options.is_experiment
+        || options
+            .tag
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        || options
+            .hypothesis
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        || experiments::is_experiment_command(name, command, options.params.as_deref())
+}
+
+fn default_exp_telemetry_paths(job_ref: &str) -> (PathBuf, PathBuf) {
+    let dir = jobs::default_log_path(job_ref)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/tmp/loop-jobs"));
+    (
+        dir.join(format!("{job_ref}.progress.json")),
+        dir.join(format!("{job_ref}.metrics.json")),
+    )
+}
+
+fn prepare_experiment_options(options: &mut Options, job_ref: &str) {
+    let command = options.command.join(" ");
+    let name = resolved_name(options);
+    if !should_record_experiment(options, &name, &command) {
+        return;
+    }
+    options.is_experiment = true;
+    let (default_progress, default_metrics) = default_exp_telemetry_paths(job_ref);
+    if options.progress_file.is_none() {
+        options.progress_file = Some(default_progress);
+    }
+    if options.metrics_file.is_none() {
+        options.metrics_file = Some(default_metrics);
+    }
+    if let Some(p) = options.progress_file.as_deref() {
+        let _ = jobs::ensure_parent(p);
+    }
+    if let Some(m) = options.metrics_file.as_deref() {
+        let _ = jobs::ensure_parent(m);
+    }
+
+    let cwd = options
+        .cwd
+        .clone()
+        .or_else(|| env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let strategy_tag = options
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| experiments::infer_strategy_tag(&name, &command, &cwd_str));
+    let hypothesis = options
+        .hypothesis
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let git = experiments::capture_git_snapshot(&cwd);
+
+    let mut map = options
+        .params
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    map.insert("kind".to_owned(), Value::String("experiment".to_owned()));
+    if let Some(tag) = strategy_tag
+        && !map.contains_key("strategy_tag")
+    {
+        map.insert("strategy_tag".to_owned(), Value::String(tag));
+    }
+    if let Some(hyp) = hypothesis
+        && !map.contains_key("hypothesis")
+    {
+        map.insert("hypothesis".to_owned(), Value::String(hyp));
+    }
+    if let Some(sha) = git.sha
+        && !map.contains_key("git_sha")
+    {
+        map.insert("git_sha".to_owned(), Value::String(sha));
+    }
+    if let Some(branch) = git.branch
+        && !map.contains_key("git_branch")
+    {
+        map.insert("git_branch".to_owned(), Value::String(branch));
+    }
+    if let Some(dirty) = git.dirty
+        && !map.contains_key("git_dirty")
+    {
+        map.insert("git_dirty".to_owned(), Value::Bool(dirty));
+    }
+    options.params = Some(Value::Object(map).to_string());
+}
+
+fn flush_telemetry_files(store: &Store, options: &Options, job_ref: &str) {
+    let progress = options
+        .progress_file
+        .as_deref()
+        .and_then(|path| jobs::read_telemetry_file(&path.to_string_lossy()));
+    let metrics = options
+        .metrics_file
+        .as_deref()
+        .and_then(|path| jobs::read_telemetry_file(&path.to_string_lossy()));
+    if progress.is_some() || metrics.is_some() {
+        let _ = store.update_job_telemetry(
+            job_ref,
+            None,
+            None,
+            None,
+            None,
+            None,
+            progress.as_deref(),
+            metrics.as_deref(),
+        );
+        if metrics.is_some() {
+            let _ = store.sync_experiment_from_job(job_ref);
+        }
+    }
+}
+
+fn run_foreground_or_detach(mut options: Options) -> Result<i32> {
     if options.command.is_empty() {
         return Err("JOB_COMMAND_REQUIRED".into());
     }
@@ -344,6 +508,7 @@ fn run_foreground_or_detach(options: Options) -> Result<i32> {
         Err(_) => (task_ref(&options)?, execution_ref(&options)),
     };
     let job_ref = model::new_job_ref()?;
+    prepare_experiment_options(&mut options, &job_ref);
     let log_path = options
         .log
         .clone()
@@ -374,6 +539,9 @@ fn spawn_args(
         "--log".to_owned(),
         log_path.to_string_lossy().into_owned(),
     ];
+    if options.is_experiment {
+        args.push("--exp".to_owned());
+    }
     let mut push = |flag: &str, value: Option<&str>| {
         if let Some(value) = value {
             args.push(flag.to_owned());
@@ -472,15 +640,21 @@ fn detach(
         json!({
             "job_ref": row.job_ref,
             "task_ref": row.task_ref,
+            "kind": if options.is_experiment { "experiment" } else { "job" },
             "pid": row.pid,
             "pgid": row.pgid,
             "log_path": row.log_path.unwrap_or_else(|| log_path.to_string_lossy().into_owned()),
+            "progress_file": options.progress_file.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            "metrics_file": options.metrics_file.as_ref().map(|p| p.to_string_lossy().into_owned()),
         })
     );
     Ok(0)
 }
 
 fn record_experiment_start(store: &Store, reg: &JobRegistration, options: &Options) {
+    if !should_record_experiment(options, &reg.name, &reg.command) {
+        return;
+    }
     let (workspace, project) = match store.get_task(&reg.task_ref).ok().flatten() {
         Some(task) => (task.workspace, task.project),
         None => (reg.cwd.clone(), model::project_name(Path::new(&reg.cwd))),
@@ -573,7 +747,23 @@ fn foreground(
         None,
         None,
     )?;
-    let status = child.wait().map_err(|_| "JOB_WAIT_FAILED".to_owned())?;
+    let status = if options.progress_file.is_some() || options.metrics_file.is_some() {
+        loop {
+            flush_telemetry_files(&store, &options, job_ref);
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(PIPED_POLL),
+                Err(_) => {
+                    flush_telemetry_files(&store, &options, job_ref);
+                    store.finish_job(job_ref, model::JOB_FAILED, Some(-1))?;
+                    return Err("JOB_WAIT_FAILED".into());
+                }
+            }
+        }
+    } else {
+        child.wait().map_err(|_| "JOB_WAIT_FAILED".to_owned())?
+    };
+    flush_telemetry_files(&store, &options, job_ref);
     let code = status.code().unwrap_or(-1);
     let state = if status.success() {
         model::JOB_COMPLETED
@@ -592,6 +782,15 @@ fn command_for(options: &Options, job_ref: &str) -> Result<Command> {
     let mut command = Command::new(program);
     command.args(&options.command[1..]);
     command.env("LOOP_JOB_REF", job_ref);
+    if options.is_experiment {
+        command.env("LOOP_EXP_MODE", "1");
+    }
+    if let Some(path) = &options.progress_file {
+        command.env("LOOP_EXP_PROGRESS_FILE", path);
+    }
+    if let Some(path) = &options.metrics_file {
+        command.env("LOOP_EXP_METRICS_FILE", path);
+    }
     if let Some(cwd) = &options.cwd {
         command.current_dir(cwd);
     }
@@ -653,28 +852,10 @@ fn supervise(options: Options) -> Result<i32> {
     )?;
 
     loop {
-        let progress = options
-            .progress_file
-            .as_deref()
-            .and_then(|path| jobs::read_telemetry_file(&path.to_string_lossy()));
-        let metrics = options
-            .metrics_file
-            .as_deref()
-            .and_then(|path| jobs::read_telemetry_file(&path.to_string_lossy()));
-        if progress.is_some() || metrics.is_some() {
-            let _ = store.update_job_telemetry(
-                &job_ref,
-                None,
-                None,
-                None,
-                None,
-                None,
-                progress.as_deref(),
-                metrics.as_deref(),
-            );
-        }
+        flush_telemetry_files(&store, &options, &job_ref);
         match child.try_wait() {
             Ok(Some(status)) => {
+                flush_telemetry_files(&store, &options, &job_ref);
                 let code = status.code().unwrap_or(-1);
                 let state = if status.success() {
                     model::JOB_COMPLETED
@@ -686,6 +867,7 @@ fn supervise(options: Options) -> Result<i32> {
             }
             Ok(None) => std::thread::sleep(PIPED_POLL),
             Err(_) => {
+                flush_telemetry_files(&store, &options, &job_ref);
                 store.finish_job(&job_ref, model::JOB_FAILED, Some(-1))?;
                 return Ok(0);
             }
@@ -782,15 +964,21 @@ fn cancel(options: &Options) -> Result<i32> {
 fn print_exp_usage() {
     println!(
         "\
-loop-job exp — query, compare & annotate the passive experiment ledger
+loop-exp — run, query, compare & annotate strategy experiments
 
 Usage:
-  loop-job exp list [--workspace <substr>] [--tag <tag>] [--verdict <v>]
-                    [--task <ref>] [--sort <metric>] [--limit <n>] [--db <path>] [--json]
-  loop-job exp show <exp_ref|job_ref> [--db <path>] [--json]
-  loop-job exp compare <exp_a> <exp_b> [--db <path>] [--json]
-  loop-job exp note <exp_ref|job_ref> [--verdict <EXPLORE|PASS|MARGINAL|NO_GO>]
-                    [--note <text>] [--tag <tag>] [--hypothesis <text>] [--db <path>] [--json]"
+  loop-exp run [--name <name>] [--tag <tag>] [--hypothesis <text>] [--params <json|@file>]
+               [--progress-file <path>] [--metrics-file <path>] [--detach] -- <cmd> [args...]
+  loop-exp list [--workspace <substr>] [--tag <tag>] [--verdict <v>]
+                [--task <ref>] [--sort <metric>] [--limit <n>] [--db <path>] [--json]
+  loop-exp show <exp_ref|job_ref> [--db <path>] [--json]
+  loop-exp compare <exp_a> <exp_b> [--db <path>] [--json]
+  loop-exp note <exp_ref|job_ref> [--verdict <EXPLORE|PASS|MARGINAL|NO_GO>]
+                [--note <text>] [--tag <tag>] [--hypothesis <text>] [--db <path>] [--json]
+
+Notes:
+  loop-exp run automatically marks kind=experiment, captures git provenance, and exports
+  LOOP_EXP_MODE=1, LOOP_EXP_PROGRESS_FILE, and LOOP_EXP_METRICS_FILE to the child process."
     );
 }
 
@@ -860,6 +1048,18 @@ fn open_exp_store(db: Option<&PathBuf>) -> Result<Store> {
 }
 
 fn run_exp(args: Vec<String>) -> Result<i32> {
+    if args.first().map(String::as_str) == Some("run") {
+        let rest: Vec<String> = args.into_iter().skip(1).collect();
+        if rest.is_empty()
+            || matches!(rest.first().map(String::as_str), Some("--help" | "-h" | "help"))
+        {
+            print_exp_usage();
+            return Ok(0);
+        }
+        let mut options = parse(rest)?;
+        options.is_experiment = true;
+        return run_foreground_or_detach(options);
+    }
     let opts = parse_exp(args)?;
     if opts.subcommand == "help" {
         print_exp_usage();

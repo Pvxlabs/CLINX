@@ -1380,6 +1380,69 @@ extension ManagedJob {
     public var paramRows: [ManagedJobDisplayRow] { Self.rows(from: params) }
     public var metricRows: [ManagedJobDisplayRow] { Self.rows(from: metrics) }
 
+    /// True when this job is a first-class strategy experiment (`loop-exp run`,
+    /// explicit `params.kind == "experiment"`, or carries experiment telemetry).
+    public var isExperiment: Bool {
+        if let kind = paramsObject?["kind"]?.stringValue?.lowercased(), kind == "experiment" {
+            return true
+        }
+        if fingerprint != nil { return true }
+        if !baselineDeltas.isEmpty || !equityCurve.isEmpty || !anomalies.isEmpty || advisoryGate != nil {
+            return true
+        }
+        return false
+    }
+
+    /// Clean scalar KPI metric rows for the Experiment Card grid, flattening
+    /// nested latency/sub-metric dicts (e.g. `1.2ms.net_bp`) while excluding
+    /// structural visualization payloads (`equity_curve`, `anomalies`, `vs_champion`, `gates`).
+    public var scalarMetricRows: [ManagedJobDisplayRow] {
+        guard let obj = metricsObject else { return [] }
+        let excluded: Set<String> = [
+            "equity_curve", "pnl_curve", "sparkline", "anomalies", "warnings",
+            "vs_champion", "vs_baseline", "baseline_deltas", "gates", "advisory_gate",
+            "lanes", "arms", "workers",
+        ]
+        var flat: [ManagedJobDisplayRow] = []
+        for key in obj.keys.sorted() {
+            let lower = key.lowercased()
+            if excluded.contains(lower) { continue }
+            guard let val = obj[key] else { continue }
+            switch val {
+            case .string, .number, .bool:
+                flat.append(ManagedJobDisplayRow(key: key, value: val.displayText))
+            case .object(let sub):
+                for subKey in sub.keys.sorted() {
+                    guard let subVal = sub[subKey] else { continue }
+                    switch subVal {
+                    case .string, .number, .bool:
+                        flat.append(ManagedJobDisplayRow(key: "\(key).\(subKey)", value: subVal.displayText))
+                    default:
+                        continue
+                    }
+                }
+            default:
+                continue
+            }
+        }
+        let priority = [
+            "net_bp", "net_usd", "boot_p05", "boot_p5", "fills",
+            "max_dd", "sharpe", "maker_pct", "inflight_pct", "win_rate",
+        ]
+        let prioritized = priority.flatMap { pref in
+            flat.filter {
+                let k = $0.key.lowercased()
+                return k == pref || k.hasSuffix(".\(pref)")
+            }
+        }
+        var seen = Set<String>()
+        var ordered: [ManagedJobDisplayRow] = []
+        for row in prioritized + flat where seen.insert(row.key).inserted {
+            ordered.append(row)
+        }
+        return Array(ordered.prefix(12))
+    }
+
     private static func rows(from value: JSONValue?) -> [ManagedJobDisplayRow] {
         guard case .object(let object)? = value else { return [] }
         return object.keys.sorted().map { key in

@@ -56,8 +56,106 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Return true when a job/command represents a strategy experiment, backtest,
+/// replay, sweep or model training run rather than a generic build/shell/ops
+/// command (`cargo build`, `rustc`, `jq`, `pi`, etc.).
+pub fn is_experiment_command(name: &str, command: &str, params_json: Option<&str>) -> bool {
+    if let Some(raw) = params_json
+        && let Ok(val) = serde_json::from_str::<Value>(raw)
+        && val
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.eq_ignore_ascii_case("experiment"))
+    {
+        return true;
+    }
+    let trimmed_cmd = command.trim();
+    let first_tok = trimmed_cmd.split_whitespace().next().unwrap_or("");
+    let exe_base = Path::new(first_tok)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first_tok)
+        .to_ascii_lowercase();
+    let second_tok = trimmed_cmd
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Compilers, build tools, VCS, shell utilities and agent harnesses are
+    // never experiments even if their cwd or arguments mention a strategy name.
+    if matches!(
+        exe_base.as_str(),
+        "rustc"
+            | "cc"
+            | "clang"
+            | "gcc"
+            | "ld"
+            | "lld"
+            | "jq"
+            | "rg"
+            | "grep"
+            | "find"
+            | "tar"
+            | "gzip"
+            | "zstd"
+            | "rsync"
+            | "scp"
+            | "cp"
+            | "mv"
+            | "rm"
+            | "git"
+            | "pi"
+            | "claude"
+            | "agy"
+            | "swift"
+            | "xcodebuild"
+            | "make"
+            | "cmake"
+            | "ninja"
+            | "sccache"
+    ) {
+        return false;
+    }
+    if exe_base == "cargo"
+        && matches!(
+            second_tok.as_str(),
+            "build" | "check" | "test" | "clippy" | "fmt" | "doc" | "clean" | "fetch" | "update"
+        )
+    {
+        return false;
+    }
+
+    let haystack = format!("{name} {command}").to_ascii_lowercase();
+    for needle in [
+        "hft-replay",
+        "hft_replay",
+        "orion-sim",
+        "orion-backtest",
+        "flywheel_cli",
+        "backtest",
+        "toxshield",
+        "leadmm",
+        "tailmr",
+        "scratch-mm",
+        "twin-mm",
+        "regime-x",
+        "universe59",
+        "sweep",
+        "arena",
+    ] {
+        if haystack.contains(needle) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Zero-friction strategy tag inference when the caller omits `--tag`.
 pub fn infer_strategy_tag(name: &str, command: &str, cwd: &str) -> Option<String> {
+    if !is_experiment_command(name, command, None) {
+        return None;
+    }
     let haystack = format!("{name} {command} {cwd}").to_ascii_lowercase();
     for (needle, tag) in [
         ("toxshield", "toxshield"),
@@ -70,6 +168,7 @@ pub fn infer_strategy_tag(name: &str, command: &str, cwd: &str) -> Option<String
         ("scratch-mm", "scratch-mm"),
         ("twin-mm", "twin-mm"),
         ("hft-replay", "hft-replay"),
+        ("orion-sim", "orion-sim"),
         ("orion-backtest", "orion-backtest"),
     ] {
         if haystack.contains(needle) {
@@ -942,5 +1041,25 @@ tag = "regime-x"
         assert!(line.contains("vs champion (exp_champ123"));
         assert!(line.contains("net_bp +0.85 bp"));
         assert!(line.contains("fills -3"));
+    }
+
+    #[test]
+    fn experiment_classifier_filters_build_and_shell_noise() {
+        assert!(!is_experiment_command("cargo", "cargo build --release -p hft-replay", None));
+        assert!(!is_experiment_command("cargo", "cargo test --lib leadmm", None));
+        assert!(!is_experiment_command("rustc", "/usr/bin/rustc --crate-name hft_replay", None));
+        assert!(!is_experiment_command("jq", "jq . metrics.json", None));
+        assert!(!is_experiment_command("pi", "pi --model gemini", None));
+        assert!(is_experiment_command("hft-replay", "hft-replay --leadmm --symbol MU", None));
+        assert!(is_experiment_command(
+            "custom",
+            "python3 scripts/run.py",
+            Some(r#"{"kind":"experiment"}"#)
+        ));
+        assert_eq!(infer_strategy_tag("cargo", "cargo build -p leadmm", "/work/dev/orion-hft"), None);
+        assert_eq!(
+            infer_strategy_tag("hft-replay", "hft-replay --leadmm", "/work/dev/orion-hft").as_deref(),
+            Some("leadmm")
+        );
     }
 }

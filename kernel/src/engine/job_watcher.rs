@@ -1179,7 +1179,9 @@ fn adopt_untracked_workloads_with(
             let _ = store.reopen_for_jobs(&cand.task_ref);
         }
 
-        if let Some(tag) = experiments::infer_strategy_tag(&name, &cand.command, &cand.cwd) {
+        if experiments::is_experiment_command(&name, &cand.command, params_json.as_deref())
+            && let Some(tag) = experiments::infer_strategy_tag(&name, &cand.command, &cand.cwd)
+        {
             let (workspace, project) = match store.get_task(&cand.task_ref).ok().flatten() {
                 Some(t) => (t.workspace, t.project),
                 None => (cand.cwd.clone(), model::project_name(std::path::Path::new(&cand.cwd))),

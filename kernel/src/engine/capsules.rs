@@ -281,12 +281,12 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             ],
             mcps: vec!["orion-hft".to_owned()],
             skills_and_runbooks: vec![
-                "服务器 Runbook：长耗时（>30s）回测、hft-replay/orion-sim、训练统一走 loop-job / loop-exp，禁止手工轮询与散落状态文件".to_owned(),
+                "服务器 Runbook：所有回测、hft-replay/orion-sim、参数扫描、OOS 与模型训练统一走 loop-exp run（自动接入指标与实验卡片）；仅编译/数据预处理/运维长任务走 loop-job run，禁止手工轮询与散落状态文件".to_owned(),
                 "RAW 数据调用与展开：按统一数据契约读取与展开原始逐笔/订单簿 RAW 数据".to_owned(),
                 "交易所标的分类：严格区分交易所与合约/现货标的分组、费率及滑点假设".to_owned(),
                 "训练数据类型与零样本防过拟合门禁：校验训练数据类型、样本内外时间切分与零样本防过拟合门禁（PASS / MARGINAL / NO_GO）".to_owned(),
             ],
-            routing_hint: "复杂策略建模与零样本评估优先高推理档位（Neon / Carbon high），长耗时回测走 loop-job".to_owned(),
+            routing_hint: "复杂策略建模与零样本评估优先高推理档位（Neon / Carbon high），回测与实验统一走 loop-exp run".to_owned(),
             keywords: vec![
                 "orion".to_owned(),
                 "orion-hft".to_owned(),
