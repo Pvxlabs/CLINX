@@ -1450,61 +1450,34 @@ pub fn consolidate_memory(
             - Output valid JSON only."
         };
 
-        // Process in batches of 8 entries with generous max_tokens so reasoning models
-        // (deepseek-v4.1-flash) never exhaust token budget on reasoning_content before JSON output.
-        const CHUNK_SIZE: usize = 8;
-        let chunks: Vec<&[MemoryEntry]> = entries.chunks(CHUNK_SIZE).collect();
+        // Process sequentially in batches of 10 entries with 4096 max_tokens so reasoning models
+        // (deepseek-v4.1-flash) neither exhaust token budget nor trip gateway concurrency limits.
+        const CHUNK_SIZE: usize = 10;
         let mut combined = ConsolidationPlan::default();
         let mut summaries = Vec::new();
-        let mut part_plans: Vec<Result<ConsolidationPlan>> = Vec::with_capacity(chunks.len());
-        // Run up to 4 chunks concurrently per wave to keep latency low without tripping rate limits.
-        for (wave_idx, wave) in chunks.chunks(4).enumerate() {
-            let wave_results: Vec<Result<ConsolidationPlan>> = std::thread::scope(|s| {
-                let handles: Vec<_> = wave
-                    .iter()
-                    .enumerate()
-                    .map(|(j, chunk)| {
-                        let chunk_idx = wave_idx * 4 + j;
-                        let client_ref = &client;
-                        let sys_ref = sys;
-                        let scope_ref = scope;
-                        let known_ref = known_projects;
-                        s.spawn(move || {
-                            let mut lines = Vec::with_capacity(chunk.len() + 3);
-                            lines.push(format!("scope: {scope_ref}"));
-                            if !known_ref.is_empty() {
-                                lines.push(format!("known_projects: {}", known_ref.join(", ")));
-                            }
-                            lines.push("[Active Entries]".to_owned());
-                            for entry in *chunk {
-                                let day = entry.timestamp.get(..10).unwrap_or("unknown");
-                                lines.push(format!(
-                                    "- id={} day={} host={} bucket={} text={}",
-                                    entry.id, day, entry.host, entry.bucket, entry.text
-                                ));
-                            }
-                            let user = lines.join("\n");
-                            let session_id =
-                                format!("loop-mem-consolidate-{scope_ref}-{chunk_idx}-{}", model::now());
-                            let completion = client_ref.chat(
-                                &session_id,
-                                &[ChatMessage::system(sys_ref), ChatMessage::user(user)],
-                                &[],
-                                Some(8192),
-                            )?;
-                            Ok(parse_consolidation_plan(&completion.content.unwrap_or_default()))
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().unwrap_or_else(|_| Err("CONSOLIDATE_THREAD_PANIC".into())))
-                    .collect()
-            });
-            part_plans.extend(wave_results);
-        }
-        for res in part_plans {
-            let part = res?;
+        for (chunk_idx, chunk) in entries.chunks(CHUNK_SIZE).enumerate() {
+            let mut lines = Vec::with_capacity(chunk.len() + 3);
+            lines.push(format!("scope: {scope}"));
+            if !known_projects.is_empty() {
+                lines.push(format!("known_projects: {}", known_projects.join(", ")));
+            }
+            lines.push("[Active Entries]".to_owned());
+            for entry in chunk {
+                let day = entry.timestamp.get(..10).unwrap_or("unknown");
+                lines.push(format!(
+                    "- id={} day={} host={} bucket={} text={}",
+                    entry.id, day, entry.host, entry.bucket, entry.text
+                ));
+            }
+            let user = lines.join("\n");
+            let session_id = format!("loop-mem-consolidate-{scope}-{chunk_idx}-{}", model::now());
+            let completion = client.chat(
+                &session_id,
+                &[ChatMessage::system(sys), ChatMessage::user(user)],
+                &[],
+                Some(4096),
+            )?;
+            let part = parse_consolidation_plan(&completion.content.unwrap_or_default());
             combined.archive_ids.extend(part.archive_ids);
             combined.demote.extend(part.demote);
             combined.merge.extend(part.merge);
