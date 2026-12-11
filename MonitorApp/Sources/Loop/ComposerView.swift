@@ -2402,11 +2402,11 @@ private struct ComposerUsagePopoverView: View {
 
 // MARK: - Cruise Proposal Floating Orbs (Giza-inspired) & 3-Field Disclosure
 
-/// Lightweight 2D soft-balloon physics simulation for up to 3 proposal orbs:
-/// gentle buoyancy drift, occasional soft collision & rebound, zero rotation,
-/// and smooth stabilization while hovered or expanded.
+/// Lightweight 2D soft-balloon physics engine for up to 3 proposal orbs:
+/// driven directly by `TimelineView(.animation)` (CVDisplayLink / vsync aligned,
+/// 60Hz/120Hz ProMotion) without `@Published` or `Task.sleep` jitter.
 @MainActor
-private final class FloatingOrbSimulation: ObservableObject {
+private final class FloatingOrbSimulation {
     struct Body: Identifiable {
         let id: String
         var position: CGPoint
@@ -2419,18 +2419,58 @@ private final class FloatingOrbSimulation: ObservableObject {
         let freqY: Double
     }
 
-    @Published private(set) var bodies: [Body] = []
-
+    private var bodies: [Body] = []
+    private var syncedIDs: [String] = []
     private var boundsSize: CGSize = CGSize(width: 560, height: 204)
     private var lastTick: TimeInterval? = nil
     private var elapsed: Double = 0
 
     private static let diameters: [CGFloat] = [126, 118, 122]
 
-    func sync(ids: [String], in size: CGSize) {
-        let clampedSize = CGSize(width: max(280, size.width), height: max(168, size.height))
-        boundsSize = clampedSize
+    func advance(
+        to now: TimeInterval,
+        ids: [String],
+        bounds: CGSize,
+        pinnedIDs: Set<String>
+    ) -> [Body] {
         let capped = Array(ids.prefix(3))
+        let clampedSize = CGSize(width: max(280, bounds.width), height: max(168, bounds.height))
+
+        if capped != syncedIDs || (bodies.isEmpty && !capped.isEmpty) {
+            sync(ids: capped, in: clampedSize)
+        } else if abs(clampedSize.width - boundsSize.width) > 1 || abs(clampedSize.height - boundsSize.height) > 1 {
+            boundsSize = clampedSize
+            for idx in bodies.indices {
+                bodies[idx].position = clampedPosition(bodies[idx].position, radius: bodies[idx].radius, in: clampedSize)
+            }
+        }
+
+        guard !bodies.isEmpty else {
+            lastTick = now
+            return []
+        }
+
+        guard let last = lastTick else {
+            lastTick = now
+            return bodies
+        }
+
+        let rawDt = now - last
+        // Avoid double-stepping if SwiftUI evaluates the body twice within the same frame.
+        guard rawDt > 0.0005 else {
+            return bodies
+        }
+        let dt = min(rawDt, 1.0 / 30.0)
+        lastTick = now
+        elapsed += dt
+
+        step(dt: dt, pinnedIDs: pinnedIDs)
+        return bodies
+    }
+
+    private func sync(ids: [String], in clampedSize: CGSize) {
+        boundsSize = clampedSize
+        syncedIDs = ids
 
         var existingByID: [String: Body] = [:]
         for body in bodies {
@@ -2440,7 +2480,7 @@ private final class FloatingOrbSimulation: ObservableObject {
         var usedVariants = Set<GizaOrbBackground.PaletteVariant>()
         var nextBodies: [Body] = []
 
-        for (index, id) in capped.enumerated() {
+        for (index, id) in ids.enumerated() {
             if var existing = existingByID[id] {
                 existing.position = clampedPosition(existing.position, radius: existing.radius, in: clampedSize)
                 usedVariants.insert(existing.variant)
@@ -2453,7 +2493,7 @@ private final class FloatingOrbSimulation: ObservableObject {
                     ?? .amberHorizon
                 usedVariants.insert(variant)
 
-                let pos = initialPosition(index: index, count: capped.count, radius: radius, in: clampedSize)
+                let pos = initialPosition(index: index, count: ids.count, radius: radius, in: clampedSize)
                 let vel = initialVelocity(index: index)
                 let body = Body(
                     id: id,
@@ -2473,31 +2513,7 @@ private final class FloatingOrbSimulation: ObservableObject {
         bodies = nextBodies
     }
 
-    func updateBounds(_ size: CGSize) {
-        let clampedSize = CGSize(width: max(280, size.width), height: max(168, size.height))
-        guard abs(clampedSize.width - boundsSize.width) > 1 || abs(clampedSize.height - boundsSize.height) > 1 else {
-            return
-        }
-        boundsSize = clampedSize
-        for idx in bodies.indices {
-            bodies[idx].position = clampedPosition(bodies[idx].position, radius: bodies[idx].radius, in: clampedSize)
-        }
-    }
-
-    func step(at now: TimeInterval, pinnedIDs: Set<String>) {
-        guard !bodies.isEmpty else {
-            lastTick = now
-            return
-        }
-        let dt: Double
-        if let last = lastTick {
-            dt = min(max(now - last, 0.001), 0.033)
-        } else {
-            dt = 1.0 / 60.0
-        }
-        lastTick = now
-        elapsed += dt
-
+    private func step(dt: Double, pinnedIDs: Set<String>) {
         var updated = bodies
         let center = CGPoint(x: boundsSize.width * 0.5, y: boundsSize.height * 0.5)
         let margin: CGFloat = 10
@@ -2505,7 +2521,7 @@ private final class FloatingOrbSimulation: ObservableObject {
         // 1. Gentle buoyancy wandering + soft central cohesion
         for i in updated.indices {
             if pinnedIDs.contains(updated[i].id) {
-                let damp = CGFloat(pow(0.05, dt))
+                let damp = CGFloat(pow(0.02, dt))
                 updated[i].velocity.dx *= damp
                 updated[i].velocity.dy *= damp
                 continue
@@ -2522,19 +2538,19 @@ private final class FloatingOrbSimulation: ObservableObject {
             updated[i].velocity.dx += (driftX + pullX) * CGFloat(dt)
             updated[i].velocity.dy += (driftY + pullY) * CGFloat(dt)
 
-            let airDamp = CGFloat(pow(0.86, dt))
+            let airDamp = CGFloat(pow(0.88, dt))
             updated[i].velocity.dx *= airDamp
             updated[i].velocity.dy *= airDamp
 
             let speed = hypot(updated[i].velocity.dx, updated[i].velocity.dy)
-            let maxSpeed: CGFloat = 34.0
-            let minSpeed: CGFloat = 8.0
+            let maxSpeed: CGFloat = 32.0
+            let minSpeed: CGFloat = 8.5
             if speed > maxSpeed {
                 let scale = maxSpeed / speed
                 updated[i].velocity.dx *= scale
                 updated[i].velocity.dy *= scale
             } else if speed < minSpeed && speed > 0.001 {
-                let scale = (speed + (minSpeed - speed) * CGFloat(dt * 1.5)) / speed
+                let scale = (speed + (minSpeed - speed) * CGFloat(dt * 1.6)) / speed
                 updated[i].velocity.dx *= scale
                 updated[i].velocity.dy *= scale
             }
@@ -2577,14 +2593,14 @@ private final class FloatingOrbSimulation: ObservableObject {
                     let rvy = updated[j].velocity.dy - updated[i].velocity.dy
                     let velAlongNormal = rvx * nx + rvy * ny
                     if velAlongNormal < 0 {
-                        let restitution: CGFloat = 0.92
+                        let restitution: CGFloat = 0.88
                         let impulse = -(1.0 + restitution) * velAlongNormal
-                        let minBounce: CGFloat = 14.0
+                        let minBounce: CGFloat = 12.0
                         let effectiveImpulse = max(impulse, minBounce)
 
                         let tx = -ny
                         let ty = nx
-                        let tangentNudge: CGFloat = 4.5 * (i % 2 == 0 ? 1.0 : -1.0)
+                        let tangentNudge: CGFloat = 4.0 * (i % 2 == 0 ? 1.0 : -1.0)
 
                         if iPinned && !jPinned {
                             updated[j].velocity.dx += nx * effectiveImpulse + tx * tangentNudge
@@ -2613,18 +2629,18 @@ private final class FloatingOrbSimulation: ObservableObject {
 
             if updated[i].position.x < minX {
                 updated[i].position.x = minX
-                updated[i].velocity.dx = abs(updated[i].velocity.dx) * 0.85 + 3.0
+                updated[i].velocity.dx = abs(updated[i].velocity.dx) * 0.85 + 2.5
             } else if updated[i].position.x > maxX {
                 updated[i].position.x = maxX
-                updated[i].velocity.dx = -abs(updated[i].velocity.dx) * 0.85 - 3.0
+                updated[i].velocity.dx = -abs(updated[i].velocity.dx) * 0.85 - 2.5
             }
 
             if updated[i].position.y < minY {
                 updated[i].position.y = minY
-                updated[i].velocity.dy = abs(updated[i].velocity.dy) * 0.85 + 2.5
+                updated[i].velocity.dy = abs(updated[i].velocity.dy) * 0.85 + 2.0
             } else if updated[i].position.y > maxY {
                 updated[i].position.y = maxY
-                updated[i].velocity.dy = -abs(updated[i].velocity.dy) * 0.85 - 2.5
+                updated[i].velocity.dy = -abs(updated[i].velocity.dy) * 0.85 - 2.0
             }
         }
 
@@ -2654,9 +2670,9 @@ private final class FloatingOrbSimulation: ObservableObject {
 
     private func initialVelocity(index: Int) -> CGVector {
         switch index % 3 {
-        case 0: return CGVector(dx: 16, dy: 9)
-        case 1: return CGVector(dx: -14, dy: -11)
-        default: return CGVector(dx: -15, dy: 10)
+        case 0: return CGVector(dx: 15, dy: 9)
+        case 1: return CGVector(dx: -14, dy: -10)
+        default: return CGVector(dx: -15, dy: 9)
         }
     }
 
@@ -2673,10 +2689,9 @@ private struct CruiseProposalOrbStrip: View {
     let onAdopt: (CruiseProposal) -> Void
     let onDismiss: (CruiseProposal) -> Void
 
-    @StateObject private var sim = FloatingOrbSimulation()
+    @State private var sim = FloatingOrbSimulation()
     @State private var expandedProposalID: String? = nil
     @State private var hoveredProposalID: String? = nil
-    @State private var fieldSize: CGSize = CGSize(width: 560, height: 204)
 
     private var visibleProposals: [CruiseProposal] {
         Array(proposals.prefix(3))
@@ -2695,55 +2710,53 @@ private struct CruiseProposalOrbStrip: View {
     }
 
     var body: some View {
-        let byID = Dictionary(uniqueKeysWithValues: visibleProposals.map { ($0.id, $0) })
+        let visible = visibleProposals
+        let visibleIDs = visible.map(\.id)
+        let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
 
         return VStack(spacing: 12) {
             GeometryReader { geo in
-                ZStack {
-                    ForEach(sim.bodies) { bodyState in
-                        if let proposal = byID[bodyState.id] {
-                            let isExpanded = expandedProposalID == proposal.id
-                            let isHovered = hoveredProposalID == proposal.id
-                            CruiseProposalOrb(
-                                proposal: proposal,
-                                isExpanded: isExpanded,
-                                variant: bodyState.variant,
-                                size: bodyState.radius * 2.0,
-                                onHoverChanged: { inside in
-                                    if inside {
-                                        hoveredProposalID = proposal.id
-                                    } else if hoveredProposalID == proposal.id {
-                                        hoveredProposalID = nil
+                SwiftUI.TimelineView(.animation) { timeline in
+                    let bodies = sim.advance(
+                        to: timeline.date.timeIntervalSinceReferenceDate,
+                        ids: visibleIDs,
+                        bounds: geo.size,
+                        pinnedIDs: pinnedIDs
+                    )
+                    ZStack(alignment: .topLeading) {
+                        ForEach(bodies) { bodyState in
+                            if let proposal = byID[bodyState.id] {
+                                let isExpanded = expandedProposalID == proposal.id
+                                let isHovered = hoveredProposalID == proposal.id
+                                CruiseProposalOrb(
+                                    proposal: proposal,
+                                    isExpanded: isExpanded,
+                                    variant: bodyState.variant,
+                                    size: bodyState.radius * 2.0,
+                                    onHoverChanged: { inside in
+                                        if inside {
+                                            hoveredProposalID = proposal.id
+                                        } else if hoveredProposalID == proposal.id {
+                                            hoveredProposalID = nil
+                                        }
+                                    }
+                                ) {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                        expandedProposalID = isExpanded ? nil : proposal.id
                                     }
                                 }
-                            ) {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                    expandedProposalID = isExpanded ? nil : proposal.id
-                                }
+                                .offset(
+                                    x: bodyState.position.x - bodyState.radius,
+                                    y: bodyState.position.y - bodyState.radius
+                                )
+                                .zIndex(isExpanded ? 3 : (isHovered ? 2 : 1))
                             }
-                            .position(bodyState.position)
-                            .zIndex(isExpanded ? 3 : (isHovered ? 2 : 1))
                         }
                     }
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .onAppear {
-                    fieldSize = geo.size
-                    sim.sync(ids: visibleProposals.map(\.id), in: geo.size)
-                }
-                .onChange(of: geo.size) { _, newSize in
-                    fieldSize = newSize
-                    sim.updateBounds(newSize)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 }
             }
             .frame(height: 204)
-            .task(id: visibleProposals.map(\.id)) {
-                sim.sync(ids: visibleProposals.map(\.id), in: fieldSize)
-                while !Task.isCancelled {
-                    sim.step(at: ProcessInfo.processInfo.systemUptime, pinnedIDs: pinnedIDs)
-                    try? await Task.sleep(nanoseconds: 16_666_667)
-                }
-            }
 
             if let proposal = expandedProposal {
                 CruiseProposalDetailCard(
@@ -2769,7 +2782,7 @@ private struct CruiseProposalOrbStrip: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
         }
-        .onChange(of: visibleProposals.map(\.id)) { _, ids in
+        .onChange(of: visibleIDs) { _, ids in
             if let current = expandedProposalID, !ids.contains(current) {
                 expandedProposalID = nil
             }
@@ -2780,13 +2793,16 @@ private struct CruiseProposalOrbStrip: View {
     }
 }
 
-/// Atmospheric eclipse-over-horizon circular orb surface with 3 distinct harmonious palettes.
+/// Translucent frosted-glass eclipse-over-horizon circular orb surface with 3 harmonious palettes,
+/// adapting naturally to both Light Mode and Dark Mode and rasterized via Metal for 120fps motion.
 struct GizaOrbBackground: View {
     enum PaletteVariant: Int, CaseIterable {
         case amberHorizon = 0
         case auroraTeal = 1
         case duskRose = 2
     }
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var variant: PaletteVariant = .amberHorizon
     var isSelected: Bool = false
@@ -2804,131 +2820,224 @@ struct GizaOrbBackground: View {
         self.isHovering = isHovering
     }
 
+    private var isLight: Bool {
+        colorScheme == .light
+    }
+
     private var baseColors: [Color] {
-        switch variant {
-        case .amberHorizon:
-            return [
-                Color(red: 0.08, green: 0.11, blue: 0.19),
-                Color(red: 0.20, green: 0.27, blue: 0.40),
-                Color(red: 0.36, green: 0.43, blue: 0.54),
-                Color(red: 0.46, green: 0.50, blue: 0.56),
-            ]
-        case .auroraTeal:
-            return [
-                Color(red: 0.05, green: 0.13, blue: 0.18),
-                Color(red: 0.10, green: 0.26, blue: 0.34),
-                Color(red: 0.21, green: 0.42, blue: 0.48),
-                Color(red: 0.36, green: 0.54, blue: 0.56),
-            ]
-        case .duskRose:
-            return [
-                Color(red: 0.13, green: 0.09, blue: 0.20),
-                Color(red: 0.27, green: 0.18, blue: 0.36),
-                Color(red: 0.45, green: 0.31, blue: 0.46),
-                Color(red: 0.57, green: 0.42, blue: 0.50),
-            ]
+        if isLight {
+            switch variant {
+            case .amberHorizon:
+                return [
+                    Color(red: 0.34, green: 0.44, blue: 0.64, opacity: 0.34),
+                    Color(red: 0.48, green: 0.58, blue: 0.76, opacity: 0.38),
+                    Color(red: 0.74, green: 0.68, blue: 0.68, opacity: 0.34),
+                    Color(red: 0.88, green: 0.78, blue: 0.70, opacity: 0.28),
+                ]
+            case .auroraTeal:
+                return [
+                    Color(red: 0.24, green: 0.48, blue: 0.60, opacity: 0.32),
+                    Color(red: 0.34, green: 0.62, blue: 0.70, opacity: 0.36),
+                    Color(red: 0.54, green: 0.76, blue: 0.78, opacity: 0.32),
+                    Color(red: 0.74, green: 0.88, blue: 0.86, opacity: 0.26),
+                ]
+            case .duskRose:
+                return [
+                    Color(red: 0.44, green: 0.36, blue: 0.64, opacity: 0.32),
+                    Color(red: 0.60, green: 0.46, blue: 0.70, opacity: 0.36),
+                    Color(red: 0.78, green: 0.60, blue: 0.72, opacity: 0.32),
+                    Color(red: 0.90, green: 0.74, blue: 0.78, opacity: 0.26),
+                ]
+            }
+        } else {
+            switch variant {
+            case .amberHorizon:
+                return [
+                    Color(red: 0.08, green: 0.11, blue: 0.19, opacity: 0.64),
+                    Color(red: 0.20, green: 0.27, blue: 0.40, opacity: 0.68),
+                    Color(red: 0.36, green: 0.43, blue: 0.54, opacity: 0.66),
+                    Color(red: 0.46, green: 0.50, blue: 0.56, opacity: 0.62),
+                ]
+            case .auroraTeal:
+                return [
+                    Color(red: 0.05, green: 0.13, blue: 0.18, opacity: 0.64),
+                    Color(red: 0.10, green: 0.26, blue: 0.34, opacity: 0.68),
+                    Color(red: 0.21, green: 0.42, blue: 0.48, opacity: 0.66),
+                    Color(red: 0.36, green: 0.54, blue: 0.56, opacity: 0.62),
+                ]
+            case .duskRose:
+                return [
+                    Color(red: 0.13, green: 0.09, blue: 0.20, opacity: 0.64),
+                    Color(red: 0.27, green: 0.18, blue: 0.36, opacity: 0.68),
+                    Color(red: 0.45, green: 0.31, blue: 0.46, opacity: 0.66),
+                    Color(red: 0.57, green: 0.42, blue: 0.50, opacity: 0.62),
+                ]
+            }
         }
     }
 
     private var horizonColors: [Color] {
-        switch variant {
-        case .amberHorizon:
-            return [
-                Color(red: 0.94, green: 0.67, blue: 0.42, opacity: 0.95),
-                Color(red: 0.80, green: 0.42, blue: 0.22, opacity: 0.88),
-                Color(red: 0.42, green: 0.20, blue: 0.16, opacity: 0.55),
-                Color.clear,
-            ]
-        case .auroraTeal:
-            return [
-                Color(red: 0.52, green: 0.88, blue: 0.84, opacity: 0.92),
-                Color(red: 0.22, green: 0.64, blue: 0.68, opacity: 0.84),
-                Color(red: 0.10, green: 0.30, blue: 0.42, opacity: 0.52),
-                Color.clear,
-            ]
-        case .duskRose:
-            return [
-                Color(red: 0.95, green: 0.62, blue: 0.68, opacity: 0.92),
-                Color(red: 0.76, green: 0.38, blue: 0.52, opacity: 0.84),
-                Color(red: 0.38, green: 0.18, blue: 0.34, opacity: 0.52),
-                Color.clear,
-            ]
+        if isLight {
+            switch variant {
+            case .amberHorizon:
+                return [
+                    Color(red: 0.98, green: 0.66, blue: 0.38, opacity: 0.72),
+                    Color(red: 0.88, green: 0.46, blue: 0.26, opacity: 0.50),
+                    Color(red: 0.62, green: 0.34, blue: 0.28, opacity: 0.24),
+                    Color.clear,
+                ]
+            case .auroraTeal:
+                return [
+                    Color(red: 0.34, green: 0.84, blue: 0.80, opacity: 0.68),
+                    Color(red: 0.18, green: 0.64, blue: 0.70, opacity: 0.48),
+                    Color(red: 0.14, green: 0.42, blue: 0.54, opacity: 0.22),
+                    Color.clear,
+                ]
+            case .duskRose:
+                return [
+                    Color(red: 0.96, green: 0.56, blue: 0.66, opacity: 0.68),
+                    Color(red: 0.78, green: 0.38, blue: 0.54, opacity: 0.48),
+                    Color(red: 0.52, green: 0.26, blue: 0.44, opacity: 0.22),
+                    Color.clear,
+                ]
+            }
+        } else {
+            switch variant {
+            case .amberHorizon:
+                return [
+                    Color(red: 0.94, green: 0.67, blue: 0.42, opacity: 0.86),
+                    Color(red: 0.80, green: 0.42, blue: 0.22, opacity: 0.76),
+                    Color(red: 0.42, green: 0.20, blue: 0.16, opacity: 0.44),
+                    Color.clear,
+                ]
+            case .auroraTeal:
+                return [
+                    Color(red: 0.52, green: 0.88, blue: 0.84, opacity: 0.84),
+                    Color(red: 0.22, green: 0.64, blue: 0.68, opacity: 0.74),
+                    Color(red: 0.10, green: 0.30, blue: 0.42, opacity: 0.42),
+                    Color.clear,
+                ]
+            case .duskRose:
+                return [
+                    Color(red: 0.95, green: 0.62, blue: 0.68, opacity: 0.84),
+                    Color(red: 0.76, green: 0.38, blue: 0.52, opacity: 0.74),
+                    Color(red: 0.38, green: 0.18, blue: 0.34, opacity: 0.42),
+                    Color.clear,
+                ]
+            }
+        }
+    }
+
+    private var eclipseVoidColor: Color {
+        if isLight {
+            switch variant {
+            case .amberHorizon: return Color(red: 0.18, green: 0.18, blue: 0.28, opacity: 0.32)
+            case .auroraTeal: return Color(red: 0.10, green: 0.24, blue: 0.32, opacity: 0.30)
+            case .duskRose: return Color(red: 0.24, green: 0.14, blue: 0.30, opacity: 0.30)
+            }
+        } else {
+            return Color(red: 0.04, green: 0.04, blue: 0.07, opacity: 0.78)
         }
     }
 
     private var rimAccentColor: Color {
         switch variant {
-        case .amberHorizon: return Color(red: 0.95, green: 0.72, blue: 0.50)
-        case .auroraTeal: return Color(red: 0.56, green: 0.90, blue: 0.88)
-        case .duskRose: return Color(red: 0.94, green: 0.68, blue: 0.76)
+        case .amberHorizon: return Color(red: 0.95, green: 0.68, blue: 0.44)
+        case .auroraTeal: return Color(red: 0.44, green: 0.86, blue: 0.84)
+        case .duskRose: return Color(red: 0.92, green: 0.60, blue: 0.70)
         }
     }
 
     var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size)
-            let circle = Path(ellipseIn: rect)
-            context.clip(to: circle)
+        ZStack {
+            // Native macOS frosted translucency behind the atmospheric tints
+            Circle()
+                .fill(.ultraThinMaterial)
 
-            // 1. Atmospheric sky dome
-            context.fill(
-                circle,
-                with: .linearGradient(
-                    Gradient(colors: baseColors),
-                    startPoint: CGPoint(x: size.width * 0.45, y: 0),
-                    endPoint: CGPoint(x: size.width * 0.55, y: size.height * 0.72)
+            // Rasterized Metal texture for gradients + eclipse blur + glass specular sheen
+            Canvas { context, size in
+                let rect = CGRect(origin: .zero, size: size)
+                let circle = Path(ellipseIn: rect)
+                context.clip(to: circle)
+
+                // 1. Translucent atmospheric sky dome
+                context.fill(
+                    circle,
+                    with: .linearGradient(
+                        Gradient(colors: baseColors),
+                        startPoint: CGPoint(x: size.width * 0.42, y: 0),
+                        endPoint: CGPoint(x: size.width * 0.58, y: size.height * 0.74)
+                    )
                 )
-            )
 
-            // 2. Luminous horizon band in the lower third
-            let horizonCenter = CGPoint(x: size.width * 0.5, y: size.height * 0.79)
-            let horizonRadius = size.width * 0.54
-            context.fill(
-                circle,
-                with: .radialGradient(
-                    Gradient(colors: horizonColors),
-                    center: horizonCenter,
-                    startRadius: size.width * 0.10,
-                    endRadius: horizonRadius
+                // 2. Luminous horizon band in the lower third
+                let horizonCenter = CGPoint(x: size.width * 0.5, y: size.height * 0.79)
+                let horizonRadius = size.width * 0.54
+                context.fill(
+                    circle,
+                    with: .radialGradient(
+                        Gradient(colors: horizonColors),
+                        center: horizonCenter,
+                        startRadius: size.width * 0.09,
+                        endRadius: horizonRadius
+                    )
                 )
-            )
 
-            // 3. Deep obsidian-void eclipse nested inside the horizon arc
-            let voidRect = CGRect(
-                x: size.width * 0.21,
-                y: size.height * 0.65,
-                width: size.width * 0.58,
-                height: size.height * 0.26
-            )
-            var blurred = context
-            blurred.addFilter(.blur(radius: size.width * 0.055))
-            blurred.fill(
-                Path(ellipseIn: voidRect),
-                with: .color(Color(red: 0.04, green: 0.04, blue: 0.07, opacity: 0.94))
-            )
-
-            // 4. Subtle upper vignette for crisp white text contrast
-            context.fill(
-                circle,
-                with: .radialGradient(
-                    Gradient(colors: [
-                        Color.black.opacity(0.08),
-                        Color.black.opacity(0.30),
-                    ]),
-                    center: CGPoint(x: size.width * 0.5, y: size.height * 0.44),
-                    startRadius: size.width * 0.12,
-                    endRadius: size.width * 0.60
+                // 3. Soft translucent eclipse nested inside the horizon arc
+                let voidRect = CGRect(
+                    x: size.width * 0.21,
+                    y: size.height * 0.65,
+                    width: size.width * 0.58,
+                    height: size.height * 0.26
                 )
-            )
+                var blurred = context
+                blurred.addFilter(.blur(radius: size.width * 0.055))
+                blurred.fill(
+                    Path(ellipseIn: voidRect),
+                    with: .color(eclipseVoidColor)
+                )
+
+                // 4. Translucent glass specular highlight at top-left
+                context.fill(
+                    circle,
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(isLight ? 0.62 : 0.24),
+                            Color.white.opacity(isLight ? 0.18 : 0.06),
+                            Color.clear,
+                        ]),
+                        center: CGPoint(x: size.width * 0.30, y: size.height * 0.20),
+                        startRadius: size.width * 0.02,
+                        endRadius: size.width * 0.46
+                    )
+                )
+
+                // 5. Gentle depth vignette (dark mode only for crisp white text contrast)
+                if !isLight {
+                    context.fill(
+                        circle,
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                Color.black.opacity(0.04),
+                                Color.black.opacity(0.22),
+                            ]),
+                            center: CGPoint(x: size.width * 0.5, y: size.height * 0.44),
+                            startRadius: size.width * 0.14,
+                            endRadius: size.width * 0.60
+                        )
+                    )
+                }
+            }
+            .drawingGroup(opaque: false)
         }
         .overlay(
             Circle()
                 .strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(isSelected ? 0.65 : (isHovering ? 0.48 : 0.34)),
-                            Color.white.opacity(isSelected ? 0.28 : 0.12),
-                            rimAccentColor.opacity(isSelected ? 0.48 : 0.20),
+                            Color.white.opacity(isLight ? (isSelected ? 0.95 : 0.82) : (isSelected ? 0.65 : (isHovering ? 0.48 : 0.36))),
+                            Color.white.opacity(isLight ? 0.34 : (isSelected ? 0.26 : 0.12)),
+                            rimAccentColor.opacity(isLight ? (isSelected ? 0.58 : 0.36) : (isSelected ? 0.50 : 0.24)),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -2937,7 +3046,9 @@ struct GizaOrbBackground: View {
                 )
         )
         .shadow(
-            color: Color.black.opacity(isSelected ? 0.26 : (isHovering ? 0.20 : 0.14)),
+            color: isLight
+                ? rimAccentColor.opacity(isSelected ? 0.26 : (isHovering ? 0.20 : 0.14))
+                : Color.black.opacity(isSelected ? 0.26 : (isHovering ? 0.20 : 0.14)),
             radius: isSelected ? 14 : (isHovering ? 11 : 8),
             y: isSelected ? 6 : 4
         )
@@ -2945,6 +3056,8 @@ struct GizaOrbBackground: View {
 }
 
 private struct CruiseProposalOrb: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let proposal: CruiseProposal
     let isExpanded: Bool
     let variant: GizaOrbBackground.PaletteVariant
@@ -2953,6 +3066,10 @@ private struct CruiseProposalOrb: View {
     let onTap: () -> Void
 
     @State private var hovering = false
+
+    private var isLight: Bool {
+        colorScheme == .light
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -2966,14 +3083,26 @@ private struct CruiseProposalOrb: View {
                 VStack(spacing: 5) {
                     Text(proposal.title)
                         .interfaceFont(size: 12, weight: .medium)
-                        .foregroundStyle(Color.white.opacity(0.95))
+                        .foregroundStyle(
+                            isLight
+                                ? Color(red: 0.10, green: 0.12, blue: 0.19, opacity: 0.92)
+                                : Color.white.opacity(0.95)
+                        )
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
-                        .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
+                        .shadow(
+                            color: isLight ? Color.white.opacity(0.65) : Color.black.opacity(0.35),
+                            radius: 2,
+                            y: isLight ? 0.5 : 1
+                        )
 
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(isExpanded || hovering ? 0.78 : 0.36))
+                        .foregroundStyle(
+                            isLight
+                                ? Color(red: 0.12, green: 0.14, blue: 0.22, opacity: isExpanded || hovering ? 0.72 : 0.38)
+                                : Color.white.opacity(isExpanded || hovering ? 0.78 : 0.36)
+                        )
                 }
                 .padding(.horizontal, 15)
                 .offset(y: -4)
