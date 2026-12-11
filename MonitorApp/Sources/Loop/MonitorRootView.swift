@@ -31,13 +31,14 @@ struct MonitorRootView: View {
                     topBar
                         .zIndex(2)
 
+                    let pinnedSidebar = workspace.sidebarVisible && !workspace.usesOverlaySidebar
                     HStack(spacing: 0) {
-                        if workspace.sidebarVisible && !workspace.usesOverlaySidebar {
+                        if pinnedSidebar {
                             SidebarView(store: store, workspace: workspace)
                                 .frame(width: DS.Metric.workspaceSidebarWidth)
                         }
 
-                        WorkspaceCanvasView(store: store, workspace: workspace)
+                        WorkspaceCanvasView(store: store, workspace: workspace, flushLeadingTab: pinnedSidebar)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,19 +157,25 @@ struct MonitorRootView: View {
             // and seamlessly joining the workspace canvas below.
             HStack(spacing: 0) {
                 GeometryReader { tabZoneGeo in
+                    let leadingInset: CGFloat = pinnedSidebar ? 0 : 6
                     let layout = WorkspaceTabStrip.computeLayout(
                         tabCount: workspace.tabs.count,
-                        availableWidth: max(0, tabZoneGeo.size.width - 6)
+                        availableWidth: max(0, tabZoneGeo.size.width - leadingInset)
                     )
                     HStack(spacing: 0) {
-                        WorkspaceTabStrip(store: store, workspace: workspace, layout: layout)
-                            .padding(.top, 9)
-                            .padding(.leading, 6)
-                            .frame(
-                                width: layout.stripWidth + 6,
-                                height: DS.Metric.contentHeaderHeight,
-                                alignment: .bottomLeading
-                            )
+                        WorkspaceTabStrip(
+                            store: store,
+                            workspace: workspace,
+                            layout: layout,
+                            flushLeadingEdge: pinnedSidebar
+                        )
+                        .padding(.top, 9)
+                        .padding(.leading, leadingInset)
+                        .frame(
+                            width: layout.stripWidth + leadingInset,
+                            height: DS.Metric.contentHeaderHeight,
+                            alignment: .bottomLeading
+                        )
 
                         WindowDragRegion()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

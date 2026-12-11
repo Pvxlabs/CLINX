@@ -42,12 +42,19 @@ struct WorkspaceTabStrip: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
     let layout: Layout
+    let flushLeadingEdge: Bool
     @State private var hoveredTabID: UUID?
 
-    init(store: MonitorStore, workspace: WorkspaceStore, layout: Layout? = nil) {
+    init(
+        store: MonitorStore,
+        workspace: WorkspaceStore,
+        layout: Layout? = nil,
+        flushLeadingEdge: Bool = true
+    ) {
         _store = ObservedObject(wrappedValue: store)
         _workspace = ObservedObject(wrappedValue: workspace)
         self.layout = layout ?? Self.computeLayout(tabCount: workspace.tabs.count, availableWidth: .greatestFiniteMagnitude)
+        self.flushLeadingEdge = flushLeadingEdge
     }
 
     var body: some View {
@@ -86,6 +93,7 @@ struct WorkspaceTabStrip: View {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                 let isActive = tab.id == workspace.activeTabID
                 let isHovered = tab.id == hoveredTabID
+                let isFlushFirst = index == 0 && flushLeadingEdge
                 let nextTab = index + 1 < tabs.count ? tabs[index + 1] : nil
                 let showTrailingDivider: Bool = {
                     guard let next = nextTab else { return false }
@@ -98,6 +106,7 @@ struct WorkspaceTabStrip: View {
                     title: workspace.tabTitle(tab, store: store),
                     width: layout.tabWidth,
                     isActive: isActive,
+                    isFlushFirst: isFlushFirst,
                     hasSplit: tab.hasSplit,
                     canClose: tabs.count > 1 || !tab.left.target.isNewChat || tab.hasSplit,
                     showTrailingDivider: showTrailingDivider,
@@ -120,35 +129,52 @@ struct WorkspaceTabStrip: View {
 
 /// Chrome-inspired tab silhouette: rounded top corners (`topRadius`) + outward concave
 /// bottom fillets (`bottomRadius`) that merge smoothly into the workspace canvas below.
-private struct ChromeTabShape: Shape {
+/// When `hasLeftConcaveFillet` is `false` (first tab flush with the canvas left edge),
+/// the left side drops straight down so the tab and canvas form one symmetrical outer edge.
+struct ChromeTabShape: Shape {
     var topRadius: CGFloat = 9
     var bottomRadius: CGFloat = 8
+    var hasLeftConcaveFillet: Bool = true
 
     func path(in rect: CGRect) -> Path {
         let br = min(bottomRadius, rect.width / 4, rect.height / 2)
-        let tr = min(topRadius, (rect.width - 2 * br) / 2, rect.height - br)
+        let leftInset: CGFloat = hasLeftConcaveFillet ? br : 0
+        let tr = min(topRadius, (rect.width - leftInset - br) / 2, rect.height - br)
 
         var path = Path()
-        // Start at bottom-left wing tip
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        // Concave bottom-left fillet curving up into left side
-        path.addArc(
-            center: CGPoint(x: rect.minX, y: rect.maxY - br),
-            radius: br,
-            startAngle: .degrees(90),
-            endAngle: .degrees(0),
-            clockwise: true
-        )
-        // Left vertical edge up to top-left corner
-        path.addLine(to: CGPoint(x: rect.minX + br, y: rect.minY + tr))
-        // Top-left rounded corner
-        path.addArc(
-            center: CGPoint(x: rect.minX + br + tr, y: rect.minY + tr),
-            radius: tr,
-            startAngle: .degrees(180),
-            endAngle: .degrees(270),
-            clockwise: false
-        )
+        if hasLeftConcaveFillet {
+            // Start at bottom-left wing tip
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            // Concave bottom-left fillet curving up into left side
+            path.addArc(
+                center: CGPoint(x: rect.minX, y: rect.maxY - br),
+                radius: br,
+                startAngle: .degrees(90),
+                endAngle: .degrees(0),
+                clockwise: true
+            )
+            // Left vertical edge up to top-left corner
+            path.addLine(to: CGPoint(x: rect.minX + br, y: rect.minY + tr))
+            // Top-left rounded corner
+            path.addArc(
+                center: CGPoint(x: rect.minX + br + tr, y: rect.minY + tr),
+                radius: tr,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        } else {
+            // Straight flush left edge meeting the workspace canvas seamlessly
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tr))
+            path.addArc(
+                center: CGPoint(x: rect.minX + tr, y: rect.minY + tr),
+                radius: tr,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        }
         // Top edge
         path.addLine(to: CGPoint(x: rect.maxX - br - tr, y: rect.minY))
         // Top-right rounded corner
@@ -176,31 +202,48 @@ private struct ChromeTabShape: Shape {
 
 /// Open-bottom outline tracing only the top, sides, and concave fillets of `ChromeTabShape`
 /// so the active tab joins the canvas surface without a horizontal seam line.
-private struct ChromeTabOutlineShape: Shape {
+struct ChromeTabOutlineShape: Shape {
     var topRadius: CGFloat = 9
     var bottomRadius: CGFloat = 8
+    var hasLeftConcaveFillet: Bool = true
+    var leadingStrokeInset: CGFloat = 0
+    var leadingBottomExtension: CGFloat = 0
 
     func path(in rect: CGRect) -> Path {
         let br = min(bottomRadius, rect.width / 4, rect.height / 2)
-        let tr = min(topRadius, (rect.width - 2 * br) / 2, rect.height - br)
+        let leftInset: CGFloat = hasLeftConcaveFillet ? br : leadingStrokeInset
+        let tr = min(topRadius, (rect.width - leftInset - br) / 2, rect.height - br)
 
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addArc(
-            center: CGPoint(x: rect.minX, y: rect.maxY - br),
-            radius: br,
-            startAngle: .degrees(90),
-            endAngle: .degrees(0),
-            clockwise: true
-        )
-        path.addLine(to: CGPoint(x: rect.minX + br, y: rect.minY + tr))
-        path.addArc(
-            center: CGPoint(x: rect.minX + br + tr, y: rect.minY + tr),
-            radius: tr,
-            startAngle: .degrees(180),
-            endAngle: .degrees(270),
-            clockwise: false
-        )
+        if hasLeftConcaveFillet {
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addArc(
+                center: CGPoint(x: rect.minX, y: rect.maxY - br),
+                radius: br,
+                startAngle: .degrees(90),
+                endAngle: .degrees(0),
+                clockwise: true
+            )
+            path.addLine(to: CGPoint(x: rect.minX + br, y: rect.minY + tr))
+            path.addArc(
+                center: CGPoint(x: rect.minX + br + tr, y: rect.minY + tr),
+                radius: tr,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        } else {
+            let leftX = rect.minX + leadingStrokeInset
+            path.move(to: CGPoint(x: leftX, y: rect.maxY + leadingBottomExtension))
+            path.addLine(to: CGPoint(x: leftX, y: rect.minY + tr))
+            path.addArc(
+                center: CGPoint(x: leftX + tr, y: rect.minY + tr),
+                radius: tr,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        }
         path.addLine(to: CGPoint(x: rect.maxX - br - tr, y: rect.minY))
         path.addArc(
             center: CGPoint(x: rect.maxX - br - tr, y: rect.minY + tr),
@@ -225,6 +268,7 @@ private struct WorkspaceTabChip: View {
     let title: String
     let width: CGFloat
     let isActive: Bool
+    let isFlushFirst: Bool
     let hasSplit: Bool
     let canClose: Bool
     let showTrailingDivider: Bool
@@ -242,20 +286,34 @@ private struct WorkspaceTabChip: View {
     var body: some View {
         let showingClose = (isActive || hovering) && canClose
         let compact = width < 160
-        let leadingPad: CGFloat = compact ? 18 : 26
-        let trailingPad: CGFloat = showingClose ? (compact ? 28 : 30) : (compact ? 18 : 26)
+        // Keep horizontal padding invariant across hover / close-button visibility so the
+        // title never shifts or jitters when the close button fades in on hover.
+        let trailingPad: CGFloat = compact ? 28 : 30
+        let leadingPad: CGFloat = isFlushFirst ? (compact ? 22 : 24) : trailingPad
+        let tabTopRadius: CGFloat = isFlushFirst ? DS.Metric.workspaceCanvasRadius : 9
 
         ZStack {
             if isActive {
-                ChromeTabShape(topRadius: 9, bottomRadius: 8)
-                    .fill(DS.Palette.surface)
-                    .padding(.bottom, -1)
-                ChromeTabOutlineShape(topRadius: 9, bottomRadius: 8)
-                    .stroke(DS.Palette.border, lineWidth: hairlineWidth)
+                ChromeTabShape(
+                    topRadius: tabTopRadius,
+                    bottomRadius: 8,
+                    hasLeftConcaveFillet: !isFlushFirst
+                )
+                .fill(DS.Palette.surface)
+                .padding(.bottom, -1)
+                ChromeTabOutlineShape(
+                    topRadius: tabTopRadius,
+                    bottomRadius: 8,
+                    hasLeftConcaveFillet: !isFlushFirst,
+                    leadingStrokeInset: isFlushFirst ? hairlineWidth / 2 : 0,
+                    leadingBottomExtension: isFlushFirst ? 1 : 0
+                )
+                .stroke(DS.Palette.border, lineWidth: hairlineWidth)
             } else if hovering {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.primary.opacity(0.06))
-                    .padding(.horizontal, 9)
+                    .padding(.leading, isFlushFirst ? 2 : 9)
+                    .padding(.trailing, 9)
                     .padding(.top, 1)
                     .padding(.bottom, 5)
             }
@@ -323,15 +381,28 @@ private struct WorkspaceTabChip: View {
 struct WorkspaceCanvasView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
+    let flushLeadingTab: Bool
     @Environment(\.displayScale) private var displayScale
 
-    init(store: MonitorStore, workspace: WorkspaceStore) {
+    init(store: MonitorStore, workspace: WorkspaceStore, flushLeadingTab: Bool = true) {
         _store = ObservedObject(wrappedValue: store)
         _workspace = ObservedObject(wrappedValue: workspace)
+        self.flushLeadingTab = flushLeadingTab
     }
 
     private var tab: WorkspaceTab { workspace.activeTab }
     private var borderWidth: CGFloat { 1 / max(displayScale, 1) }
+    private var firstTabFlushActive: Bool {
+        flushLeadingTab && workspace.tabs.first?.id == workspace.activeTabID
+    }
+    private var canvasShape: PanelShape {
+        PanelShape(
+            radius: DS.Metric.workspaceCanvasRadius,
+            corners: firstTabFlushActive
+                ? [.topRight, .bottomLeft, .bottomRight]
+                : [.topLeft, .topRight, .bottomLeft, .bottomRight]
+        )
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -379,9 +450,8 @@ struct WorkspaceCanvasView: View {
             }
         }
         .background(DS.Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: DS.Metric.workspaceCanvasRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DS.Metric.workspaceCanvasRadius, style: .continuous)
-            .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
+        .clipShape(canvasShape)
+        .overlay(canvasShape.strokeBorder(DS.Palette.border, lineWidth: borderWidth))
         .padding(.trailing, DS.Metric.workspaceCanvasInset)
         .padding(.bottom, DS.Metric.workspaceCanvasInset)
         .captureGeometry("inspector")

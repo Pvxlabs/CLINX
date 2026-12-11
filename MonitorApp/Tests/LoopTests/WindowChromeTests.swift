@@ -95,6 +95,28 @@ final class WindowChromeTests: XCTestCase {
         XCTAssertTrue(twelve.needsScroll)
     }
 
+    func testFirstTabShapeWithoutLeftConcaveFilletDropsStraightToCanvasEdge() {
+        let rect = CGRect(x: 0, y: 0, width: 210, height: 35)
+        let flushPath = ChromeTabShape(
+            topRadius: DS.Metric.workspaceCanvasRadius,
+            bottomRadius: 8,
+            hasLeftConcaveFillet: false
+        ).path(in: rect)
+
+        // Straight left edge: x=1 at y=28 is inside the tab (no 8pt concave wing cutout).
+        XCTAssertTrue(flushPath.contains(CGPoint(x: 1, y: 28)))
+        // Right side still retains the concave bottom-right fillet cutout near x=209, y=20.
+        XCTAssertFalse(flushPath.contains(CGPoint(x: 209, y: 20)))
+
+        let standardPath = ChromeTabShape(
+            topRadius: 9,
+            bottomRadius: 8,
+            hasLeftConcaveFillet: true
+        ).path(in: rect)
+        // Standard tabs carve out the left concave wing above the bottom edge.
+        XCTAssertFalse(standardPath.contains(CGPoint(x: 1, y: 20)))
+    }
+
     @MainActor
     func testAddingMultipleTabsExpandsTabStripWithoutDragRegionClipping() {
         _ = NSApplication.shared
@@ -113,13 +135,12 @@ final class WindowChromeTests: XCTestCase {
             GeometryReader { geo in
                 let layout = WorkspaceTabStrip.computeLayout(
                     tabCount: workspace.tabs.count,
-                    availableWidth: max(0, geo.size.width - 6)
+                    availableWidth: geo.size.width
                 )
                 HStack(spacing: 0) {
-                    WorkspaceTabStrip(store: store, workspace: workspace, layout: layout)
+                    WorkspaceTabStrip(store: store, workspace: workspace, layout: layout, flushLeadingEdge: true)
                         .padding(.top, 9)
-                        .padding(.leading, 6)
-                        .frame(width: layout.stripWidth + 6, height: 44, alignment: .bottomLeading)
+                        .frame(width: layout.stripWidth, height: 44, alignment: .bottomLeading)
                     WindowDragRegion()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -139,14 +160,14 @@ final class WindowChromeTests: XCTestCase {
         workspace.newTab()
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(workspace.tabs.count, 2)
-        let twoLayout = WorkspaceTabStrip.computeLayout(tabCount: workspace.tabs.count, availableWidth: 958)
+        let twoLayout = WorkspaceTabStrip.computeLayout(tabCount: workspace.tabs.count, availableWidth: 964)
         XCTAssertEqual(twoLayout.stripWidth, 412)
         XCTAssertFalse(twoLayout.needsScroll)
 
         workspace.newTab()
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(workspace.tabs.count, 3)
-        let threeLayout = WorkspaceTabStrip.computeLayout(tabCount: workspace.tabs.count, availableWidth: 958)
+        let threeLayout = WorkspaceTabStrip.computeLayout(tabCount: workspace.tabs.count, availableWidth: 964)
         XCTAssertEqual(threeLayout.stripWidth, 614)
         XCTAssertFalse(threeLayout.needsScroll)
     }
