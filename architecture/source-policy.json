@@ -1458,6 +1458,12 @@
     "kernel/src/provider_adapter.rs"
    ]
   },
+  "kernel/src/engine/pi_session.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
   "kernel/src/engine/config.rs": {
    "role": "runtime",
    "dependencies": [
@@ -1555,6 +1561,7 @@
     "kernel/src/engine/http.rs",
     "kernel/src/engine/mcp_surface.rs",
     "kernel/src/engine/model.rs",
+    "kernel/src/engine/pi_session.rs",
     "kernel/src/engine/projection.rs",
     "kernel/src/engine/providers.rs",
     "kernel/src/engine/repo_steward.rs",

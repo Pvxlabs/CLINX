@@ -2,7 +2,7 @@
 //!
 //! Aligns Loop's execution routing with Google's verified Gemini 4 model tiers
 //! and OpenCode Go (DeepSeek Flash) quota protection:
-//! - **L0 (Batch / Housekeeping)**: `claude` CLI (DeepSeek Flash via OpenCode Go)
+//! - **L0 (Batch / Housekeeping)**: `pi` CLI · `opencode-go/deepseek-v4.1-flash` (DeepSeek Flash via OpenCode Go)
 //! - **L1 (Fast Everyday Coding)**: `agy` · `gemini-4-hydrogen` (`medium` / `high`)
 //! - **L2 (Primary Engineering)**: `agy` · `gemini-pro-orchestrator-neon` or `gemini-4-neon` (`high`)
 //! - **L3 (Deepest Bugs / Architecture / Strategy Research)**: `agy` · `gemini-4-carbon` (`high`)
@@ -80,7 +80,7 @@ pub struct RouteDecision {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// Wire model string ready for `loop_submit_task` (`gemini-4-carbon-high`, `gemini-pro-orchestrator-neon`, or `None` for claude default).
+    /// Wire model string ready for `loop_submit_task` (`opencode-go/deepseek-v4.1-flash`, `gemini-4-carbon-high`, `gemini-pro-orchestrator-neon`, etc.).
     pub wire_model: Option<String>,
     pub use_orchestrator: bool,
     pub confidence: f64,
@@ -342,11 +342,11 @@ fn materialize_tier(
                 )
             } else {
                 (
-                    "claude".to_owned(),
+                    "pi".to_owned(),
+                    Some("opencode-go/deepseek-v4.1-flash".to_owned()),
                     None,
-                    None,
-                    None,
-                    "L0 batch/housekeeping routed to Claude Code CLI (DeepSeek Flash)".to_owned(),
+                    Some("opencode-go/deepseek-v4.1-flash".to_owned()),
+                    "L0 batch/housekeeping routed to Pi CLI (OpenCode Go DeepSeek Flash)".to_owned(),
                 )
             }
         }
@@ -423,7 +423,7 @@ fn materialize_tier(
 }
 
 /// Deterministic escalation ladder when a task fails or stalls.
-/// - `claude` (DeepSeek Flash) / `gemini-4-hydrogen` -> `agy` `gemini-4-neon-high`
+/// - `pi` (`opencode-go/deepseek-v4.1-flash`) / `claude` / `gemini-4-hydrogen` -> `agy` `gemini-4-neon-high`
 /// - `gemini-4-neon` / `Orchestrator (Neon)` -> `agy` `gemini-4-carbon-high` (or `Orchestrator (Carbon)`)
 /// - `gemini-4-carbon` / `Orchestrator (Carbon)` -> already at ceiling, escalate to human
 pub fn compute_escalation(req: &EscalationRequest) -> EscalationDecision {
@@ -548,11 +548,14 @@ mod tests {
             ..Default::default()
         };
 
-        // L0 -> Claude Code (DeepSeek Flash)
+        // L0 -> Pi CLI (OpenCode Go DeepSeek Flash)
         let d0 = resolve_from_jev_response(&mock_jev("data_ops", "l0_batch", 0.92, 0.1), &req);
         assert_eq!(d0.tier, RoutingTier::L0);
-        assert_eq!(d0.provider, "claude");
-        assert_eq!(d0.wire_model, None);
+        assert_eq!(d0.provider, "pi");
+        assert_eq!(
+            d0.wire_model.as_deref(),
+            Some("opencode-go/deepseek-v4.1-flash")
+        );
 
         // L1 -> AGY Hydrogen
         let d1 = resolve_from_jev_response(&mock_jev("engineering", "l1_fast", 0.88, 0.2), &req);
@@ -595,8 +598,8 @@ mod tests {
     #[test]
     fn escalation_ladder_climbs_flash_to_neon_to_carbon_to_human() {
         let step1 = compute_escalation(&EscalationRequest {
-            current_provider: "claude".into(),
-            current_model: None,
+            current_provider: "pi".into(),
+            current_model: Some("opencode-go/deepseek-v4.1-flash".into()),
             current_effort: None,
             failure_count: 2,
             error_summary: Some("tests still failing".into()),
@@ -638,7 +641,11 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(data.tier, RoutingTier::L0);
-        assert_eq!(data.provider, "claude");
+        assert_eq!(data.provider, "pi");
+        assert_eq!(
+            data.wire_model.as_deref(),
+            Some("opencode-go/deepseek-v4.1-flash")
+        );
 
         let arch = route_heuristic(&RouteRequest {
             prompt: "排查撮合引擎里的偶发死锁竞态根因".into(),

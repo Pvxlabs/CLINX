@@ -1,10 +1,12 @@
-//! Adapter construction for the two qualified providers.
+//! Adapter construction for the headless (`stdio`) providers.
 //!
 //! Claude runs the native `claude` CLI by default (falling back to the
 //! `claude-go` wrapper only when `claude` is missing). The native binary needs
 //! `--permission-mode bypassPermissions` for headless stream-json turns; a
 //! wrapper already supplies it, so the flags are not duplicated. `agy` uses
-//! its own login state. The engine never injects credentials.
+//! its own login state. `pi` is tmux-only and has no stdio adapter here; an
+//! explicit `execution_mode=stdio` request fails closed as unsupported. The
+//! engine never injects credentials.
 
 use crate::{
     engine::{EngineConfig, Result, model},

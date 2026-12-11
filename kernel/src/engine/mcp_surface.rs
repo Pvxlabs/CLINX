@@ -189,6 +189,7 @@ impl Surface {
         self.providers = vec![
             provider_status("claude", &config.claude_bin, &path),
             provider_status("agy", &config.agy_bin, &path),
+            provider_status("pi", &config.pi_bin, &path),
         ];
         self
     }
@@ -1329,7 +1330,7 @@ fn attach_command(session: &str) -> String {
 }
 
 fn unknown_providers() -> Vec<ProviderStatus> {
-    ["claude", "agy"]
+    ["claude", "agy", "pi"]
         .into_iter()
         .map(|provider| ProviderStatus {
             provider,

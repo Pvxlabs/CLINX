@@ -1047,7 +1047,7 @@ start options:
   --goal <text>                research objective
   --title <title>              optional display title
   --tag <tag>                  optional strategy tag
-  --provider <claude|agy>      researcher provider (default: claude)
+  --provider <claude|agy|pi>   researcher provider (default: claude)
   --model <model>              optional researcher model
   --critic-provider <p>        optional independent Critic provider (default: researcher provider)
   --critic-model <model>       optional independent Critic model

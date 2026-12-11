@@ -171,6 +171,8 @@ enum TmuxSessionAccess {
             let innerCLI: String
             if provider.contains("agy") {
                 innerCLI = "agy --resume \(shellQuoted(handle))"
+            } else if provider.contains("pi") {
+                innerCLI = "pi --session-dir \"$HOME/.local/share/loop/pi-sessions\" --session-id \(shellQuoted(handle))"
             } else {
                 innerCLI = "claude --resume \(shellQuoted(handle))"
             }

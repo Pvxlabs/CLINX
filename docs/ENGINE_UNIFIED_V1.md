@@ -43,7 +43,7 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
 
 ## 3.5 tmux 原生执行（方案 B 第二期）
 
-- `claude` 与 `agy` 都默认 `execution_mode=tmux`：提交时预创建
+- `claude`、`agy` 与 `pi` 都默认 `execution_mode=tmux`：提交时预创建
   `loop-<12 hex>`（或 `loop-<tmux_tag>`）占位会话，`loop_submit_task` 返回
   `attach_command` / `attach_new_command` / `attach_ready`。显式
   `execution_mode=stdio` 保留旧 headless adapter 作为回滚通道。
@@ -55,6 +55,16 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
     开始与结束；`Stop` 的 `transcript_full.jsonl` 中最后一条非空
     `PLANNER_RESPONSE.content` 作为结果文本，不可读时回退 `capture-pane` 并
     标记 `source=screen`。
+  - `pi`（pi.dev CLI）加 `--approve` 预信任 workspace，使用引擎自有
+    `--session-dir ~/.local/share/loop/pi-sessions`（`LOOP_ENGINE_PI_SESSION_DIR`
+    可覆盖）与 Loop 生成的 `--session-id`。session JSONL
+    `<timestamp>_<session-id>.jsonl` 中 assistant 记录的
+    `stopReason=stop|length` 为完成、`toolUse|pending|deferred` 继续等待、
+    `error|aborted` 为失败；`invalid_grant`/`invalid_dpop_proof` 映射
+    `PI_AUTH_EXPIRED`，429/quota 映射 `PI_RATE_LIMITED`，其余为
+    `PI_PROVIDER_ERROR`。模型默认 `google-ai-ultra/gemini-4-neon`，简写模型
+    自动归属 `google-ai-ultra`，完整 `provider/model` 原样传递；Loop
+    `effort` 映射为 `--thinking <level>`。`pi` 仅支持 tmux 模式。
 - `agy` 的 hook sink 为 `~/.local/share/loop/runs/<task_ref>/agy-hooks.ndjson`
   （`LOOP_ENGINE_AGY_HOOK_ROOT` 可覆盖），由
   `~/.gemini/config/hooks.json` 的 `loop-task` 条目在设置 `LOOP_HOOK_SINK`
@@ -71,7 +81,7 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
   `SessionStart` 超过
   `LOOP_ENGINE_AGY_HOOK_GRACE_S`（默认 60 秒）未到达则 fail-closed 为
   `AGY_HOOK_UNAVAILABLE`；workspace 不一致为 `AGY_WORKSPACE_MISMATCH`。
-- 取消：`claude` 发送 `Escape`，`agy` 发送 `C-c`；两者都在宽限期后
+- 取消：`claude` 与 `pi` 发送 `Escape`，`agy` 发送 `C-c`；都在宽限期后
   `kill-pane` 并标记 `CANCELLED`。
 - `loop-*` 会话统一设置 `mouse on`：本机没有 `~/.tmux.conf`，全局默认
   `mouse off`，而 `agy` 主视图不启用 mouse reporting、也不停留在备用屏，
@@ -82,7 +92,8 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
   （默认 1800，0 关闭）、`LOOP_ENGINE_TMUX_KEEP_S`（默认 86400）、
   `LOOP_ENGINE_TMUX_ORPHAN_KEEP_S`（默认 3600）、
   `LOOP_ENGINE_TMUX_CANCEL_GRACE_S`（默认 10）、
-  `LOOP_ENGINE_AGY_HOOK_GRACE_S`（默认 60）、`LOOP_ENGINE_AGY_HOOK_ROOT`。
+  `LOOP_ENGINE_AGY_HOOK_GRACE_S`（默认 60）、`LOOP_ENGINE_AGY_HOOK_ROOT`、
+  `LOOP_ENGINE_PI_BIN`、`LOOP_ENGINE_PI_ENV`、`LOOP_ENGINE_PI_SESSION_DIR`。
 - 所有 tmux 目标使用 `=<name>:` 精确匹配；reaper 只扫描 `loop-*`，尊重
   `@loop_keep=1`，绝不触碰其他会话。
 
@@ -128,7 +139,7 @@ result:
 
 | 工具 | 说明 |
 | --- | --- |
-| `loop_submit_task` | `provider`(claude\|agy)、`workspace`、`prompt`、可选 `title/project/model/parent_task_id` |
+| `loop_submit_task` | `provider`(claude\|agy\|pi)、`workspace`、`prompt`、可选 `title/project/model/parent_task_id` |
 | `loop_list_tasks` | `state`(active\|recent\|all)、`limit`、`offset` |
 | `loop_get_task` | 任务、execution、result、父任务；`WAITING_INPUT` 时含 `pending_question` |
 | `loop_get_events` | 按 `after` 游标分页；`tail=N`(1..200，与 `after` 互斥) 取最新 N 条；`compact=true` 省略 thinking 正文、将 >500 B 的 tool_result 截断为预览+字节数 |
@@ -161,7 +172,7 @@ LOOP_ENGINE_PORT=18788 /work/cache/loop-engine-target/debug/loop-engine
 # 读取 token（用于 Mac Keychain）
 /work/cache/loop-engine-target/debug/loop-engine --print-token
 
-# 验证两个 provider 可探测且可执行（systemd user 环境同样适用）
+# 验证 claude / agy / pi 可探测且可执行（systemd user 环境同样适用）
 /home/pvxlabs/.local/bin/loop-engine --check-providers
 ```
 
@@ -212,7 +223,8 @@ launchctl kickstart -k gui/$(id -u)/com.pvxlabs.loop.engine
 
 `launchd` 的极简 `PATH` 不包含 Homebrew 前缀，引擎已把
 `/opt/homebrew/bin`、`/opt/homebrew/sbin` 加入 provider 解析与子进程 `PATH`，
-因此 `tmux`、`claude`、`agy` 可直接由 brew 安装。
+因此 `tmux`、`claude`、`agy`、`pi` 可直接由 brew 安装；`pi` 还会通过
+`~/.nvm/versions/node/*/bin` 解析，并把同级 `node` 带入子进程 `PATH`。
 
 Tailnet TLS 暴露（与 P620 相同）：
 

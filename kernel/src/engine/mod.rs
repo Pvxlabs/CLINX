@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod mcp_surface;
 pub mod memory;
 pub mod model;
+pub mod pi_session;
 pub mod projection;
 pub mod providers;
 pub mod repo_steward;

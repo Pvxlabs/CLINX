@@ -583,7 +583,27 @@ pub fn default_title(prompt: &str) -> String {
 }
 
 pub fn provider_supported(provider: &str) -> bool {
-    matches!(provider, "claude" | "agy")
+    matches!(provider, "claude" | "agy" | "pi")
+}
+
+/// Provider that owns bare `pi` model names. `pi` accepts either a bare model
+/// name plus `--provider`, or a `provider/model` pattern.
+pub const PI_DEFAULT_PROVIDER: &str = "google-ai-ultra";
+/// Default `pi` model when a task does not select one.
+pub const PI_DEFAULT_MODEL: &str = "gemini-4-neon";
+
+/// Map a stored Loop model selection to the `pi` CLI's `--provider`/`--model`
+/// pair.
+///
+/// `pi` supports `provider/model`, so a fully-qualified selection is passed
+/// through untouched. A bare name (`gemini-4-carbon`) belongs to the Google AI
+/// Ultra plan, and an absent selection uses Loop's default model there.
+pub fn pi_cli_model(model: Option<&str>) -> (Option<&'static str>, &str) {
+    match model.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(model) if model.contains('/') => (None, model),
+        Some(model) => (Some(PI_DEFAULT_PROVIDER), model),
+        None => (Some(PI_DEFAULT_PROVIDER), PI_DEFAULT_MODEL),
+    }
 }
 
 pub fn effort_supported(effort: &str) -> bool {
@@ -648,13 +668,16 @@ pub fn external_task_ref(value: &str) -> bool {
 
 /// Resolve the execution mode from the optional request value.
 ///
-/// Phase 2 routes both qualified providers through the native interactive tmux
-/// PTY by default (`claude` via transcript, `agy` via hooks). An explicit
-/// `stdio` request keeps the legacy headless adapter as the rollback path.
-pub fn resolve_execution_mode(_provider: &str, requested: Option<&str>) -> Result<&'static str> {
+/// Every provider runs through the native interactive tmux PTY by default
+/// (`claude` via transcript, `agy` via hooks, `pi` via its session JSONL). An
+/// explicit `stdio` request keeps the legacy headless adapter as the rollback
+/// path for claude/agy; `pi` has no stdio adapter and is rejected at submit
+/// time instead of failing after it has been queued.
+pub fn resolve_execution_mode(provider: &str, requested: Option<&str>) -> Result<&'static str> {
     match requested {
         None => Ok(MODE_TMUX),
         Some(MODE_TMUX) => Ok(MODE_TMUX),
+        Some(MODE_STDIO) if provider == "pi" => Err("PI_REQUIRES_TMUX".into()),
         Some(MODE_STDIO) => Ok(MODE_STDIO),
         Some(_) => Err("EXECUTION_MODE_INVALID".into()),
     }
@@ -838,6 +861,37 @@ mod tests {
         assert_eq!(default_title("```rust"), "rust");
         assert_eq!(default_title("   #      "), "Untitled task");
         assert_eq!(default_title("x".repeat(100).as_str()).chars().count(), 80);
+    }
+
+    #[test]
+    fn pi_is_a_first_class_provider_with_default_and_qualified_models() {
+        assert!(provider_supported("pi"));
+        assert!(!provider_supported("codex"));
+        assert_eq!(
+            pi_cli_model(None),
+            (Some(PI_DEFAULT_PROVIDER), PI_DEFAULT_MODEL)
+        );
+        assert_eq!(
+            pi_cli_model(Some("gemini-4-carbon")),
+            (Some(PI_DEFAULT_PROVIDER), "gemini-4-carbon")
+        );
+        assert_eq!(
+            pi_cli_model(Some("radius/gemini-4-neon")),
+            (None, "radius/gemini-4-neon")
+        );
+        assert_eq!(
+            pi_cli_model(Some("  ")),
+            (Some(PI_DEFAULT_PROVIDER), PI_DEFAULT_MODEL)
+        );
+        assert_eq!(resolve_execution_mode("pi", None).unwrap(), MODE_TMUX);
+        assert_eq!(
+            resolve_execution_mode("pi", Some(MODE_STDIO)).unwrap_err(),
+            "PI_REQUIRES_TMUX"
+        );
+        assert_eq!(
+            resolve_execution_mode("claude", Some(MODE_STDIO)).unwrap(),
+            MODE_STDIO
+        );
     }
 
     #[test]

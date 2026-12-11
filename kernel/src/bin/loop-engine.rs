@@ -59,11 +59,15 @@ fn run() -> Result<()> {
         return check_providers(&config);
     }
     eprintln!(
-        "loop-engine: host={} providers claude={} agy={}",
-        config.host, config.claude_bin, config.agy_bin
+        "loop-engine: host={} providers claude={} agy={} pi={}",
+        config.host, config.claude_bin, config.agy_bin, config.pi_bin
     );
 
-    let store = Arc::new(Store::open(&config.db_path)?.with_host(config.host.clone()));
+    let store = Arc::new(
+        Store::open(&config.db_path)?
+            .with_host(config.host.clone())
+            .with_pi_session_dir(config.pi_session_dir.clone()),
+    );
     // Drop phantoms auto-adoption wrote for resident MCP/LSP/browser sidecars
     // before recovery reasons about live jobs, so a sidecar row can never be
     // preserved as a workload or fail its task with ENGINE_RESTARTED.
@@ -145,7 +149,11 @@ fn run() -> Result<()> {
 fn check_providers(config: &EngineConfig) -> Result<()> {
     let path = config.child_path();
     let mut ok = true;
-    for (name, binary) in [("claude", &config.claude_bin), ("agy", &config.agy_bin)] {
+    for (name, binary) in [
+        ("claude", &config.claude_bin),
+        ("agy", &config.agy_bin),
+        ("pi", &config.pi_bin),
+    ] {
         match std::process::Command::new(binary)
             .arg("--version")
             .env("PATH", &path)

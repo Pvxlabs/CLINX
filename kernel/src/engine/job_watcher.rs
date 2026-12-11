@@ -577,8 +577,30 @@ fn command_is_sidecar(command: &str) -> bool {
     is_sidecar_process(&token_basename(first), &argv)
 }
 
+/// `pi` is a Node CLI: the pane may exec it directly (`pi`) or as
+/// `node .../@earendil-works/pi-coding-agent/.../cli.js`. Either way it is the
+/// agent harness, not a managed workload, and its process group must never be
+/// adopted as a job.
+fn is_pi_provider_process(exe_base: &str, argv: &[String]) -> bool {
+    let lower = exe_base.to_ascii_lowercase();
+    if lower == "pi" {
+        return true;
+    }
+    if !matches!(lower.as_str(), "node" | "nodejs") {
+        return false;
+    }
+    interpreter_script(&lower, argv).is_some_and(|script| {
+        let script = script.to_ascii_lowercase().replace('\\', "/");
+        script.contains("@earendil-works/pi-coding-agent")
+            || script.rsplit('/').next() == Some("pi")
+    })
+}
+
 fn is_excluded_wrapper_or_provider(exe_base: &str, argv: &[String]) -> bool {
     let lower = exe_base.to_ascii_lowercase();
+    if is_pi_provider_process(&lower, argv) {
+        return true;
+    }
     if matches!(
         lower.as_str(),
         "agy" | "agy.real" | "claude" | "claude-go" | "codex" | "language_server"
@@ -1018,7 +1040,9 @@ fn adopt_untracked_workloads_with(
         let Some(first) = argv.first() else { continue };
         let exe_base = token_basename(first);
         if is_excluded_wrapper_or_provider(&exe_base, &argv) {
-            if matches!(exe_base.to_ascii_lowercase().as_str(), "agy" | "agy.real" | "claude" | "claude-go" | "tmux") {
+            if matches!(exe_base.to_ascii_lowercase().as_str(), "agy" | "agy.real" | "claude" | "claude-go" | "tmux")
+                || is_pi_provider_process(&exe_base, &argv)
+            {
                 provider_pgrps.insert(pgrp);
             }
             continue;
@@ -1581,6 +1605,31 @@ mod tests {
             "normalized npm MCP sidecar must be excluded from adoption"
         );
         assert!(is_sidecar_process(&exe, &argv));
+    }
+
+    #[test]
+    fn pi_provider_processes_are_excluded_from_job_adoption() {
+        let direct = vec!["pi".to_owned(), "--model".to_owned(), "gemini-4-neon".to_owned()];
+        assert!(is_excluded_wrapper_or_provider("pi", &direct));
+        assert!(is_pi_provider_process("pi", &direct));
+
+        let node = vec![
+            "node".to_owned(),
+            "/home/u/.nvm/versions/node/v24.14.1/bin/pi".to_owned(),
+            "--session-id".to_owned(),
+            "sid".to_owned(),
+        ];
+        assert!(is_excluded_wrapper_or_provider("node", &node));
+        assert!(is_pi_provider_process("node", &node));
+
+        let package = vec![
+            "node".to_owned(),
+            "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js".to_owned(),
+        ];
+        assert!(is_pi_provider_process("node", &package));
+
+        let unrelated = vec!["node".to_owned(), "/home/u/app/server.js".to_owned()];
+        assert!(!is_pi_provider_process("node", &unrelated));
     }
 
     /// A real executable whose path embeds spaces must never be split.

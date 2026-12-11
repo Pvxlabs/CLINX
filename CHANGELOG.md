@@ -3,6 +3,32 @@
 用途：追踪源码与兼容边界变化。适用范围：Git 主线；不是已部署版本清单。
 状态：CURRENT。验证：Git diff/log、[测试指南](docs/TESTING.md)与候选 manifest。
 
+## 未发布 — 2026-12-11（pi 成为第三个一等 provider）
+
+- 新增 `pi`（pi.dev CLI）provider，与 `claude`/`agy` 一样默认 `execution_mode=tmux`。
+  `loop_submit_task`、Campaign researcher/critic、`loop-engine --check-providers`
+  与 `loop_engine_status` 均识别 `pi`。
+- `EngineConfig` 新增 `pi_bin`（`LOOP_ENGINE_PI_BIN`）、`pi_env`
+  （`LOOP_ENGINE_PI_ENV`）与 `pi_session_dir`（`LOOP_ENGINE_PI_SESSION_DIR`，
+  默认 `~/.local/share/loop/pi-sessions`）。`pi` 从 `~/.local/bin`、`PATH`
+  和 nvm `bin` 解析，所在目录（含同级 `node`）进入子进程 `PATH`。
+- 新增 `kernel/src/engine/pi_session.rs`：增量解析 `pi` session JSONL；
+  assistant `stopReason=stop|length` 完成、`toolUse|pending|deferred` 继续、
+  `error|aborted` 失败。`invalid_grant`/`invalid_dpop_proof` 映射
+  `PI_AUTH_EXPIRED`，429/quota 映射 `PI_RATE_LIMITED`。
+- `pi` argv 默认 `--provider google-ai-ultra --model gemini-4-neon`；简写模型
+  自动归属 `google-ai-ultra`，`provider/model` 原样传递，Loop `effort` 映射为
+  `--thinking`；`--approve` 预信任 workspace，`--session-dir`/`--session-id`
+  跟踪会话与续接。取消发送 `Escape`。
+- SQLite 迁移：`tasks.provider` 与 `campaigns.provider/critic_provider`
+  的 CHECK 约束从 `('claude','agy')` 原位重建为
+  `('claude','agy','pi')`，保留既有行、索引与外键，并在迁移后执行
+  `PRAGMA foreign_key_check`。
+- 引擎重启恢复读取 `pi` session JSONL（仅统计 execution 开始后的记录），
+  job watcher 将 `pi`/`node ... pi` provider 进程排除出 workload 自动收养。
+- MonitorApp：provider 选项、探测脚本、模型目录（Gemini 4 Neon/Carbon/
+  Hydrogen/3.5 Flash Lite）、续接命令与显示名同步支持 `pi`。
+
 ## 未发布 — 2026-12-08（引擎交互输入与只读自省）
 
 - `claude` transcript 的 `AskUserQuestion`（及 `mcp__*__ask_user_question`

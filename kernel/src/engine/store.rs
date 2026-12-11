@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   project         TEXT NOT NULL,
   title           TEXT NOT NULL,
   host            TEXT NOT NULL DEFAULT 'p620',
-  provider        TEXT NOT NULL CHECK (provider IN ('claude','agy')),
+  provider        TEXT NOT NULL CHECK (provider IN ('claude','agy','pi')),
   model           TEXT,
   prompt          TEXT NOT NULL,
   effective_prompt TEXT NOT NULL,
@@ -273,9 +273,9 @@ CREATE TABLE IF NOT EXISTS campaigns (
   title                 TEXT NOT NULL,
   goal                  TEXT NOT NULL,
   strategy_tag          TEXT,
-  provider              TEXT NOT NULL CHECK (provider IN ('claude','agy')),
+  provider              TEXT NOT NULL CHECK (provider IN ('claude','agy','pi')),
   model                 TEXT,
-  critic_provider       TEXT CHECK (critic_provider IS NULL OR critic_provider IN ('claude','agy')),
+  critic_provider       TEXT CHECK (critic_provider IS NULL OR critic_provider IN ('claude','agy','pi')),
   critic_model          TEXT,
   execution_mode        TEXT NOT NULL DEFAULT 'tmux',
   state                 TEXT NOT NULL CHECK (state IN
@@ -460,14 +460,208 @@ fn migrate(connection: &mut Connection) -> Result<()> {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![SCHEMA_VERSION],
     ))?;
-    db(transaction.commit())
+    db(transaction.commit())?;
+    relax_provider_checks(connection)
 }
+
+/// `pi` widened the provider CHECK constraints after `engine-2` shipped.
+/// SQLite cannot alter a CHECK in place, so an existing database rebuilds the
+/// `tasks` and `campaigns` tables with the same columns, data, indexes and
+/// foreign keys. Additive migrations have already run by the time this is
+/// called, so every column named below exists even on the oldest database.
+fn relax_provider_checks(connection: &mut Connection) -> Result<()> {
+    // Fast path: an already-migrated database pays no write lock. The checks
+    // are repeated inside the transaction below in case another process
+    // commits the rebuild between these reads and our write lock.
+    if !provider_check_is_old(connection, "tasks")?
+        && !provider_check_is_old(connection, "campaigns")?
+    {
+        return Ok(());
+    }
+    // Table rebuilds require enforcement off; SQLite ignores the pragma inside
+    // a transaction. The final foreign_key_check proves nothing broke.
+    db(connection.pragma_update(None, "foreign_keys", "OFF"))?;
+    let result = (|| -> Result<()> {
+        // Decide inside the IMMEDIATE transaction: engine and loop-mcp may both
+        // open an old database at startup, and only the first may rebuild.
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let tasks_old = provider_check_is_old(&transaction, "tasks")?;
+        let campaigns_old = provider_check_is_old(&transaction, "campaigns")?;
+        if tasks_old {
+            db(transaction.execute_batch(TASKS_PROVIDER_PI_REBUILD))?;
+        }
+        if campaigns_old {
+            db(transaction.execute_batch(CAMPAIGNS_PROVIDER_PI_REBUILD))?;
+        }
+        db(transaction.commit())
+    })();
+    let restored = db(connection.pragma_update(None, "foreign_keys", "ON"));
+    result?;
+    restored?;
+    let violations: i64 = db(connection.query_row(
+        "SELECT COUNT(*) FROM pragma_foreign_key_check",
+        [],
+        |row| row.get(0),
+    ))?;
+    if violations > 0 {
+        return Err("ENGINE_PROVIDER_MIGRATION_FK_VIOLATION".into());
+    }
+    Ok(())
+}
+
+fn provider_check_is_old(connection: &Connection, table: &str) -> Result<bool> {
+    let sql: Option<String> = db(connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![table],
+            |row| row.get(0),
+        )
+        .optional())?;
+    Ok(sql.is_some_and(|sql| sql.contains("provider IN ('claude','agy')")))
+}
+
+/// Rebuild `tasks` with the `pi`-wide provider CHECK. `jobs_resume` and
+/// `pending_answer` are internal recovery state absent from `TASK_COLUMNS`, so
+/// they are copied explicitly rather than lost.
+const TASKS_PROVIDER_PI_REBUILD: &str = r#"
+CREATE TABLE tasks_provider_pi (
+  task_ref        TEXT PRIMARY KEY,
+  workspace       TEXT NOT NULL,
+  project         TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  host            TEXT NOT NULL DEFAULT 'p620',
+  provider        TEXT NOT NULL CHECK (provider IN ('claude','agy','pi')),
+  model           TEXT,
+  prompt          TEXT NOT NULL,
+  effective_prompt TEXT NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN
+                    ('QUEUED','RUNNING','COMPLETED','FAILED','CANCELLED')),
+  stage           TEXT NOT NULL,
+  queue_reason    TEXT,
+  priority        INTEGER NOT NULL DEFAULT 0,
+  retry_required  INTEGER NOT NULL DEFAULT 0,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  started_at      TEXT,
+  last_progress_at TEXT,
+  completed_at    TEXT,
+  cancel_requested_at TEXT,
+  error_code      TEXT,
+  error_message   TEXT,
+  result_status   TEXT,
+  result_text     TEXT,
+  parent_task_id  TEXT REFERENCES tasks(task_ref),
+  tmux_session    TEXT,
+  tmux_tag        TEXT,
+  execution_mode  TEXT NOT NULL DEFAULT 'stdio',
+  continue_session INTEGER NOT NULL DEFAULT 0,
+  parent_session_id TEXT,
+  pending_question TEXT,
+  jobs_resume     INTEGER NOT NULL DEFAULT 0,
+  pending_answer  TEXT,
+  capsule_id      TEXT,
+  capsule_name    TEXT
+) STRICT;
+
+INSERT INTO tasks_provider_pi (
+  task_ref, workspace, project, title, host, provider, model, prompt,
+  effective_prompt, state, stage, queue_reason, priority, retry_required,
+  created_at, updated_at, started_at, last_progress_at, completed_at,
+  cancel_requested_at, error_code, error_message, result_status, result_text,
+  parent_task_id, tmux_session, tmux_tag, execution_mode, continue_session,
+  parent_session_id, pending_question, jobs_resume, pending_answer,
+  capsule_id, capsule_name
+)
+SELECT
+  task_ref, workspace, project, title, host, provider, model, prompt,
+  effective_prompt, state, stage, queue_reason, priority, retry_required,
+  created_at, updated_at, started_at, last_progress_at, completed_at,
+  cancel_requested_at, error_code, error_message, result_status, result_text,
+  parent_task_id, tmux_session, tmux_tag, execution_mode, continue_session,
+  parent_session_id, pending_question, jobs_resume, pending_answer,
+  capsule_id, capsule_name
+FROM tasks;
+
+DROP TABLE tasks;
+ALTER TABLE tasks_provider_pi RENAME TO tasks;
+
+CREATE INDEX IF NOT EXISTS tasks_state_created ON tasks(state, created_at DESC);
+CREATE INDEX IF NOT EXISTS tasks_workspace ON tasks(workspace, state);
+CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_tmux_session ON tasks(tmux_session)
+  WHERE tmux_session IS NOT NULL
+    AND state NOT IN ('COMPLETED','FAILED','CANCELLED');
+"#;
+
+const CAMPAIGNS_PROVIDER_PI_REBUILD: &str = r#"
+CREATE TABLE campaigns_provider_pi (
+  campaign_ref          TEXT PRIMARY KEY,
+  workspace             TEXT NOT NULL,
+  project               TEXT NOT NULL,
+  title                 TEXT NOT NULL,
+  goal                  TEXT NOT NULL,
+  strategy_tag          TEXT,
+  provider              TEXT NOT NULL CHECK (provider IN ('claude','agy','pi')),
+  model                 TEXT,
+  critic_provider       TEXT CHECK (critic_provider IS NULL OR critic_provider IN ('claude','agy','pi')),
+  critic_model          TEXT,
+  execution_mode        TEXT NOT NULL DEFAULT 'tmux',
+  state                 TEXT NOT NULL CHECK (state IN
+                          ('RUNNING','WAITING_CRITIC','WAITING_APPROVAL',
+                           'PROMOTED','STOPPED_NOGO','CANCELLED','FAILED')),
+  current_round         INTEGER NOT NULL DEFAULT 1,
+  current_stage         INTEGER NOT NULL DEFAULT 1,
+  max_rounds            INTEGER NOT NULL DEFAULT 6,
+  max_wall_time_s       INTEGER NOT NULL DEFAULT 14400,
+  max_no_improve_streak INTEGER NOT NULL DEFAULT 3,
+  no_improve_streak     INTEGER NOT NULL DEFAULT 0,
+  funnel_stages_json    TEXT,
+  primary_metric        TEXT,
+  best_metric           REAL,
+  best_exp_ref          TEXT,
+  active_task_ref       TEXT,
+  critic_task_ref       TEXT,
+  last_decision_json    TEXT,
+  stop_reason           TEXT,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL,
+  completed_at          TEXT
+) STRICT;
+
+INSERT INTO campaigns_provider_pi (
+  campaign_ref, workspace, project, title, goal, strategy_tag, provider, model,
+  critic_provider, critic_model, execution_mode, state, current_round,
+  current_stage, max_rounds, max_wall_time_s, max_no_improve_streak,
+  no_improve_streak, funnel_stages_json, primary_metric, best_metric,
+  best_exp_ref, active_task_ref, critic_task_ref, last_decision_json,
+  stop_reason, created_at, updated_at, completed_at
+)
+SELECT
+  campaign_ref, workspace, project, title, goal, strategy_tag, provider, model,
+  critic_provider, critic_model, execution_mode, state, current_round,
+  current_stage, max_rounds, max_wall_time_s, max_no_improve_streak,
+  no_improve_streak, funnel_stages_json, primary_metric, best_metric,
+  best_exp_ref, active_task_ref, critic_task_ref, last_decision_json,
+  stop_reason, created_at, updated_at, completed_at
+FROM campaigns;
+
+DROP TABLE campaigns;
+ALTER TABLE campaigns_provider_pi RENAME TO campaigns;
+
+CREATE INDEX IF NOT EXISTS campaigns_state_updated
+  ON campaigns(state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS campaigns_workspace_created
+  ON campaigns(workspace, created_at DESC);
+"#;
 
 pub struct Store {
     path: PathBuf,
     /// Node identity for rows this process writes. Defaults to `p620` so
     /// existing single-node tests and databases keep their old value.
     host: String,
+    /// Root of engine-managed `pi` session files. Restart recovery reads it to
+    /// prove a turn finished while the process was down.
+    pi_session_dir: PathBuf,
     connection: Mutex<Connection>,
 }
 
@@ -779,9 +973,14 @@ impl Store {
         db(connection.execute_batch(MIGRATION))?;
         migrate(&mut connection)?;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        let pi_session_dir = path
+            .parent()
+            .map(|parent| parent.join("pi-sessions"))
+            .unwrap_or_else(|| PathBuf::from("/tmp/loop-pi-sessions"));
         Ok(Self {
             path: path.to_path_buf(),
             host: "p620".into(),
+            pi_session_dir,
             connection: Mutex::new(connection),
         })
     }
@@ -793,6 +992,12 @@ impl Store {
         if !host.is_empty() {
             self.host = host;
         }
+        self
+    }
+
+    /// Point restart recovery at the configured `pi` session store.
+    pub fn with_pi_session_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.pi_session_dir = dir.into();
         self
     }
 
@@ -4314,11 +4519,12 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
             Option<i64>,
             String,
             bool,
+            Option<String>,
         )> = {
             let mut statement = db(transaction.prepare(
                 "SELECT e.task_ref, e.execution_ref, e.provider, e.provider_handle, \
                    e.execution_mode, COALESCE(e.tmux_session, t.tmux_session), e.pid, \
-                   t.prompt, t.continue_session \
+                   t.prompt, t.continue_session, e.started_at \
                  FROM executions e \
                  JOIN tasks t ON t.task_ref = e.task_ref \
                  WHERE e.state IN ('STARTING','RUNNING')",
@@ -4334,6 +4540,7 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
                     row.get::<_, Option<i64>>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, i64>(8)? != 0,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             }))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -4354,16 +4561,19 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
             pid,
             task_prompt,
             continue_session,
+            started_at,
         ) in &interrupted
         {
             let (live_jobs, active_jobs) = live_task_jobs_in_tx(&transaction, task_ref)?;
             if let Some((source, result_text)) = recover_completed_evidence(
                 &transaction,
                 &agy_hook_root,
+                &self.pi_session_dir,
                 task_ref,
                 execution_ref,
                 provider,
                 provider_handle.as_deref(),
+                started_at.as_deref(),
                 task_prompt,
                 *continue_session,
             )? {
@@ -4769,10 +4979,12 @@ fn locate_agy_sink_in_tx(
 fn recover_completed_evidence(
     connection: &Connection,
     agy_hook_root: &Path,
+    pi_session_dir: &Path,
     task_ref: &str,
     execution_ref: &str,
     provider: &str,
     provider_handle: Option<&str>,
+    started_at: Option<&str>,
     task_prompt: &str,
     continue_session: bool,
 ) -> Result<Option<(&'static str, String)>> {
@@ -4886,7 +5098,20 @@ fn recover_completed_evidence(
         }
     }
 
-    // 4. On-disk Claude JSONL transcript (turn may have ended during restart).
+    // 4. On-disk `pi` session JSONL (turn may have ended during restart). Only
+    // records written after this execution started count, so a shared follow-up
+    // session's parent record can never stand in for the child turn.
+    if provider == "pi"
+        && let Some(handle) = provider_handle
+            .map(str::trim)
+            .filter(|handle| !handle.is_empty() && !handle.starts_with(tmux::SESSION_PREFIX))
+        && let Some(crate::engine::pi_session::Terminal::Completed(text)) =
+            crate::engine::pi_session::terminal_after(pi_session_dir, handle, started_at)
+    {
+        return Ok(Some(("disk.pi_session", text)));
+    }
+
+    // 5. On-disk Claude JSONL transcript (turn may have ended during restart).
     if provider == "claude"
         && let Some(handle) = provider_handle
             .map(str::trim)
@@ -5012,6 +5237,151 @@ mod tests {
             title: title.into(),
             archived_at: Some(archived_at.into()),
         }
+    }
+
+    #[test]
+    fn pi_widens_provider_checks_on_an_existing_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite3");
+        let workspace = dir.path().display().to_string();
+        let now = model::now();
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            // Recreate exactly the pre-pi schema: old CHECKs and none of the
+            // additive columns, which Store::open must upgrade before rebuild.
+            let old_migration = MIGRATION.replace(
+                "provider IN ('claude','agy','pi')",
+                "provider IN ('claude','agy')",
+            );
+            connection.execute_batch(&old_migration).unwrap();
+            let old_campaigns = CAMPAIGN_MIGRATION.replace(
+                "provider IN ('claude','agy','pi')",
+                "provider IN ('claude','agy')",
+            );
+            connection.execute_batch(&old_campaigns).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO tasks (task_ref, workspace, project, title, host, provider, \
+                     prompt, effective_prompt, state, stage, created_at, updated_at) \
+                     VALUES ('tsk_legacy', ?1, 'legacy', 'legacy', 'p620', 'agy', 'p', 'p', \
+                     'COMPLETED', 'COMPLETED', ?2, ?2)",
+                    params![workspace, now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO campaigns (campaign_ref, workspace, project, title, goal, \
+                     provider, state, created_at, updated_at) \
+                     VALUES ('cmp_legacy', ?1, 'legacy', 'legacy', 'goal', 'agy', 'RUNNING', ?2, ?2)",
+                    params![workspace, now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO campaign_rounds (campaign_ref, round_num, stage, role, \
+                     task_ref, created_at) \
+                     VALUES ('cmp_legacy', 1, 1, 'RESEARCHER', 'tsk_legacy', ?1)",
+                    params![now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO executions (execution_ref, task_ref, attempt, provider, \
+                     state, started_at) \
+                     VALUES ('exe_legacy', 'tsk_legacy', 1, 'agy', 'COMPLETED', ?1)",
+                    params![now],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO events (task_ref, kind, correlation, recorded_at, payload, \
+                     payload_bytes) \
+                     VALUES ('tsk_legacy', 'task.completed', 'exact', ?1, '{}', 2)",
+                    params![now],
+                )
+                .unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.get_task("tsk_legacy").unwrap().unwrap().provider,
+            "agy"
+        );
+        assert_eq!(
+            store
+                .list_campaigns(&CampaignFilter::default())
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let task = store
+            .submit(SubmitRequest {
+                provider: "pi".into(),
+                workspace: workspace.clone(),
+                prompt: "pi task".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: None,
+            })
+            .unwrap();
+        assert_eq!(task.provider, "pi");
+        let campaign = store
+            .create_campaign(CampaignCreate {
+                workspace,
+                title: Some("pi campaign".into()),
+                goal: "goal".into(),
+                strategy_tag: None,
+                provider: "pi".into(),
+                model: None,
+                critic_provider: Some("pi".into()),
+                critic_model: None,
+                execution_mode: Some("tmux".into()),
+                max_rounds: 2,
+                max_wall_time_s: 60,
+                max_no_improve_streak: 1,
+                funnel_stages_json: None,
+                primary_metric: None,
+            })
+            .unwrap();
+        assert_eq!(campaign.provider, "pi");
+        assert_eq!(campaign.critic_provider.as_deref(), Some("pi"));
+
+        let connection = store.lock().unwrap();
+        let count = |sql: &str| -> i64 {
+            connection.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM executions WHERE execution_ref = 'exe_legacy'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM events WHERE task_ref = 'tsk_legacy'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM campaign_rounds WHERE campaign_ref = 'cmp_legacy'"),
+            1
+        );
+        let tasks_sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(tasks_sql.contains("'pi'"));
+        let violations: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
     }
 
     #[test]

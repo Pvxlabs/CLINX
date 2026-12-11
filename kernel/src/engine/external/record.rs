@@ -23,6 +23,7 @@ pub fn title(
     let provider = match provider {
         "codex" => "Codex",
         "agy" => "Agy",
+        "pi" => "Pi",
         _ => "Claude",
     };
     format!("{project}「{label} · {provider}」")

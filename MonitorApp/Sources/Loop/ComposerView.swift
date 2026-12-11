@@ -804,6 +804,7 @@ struct TaskComposerCard: View {
 
     private func normalizedProviderID(for task: ObservedTask) -> String {
         let raw = task.providerText.lowercased()
+        if raw.contains("pi") { return "pi" }
         return (raw.contains("agy") || raw.contains("gemini")) ? "agy" : "claude"
     }
 
@@ -1182,6 +1183,7 @@ struct PaneComposerView: View {
     private var followUpProviderID: String? {
         guard let task = targetTask else { return nil }
         let raw = task.providerText.lowercased()
+        if raw.contains("pi") { return "pi" }
         return (raw.contains("agy") || raw.contains("gemini")) ? "agy" : "claude"
     }
 

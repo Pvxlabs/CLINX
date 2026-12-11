@@ -119,12 +119,13 @@ struct CLIProviderOption: Identifiable, Equatable {
         case "auto": return "Auto"
         case "claude": return "Claude Code"
         case "agy": return "AGY"
+        case "pi": return "Pi"
         default: return id
         }
     }
 
     static func options(from detected: [String]) -> [CLIProviderOption] {
-        let supported = ["claude", "agy"]
+        let supported = ["claude", "agy", "pi"]
         let normalized = Set(detected.map { $0.lowercased() })
         if normalized.isEmpty {
             return supported.map { CLIProviderOption(id: $0, label: displayName(for: $0), available: true) }
@@ -203,7 +204,10 @@ struct CLIModelPreset: Identifiable, Equatable {
     /// Initial / reset model selection for each CLI.
     /// `agy` defaults directly to verified `Gemini 4 Neon`; `claude` defaults to CLI config.
     static func initialModelID(for provider: String) -> String {
-        provider.lowercased() == "agy" ? "gemini-4-neon" : ""
+        switch provider.lowercased() {
+        case "agy", "pi": return "gemini-4-neon"
+        default: return ""
+        }
     }
 
     /// Exact model catalogs verified against `agy models` & `claude --help` on P620.
@@ -289,6 +293,54 @@ struct CLIModelPreset: Identifiable, Equatable {
                     shortBadge: "AGY",
                     compactBadge: "AGY",
                     supportedEfforts: [.low, .medium, .high, .xhigh],
+                    usesAgyEffortSuffix: false,
+                    group: 0
+                ),
+            ]
+        case "pi":
+            return [
+                CLIModelPreset(
+                    id: "gemini-4-neon",
+                    label: "Gemini 4 Neon",
+                    shortBadge: "Gemini 4 Neon",
+                    compactBadge: "4 Neon",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "gemini-4-carbon",
+                    label: "Gemini 4 Carbon",
+                    shortBadge: "Gemini 4 Carbon",
+                    compactBadge: "4 Carbon",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "gemini-4-hydrogen",
+                    label: "Gemini 4 Hydrogen",
+                    shortBadge: "Gemini 4 Hydrogen",
+                    compactBadge: "4 Hydrogen",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
+                    usesAgyEffortSuffix: false,
+                    group: 1
+                ),
+                CLIModelPreset(
+                    id: "gemini-3.5-flash-lite",
+                    label: "Gemini 3.5 Flash Lite",
+                    shortBadge: "Gemini 3.5 Flash Lite",
+                    compactBadge: "3.5 Flash",
+                    supportedEfforts: [.low, .medium, .high],
+                    usesAgyEffortSuffix: false,
+                    group: 2
+                ),
+                CLIModelPreset(
+                    id: "",
+                    label: "默认（Gemini 4 Neon）",
+                    shortBadge: "Pi",
+                    compactBadge: "Pi",
+                    supportedEfforts: [.low, .medium, .high, .xhigh, .max],
                     usesAgyEffortSuffix: false,
                     group: 0
                 ),
@@ -431,12 +483,12 @@ struct CLIModelPreset: Identifiable, Equatable {
         }
 
         let lowerModel = modelPart.lowercased()
-        if lowerModel.isEmpty || lowerModel == normalizedProvider || lowerModel == "agy" || lowerModel == "claude" || lowerModel == "codex" {
+        if lowerModel.isEmpty || lowerModel == normalizedProvider || lowerModel == "agy" || lowerModel == "claude" || lowerModel == "codex" || lowerModel == "pi" {
             let clamped = parsedEffort.flatMap { cliDefaultPreset.clampedEffort($0) }
             return TaskModelSelection(preset: cliDefaultPreset, effort: clamped, hasExplicitModel: false)
         }
 
-        let crossCatalogs = [list, allPresets(for: normalizedProvider == "agy" ? "claude" : "agy")]
+        let crossCatalogs = [list, allPresets(for: normalizedProvider == "agy" ? "claude" : "agy")] + [allPresets(for: "pi")]
         for catalog in crossCatalogs {
             if let exact = catalog.first(where: { !$0.id.isEmpty && $0.id.lowercased() == lowerModel }) {
                 let clamped = parsedEffort.flatMap { exact.clampedEffort($0) }
@@ -514,7 +566,7 @@ struct SSHHostProfile: Identifiable, Codable, Equatable {
         identityFile: String = "~/.ssh/id_ed25519",
         workspaceRoot: String = "/work/dev",
         recentProjects: [String] = [],
-        availableCLIs: [String] = ["claude", "agy"],
+        availableCLIs: [String] = ["claude", "agy", "pi"],
         isReachable: Bool? = nil,
         engineReady: Bool? = nil,
         tmuxReady: Bool? = nil,
@@ -955,6 +1007,7 @@ enum DispatchClient {
         clis=""
         if command -v claude >/dev/null 2>&1 || command -v claude-go >/dev/null 2>&1; then clis="claude"; fi
         if command -v agy >/dev/null 2>&1; then clis="${clis:+$clis,}agy"; fi
+        if command -v pi >/dev/null 2>&1; then clis="${clis:+$clis,}pi"; fi
         echo "CLIS=$clis"
         root=\(quotedRoot)
         case "$root" in "~"|"~"/*) root="$HOME${root#\\~}" ;; esac
@@ -1787,7 +1840,7 @@ final class DispatchStore: ObservableObject {
     @Published var hosts: [SSHHostProfile] = []
     @Published var localWorkspaceRoot: String
     @Published var localProjects: [String] = []
-    @Published var localCLIs: [String] = ["claude", "agy"]
+    @Published var localCLIs: [String] = ["claude", "agy", "pi"]
     @Published var localProbeDetail: String?
 
     @Published var selectedTarget: ExecutionTarget = .local {
@@ -1838,7 +1891,7 @@ final class DispatchStore: ObservableObject {
             : home.appendingPathComponent("Developer").path
         self.localWorkspaceRoot = defaults.string(forKey: Self.localRootKey) ?? defaultDev
         self.localProjects = defaults.stringArray(forKey: Self.localProjectsKey) ?? []
-        self.localCLIs = defaults.stringArray(forKey: Self.localCLIsKey) ?? ["claude", "agy"]
+        self.localCLIs = defaults.stringArray(forKey: Self.localCLIsKey) ?? ["claude", "agy", "pi"]
 
         if let data = defaults.data(forKey: Self.hostsKey),
            let decoded = try? JSONDecoder().decode([SSHHostProfile].self, from: data) {
@@ -1869,7 +1922,7 @@ final class DispatchStore: ObservableObject {
     }
 
     private func sanitizeModelAndEffortSelections() {
-        for provider in ["claude", "agy"] {
+        for provider in ["claude", "agy", "pi"] {
             let validIDs = Set(CLIModelPreset.allPresets(for: provider).map(\.id))
             if let saved = selectedModelsByCLI[provider], !validIDs.contains(saved) {
                 selectedModelsByCLI[provider] = CLIModelPreset.initialModelID(for: provider)
@@ -2603,6 +2656,7 @@ final class DispatchStore: ObservableObject {
 
     private func normalizedProvider(for task: ObservedTask) -> String {
         let raw = task.providerText.lowercased()
+        if raw.contains("pi") { return "pi" }
         if raw.contains("agy") || raw.contains("gemini") { return "agy" }
         return "claude"
     }
@@ -2610,7 +2664,7 @@ final class DispatchStore: ObservableObject {
     private func rememberCLI(_ provider: String) {
         if selectedCLI.lowercased() == "auto" { return }
         let key = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard key == "claude" || key == "agy" else { return }
+        guard key == "claude" || key == "agy" || key == "pi" else { return }
         if selectedCLI != key {
             selectedCLI = key
         }

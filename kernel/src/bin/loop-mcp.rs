@@ -27,7 +27,11 @@ fn run() -> Result<()> {
     let config = EngineConfig::from_env()?;
     let runtime = tmux::Runtime::from_config(&config);
     let path = database.unwrap_or_else(|| config.db_path.clone());
-    let store = Arc::new(Store::open(&path)?.with_host(config.host.clone()));
+    let store = Arc::new(
+        Store::open(&path)?
+            .with_host(config.host.clone())
+            .with_pi_session_dir(config.pi_session_dir.clone()),
+    );
     serve_stdio_with_config(store, runtime, &config)
 }
 

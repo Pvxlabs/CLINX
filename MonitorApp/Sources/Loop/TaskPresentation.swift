@@ -60,7 +60,7 @@ enum TimestampParser {
     }
 }
 
-/// Provider routing identifiers are stable wire values (`claude`, `agy`, `codex`).
+/// Provider routing identifiers are stable wire values (`claude`, `agy`, `pi`, `codex`).
 /// The UI shows a human label while filters and copied metadata keep the raw value.
 enum ProviderDisplay {
     static func name(for identifier: String?) -> String {
@@ -69,6 +69,7 @@ enum ProviderDisplay {
         switch raw.lowercased() {
         case "claude": return "Claude"
         case "agy": return "Agy"
+        case "pi": return "Pi"
         case "codex": return "Codex"
         default:
             return String(raw.prefix(1)).uppercased() + String(raw.dropFirst())
@@ -156,13 +157,13 @@ enum TaskTitleFormatter {
             || lower.hasPrefix("exe_") || lower.hasPrefix("clx-") || lower.hasPrefix("loop-") {
             return true
         }
-        if ["claude", "agy", "codex", "untitled", "new chat", "start a loop", "external"].contains(lower) {
+        if ["claude", "agy", "pi", "codex", "untitled", "new chat", "start a loop", "external"].contains(lower) {
             return true
         }
         // External CLI format from kernel/src/engine/external/record.rs: "{project}「{label} · {provider}」"
         if trimmed.contains("「") && trimmed.contains("」") {
             if lower.contains("/dev/pts/") || lower.contains("pts/") || lower.contains("tty")
-                || lower.contains("· claude") || lower.contains("· agy") || lower.contains("· codex")
+                || lower.contains("· claude") || lower.contains("· agy") || lower.contains("· pi") || lower.contains("· codex")
                 || lower.contains("clx-") || lower.contains("loop-") {
                 return true
             }

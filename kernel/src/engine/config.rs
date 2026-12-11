@@ -26,8 +26,10 @@ pub struct EngineConfig {
     pub jitter_ms: u64,
     pub claude_bin: String,
     pub agy_bin: String,
+    pub pi_bin: String,
     pub claude_env: Vec<(String, String)>,
     pub agy_env: Vec<(String, String)>,
+    pub pi_env: Vec<(String, String)>,
     /// tmux executable used for the native interactive `claude` PTY.
     pub tmux_bin: String,
     /// Prompt files injected into the pane; directory is created 0700.
@@ -38,6 +40,10 @@ pub struct EngineConfig {
     pub codex_home: PathBuf,
     /// Root holding `~/.gemini/antigravity-cli` summaries and brain logs.
     pub agy_home: PathBuf,
+    /// Engine-owned `pi` session store (`--session-dir`). Keeping it separate
+    /// from `~/.pi/agent/sessions` makes session lookup deterministic and never
+    /// mixes managed turns into the operator's interactive history.
+    pub pi_session_dir: PathBuf,
     /// Optional `--settings` file for a bare `claude` binary.
     pub claude_settings: Option<String>,
     /// Path to the CLI's `~/.claude.json` state file, pre-trusted before launch.
@@ -91,6 +97,7 @@ impl EngineConfig {
             &home,
         );
         let agy_bin = resolve_provider("agy", std::env::var("LOOP_ENGINE_AGY_BIN").ok(), &home);
+        let pi_bin = resolve_provider("pi", std::env::var("LOOP_ENGINE_PI_BIN").ok(), &home);
         let tmux_bin = resolve_tmux(std::env::var("LOOP_ENGINE_TMUX_BIN").ok(), &home);
         let transcript_root = std::env::var_os("LOOP_ENGINE_CLAUDE_PROJECTS")
             .map(PathBuf::from)
@@ -101,6 +108,9 @@ impl EngineConfig {
         let agy_home = std::env::var_os("LOOP_ENGINE_AGY_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".gemini/antigravity-cli"));
+        let pi_session_dir = std::env::var_os("LOOP_ENGINE_PI_SESSION_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data.join("pi-sessions"));
         let agy_hook_root = std::env::var_os("LOOP_ENGINE_AGY_HOOK_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("runs"));
@@ -115,13 +125,16 @@ impl EngineConfig {
             jitter_ms,
             claude_bin,
             agy_bin,
+            pi_bin,
             claude_env,
             agy_env: env_pairs("LOOP_ENGINE_AGY_ENV")?,
+            pi_env: env_pairs("LOOP_ENGINE_PI_ENV")?,
             tmux_bin,
             prompt_dir: data.join("prompts"),
             transcript_root,
             codex_home,
             agy_home,
+            pi_session_dir,
             claude_settings: std::env::var("LOOP_ENGINE_CLAUDE_SETTINGS")
                 .ok()
                 .map(|value| value.trim().to_owned())
@@ -153,13 +166,16 @@ impl EngineConfig {
             jitter_ms: 0,
             claude_bin,
             agy_bin,
+            pi_bin: "pi".into(),
             claude_env: Vec::new(),
             agy_env: Vec::new(),
+            pi_env: Vec::new(),
             tmux_bin: "tmux".into(),
             prompt_dir: home.join(".local/share/loop/prompts"),
             transcript_root: home.join(".claude/projects"),
             codex_home: home.join(".codex"),
             agy_home: home.join(".gemini/antigravity-cli"),
+            pi_session_dir: home.join(".local/share/loop/pi-sessions"),
             claude_settings: None,
             claude_state_path: None,
             tmux_idle_timeout_s: 1_800,
@@ -219,6 +235,11 @@ impl EngineConfig {
         self
     }
 
+    pub fn with_pi_session_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.pi_session_dir = dir.into();
+        self
+    }
+
     pub fn with_prompt_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.prompt_dir = dir.into();
         self
@@ -251,8 +272,8 @@ impl EngineConfig {
     }
 
     /// Provider-specific pane environment. `claude` inherits the legacy
-    /// `claude_env` overrides; `agy` uses `agy_env` so the two providers never
-    /// leak each other's variables into the pane.
+    /// `claude_env` overrides; `agy` and `pi` use their own variables so the
+    /// providers never leak each other's credentials into a pane.
     pub fn tmux_env_for(&self, provider: &str) -> Vec<(String, String)> {
         let home = std::env::var("HOME").unwrap_or_default();
         let mut env = vec![
@@ -260,10 +281,10 @@ impl EngineConfig {
             ("HOME".into(), home),
             ("LANG".into(), "en_US.UTF-8".into()),
         ];
-        let extra = if provider == "agy" {
-            &self.agy_env
-        } else {
-            &self.claude_env
+        let extra = match provider {
+            "agy" => &self.agy_env,
+            "pi" => &self.pi_env,
+            _ => &self.claude_env,
         };
         env.extend(extra.iter().cloned());
         env
@@ -284,8 +305,9 @@ impl EngineConfig {
         args
     }
 
-    /// PATH handed to provider child processes. Both the native `claude`
-    /// (nvm global bin) and the optional `claude-go` wrapper need ~/.local/bin.
+    /// PATH handed to provider child processes. The native `claude`, `pi` and
+    /// the optional `claude-go` wrapper need ~/.local/bin and the nvm global
+    /// bin (which also carries the `node` runtime `pi` runs on).
     pub fn child_path(&self) -> String {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -295,7 +317,7 @@ impl EngineConfig {
 
     fn child_path_for(&self, home: &std::path::Path) -> String {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        for bin in [&self.claude_bin, &self.agy_bin] {
+        for bin in [&self.claude_bin, &self.agy_bin, &self.pi_bin] {
             if let Some(parent) = std::path::Path::new(bin).parent() {
                 if !parent.as_os_str().is_empty() {
                     dirs.push(parent.to_path_buf());
@@ -309,8 +331,8 @@ impl EngineConfig {
             dirs.extend(std::env::split_paths(&path));
         }
         // Homebrew's Apple-silicon prefix. launchd starts user agents with a
-        // minimal PATH, so `tmux`, `claude` and `agy` installed by brew are not
-        // discoverable unless the prefix is listed explicitly.
+        // minimal PATH, so `tmux`, `claude`, `agy` and `pi` installed by brew
+        // are not discoverable unless the prefix is listed explicitly.
         for dir in [
             "/opt/homebrew/bin",
             "/opt/homebrew/sbin",
@@ -557,6 +579,7 @@ fn nvm_bin_dirs(home: &std::path::Path) -> Vec<PathBuf> {
 fn provider_candidates(kind: &str) -> &'static [&'static str] {
     match kind {
         "claude" => &["claude", "claude-go"],
+        "pi" => &["pi"],
         _ => &["agy"],
     }
 }
@@ -571,12 +594,20 @@ pub fn is_bare_claude(bin: &str) -> bool {
 }
 
 fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
+    which_in(name, home, std::env::var_os("PATH"))
+}
+
+fn which_in(
+    name: &str,
+    home: &std::path::Path,
+    path: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     let candidate = std::path::Path::new(name);
     if candidate.is_absolute() || name.contains('/') {
         return executable(candidate).then(|| candidate.to_path_buf());
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = path {
         dirs.extend(std::env::split_paths(&path));
     }
     dirs.push(home.join(".local/bin"));
@@ -591,15 +622,26 @@ fn which(name: &str, home: &std::path::Path) -> Option<PathBuf> {
         .find(|path| executable(path))
 }
 
-/// Absolute provider binary. `LOOP_ENGINE_CLAUDE_BIN` / `_AGY_BIN` win; a
-/// non-absolute value is searched through PATH, ~/.local/bin and nvm.
+/// Absolute provider binary. `LOOP_ENGINE_CLAUDE_BIN` / `_AGY_BIN` / `_PI_BIN`
+/// win; a non-absolute value is searched through PATH, ~/.local/bin and nvm.
 ///
 /// The native `claude` CLI is the default. `claude-go` is only a fallback for
 /// hosts where `claude` is not installed.
 fn resolve_provider(kind: &str, configured: Option<String>, home: &std::path::Path) -> String {
+    resolve_provider_with_path(kind, configured, home, std::env::var_os("PATH"))
+}
+
+/// `resolve_provider` with an injectable PATH so the nvm fallback is testable
+/// without depending on what the developer has installed globally.
+fn resolve_provider_with_path(
+    kind: &str,
+    configured: Option<String>,
+    home: &std::path::Path,
+    path: Option<std::ffi::OsString>,
+) -> String {
     if let Some(value) = configured.filter(|value| !value.trim().is_empty()) {
         let value = value.trim().to_owned();
-        return which(&value, home)
+        return which_in(&value, home, path)
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or(value);
     }
@@ -609,7 +651,7 @@ fn resolve_provider(kind: &str, configured: Option<String>, home: &std::path::Pa
         if executable(&local) {
             return local.to_string_lossy().into_owned();
         }
-        if let Some(path) = which(name, home) {
+        if let Some(path) = which_in(name, home, path.clone()) {
             return path.to_string_lossy().into_owned();
         }
     }
@@ -767,6 +809,67 @@ mod tests {
             resolve_provider("agy", Some(configured.clone()), home.path()),
             configured
         );
+    }
+
+    #[test]
+    fn pi_resolution_prefers_local_bin_then_nvm() {
+        let home = tempfile::tempdir().unwrap();
+        let local = home.path().join(".local/bin/pi");
+        fake_binary(&local);
+        assert_eq!(
+            resolve_provider_with_path("pi", None, home.path(), None),
+            local.to_string_lossy()
+        );
+        let nvm_pi = home.path().join(".nvm/versions/node/v24.14.1/bin/pi");
+        std::fs::remove_file(&local).unwrap();
+        fake_binary(&nvm_pi);
+        assert_eq!(
+            resolve_provider_with_path("pi", None, home.path(), None),
+            nvm_pi.to_string_lossy()
+        );
+        assert_eq!(provider_candidates("pi"), &["pi"]);
+    }
+
+    #[test]
+    fn child_path_keeps_pi_and_its_node_sibling_together() {
+        let home = tempfile::tempdir().unwrap();
+        let pi = home.path().join(".nvm/versions/node/v24.14.1/bin/pi");
+        fake_binary(&pi);
+        let node = pi.with_file_name("node");
+        fake_binary(&node);
+        let mut config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "claude".into(),
+            "agy".into(),
+        );
+        config.pi_bin = pi.to_string_lossy().into_owned();
+        let dirs: Vec<_> = config
+            .child_path_for(home.path())
+            .split(':')
+            .map(str::to_owned)
+            .collect();
+        let bin = pi.parent().unwrap().to_string_lossy().into_owned();
+        assert!(dirs.contains(&bin));
+        assert!(node.is_file());
+    }
+
+    #[test]
+    fn pi_environment_is_isolated_from_the_other_providers() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::for_tests(
+            home.path().join("engine.sqlite3"),
+            "abcdefghijklmnopqrstuvwxyz012345",
+            "claude".into(),
+            "agy".into(),
+        );
+        config.claude_env = vec![("ONLY_CLAUDE".into(), "1".into())];
+        config.agy_env = vec![("ONLY_AGY".into(), "1".into())];
+        config.pi_env = vec![("ONLY_PI".into(), "1".into())];
+        let env = config.tmux_env_for("pi");
+        assert!(env.contains(&("ONLY_PI".into(), "1".into())));
+        assert!(!env.iter().any(|(key, _)| key == "ONLY_CLAUDE"));
+        assert!(!env.iter().any(|(key, _)| key == "ONLY_AGY"));
     }
 
     #[test]
