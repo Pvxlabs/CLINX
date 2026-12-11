@@ -143,7 +143,8 @@ enum DS {
         /// Inner padding reserved around borderless floating glass panels so the
         /// exterior shadow is never clipped by the panel frame.
         static let popoverShadowPadding: CGFloat = 20
-        static let popoverTint = dynamicAlpha(0xD6DAE2, 0.34, 0x1A1C22, 0.28)
+        static let popoverMaterial: NSVisualEffectView.Material = .hudWindow
+        static let popoverTint = dynamicAlpha(0xD6DAE2, 0.22, 0x1A1C22, 0.20)
         static let popoverBorder = dynamicAlpha(0x000000, 0.08, 0xFFFFFF, 0.11)
     }
 
@@ -288,10 +289,10 @@ extension View {
             }
     }
 
-    /// Applies Loop's transient popover / modal frosted-glass surface:
-    /// higher translucency (`.clear` Liquid Glass), a subtle light-gray tint in Light Mode
-    /// to separate cleanly from pure white surfaces, a crisp 1px hairline border, and a
-    /// softened exterior-only drop shadow (zero shadow leakage onto child controls).
+    /// Applies Loop's unified transient popover / modal frosted-glass surface:
+    /// identical `NSVisualEffectView(.hudWindow)` + light-gray translucent tint + hairline
+    /// border + softened exterior-only drop shadow as `NativeFloatingPopover`, so Settings
+    /// edit modals and all floating popovers share the exact same background appearance.
     func loopPopoverGlassSurface(
         cornerRadius: CGFloat = DS.Glass.cornerRadius
     ) -> some View {
@@ -301,9 +302,14 @@ extension View {
         let shadowY = DS.Glass.popoverShadowY
         let shadowBleed = shadowRadius * 2 + shadowY + 8
         return self
-            .background(DS.Glass.popoverTint)
+            .background {
+                ZStack {
+                    PopoverVisualEffectBackdrop(material: DS.Glass.popoverMaterial, blendingMode: .withinWindow)
+                    DS.Glass.popoverTint
+                }
+                .allowsHitTesting(false)
+            }
             .clipShape(shape)
-            .glassEffect(.clear, in: shape)
             .overlay(shape.strokeBorder(DS.Glass.popoverBorder, lineWidth: 1))
             .background {
                 shape
@@ -324,6 +330,25 @@ extension View {
                     }
                     .allowsHitTesting(false)
             }
+    }
+}
+
+private struct PopoverVisualEffectBackdrop: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        if view.material != material { view.material = material }
+        if view.blendingMode != blendingMode { view.blendingMode = blendingMode }
+        if view.state != .active { view.state = .active }
     }
 }
 
@@ -473,7 +498,7 @@ struct NativeFloatingPopover<Content: View>: NSViewRepresentable {
             let glassView = NSVisualEffectView(frame: .zero)
             glassView.translatesAutoresizingMaskIntoConstraints = false
             glassView.blendingMode = .behindWindow
-            glassView.material = .hudWindow
+            glassView.material = DS.Glass.popoverMaterial
             glassView.state = .active
             glassView.wantsLayer = true
             glassView.layer?.cornerRadius = DS.Glass.cornerRadius
