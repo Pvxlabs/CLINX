@@ -205,6 +205,11 @@ pub fn proc_group_sample(pid_value: Option<i64>, pgid_value: Option<i64>) -> Opt
             if pgrp != pgid {
                 continue;
             }
+            if Some(member_pid) != pid_value
+                && crate::engine::job_watcher::pid_is_resident_sidecar(member_pid)
+            {
+                continue;
+            }
             matched += 1;
             total_ticks = total_ticks.saturating_add(ticks);
             if let Some(rss) = proc_rss_bytes(member_pid) {
@@ -224,6 +229,11 @@ pub fn proc_group_sample(pid_value: Option<i64>, pgid_value: Option<i64>) -> Opt
         let mut saw_rss = false;
         let mut matched = 0usize;
         for member in subtree {
+            if member != pid_value
+                && crate::engine::job_watcher::pid_is_resident_sidecar(member)
+            {
+                continue;
+            }
             if let Some(ticks) = proc_cpu_ticks(member) {
                 matched += 1;
                 total_ticks = total_ticks.saturating_add(ticks);
@@ -990,5 +1000,55 @@ mod tests {
         let met_val: Value = serde_json::from_str(&metrics.unwrap()).unwrap();
         assert_eq!(met_val["live_fills"], 8728);
         assert_eq!(met_val["live_stops"], 12);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_group_sample_ignores_surviving_resident_sidecar_in_pgid() {
+        use std::os::unix::process::CommandExt;
+        if !Path::new("/proc").is_dir() || !Path::new("/bin/cat").is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar_bin = dir.path().join("sccache");
+        fs::copy("/bin/cat", &sidecar_bin).unwrap();
+
+        let mut leader = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pgid = leader.id() as i64;
+
+        let mut sidecar = std::process::Command::new(&sidecar_bin)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(pgid as i32)
+            .spawn()
+            .unwrap();
+        let sidecar_pid = sidecar.id() as i64;
+
+        // While the workload leader is alive, the process group samples as alive.
+        assert!(proc_group_sample(Some(pgid), Some(pgid)).is_some());
+
+        // Kill and reap the workload leader while the detached sccache daemon
+        // stays resident in the same process group.
+        let _ = leader.kill();
+        let _ = leader.wait();
+
+        assert!(
+            crate::engine::job_watcher::pid_is_resident_sidecar(sidecar_pid),
+            "sccache daemon must classify as resident sidecar"
+        );
+        assert!(
+            proc_group_sample(Some(pgid), Some(pgid)).is_none(),
+            "surviving sccache daemon in pgid must not keep a finished build job RUNNING"
+        );
+
+        let _ = sidecar.kill();
+        let _ = sidecar.wait();
     }
 }

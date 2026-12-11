@@ -680,6 +680,18 @@ fn is_bg_sidecar_process(exe_base: &str, argv: &[String]) -> bool {
         || argv.iter().any(|a| a.contains("mcp-server") || a == "--mcp")
 }
 
+/// True when `/proc/<pid>` is a resident infrastructure sidecar (such as an
+/// `sccache` compiler-cache daemon, MCP server, LSP server, or headless
+/// browser helper) that must not keep an adopted workload's process group
+/// alive after the real workload process has exited.
+pub(crate) fn pid_is_resident_sidecar(pid: i64) -> bool {
+    let argv = read_proc_argv(pid);
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    is_bg_sidecar_process(&token_basename(first), &argv)
+}
+
 /// True when `/proc` is readable on this host (Linux).
 pub fn proc_available() -> bool {
     std::path::Path::new("/proc").is_dir()
