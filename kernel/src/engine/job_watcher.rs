@@ -654,6 +654,9 @@ fn parse_proc_stat_state_ppid(pid: i64) -> Option<(char, i64)> {
 
 fn is_provider_or_harness_process(exe_base: &str, argv: &[String]) -> bool {
     let lower = exe_base.to_ascii_lowercase();
+    if is_pi_provider_process(&lower, argv) {
+        return true;
+    }
     if matches!(
         lower.as_str(),
         "tmux"
