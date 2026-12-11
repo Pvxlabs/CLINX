@@ -1251,8 +1251,9 @@ pub fn distill_task_completion(
     let clean_prompt = strip_injected_memory_prefix(prompt);
     let sys = "You distill completed engineering or quant research tasks into durable cross-host memory.\n\
         Return ONLY a JSON array of 0 to 3 items. Each item MUST have:\n\
-        {\"bucket\": \"decisions\"|\"research\", \"scope\": \"project\"|\"global\", \"text\": \"one crisp factual sentence <= 160 chars\"}\n\
+        {\"bucket\": \"decisions\"|\"research\", \"scope\": \"project\"|\"global\", \"text\": \"一条极简简体中文事实结论（<= 100字）\"}\n\
         Rules:\n\
+        - Language & Style: ALWAYS write `text` in concise Simplified Chinese (简体中文), <= 100 chars per item, zero filler. Keep exact English file paths, CLI commands, symbol/function/field names, error codes, and concrete numbers verbatim.\n\
         - Record ONLY durable architectural/engineering decisions, root-cause bug pitfalls, verified data/file/service paths, or validated/disproven strategy/backtest hypotheses with concrete numbers.\n\
         - Default to \"scope\": \"project\". Never put repo-specific, file-specific, service-specific, or experiment-specific findings into \"global\".\n\
         - Return [] for routine status checks, read-only progress/log polling, simple git push/sync ops, ephemeral E2E smoke tests, or vague summaries.\n\
@@ -1419,18 +1420,20 @@ pub fn consolidate_memory(
             `global` MUST stay ultra-compact (<= 1000 chars total, ~5-10 cross-project iron rules only: host topology, model routing, unified loop-job/loop-exp spine, universal coding/UI rules).\n\
             Any entry mentioning a specific repository, file path, service unit, strategy/symbol, or project bug MUST be demoted to its concrete project.\n\
             Return ONLY a valid JSON object:\n\
-            {\"demote\": [{\"id\": \"...\", \"target_project\": \"loop|orion-hft|orion-microfm|orion-research|...\", \"bucket\": \"decisions|research\"}], \"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"crisp merged rule <= 160 chars\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"obsolete_id\"], \"summary\": \"one short Chinese sentence\"}\n\
+            {\"demote\": [{\"id\": \"...\", \"target_project\": \"loop|orion-hft|orion-microfm|orion-research|...\", \"bucket\": \"decisions|research\"}], \"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"极简简体中文铁律（<= 100字）\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"obsolete_id\"], \"summary\": \"一句简短中文总结\"}\n\
             Rules:\n\
+            - Language & Style: ALWAYS write `merge[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English paths, CLI commands, symbol names, and numbers verbatim. Use `merge` (even 1-to-1 with a single `replaces_ids`) to rewrite English-only or verbose entries into crisp Simplified Chinese.\n\
             - Only reference IDs that appear verbatim in the input.\n\
             - Prefer known project names when demoting (e.g. `loop`, `orion-hft`, `orion-microfm`, `orion-research`, `orion-mkt-recorder`).\n\
             - Never invent facts or lose concrete numbers/paths when merging.\n\
             - Output valid JSON only."
         } else {
             "You consolidate a project's active Loop memory pool to remove bloat, merge fragmented findings, and archive superseded decisions.\n\
-            Goal: keep active entries crisp, high-signal, and non-overlapping (ideally <= 25 entries, <= 3200 chars).\n\
+            Goal: keep active entries crisp, high-signal, non-overlapping, and written in concise Simplified Chinese (ideally <= 25 entries, <= 3200 chars).\n\
             Return ONLY a valid JSON object:\n\
-            {\"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"crisp consolidated conclusion <= 160 chars\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"superseded_or_duplicate_id\"], \"promote_to_global\": [{\"bucket\": \"decisions\", \"text\": \"rare truly cross-project iron rule <= 140 chars\", \"replaces_ids\": [\"id\"]}], \"summary\": \"one short Chinese sentence\"}\n\
+            {\"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"极简简体中文结论（<= 100字）\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"superseded_or_duplicate_id\"], \"promote_to_global\": [{\"bucket\": \"decisions\", \"text\": \"极简简体中文跨项目铁律（<= 90字）\", \"replaces_ids\": [\"id\"]}], \"summary\": \"一句简短中文总结\"}\n\
             Rules:\n\
+            - Language & Style: ALWAYS write `merge[].text` and `promote_to_global[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English file paths, CLI commands, symbol/field names, error codes, and concrete numbers verbatim. Use `merge` (even 1-to-1 with a single `replaces_ids`) to convert English-only or verbose entries into crisp Simplified Chinese.\n\
             - Only reference IDs that appear verbatim in the input.\n\
             - Only use `promote_to_global` for rare universal cross-project rules with ZERO repo/file/strategy specifics (usually []).\n\
             - When newer entries supersede older ones on the same topic, archive the older IDs or merge them into one crisp current truth.\n\
@@ -1457,7 +1460,7 @@ pub fn consolidate_memory(
             &session_id,
             &[ChatMessage::system(sys), ChatMessage::user(user)],
             &[],
-            Some(2048),
+            Some(4096),
         )?;
         Ok(parse_consolidation_plan(&completion.content.unwrap_or_default()))
     })
