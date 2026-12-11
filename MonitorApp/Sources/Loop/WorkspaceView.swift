@@ -6,20 +6,75 @@ import SwiftUI
 /// Chrome-style tab strip living in the window header, top-aligned flush with the
 /// toolbar active buttons and seamlessly merging its active tab into the canvas below.
 struct WorkspaceTabStrip: View {
+    struct Layout: Equatable {
+        static let maxTabWidth: CGFloat = 210
+        static let minTabWidth: CGFloat = 112
+        static let overlap: CGFloat = 8
+
+        let tabWidth: CGFloat
+        let stripWidth: CGFloat
+        let needsScroll: Bool
+    }
+
+    static func computeLayout(tabCount: Int, availableWidth: CGFloat) -> Layout {
+        let clampedAvailable = max(0, floor(availableWidth))
+        guard tabCount > 0 else {
+            return Layout(tabWidth: Layout.maxTabWidth, stripWidth: 0, needsScroll: false)
+        }
+        let overlapTotal = CGFloat(max(0, tabCount - 1)) * Layout.overlap
+        guard clampedAvailable > 0 else {
+            let fallbackContent = CGFloat(tabCount) * Layout.maxTabWidth - overlapTotal
+            return Layout(tabWidth: Layout.maxTabWidth, stripWidth: fallbackContent, needsScroll: false)
+        }
+
+        let fitted = floor((clampedAvailable + overlapTotal) / CGFloat(tabCount))
+        if fitted >= Layout.maxTabWidth {
+            let width = CGFloat(tabCount) * Layout.maxTabWidth - overlapTotal
+            return Layout(tabWidth: Layout.maxTabWidth, stripWidth: width, needsScroll: false)
+        } else if fitted >= Layout.minTabWidth {
+            let width = CGFloat(tabCount) * fitted - overlapTotal
+            return Layout(tabWidth: fitted, stripWidth: min(clampedAvailable, width), needsScroll: false)
+        } else {
+            return Layout(tabWidth: Layout.minTabWidth, stripWidth: clampedAvailable, needsScroll: true)
+        }
+    }
+
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
+    let layout: Layout
     @State private var hoveredTabID: UUID?
 
-    init(store: MonitorStore, workspace: WorkspaceStore) {
+    init(store: MonitorStore, workspace: WorkspaceStore, layout: Layout? = nil) {
         _store = ObservedObject(wrappedValue: store)
         _workspace = ObservedObject(wrappedValue: workspace)
+        self.layout = layout ?? Self.computeLayout(tabCount: workspace.tabs.count, availableWidth: .greatestFiniteMagnitude)
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            tabRow
-            ScrollView(.horizontal, showsIndicators: false) {
+        Group {
+            if layout.needsScroll {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        tabRow
+                    }
+                    .frame(width: layout.stripWidth)
+                    .onAppear {
+                        proxy.scrollTo(workspace.activeTabID, anchor: .trailing)
+                    }
+                    .onChange(of: workspace.activeTabID) { _, activeID in
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(activeID, anchor: .center)
+                        }
+                    }
+                    .onChange(of: workspace.tabs.count) { _, _ in
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(workspace.activeTabID, anchor: .trailing)
+                        }
+                    }
+                }
+            } else {
                 tabRow
+                    .frame(width: layout.stripWidth, alignment: .leading)
             }
         }
         .captureGeometry("list")
@@ -27,7 +82,7 @@ struct WorkspaceTabStrip: View {
 
     private var tabRow: some View {
         let tabs = workspace.tabs
-        return HStack(spacing: -8) {
+        return HStack(spacing: -Layout.overlap) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                 let isActive = tab.id == workspace.activeTabID
                 let isHovered = tab.id == hoveredTabID
@@ -41,6 +96,7 @@ struct WorkspaceTabStrip: View {
 
                 WorkspaceTabChip(
                     title: workspace.tabTitle(tab, store: store),
+                    width: layout.tabWidth,
                     isActive: isActive,
                     hasSplit: tab.hasSplit,
                     canClose: tabs.count > 1 || !tab.left.target.isNewChat || tab.hasSplit,
@@ -55,6 +111,7 @@ struct WorkspaceTabStrip: View {
                         }
                     }
                 )
+                .id(tab.id)
                 .zIndex(isActive ? 2 : (isHovered ? 1 : 0))
             }
         }
@@ -166,6 +223,7 @@ private struct ChromeTabOutlineShape: Shape {
 
 private struct WorkspaceTabChip: View {
     let title: String
+    let width: CGFloat
     let isActive: Bool
     let hasSplit: Bool
     let canClose: Bool
@@ -178,11 +236,15 @@ private struct WorkspaceTabChip: View {
     @State private var closeHovering = false
     @Environment(\.displayScale) private var displayScale
 
-    private static let fixedWidth: CGFloat = 210
     private static let tabHeight: CGFloat = 35
     private var hairlineWidth: CGFloat { 1 / max(displayScale, 1) }
 
     var body: some View {
+        let showingClose = (isActive || hovering) && canClose
+        let compact = width < 160
+        let leadingPad: CGFloat = compact ? 18 : 26
+        let trailingPad: CGFloat = showingClose ? (compact ? 28 : 30) : (compact ? 18 : 26)
+
         ZStack {
             if isActive {
                 ChromeTabShape(topRadius: 9, bottomRadius: 8)
@@ -210,12 +272,13 @@ private struct WorkspaceTabChip: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .padding(.horizontal, 28)
+            .padding(.leading, leadingPad)
+            .padding(.trailing, trailingPad)
             .padding(.bottom, isActive ? 1 : 3)
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .overlay(alignment: .trailing) {
-            if (isActive || hovering) && canClose {
+            if showingClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .semibold))
@@ -230,7 +293,7 @@ private struct WorkspaceTabChip: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .onHover { closeHovering = $0 }
-                .padding(.trailing, 14)
+                .padding(.trailing, compact ? 11 : 14)
                 .padding(.bottom, isActive ? 1 : 3)
                 .help("关闭标签页")
             } else if showTrailingDivider {
@@ -242,7 +305,7 @@ private struct WorkspaceTabChip: View {
                     .allowsHitTesting(false)
             }
         }
-        .frame(width: Self.fixedWidth, height: Self.tabHeight)
+        .frame(width: width, height: Self.tabHeight)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .onHover { inside in

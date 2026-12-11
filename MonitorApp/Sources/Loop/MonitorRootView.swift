@@ -155,13 +155,30 @@ struct MonitorRootView: View {
             // Main content zone: Chrome-style tabs flush with toolbar active buttons (y = 9pt)
             // and seamlessly joining the workspace canvas below.
             HStack(spacing: 0) {
-                WorkspaceTabStrip(store: store, workspace: workspace)
-                    .padding(.top, 9)
-                    .padding(.leading, 6)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
+                GeometryReader { tabZoneGeo in
+                    let layout = WorkspaceTabStrip.computeLayout(
+                        tabCount: workspace.tabs.count,
+                        availableWidth: max(0, tabZoneGeo.size.width - 6)
+                    )
+                    HStack(spacing: 0) {
+                        WorkspaceTabStrip(store: store, workspace: workspace, layout: layout)
+                            .padding(.top, 9)
+                            .padding(.leading, 6)
+                            .frame(
+                                width: layout.stripWidth + 6,
+                                height: DS.Metric.contentHeaderHeight,
+                                alignment: .bottomLeading
+                            )
+
+                        WindowDragRegion()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 WindowDragRegion()
-                    .frame(minWidth: 36, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: 36)
+                    .frame(maxHeight: .infinity)
 
                 HStack(spacing: 4) {
                     if updateManager.availableRelease != nil || updateManager.phase != .idle {
@@ -191,6 +208,7 @@ struct MonitorRootView: View {
                     }
                     .captureGeometry("settings")
                 }
+                .fixedSize()
                 .padding(.trailing, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

@@ -68,6 +68,89 @@ final class WindowChromeTests: XCTestCase {
         XCTAssertFalse(path.contains(CGPoint(x: 4, y: 808)))
     }
 
+    func testWorkspaceTabStripLayoutGrowsCleanlyAndCompressesBeforeScrolling() {
+        let one = WorkspaceTabStrip.computeLayout(tabCount: 1, availableWidth: 800)
+        XCTAssertEqual(one.tabWidth, 210)
+        XCTAssertEqual(one.stripWidth, 210)
+        XCTAssertFalse(one.needsScroll)
+
+        let two = WorkspaceTabStrip.computeLayout(tabCount: 2, availableWidth: 800)
+        XCTAssertEqual(two.tabWidth, 210)
+        XCTAssertEqual(two.stripWidth, 412)
+        XCTAssertFalse(two.needsScroll)
+
+        let three = WorkspaceTabStrip.computeLayout(tabCount: 3, availableWidth: 800)
+        XCTAssertEqual(three.tabWidth, 210)
+        XCTAssertEqual(three.stripWidth, 614)
+        XCTAssertFalse(three.needsScroll)
+
+        let five = WorkspaceTabStrip.computeLayout(tabCount: 5, availableWidth: 800)
+        XCTAssertEqual(five.tabWidth, 166)
+        XCTAssertEqual(five.stripWidth, 798)
+        XCTAssertFalse(five.needsScroll)
+
+        let twelve = WorkspaceTabStrip.computeLayout(tabCount: 12, availableWidth: 800)
+        XCTAssertEqual(twelve.tabWidth, 112)
+        XCTAssertEqual(twelve.stripWidth, 800)
+        XCTAssertTrue(twelve.needsScroll)
+    }
+
+    @MainActor
+    func testAddingMultipleTabsExpandsTabStripWithoutDragRegionClipping() {
+        _ = NSApplication.shared
+        let store = MonitorStore()
+        let workspace = WorkspaceStore()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 44),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let headerHarness = HStack(spacing: 0) {
+            GeometryReader { geo in
+                let layout = WorkspaceTabStrip.computeLayout(
+                    tabCount: workspace.tabs.count,
+                    availableWidth: max(0, geo.size.width - 6)
+                )
+                HStack(spacing: 0) {
+                    WorkspaceTabStrip(store: store, workspace: workspace, layout: layout)
+                        .padding(.top, 9)
+                        .padding(.leading, 6)
+                        .frame(width: layout.stripWidth + 6, height: 44, alignment: .bottomLeading)
+                    WindowDragRegion()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            WindowDragRegion()
+                .frame(width: 36, height: 44)
+        }
+        .frame(width: 1000, height: 44)
+
+        let host = NSHostingView(rootView: headerHarness)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.tabs.count, 1)
+
+        workspace.newTab()
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.tabs.count, 2)
+        let twoLayout = WorkspaceTabStrip.computeLayout(tabCount: workspace.tabs.count, availableWidth: 958)
+        XCTAssertEqual(twoLayout.stripWidth, 412)
+        XCTAssertFalse(twoLayout.needsScroll)
+
+        workspace.newTab()
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.tabs.count, 3)
+        let threeLayout = WorkspaceTabStrip.computeLayout(tabCount: workspace.tabs.count, availableWidth: 958)
+        XCTAssertEqual(threeLayout.stripWidth, 614)
+        XCTAssertFalse(threeLayout.needsScroll)
+    }
+
     @MainActor
     private func makeWindow() -> NSWindow {
         _ = NSApplication.shared

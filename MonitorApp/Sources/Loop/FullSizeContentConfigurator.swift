@@ -61,6 +61,10 @@ struct WindowDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize {
+        CGSize(width: max(0, proposal.width ?? 0), height: max(0, proposal.height ?? 0))
+    }
+
     private final class DragView: NSView {
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
