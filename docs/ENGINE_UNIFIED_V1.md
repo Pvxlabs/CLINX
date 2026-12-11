@@ -298,3 +298,12 @@ cargo test --locked --manifest-path kernel/Cargo.toml \
 
 Fixture：`loop_stream_fixture`（agy wire）与 `loop_claude_stream_fixture`（Claude wire），
 支持 `eager/slow/hang/error` 模式，仅测试使用。
+
+## 9. 实验账本与 Flywheel 闭环（`loop-exp` / Flywheel）
+
+- **CLI 分层**：`~/.local/bin/loop-exp` 为指向 `loop-job` 的软链接，按 `argv[0]` 原生路由至 `run_exp`。
+  - 策略回测、参数扫描与 OOS 必须使用 `loop-exp run [--tag <t>] [--hypothesis <h>] -- <cmd>`：自动设置 `params.kind = "experiment"`、捕获 Git 快照、分配 `/tmp/loop-jobs/<job_ref>.{progress,metrics}.json` 并向子进程导出 `LOOP_EXP_MODE=1`、`LOOP_EXP_PROGRESS_FILE`、`LOOP_EXP_METRICS_FILE`，前台与后台托管结束前均执行最终一次遥测落盘。
+  - 普通构建、数据预处理与运维脚本使用 `loop-job run`；`experiments::is_experiment_command` 结合 `job_watcher.rs` / `store.rs` 过滤 `cargo`、`rustc`、`jq`、`pi` 等噪声作业，防止污染 `experiments` 表。
+- **MonitorApp 双形态与 Flywheel 闭环**：
+  - `ManagedJobsPanelView` 依据 `ManagedJob.isExperiment` 区分渲染：实验任务带 `EXP` 徽标并展示实验专卡（指纹/基线条、实时指标网格、权益与异常区、完成后常驻多臂泳道、折叠产物与日志尾）；普通 `loop-job` 保持极简卡片。
+  - `FlywheelView` 提供 5 阶段闭环（`01 Live Sync → 02 DataPrep & HFTTAPE → 03 Strategy Dev → 04 Arena → 05 Verdict`），其中 Stage 03 直接接入跨策略 `loop-exp` 台账，支持标签筛选、双实验对比（`loop-exp compare`）与一键结论标注（`loop-exp note`）。
