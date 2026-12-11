@@ -760,11 +760,21 @@ pub fn render_prompt_preview_with_query(
     })
 }
 
+/// Section header injected into fresh prompts when `<repo_root>/FACTS.md` exists.
+pub const LIVE_REPO_FACTS_HEADER: &str = "[Live Repo Facts (FACTS.md)]";
+
 /// Concise unified runtime contract injected into fresh task prompts so agents in any
-/// workspace converge onto `loop-job` / `loop-exp` rather than ad-hoc polling or status silos.
+/// workspace converge onto `loop-job` / `loop-exp`, live `FACTS.md`, and Repo Steward hygiene.
 pub const RUNTIME_CAPABILITIES_BLOCK: &str = "\
 [Loop Runtime Capabilities]
-- Unified long-task & experiment spine (`loop-job` / `loop-exp`): launch >30s backtests, replays (`hft-replay`/`orion-sim`), GPU training, or sweeps via `loop-job run --name \"<title>\" [--tag <tag>] [--progress-file <p.json>] [--metrics-file <m.json>] -- <cmd>` (child scripts can self-report via `loop-job update --progress <json> --metrics <json>`), and query/annotate history via `loop-exp list|show|compare|note`. Reuse this shared pipeline instead of ad-hoc polling loops or separate status files.";
+- Unified long-task & experiment spine (`loop-job` / `loop-exp`): launch >30s backtests, replays (`hft-replay`/`orion-sim`), GPU training, or sweeps via `loop-job run --name \"<title>\" [--tag <tag>] [--progress-file <p.json>] [--metrics-file <m.json>] -- <cmd>` (child scripts can self-report via `loop-job update --progress <json> --metrics <json>`), and query/annotate history via `loop-exp list|show|compare|note`. Reuse this shared pipeline instead of ad-hoc polling loops or separate status files.
+- Live repo snapshot (`[Live Repo Facts (FACTS.md)]`): automatically maintained in the background by Loop (JEV fact-change gate + DeepSeek in-place rewrite). Trust the paths, core modules, versions, and conclusions in `FACTS.md` to skip cold-start repo exploration (avoid redundant `ls`/`find` scans); do NOT manually append dated logs to `FACTS.md`, and do NOT put volatile runtime state into `AGENTS.md`.
+- Repo Steward & worktree hygiene: develop directly in your assigned workspace by default; NEVER create ad-hoc `git worktree` directories (e.g. `.claude/worktrees/`) or extra throwaway branches on your own. If Loop assigned you an isolated worktree, leave changes clean/committed before finishing—Loop's Repo Steward automatically archives non-empty worktrees to `/cold` before merging back to the main branch and removing the worktree.";
+
+pub fn render_live_repo_facts_block(workspace: &Path) -> Option<String> {
+    let body = crate::engine::repo_steward::read_live_repo_facts(workspace)?;
+    Some(format!("{LIVE_REPO_FACTS_HEADER}\n{body}"))
+}
 
 /// Compose a prompt with `[Loop Shared Memory]` and `[Loop Runtime Capabilities]` injected before the user task.
 pub fn inject_memory_into_prompt(
@@ -773,31 +783,92 @@ pub fn inject_memory_into_prompt(
     prompt: &str,
     max_chars: usize,
 ) -> String {
-    let lead = prompt.trim_start();
-    if lead.starts_with("[Loop Shared Memory") || lead.starts_with("[Loop Runtime Capabilities]") {
-        return prompt.to_owned();
-    }
-    match render_prompt_context(root, project, prompt, max_chars) {
-        Some(block) => format!("{block}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}"),
-        None => prompt.to_owned(),
-    }
+    inject_memory_into_prompt_with_workspace(root, project, None, prompt, max_chars)
 }
 
-pub fn with_runtime_capabilities(prompt: &str) -> String {
+/// Compose a prompt with `[Loop Shared Memory]`, `[Live Repo Facts (FACTS.md)]`, and
+/// `[Loop Runtime Capabilities]` injected before `[User Task]`.
+pub fn inject_memory_into_prompt_with_workspace(
+    root: &Path,
+    project: Option<&str>,
+    workspace: Option<&Path>,
+    prompt: &str,
+    max_chars: usize,
+) -> String {
     let lead = prompt.trim_start();
-    if lead.starts_with("[Loop Runtime Capabilities]")
-        || find_standalone_line_marker(prompt, "[Loop Runtime Capabilities]", 0).is_some()
+    if lead.starts_with("[Loop Shared Memory")
+        || lead.starts_with(LIVE_REPO_FACTS_HEADER)
+        || lead.starts_with("[Loop Runtime Capabilities]")
     {
         return prompt.to_owned();
     }
-    if lead.starts_with("[Loop Shared Memory")
+    let memory_block = render_prompt_context(root, project, prompt, max_chars);
+    let facts_block = workspace.and_then(render_live_repo_facts_block);
+    if memory_block.is_none() && facts_block.is_none() {
+        return prompt.to_owned();
+    }
+    let mut sections: Vec<String> = Vec::with_capacity(4);
+    if let Some(mem) = memory_block {
+        sections.push(mem);
+    }
+    if let Some(facts) = facts_block {
+        sections.push(facts);
+    }
+    sections.push(RUNTIME_CAPABILITIES_BLOCK.to_owned());
+    sections.push(format!("[User Task]\n{prompt}"));
+    sections.join("\n\n")
+}
+
+pub fn with_runtime_capabilities(prompt: &str) -> String {
+    with_runtime_capabilities_for_workspace(prompt, None)
+}
+
+pub fn with_runtime_capabilities_for_workspace(
+    prompt: &str,
+    workspace: Option<&Path>,
+) -> String {
+    let lead = prompt.trim_start();
+    let has_facts = lead.starts_with(LIVE_REPO_FACTS_HEADER)
+        || find_standalone_line_marker(prompt, LIVE_REPO_FACTS_HEADER, 0).is_some();
+    let facts_block = if has_facts {
+        None
+    } else {
+        workspace.and_then(render_live_repo_facts_block)
+    };
+
+    if lead.starts_with("[Loop Runtime Capabilities]")
+        || find_standalone_line_marker(prompt, "[Loop Runtime Capabilities]", 0).is_some()
+    {
+        if let Some(facts) = facts_block
+            && let Some((cap_start, _)) =
+                find_standalone_line_marker(prompt, "[Loop Runtime Capabilities]", 0)
+        {
+            let head = prompt[..cap_start].trim_end();
+            let tail = &prompt[cap_start..];
+            return if head.is_empty() {
+                format!("{facts}\n\n{tail}")
+            } else {
+                format!("{head}\n\n{facts}\n\n{tail}")
+            };
+        }
+        return prompt.to_owned();
+    }
+
+    if (lead.starts_with("[Loop Shared Memory") || lead.starts_with(LIVE_REPO_FACTS_HEADER))
         && let Some((line_start, _)) = find_standalone_line_marker(prompt, "[User Task]", 0)
     {
         let head = prompt[..line_start].trim_end();
         let tail = &prompt[line_start..];
-        return format!("{head}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n{tail}");
+        return match facts_block {
+            Some(facts) => format!("{head}\n\n{facts}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n{tail}"),
+            None => format!("{head}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n{tail}"),
+        };
     }
-    format!("{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}")
+
+    match facts_block {
+        Some(facts) => format!("{facts}\n\n{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}"),
+        None => format!("{RUNTIME_CAPABILITIES_BLOCK}\n\n[User Task]\n{prompt}"),
+    }
 }
 
 fn find_standalone_line_marker(text: &str, marker: &str, start_at: usize) -> Option<(usize, usize)> {
@@ -1082,7 +1153,10 @@ pub struct BackfillReport {
 /// header before `[User Task]` so System 2 and UI projections see only the actual user request.
 pub fn strip_injected_memory_prefix(prompt: &str) -> &str {
     let mut rest = prompt.trim();
-    if rest.starts_with("[Loop Shared Memory") || rest.starts_with("[Loop Runtime Capabilities]") {
+    if rest.starts_with("[Loop Shared Memory")
+        || rest.starts_with(LIVE_REPO_FACTS_HEADER)
+        || rest.starts_with("[Loop Runtime Capabilities]")
+    {
         let after_cap = find_standalone_line_marker(rest, "[Loop Runtime Capabilities]", 0)
             .map(|(_, end)| end)
             .unwrap_or(0);
@@ -2765,5 +2839,102 @@ mod tests {
         assert_eq!(sanitize_generated_title("Untitled task"), None);
         assert_eq!(sanitize_generated_title("任务"), None);
         assert_eq!(sanitize_generated_title("   "), None);
+    }
+
+    #[test]
+    fn runtime_capabilities_includes_repo_steward_and_facts_contract() {
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("loop-job"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("[Live Repo Facts (FACTS.md)]"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("FACTS.md"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("AGENTS.md"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains(".claude/worktrees/"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("/cold"));
+        assert!(RUNTIME_CAPABILITIES_BLOCK.contains("Repo Steward"));
+    }
+
+    #[test]
+    fn inject_prompt_auto_loads_root_facts_md_before_capabilities_and_strips_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        let repo = dir.path().join("demo-repo");
+        let nested = repo.join("crates/sub");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+
+        let mut facts = String::from(
+            "# Demo Repo Facts\n\n## Core Modules & Entry Points\n- `crates/sub`: worker crate\n",
+        );
+        for i in 0..80 {
+            facts.push_str(&format!("- detail line {i}\n"));
+        }
+        fs::write(repo.join("FACTS.md"), &facts).unwrap();
+
+        // 1. Even with empty shared memory, FACTS.md is injected right before [Loop Runtime Capabilities].
+        let injected_no_mem = inject_memory_into_prompt_with_workspace(
+            &mem_root,
+            Some("demo-repo"),
+            Some(&nested),
+            "修复 worker 边界条件",
+            DEFAULT_PROMPT_MEMORY_CHARS,
+        );
+        let facts_pos = injected_no_mem
+            .find(LIVE_REPO_FACTS_HEADER)
+            .expect("FACTS header present");
+        let cap_pos = injected_no_mem
+            .find("[Loop Runtime Capabilities]")
+            .expect("capabilities header present");
+        let task_pos = injected_no_mem
+            .find("[User Task]")
+            .expect("user task header present");
+        assert!(facts_pos < cap_pos && cap_pos < task_pos);
+        assert!(injected_no_mem.contains("crates/sub"));
+        // Verify 60-line cap took effect (line 75 must be truncated out).
+        assert!(!injected_no_mem.contains("detail line 75"));
+        assert_eq!(
+            strip_injected_memory_prefix(&injected_no_mem),
+            "修复 worker 边界条件"
+        );
+
+        // 2. With shared memory present, ordering is Shared Memory -> Live Repo Facts -> Capabilities -> User Task.
+        append_entry(
+            &mem_root,
+            Some("demo-repo"),
+            "decisions",
+            "imac",
+            Some("tsk_1"),
+            "使用 crates/sub 作为主工作目录",
+        )
+        .unwrap();
+        let injected_with_mem = inject_memory_into_prompt_with_workspace(
+            &mem_root,
+            Some("demo-repo"),
+            Some(&nested),
+            "修复 worker 边界条件",
+            DEFAULT_PROMPT_MEMORY_CHARS,
+        );
+        let mem_pos = injected_with_mem
+            .find("[Loop Shared Memory")
+            .expect("memory header");
+        let facts_pos2 = injected_with_mem
+            .find(LIVE_REPO_FACTS_HEADER)
+            .expect("facts header");
+        let cap_pos2 = injected_with_mem
+            .find("[Loop Runtime Capabilities]")
+            .expect("cap header");
+        let task_pos2 = injected_with_mem
+            .find("[User Task]")
+            .expect("user task header");
+        assert!(mem_pos < facts_pos2 && facts_pos2 < cap_pos2 && cap_pos2 < task_pos2);
+        assert_eq!(
+            strip_injected_memory_prefix(&injected_with_mem),
+            "修复 worker 边界条件"
+        );
+
+        // 3. with_runtime_capabilities_for_workspace also injects FACTS.md immediately before capabilities.
+        let fallback_wire = with_runtime_capabilities_for_workspace("继续验证", Some(&nested));
+        let f_pos = fallback_wire.find(LIVE_REPO_FACTS_HEADER).unwrap();
+        let c_pos = fallback_wire.find("[Loop Runtime Capabilities]").unwrap();
+        assert!(f_pos < c_pos);
+        assert_eq!(strip_injected_memory_prefix(&fallback_wire), "继续验证");
     }
 }

@@ -656,7 +656,10 @@ fn run_claude(
     };
     store.set_effective_prompt(&task.task_ref, &prompt_text)?;
     let wire_prompt = match &mode {
-        ClaudeMode::Fresh => crate::engine::memory::with_runtime_capabilities(&prompt_text),
+        ClaudeMode::Fresh => crate::engine::memory::with_runtime_capabilities_for_workspace(
+            &prompt_text,
+            Some(Path::new(&task.workspace)),
+        ),
         _ => prompt_text.clone(),
     };
     let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &wire_prompt)?;
@@ -1193,7 +1196,10 @@ fn run_agy(
     };
     store.set_effective_prompt(&task.task_ref, &prompt_text)?;
     let wire_prompt = match &mode {
-        AgyMode::Fresh { .. } => crate::engine::memory::with_runtime_capabilities(&prompt_text),
+        AgyMode::Fresh { .. } => crate::engine::memory::with_runtime_capabilities_for_workspace(
+            &prompt_text,
+            Some(Path::new(&task.workspace)),
+        ),
         _ => prompt_text.clone(),
     };
     let prompt_path = tmux::write_prompt(&config.prompt_dir, &task.task_ref, &wire_prompt)?;

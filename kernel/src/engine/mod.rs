@@ -21,6 +21,7 @@ pub mod memory;
 pub mod model;
 pub mod projection;
 pub mod providers;
+pub mod repo_steward;
 pub mod runner;
 pub mod scheduler;
 pub mod shell_exec;

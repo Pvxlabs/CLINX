@@ -39,3 +39,11 @@ See [the convergence record](docs/PROJECT_CONVERGENCE.md) for recovery evidence.
 - P620 经管理员安装后，授权运维统一使用 `sudo -n /usr/local/sbin/loop-admin`，规则和边界见[运维指南](docs/OPERATIONS.md#p620-固定免密运维入口)。不得恢复退役 Python staging、增加任意 Shell/SQL 入口或用免密 sudoedit 绕过 Rust 校验。免密能力不代替用户对本次部署或服务操作的授权。
 - 技术事实按[文档标准](docs/DOCUMENTATION.md)维护；重要架构变更同步更新架构、接口契约、测试说明和 CHANGELOG。历史报告只追加范围说明，不改写原日期、结果或失败记录。
 - 提交前执行 `loop-source-audit --check-project` 及相关回归；CI 失败不得绕过。不得修改审计清单掩盖不符合上述规则的实现。
+
+## 静态宪法（`AGENTS.md`）与实时快照（`FACTS.md`）分工及 Repo Steward 规则
+
+- **静态宪法 (`AGENTS.md`)**：仅记录长期不变的工程红线、语言策略、数据/运维权限边界与工作区契约；不得将易变的运行态、临时版本号、路径变更或流水账塞入 `AGENTS.md`。
+- **实时事实快照 (`FACTS.md`)**：仓库根目录 `FACTS.md`（硬上限 ≤ 60 行，固定四栏原地覆写）由 Loop Repo Steward 在任务完成后经 JEV 门禁 + DeepSeek 后台自动维护，并在每次新会话首轮自动注入为 `[Live Repo Facts (FACTS.md)]`。Agent 应直接信赖其中路径、模块与现状以跳过无谓冷启动扫描，严禁手工按日期追加流水账。
+- **Repo Steward 与 Worktree 纪律**：
+  - 单人任务默认直接在 Loop 分配的工作区开发，**严禁私自新建临时 `git worktree`（如 `.claude/worktrees/`）或冗余分支**。
+  - 若 Loop 将任务分配在独立 worktree（如 `.loop/worktrees/`）中，结束前保持改动干净/已提交；Repo Steward 会在删除任何非空 worktree 前将其完整归档留痕至 `/cold/loop-worktree-archive`（无 `/cold` 节点先原子落盘至 `~/.local/share/loop/worktree-archive-staging` 并异步推送至 `p620:/cold`），确认落盘成功后再执行合入主干、销毁 worktree 与清扫遗留分支；若合入遇冲突则自动 `git merge --abort` 并保留 worktree 与 `repo_steward.merge_conflict` 事件。

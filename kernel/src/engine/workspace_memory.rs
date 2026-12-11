@@ -579,7 +579,7 @@ fn extract_existing_path_from_prompt(prompt: &str) -> Option<PathBuf> {
     None
 }
 
-fn enclosing_git_root(path: &Path) -> Option<PathBuf> {
+pub fn enclosing_git_root(path: &Path) -> Option<PathBuf> {
     let mut current = Some(path);
     while let Some(dir) = current {
         if dir.join(".git").exists() {

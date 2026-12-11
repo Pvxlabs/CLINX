@@ -889,9 +889,10 @@ impl Store {
             prompt.clone()
         } else {
             let base_effective = model::compose_prompt(&prompt, parent.as_ref());
-            crate::engine::memory::inject_memory_into_prompt(
+            crate::engine::memory::inject_memory_into_prompt_with_workspace(
                 &crate::engine::memory::memory_root_for_db(&self.path),
                 Some(&project),
+                Some(Path::new(&workspace)),
                 &base_effective,
                 crate::engine::memory::DEFAULT_PROMPT_MEMORY_CHARS,
             )
@@ -1691,6 +1692,44 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         let rows = db(statement.query_map([], |row| row.get::<_, i64>(0)))?;
         rows.collect::<rusqlite::Result<HashSet<_>>>()
             .map_err(|_| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// Workspaces and worktree paths currently occupied by `RUNNING` / `QUEUED`
+    /// tasks or non-terminal Campaigns so Repo Steward never disturbs active work.
+    pub fn active_worktree_paths(&self) -> Result<HashSet<PathBuf>> {
+        let connection = self.lock()?;
+        let mut out = HashSet::new();
+        {
+            let mut stmt = db(connection.prepare(
+                "SELECT DISTINCT workspace FROM tasks WHERE state IN ('RUNNING','QUEUED') \
+                 AND workspace IS NOT NULL AND workspace <> ''",
+            ))?;
+            let rows = db(stmt.query_map([], |row| row.get::<_, String>(0)))?;
+            for raw in rows.flatten() {
+                let p = PathBuf::from(raw);
+                if let Ok(canon) = fs::canonicalize(&p) {
+                    out.insert(canon);
+                }
+                out.insert(p);
+            }
+        }
+        {
+            let mut stmt = db(connection.prepare(
+                "SELECT DISTINCT r.worktree_path FROM campaign_rounds r \
+                 JOIN campaigns c ON c.campaign_ref = r.campaign_ref \
+                 WHERE r.worktree_path IS NOT NULL AND r.worktree_path <> '' \
+                   AND c.state NOT IN ('PROMOTED','STOPPED_NOGO','CANCELLED','FAILED')",
+            ))?;
+            let rows = db(stmt.query_map([], |row| row.get::<_, String>(0)))?;
+            for raw in rows.flatten() {
+                let p = PathBuf::from(raw);
+                if let Ok(canon) = fs::canonicalize(&p) {
+                    out.insert(canon);
+                }
+                out.insert(p);
+            }
+        }
+        Ok(out)
     }
 
     /// `(provider, lowercase provider_handle)` pairs already owned by managed
@@ -2558,6 +2597,12 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         let _ = connection.execute_batch("PRAGMA incremental_vacuum(64);");
         drop(connection);
         let _ = crate::engine::campaigns::on_task_finished(self, task_ref);
+        crate::engine::repo_steward::on_task_finished(
+            self,
+            task_ref,
+            finish.state,
+            finish.result_text.as_deref(),
+        );
         if finish.state == model::TASK_COMPLETED
             && let Some(result_text) = finish.result_text.as_deref().filter(|s| !s.trim().is_empty())
             && let Ok(Some(task)) = self.get_task(task_ref)
@@ -2790,6 +2835,12 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
             for (_, pgid) in &active {
                 crate::engine::jobs::terminate_group(*pgid);
             }
+            crate::engine::repo_steward::on_task_finished(
+                self,
+                task_ref,
+                model::TASK_CANCELLED,
+                None,
+            );
             return Ok(CancelOutcome::Cancelled);
         }
         db(transaction.execute(
