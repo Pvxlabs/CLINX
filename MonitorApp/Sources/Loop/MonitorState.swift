@@ -773,15 +773,15 @@ final class MonitorStore: ObservableObject {
     }
 
     private func resolvedTitle(for root: ObservedTask, latest: ObservedTask) -> String {
+        if !TaskTitleFormatter.isPlaceholder(root.title),
+           let distilled = TaskTitleFormatter.distill(root.title) {
+            return distilled
+        }
         if let derived = derivedTitles[root.taskRef], !derived.isEmpty {
             return derived
         }
         if let prompt = ConversationTurnStore.shared.prompt(for: root.taskRef),
            let distilled = TaskTitleFormatter.distill(prompt) {
-            return distilled
-        }
-        if !TaskTitleFormatter.isPlaceholder(root.title),
-           let distilled = TaskTitleFormatter.distill(root.title) {
             return distilled
         }
         if let summary = latest.finalResult?.summary,

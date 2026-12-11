@@ -109,4 +109,27 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
         XCTAssertLessThan(DS.Glass.popoverShadowRadius, DS.Glass.elevatedShadowRadius)
         XCTAssertGreaterThanOrEqual(DS.Glass.popoverShadowPadding, DS.Glass.popoverShadowRadius + DS.Glass.popoverShadowY)
     }
+
+    @MainActor
+    func testMonitorStorePrioritizesExplicitServerTitleOverPromptBackfill() async {
+        let suiteName = "loop.tests.titlePriority.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = MonitorStore(service: SyntheticObserverService(scenario: .running), defaults: defaults)
+        await store.refresh()
+        guard let task = store.allTasks.first(where: { !TaskTitleFormatter.isPlaceholder($0.title) }) else {
+            return XCTFail("Expected a synthetic task with a non-placeholder title")
+        }
+        let expected = TaskTitleFormatter.distill(task.title) ?? task.titleText
+        let noisyPrompt = "请在 workstation-p620 的 /hot/orion-research/orion-microfm/ 下执行很长的指令"
+        ConversationTurnStore.shared.record(
+            taskRef: task.taskRef,
+            prompt: noisyPrompt,
+            parentTaskID: nil,
+            host: task.hostText
+        )
+        XCTAssertEqual(store.threadTitle(for: task), expected)
+        XCTAssertFalse(store.threadTitle(for: task).contains("workstation-p620"))
+    }
 }

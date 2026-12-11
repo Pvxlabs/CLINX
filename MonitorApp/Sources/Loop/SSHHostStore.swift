@@ -2098,11 +2098,9 @@ final class DispatchStore: ObservableObject {
 
         let basePrompt = trimmedPrompt.isEmpty ? "请查看并处理以下附件：" : trimmedPrompt
         let projectName: String? = workspace.isEmpty ? nil : (workspace as NSString).lastPathComponent
-        let titleSeed = trimmedPrompt.isEmpty
+        let attachmentOnlyTitle: String? = trimmedPrompt.isEmpty
             ? "附件 · \(attachments.first?.name ?? "文件")"
-            : (trimmedPrompt.components(separatedBy: .newlines).first ?? trimmedPrompt)
-        let shortTitle = String(titleSeed.prefix(48))
-        let structuredTitle = projectName.map { "\($0)「\(shortTitle)」" } ?? shortTitle
+            : nil
         let nowISO = ISO8601DateFormatter().string(from: Date())
         let displayPrompt = ComposerAttachment.composeDisplayPrompt(text: basePrompt, attachments: attachments)
 
@@ -2136,7 +2134,7 @@ final class DispatchStore: ObservableObject {
                 model: effectiveModel,
                 effort: effectiveEffort,
                 prompt: wirePrompt,
-                title: structuredTitle,
+                title: attachmentOnlyTitle,
                 project: projectName,
                 parentTaskID: nil,
                 continueSession: false

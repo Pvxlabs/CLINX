@@ -843,11 +843,10 @@ impl Store {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| model::project_name(Path::new(&workspace)));
-        let title = request
+        let explicit_title = request
             .title
             .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| model::default_title(&prompt));
+            .filter(|value| !value.is_empty());
         let model = request
             .model
             .map(|value| value.trim().to_owned())
@@ -862,6 +861,15 @@ impl Store {
             ),
             None => None,
         };
+        let auto_title = explicit_title.is_none() && parent.is_none();
+        let title = explicit_title
+            .or_else(|| {
+                parent
+                    .as_ref()
+                    .map(|p| p.title.clone())
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| model::default_title(&prompt));
         if request.continue_session {
             let Some(parent) = parent.as_ref() else {
                 return Err("CONTINUE_SESSION_REQUIRES_PARENT".into());
@@ -954,12 +962,56 @@ impl Store {
                 "tmux_session": tmux_session,
                 "continue_session": request.continue_session,
                 "parent_session_id": parent_session_id,
+                "auto_title": auto_title,
             }),
         )?;
         db(transaction.commit())?;
         drop(connection);
         self.get_task(&task_ref)?
             .ok_or_else(|| "ENGINE_STORE_UNAVAILABLE".into())
+    }
+
+    /// True when a root task was submitted without an explicit title and has
+    /// not yet received a background-generated semantic title.
+    pub fn needs_auto_title(&self, task_ref: &str) -> Result<bool> {
+        let Some(queued) = self.latest_event_payload(task_ref, "task.queued")? else {
+            return Ok(false);
+        };
+        if !queued["auto_title"].as_bool().unwrap_or(false) {
+            return Ok(false);
+        }
+        Ok(self
+            .latest_event_payload(task_ref, "task.title_updated")?
+            .is_none())
+    }
+
+    /// Replace a task's title and bump `updated_at` so Observer / Loop.app
+    /// reflect the semantic title on the next poll.
+    pub fn update_task_title(&self, task_ref: &str, title: &str) -> Result<bool> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let changed = db(transaction.execute(
+            "UPDATE tasks SET title = ?1, updated_at = ?2 WHERE task_ref = ?3 AND title <> ?1",
+            params![clean, now, task_ref],
+        ))?;
+        if changed > 0 {
+            insert_event(
+                &transaction,
+                task_ref,
+                None,
+                "task.title_updated",
+                "exact",
+                Some(&now),
+                &json!({"title": clean}),
+            )?;
+        }
+        db(transaction.commit())?;
+        Ok(changed > 0)
     }
 
     pub fn get_task(&self, task_ref: &str) -> Result<Option<TaskRow>> {
@@ -5561,5 +5613,74 @@ value = 0.0
         let manual_exec = store.latest_execution(&t3.task_ref).unwrap().unwrap();
         assert_eq!(manual_exec.state, "COMPLETED");
         assert_eq!(manual_exec.error_code, None);
+    }
+
+    #[test]
+    fn auto_title_flag_parent_inheritance_and_update_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("auto_title.sqlite3")).unwrap();
+
+        // 1. Untitled root task marks auto_title = true.
+        let untitled = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "请在 workstation-p620 上构建 Stage 4 热路径推理库".into(),
+                title: None,
+                project: Some("orion-microfm".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert!(store.needs_auto_title(&untitled.task_ref).unwrap());
+
+        // Updating the title writes task.title_updated, clears needs_auto_title, and updates row.
+        assert!(
+            store
+                .update_task_title(&untitled.task_ref, "Stage 4 热路径推理库")
+                .unwrap()
+        );
+        let refreshed = store.get_task(&untitled.task_ref).unwrap().unwrap();
+        assert_eq!(refreshed.title, "Stage 4 热路径推理库");
+        assert!(!store.needs_auto_title(&untitled.task_ref).unwrap());
+
+        // 2. Explicit title never triggers auto_title.
+        let explicit = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "check status".into(),
+                title: Some("Orion-MicroFM Stage 4".into()),
+                project: Some("orion-microfm".into()),
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert_eq!(explicit.title, "Orion-MicroFM Stage 4");
+        assert!(!store.needs_auto_title(&explicit.task_ref).unwrap());
+
+        // 3. Untitled follow-up inherits parent title and does not trigger auto_title.
+        let child = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "继续跑下一组参数".into(),
+                title: None,
+                project: Some("orion-microfm".into()),
+                model: None,
+                parent_task_id: Some(refreshed.task_ref.clone()),
+                execution_mode: Some("stdio".into()),
+                tmux_tag: None,
+                continue_session: false,
+            })
+            .unwrap();
+        assert_eq!(child.title, "Stage 4 热路径推理库");
+        assert!(!store.needs_auto_title(&child.task_ref).unwrap());
     }
 }

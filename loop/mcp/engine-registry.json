@@ -7,7 +7,7 @@
   "tools": [
     {
       "name": "loop_submit_task",
-      "description": "Enqueue one agent task. Returns immediately with a task_ref; execution starts when a slot and the workspace are free.",
+      "description": "Enqueue one agent task. Always supply a concise semantic 'title' (6-24 chars summarizing the task goal, e.g. 'Orion-MicroFM Stage 4 热路径' or 'Loop 弹层毛玻璃统一') instead of copying prompt openers. Returns immediately with a task_ref; execution starts when a slot and the workspace are free.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -20,7 +20,7 @@
           "title": {
             "type": "string",
             "maxLength": 200,
-            "description": "Optional short structured title, e.g. 项目「主题」. Leading Markdown markers are stripped from a derived title when this is omitted."
+            "description": "Concise semantic title summarizing the task intent (6-24 chars, e.g. 'Orion-MicroFM Stage 4 热路径', 'Loop 弹层毛玻璃统一'). Orchestrators (such as Gemini) should ALWAYS provide this instead of copying leading prompt phrases like '请在 workstation-p620...'. When omitted on a new root task, loop-engine automatically generates a concise title in the background."
           },
           "project": { "type": "string", "maxLength": 120 },
           "model": { "type": "string", "maxLength": 120 },

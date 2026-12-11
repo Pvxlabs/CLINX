@@ -206,6 +206,14 @@ impl Scheduler {
             if !claimed {
                 return;
             }
+            if this.store.needs_auto_title(&task.task_ref).unwrap_or(false) {
+                crate::engine::memory::spawn_background_title_generation(
+                    this.store.clone(),
+                    task.task_ref.clone(),
+                    task.project.clone(),
+                    task.prompt.clone(),
+                );
+            }
             if let Ok(mut set) = this.running.lock() {
                 set.insert(task.task_ref.clone());
             }

@@ -1685,6 +1685,114 @@ pub fn spawn_background_distill(
     });
 }
 
+/// Sanitize a model-generated task title into a single crisp line suitable for
+/// Loop's sidebar and tab bar.
+pub fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```"))?;
+    let trim_wrappers = |text: &str| -> String {
+        text.trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '《' | '》' | '【' | '】'
+                )
+        })
+        .to_owned()
+    };
+    let mut s = trim_wrappers(
+        first_line
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '-' | '>' | '`'))
+            .trim(),
+    );
+    for prefix in ["标题：", "标题:", "Title:", "title:", "任务：", "任务:", "Task:", "task:"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = trim_wrappers(rest.trim());
+            break;
+        }
+    }
+    let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = trimmed.chars().take(48).collect();
+    let final_title = clipped.trim().to_owned();
+    if final_title.chars().count() < 2 {
+        return None;
+    }
+    let lower = final_title.to_ascii_lowercase();
+    if matches!(lower.as_str(), "untitled" | "untitled task" | "new task" | "task" | "任务") {
+        return None;
+    }
+    Some(final_title)
+}
+
+/// Summarize an untitled task prompt into a concise semantic title using
+/// System 2 (OpenCode Go DeepSeek Flash, zero AGY quota cost).
+pub fn generate_task_title(
+    config: &SupervisorConfig,
+    project: Option<&str>,
+    task_ref: &str,
+    prompt: &str,
+) -> Result<Option<String>> {
+    let clean_prompt = strip_injected_memory_prefix(prompt).trim();
+    if clean_prompt.is_empty() {
+        return Ok(None);
+    }
+    let Some(api_key) = config
+        .opencode_go_api_key
+        .as_deref()
+        .filter(|k| !k.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let client =
+        OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
+    let sys = "You summarize an engineering or quant research task prompt into ONE concise sidebar title.\n\
+        Rules:\n\
+        - Output ONLY the title text on a single line (no quotes, no markdown, no prefixes like '标题：' or 'Task:').\n\
+        - Keep it 6 to 24 characters in the prompt's primary language (Chinese or English).\n\
+        - Capture the concrete subject/goal (e.g. 'Orion-MicroFM Stage 4 热路径', 'Loop 弹层毛玻璃统一', 'Fix tmux session leak').\n\
+        - NEVER start with hostnames, paths, or polite openers like '请在 workstation-p620', '你是', '请帮我'.";
+    let proj_line = project
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("project: {p}\n"))
+        .unwrap_or_default();
+    let user = format!(
+        "{proj_line}[Prompt]\n{}",
+        clean_prompt.chars().take(1800).collect::<String>()
+    );
+    let session_id = format!("loop-title-{task_ref}");
+    let completion = client.chat(
+        &session_id,
+        &[ChatMessage::system(sys), ChatMessage::user(user)],
+        &[],
+        Some(96),
+    )?;
+    let raw = completion.content.unwrap_or_default();
+    Ok(sanitize_generated_title(&raw))
+}
+
+/// Non-blocking background title generation triggered by `loop-engine` when
+/// claiming an untitled root task. Zero submit latency and zero AGY cost.
+pub fn spawn_background_title_generation(
+    store: std::sync::Arc<crate::engine::Store>,
+    task_ref: String,
+    project: String,
+    prompt: String,
+) {
+    if cfg!(test) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let config = SupervisorConfig::load();
+        let proj_opt = (!project.trim().is_empty()).then_some(project.as_str());
+        if let Ok(Some(title)) = generate_task_title(&config, proj_opt, &task_ref, &prompt) {
+            let _ = store.update_task_title(&task_ref, &title);
+        }
+    });
+}
+
 #[derive(Deserialize)]
 struct DistilledItem {
     bucket: String,
@@ -2594,5 +2702,20 @@ mod tests {
         assert_eq!(rerun.skipped_existing, 2);
         assert_eq!(rerun.eligible_tasks, 0);
         assert_eq!(rerun.distilled_tasks, 0);
+    }
+
+    #[test]
+    fn sanitize_generated_title_strips_noise_and_rejects_placeholders() {
+        assert_eq!(
+            sanitize_generated_title("  \"标题：Orion-MicroFM Stage 4 热路径\" \n第二行忽略"),
+            Some("Orion-MicroFM Stage 4 热路径".to_owned())
+        );
+        assert_eq!(
+            sanitize_generated_title("```\n# Task: Fix tmux session leak\n```"),
+            Some("Fix tmux session leak".to_owned())
+        );
+        assert_eq!(sanitize_generated_title("Untitled task"), None);
+        assert_eq!(sanitize_generated_title("任务"), None);
+        assert_eq!(sanitize_generated_title("   "), None);
     }
 }
