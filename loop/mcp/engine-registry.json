@@ -11,7 +11,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "provider": { "type": "string", "enum": ["claude", "agy", "pi", "auto"], "description": "Execution CLI provider, or 'auto' (default) to let JEV route across L0 DeepSeek Flash -> L1 Hydrogen -> L2 Neon -> L3 Carbon. Use 'pi' for the pi.dev CLI (tmux only)." },
+          "provider": { "type": "string", "enum": ["pi", "agy", "auto", "claude"], "description": "Execution CLI provider, or 'auto' (default) to let JEV route across L0 Pi DeepSeek V4.1 Flash -> L1 Pi Hydrogen -> L2 Pi Neon -> L3 AGY Carbon. Prioritize 'pi' for DeepSeek/Hydrogen/Neon and 'agy' for L3 Carbon (legacy 'claude' retained for compatibility)." },
           "workspace": {
             "type": "string",
             "description": "Optional absolute path to an existing directory (repository or worktree). Omit or pass 'auto' to let Loop infer the repository from prompt and workspace memory, falling back to the node root."
@@ -441,7 +441,7 @@
     },
     {
       "name": "loop_supervisor_route",
-      "description": "Classify a task via System 1 (JEV) and OpenCode Go quota guardrails into L0 (Claude/DeepSeek Flash), L1 (AGY Hydrogen), L2 (AGY Neon / Orchestrator), or L3 (AGY Carbon / Orchestrator).",
+      "description": "Classify a task via System 1 (JEV) and OpenCode Go quota guardrails into L0 (Pi DeepSeek V4.1 Flash), L1 (Pi Hydrogen), L2 (Pi Neon), or L3 (AGY Carbon / Orchestrator).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -458,11 +458,11 @@
     },
     {
       "name": "loop_supervisor_escalate",
-      "description": "Compute the next model tier on the deterministic escalation ladder (DeepSeek Flash / Hydrogen -> Neon high -> Carbon high -> human) after task failures.",
+      "description": "Compute the next model tier on the deterministic escalation ladder (Pi DeepSeek Flash / Pi Hydrogen -> Pi Neon high -> AGY Carbon high -> human) after task failures.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "current_provider": { "type": "string", "enum": ["claude", "agy"] },
+          "current_provider": { "type": "string", "enum": ["pi", "agy", "claude"] },
           "current_model": { "type": "string" },
           "current_effort": { "type": "string" },
           "failure_count": { "type": "integer", "minimum": 0, "maximum": 20, "default": 1 },

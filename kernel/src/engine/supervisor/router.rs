@@ -1,11 +1,12 @@
 //! System 1 (JEV) task routing and dynamic escalation policy.
 //!
-//! Aligns Loop's execution routing with Google's verified Gemini 4 model tiers
-//! and OpenCode Go (DeepSeek Flash) quota protection:
-//! - **L0 (Batch / Housekeeping)**: `pi` CLI · `opencode-go/deepseek-v4.1-flash` (DeepSeek Flash via OpenCode Go)
-//! - **L1 (Fast Everyday Coding)**: `agy` · `gemini-4-hydrogen` (`medium` / `high`)
-//! - **L2 (Primary Engineering)**: `agy` · `gemini-pro-orchestrator-neon` or `gemini-4-neon` (`high`)
-//! - **L3 (Deepest Bugs / Architecture / Strategy Research)**: `agy` · `gemini-4-carbon` (`high`)
+//! Aligns Loop's execution routing with Pi CLI (DeepSeek V4.1 Flash + Gemini 4
+//! Hydrogen/Neon) and AGY CLI (Gemini 4 Carbon for highest-reasoning L3):
+//! - **L0 (Batch / Housekeeping)**: `pi` CLI · `opencode-go/deepseek-v4.1-flash`
+//!   (falls back to `pi` · `gemini-4-hydrogen` when OpenCode 5h quota < 15%)
+//! - **L1 (Fast Everyday Coding)**: `pi` CLI · `gemini-4-hydrogen` (`medium` / `high`)
+//! - **L2 (Primary Engineering)**: `pi` CLI · `gemini-4-neon` (`high`)
+//! - **L3 (Deepest Bugs / Architecture / Strategy Research)**: `agy` CLI · `gemini-4-carbon` (`high`)
 //!   or `gemini-pro-orchestrator` (Carbon planner + Hydrogen executor)
 
 use super::jev::{JevAnswer, JevClient, JevQuestion, JevResponse, NoulCriteria};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-/// OpenCode Go 5h rolling remaining percentage below which L0 tasks shift to AGY Hydrogen.
+/// OpenCode Go 5h rolling remaining percentage below which L0 tasks shift to Pi Hydrogen.
 pub const OPENCODE_ROLLING_MIN_REMAINING_PCT: f64 = 15.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +218,7 @@ pub fn resolve_from_jev_response(resp: &JevResponse, req: &RouteRequest) -> Rout
     if workload == WorkloadKind::StrategyResearch && tier < RoutingTier::L2 {
         tier = RoutingTier::L2;
     }
-    let use_orchestrator = matches!(tier, RoutingTier::L2 | RoutingTier::L3) && orch_prob >= 0.65;
+    let use_orchestrator = matches!(tier, RoutingTier::L3) && orch_prob >= 0.65;
 
     let mut decision = materialize_tier(
         tier,
@@ -303,7 +304,7 @@ pub fn route_heuristic(req: &RouteRequest) -> RouteDecision {
         RoutingTier::L2
     };
 
-    let use_orchestrator = matches!(tier, RoutingTier::L2 | RoutingTier::L3) && broad_impl && !is_strategy;
+    let use_orchestrator = matches!(tier, RoutingTier::L3) && broad_impl && !is_strategy;
     materialize_tier(
         tier,
         workload,
@@ -333,11 +334,11 @@ fn materialize_tier(
             {
                 quota_adjusted = true;
                 (
-                    "agy".to_owned(),
+                    "pi".to_owned(),
                     Some("gemini-4-hydrogen".to_owned()),
                     Some("medium".to_owned()),
-                    Some("gemini-4-hydrogen-medium".to_owned()),
-                    "L0 shifted to AGY Hydrogen (medium) due to low OpenCode Go 5h quota"
+                    Some("gemini-4-hydrogen".to_owned()),
+                    "L0 shifted to Pi CLI Gemini 4 Hydrogen (medium) due to low OpenCode Go 5h quota"
                         .to_owned(),
                 )
             } else {
@@ -346,7 +347,8 @@ fn materialize_tier(
                     Some("opencode-go/deepseek-v4.1-flash".to_owned()),
                     None,
                     Some("opencode-go/deepseek-v4.1-flash".to_owned()),
-                    "L0 batch/housekeeping routed to Pi CLI (OpenCode Go DeepSeek Flash)".to_owned(),
+                    "L0 batch/housekeeping routed to Pi CLI (OpenCode Go DeepSeek V4.1 Flash)"
+                        .to_owned(),
                 )
             }
         }
@@ -357,33 +359,20 @@ fn materialize_tier(
                 "medium"
             };
             (
-                "agy".to_owned(),
+                "pi".to_owned(),
                 Some("gemini-4-hydrogen".to_owned()),
                 Some(eff.to_owned()),
-                Some(format!("gemini-4-hydrogen-{eff}")),
-                format!("L1 fast execution routed to AGY Gemini 4 Hydrogen ({eff})"),
+                Some("gemini-4-hydrogen".to_owned()),
+                format!("L1 fast execution routed to Pi CLI Gemini 4 Hydrogen ({eff})"),
             )
         }
-        RoutingTier::L2 => {
-            if use_orchestrator {
-                (
-                    "agy".to_owned(),
-                    Some("gemini-pro-orchestrator-neon".to_owned()),
-                    None,
-                    Some("gemini-pro-orchestrator-neon".to_owned()),
-                    "L2 multi-step engineering routed to AGY Orchestrator (Neon + Hydrogen)"
-                        .to_owned(),
-                )
-            } else {
-                (
-                    "agy".to_owned(),
-                    Some("gemini-4-neon".to_owned()),
-                    Some("high".to_owned()),
-                    Some("gemini-4-neon-high".to_owned()),
-                    "L2 primary engineering routed to AGY Gemini 4 Neon (high)".to_owned(),
-                )
-            }
-        }
+        RoutingTier::L2 => (
+            "pi".to_owned(),
+            Some("gemini-4-neon".to_owned()),
+            Some("high".to_owned()),
+            Some("gemini-4-neon".to_owned()),
+            "L2 primary engineering routed to Pi CLI Gemini 4 Neon (high)".to_owned(),
+        ),
         RoutingTier::L3 => {
             if use_orchestrator {
                 (
@@ -423,7 +412,7 @@ fn materialize_tier(
 }
 
 /// Deterministic escalation ladder when a task fails or stalls.
-/// - `pi` (`opencode-go/deepseek-v4.1-flash`) / `claude` / `gemini-4-hydrogen` -> `agy` `gemini-4-neon-high`
+/// - `pi` (`opencode-go/deepseek-v4.1-flash`) / `claude` / `gemini-4-hydrogen` -> `pi` `gemini-4-neon` (`high`)
 /// - `gemini-4-neon` / `Orchestrator (Neon)` -> `agy` `gemini-4-carbon-high` (or `Orchestrator (Carbon)`)
 /// - `gemini-4-carbon` / `Orchestrator (Carbon)` -> already at ceiling, escalate to human
 pub fn compute_escalation(req: &EscalationRequest) -> EscalationDecision {
@@ -451,12 +440,12 @@ pub fn compute_escalation(req: &EscalationRequest) -> EscalationDecision {
         return EscalationDecision {
             escalate: true,
             needs_human: false,
-            next_provider: "agy".to_owned(),
+            next_provider: "pi".to_owned(),
             next_model: Some("gemini-4-neon".to_owned()),
             next_effort: Some("high".to_owned()),
-            next_wire_model: Some("gemini-4-neon-high".to_owned()),
+            next_wire_model: Some("gemini-4-neon".to_owned()),
             reason: format!(
-                "escalated from {provider}/{} after {} failure(s) to Gemini 4 Neon (high)",
+                "escalated from {provider}/{} after {} failure(s) to Pi CLI Gemini 4 Neon (high)",
                 if model.is_empty() { "default" } else { &model },
                 req.failure_count
             ),
@@ -557,28 +546,30 @@ mod tests {
             Some("opencode-go/deepseek-v4.1-flash")
         );
 
-        // L1 -> AGY Hydrogen
+        // L1 -> Pi Hydrogen
         let d1 = resolve_from_jev_response(&mock_jev("engineering", "l1_fast", 0.88, 0.2), &req);
         assert_eq!(d1.tier, RoutingTier::L1);
-        assert_eq!(d1.provider, "agy");
-        assert_eq!(d1.wire_model.as_deref(), Some("gemini-4-hydrogen-medium"));
+        assert_eq!(d1.provider, "pi");
+        assert_eq!(d1.wire_model.as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(d1.effort.as_deref(), Some("medium"));
 
-        // L2 with orchestrator -> Orchestrator (Neon)
-        let d2o =
+        // L2 -> Pi Neon (high)
+        let d2 =
             resolve_from_jev_response(&mock_jev("engineering", "l2_standard", 0.9, 0.85), &req);
-        assert_eq!(d2o.tier, RoutingTier::L2);
-        assert_eq!(
-            d2o.wire_model.as_deref(),
-            Some("gemini-pro-orchestrator-neon")
-        );
+        assert_eq!(d2.tier, RoutingTier::L2);
+        assert_eq!(d2.provider, "pi");
+        assert_eq!(d2.wire_model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(d2.effort.as_deref(), Some("high"));
 
-        // L3 pure deep bug/research -> Carbon high
+        // L3 pure deep bug/research -> AGY Carbon high
         let d3 = resolve_from_jev_response(&mock_jev("bug_fix", "l3_deep", 0.94, 0.25), &req);
         assert_eq!(d3.tier, RoutingTier::L3);
+        assert_eq!(d3.provider, "agy");
         assert_eq!(d3.wire_model.as_deref(), Some("gemini-4-carbon-high"));
 
-        // L3 architecture + broad implementation -> Orchestrator (Carbon)
+        // L3 architecture + broad implementation -> AGY Orchestrator (Carbon)
         let d3o = resolve_from_jev_response(&mock_jev("engineering", "l3_deep", 0.91, 0.88), &req);
+        assert_eq!(d3o.provider, "agy");
         assert_eq!(d3o.wire_model.as_deref(), Some("gemini-pro-orchestrator"));
     }
 
@@ -591,8 +582,9 @@ mod tests {
         };
         let d = resolve_from_jev_response(&mock_jev("data_ops", "l0_batch", 0.95, 0.1), &req);
         assert!(d.quota_adjusted);
-        assert_eq!(d.provider, "agy");
-        assert_eq!(d.wire_model.as_deref(), Some("gemini-4-hydrogen-medium"));
+        assert_eq!(d.provider, "pi");
+        assert_eq!(d.wire_model.as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(d.effort.as_deref(), Some("medium"));
     }
 
     #[test]
@@ -606,10 +598,12 @@ mod tests {
             broad_implementation: false,
         });
         assert!(step1.escalate);
-        assert_eq!(step1.next_wire_model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(step1.next_provider, "pi");
+        assert_eq!(step1.next_wire_model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(step1.next_effort.as_deref(), Some("high"));
 
         let step2 = compute_escalation(&EscalationRequest {
-            current_provider: "agy".into(),
+            current_provider: "pi".into(),
             current_model: Some("gemini-4-neon".into()),
             current_effort: Some("high".into()),
             failure_count: 2,
@@ -617,6 +611,7 @@ mod tests {
             broad_implementation: false,
         });
         assert!(step2.escalate);
+        assert_eq!(step2.next_provider, "agy");
         assert_eq!(
             step2.next_wire_model.as_deref(),
             Some("gemini-4-carbon-high")

@@ -62,9 +62,13 @@ WAL + `synchronous=NORMAL` + `busy_timeout=5000`。表：
     `stopReason=stop|length` 为完成、`toolUse|pending|deferred` 继续等待、
     `error|aborted` 为失败；`invalid_grant`/`invalid_dpop_proof` 映射
     `PI_AUTH_EXPIRED`，429/quota 映射 `PI_RATE_LIMITED`，其余为
-    `PI_PROVIDER_ERROR`。模型默认 `google-ai-ultra/gemini-4-neon`，简写模型
-    自动归属 `google-ai-ultra`，完整 `provider/model` 原样传递；Loop
-    `effort` 映射为 `--thinking <level>`。`pi` 仅支持 tmux 模式。
+    `PI_PROVIDER_ERROR`。模型默认 `google-ai-ultra/gemini-4-neon`；简写
+    `deepseek-*` 自动归属 `opencode-go`（如 `opencode-go/deepseek-v4.1-flash`），
+    其余简写模型自动归属 `google-ai-ultra`（如 `gemini-4-hydrogen`、`gemini-4-neon`），
+    完整 `provider/model` 原样传递；Loop `effort` 映射为 `--thinking <level>`。
+    `pi` 仅支持 tmux 模式。自动路由优先使用 `pi` 执行 L0（DeepSeek V4.1 Flash，
+    5h 额度 <15% 切 `pi` Hydrogen）、L1（Hydrogen）与 L2（Neon），L3 最高推理
+    保留 `agy`（Carbon / Orchestrator）。
 - `agy` 的 hook sink 为 `~/.local/share/loop/runs/<task_ref>/agy-hooks.ndjson`
   （`LOOP_ENGINE_AGY_HOOK_ROOT` 可覆盖），由
   `~/.gemini/config/hooks.json` 的 `loop-task` 条目在设置 `LOOP_HOOK_SINK`
@@ -139,7 +143,7 @@ result:
 
 | 工具 | 说明 |
 | --- | --- |
-| `loop_submit_task` | `provider`(claude\|agy\|pi)、`workspace`、`prompt`、可选 `title/project/model/parent_task_id` |
+| `loop_submit_task` | `provider`(pi\|agy\|auto\|claude，默认 `auto` 优先 `pi` 跑 DeepSeek/Hydrogen/Neon、`agy` 跑 L3 Carbon)、`workspace`、`prompt`、可选 `title/project/model/effort/parent_task_id` |
 | `loop_list_tasks` | `state`(active\|recent\|all)、`limit`、`offset` |
 | `loop_get_task` | 任务、execution、result、父任务；`WAITING_INPUT` 时含 `pending_question` |
 | `loop_get_events` | 按 `after` 游标分页；`tail=N`(1..200，与 `after` 互斥) 取最新 N 条；`compact=true` 省略 thinking 正文、将 >500 B 的 tool_result 截断为预览+字节数 |

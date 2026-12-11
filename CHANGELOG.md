@@ -26,8 +26,8 @@
   `PRAGMA foreign_key_check`。
 - 引擎重启恢复读取 `pi` session JSONL（仅统计 execution 开始后的记录），
   job watcher 将 `pi`/`node ... pi` provider 进程排除出 workload 自动收养。
-- MonitorApp：provider 选项、探测脚本、模型目录（Gemini 4 Neon/Carbon/
-  Hydrogen/3.5 Flash Lite）、续接命令与显示名同步支持 `pi`。
+- MonitorApp：模型选择器移除 Claude Code CLI（保留历史任务展示与追问），默认切至 `pi`；`pi` 模型目录新增 `DeepSeek V4.1 Flash`（`opencode-go/deepseek-v4.1-flash`），`agy` 默认切至 `Gemini 4 Carbon`，并修复切换目标主机时重置 `pi` 的问题。
+- Supervisor 路由（`kernel/src/engine/supervisor/router.rs`）收敛至 2-CLI 策略：L0（`pi` · `opencode-go/deepseek-v4.1-flash`，5h 额度 <15% 切 `pi` Hydrogen）、L1（`pi` · `gemini-4-hydrogen`）与 L2（`pi` · `gemini-4-neon` high）统一优先走 `pi` CLI；L3 最高推理（`agy` · `gemini-4-carbon-high` 或 `gemini-pro-orchestrator`）保持走 `agy` CLI。
 
 ## 未发布 — 2026-12-08（引擎交互输入与只读自省）
 

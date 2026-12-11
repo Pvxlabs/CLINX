@@ -586,9 +586,11 @@ pub fn provider_supported(provider: &str) -> bool {
     matches!(provider, "claude" | "agy" | "pi")
 }
 
-/// Provider that owns bare `pi` model names. `pi` accepts either a bare model
-/// name plus `--provider`, or a `provider/model` pattern.
+/// Provider that owns bare Google Gemini `pi` model names. `pi` accepts either
+/// a bare model name plus `--provider`, or a `provider/model` pattern.
 pub const PI_DEFAULT_PROVIDER: &str = "google-ai-ultra";
+/// Provider that owns bare OpenCode Go DeepSeek model names under `pi`.
+pub const PI_OPENCODE_PROVIDER: &str = "opencode-go";
 /// Default `pi` model when a task does not select one.
 pub const PI_DEFAULT_MODEL: &str = "gemini-4-neon";
 
@@ -596,11 +598,13 @@ pub const PI_DEFAULT_MODEL: &str = "gemini-4-neon";
 /// pair.
 ///
 /// `pi` supports `provider/model`, so a fully-qualified selection is passed
-/// through untouched. A bare name (`gemini-4-carbon`) belongs to the Google AI
-/// Ultra plan, and an absent selection uses Loop's default model there.
+/// through untouched. Bare `deepseek-*` names map to `opencode-go`, other bare
+/// names (`gemini-4-neon`, `gemini-4-hydrogen`) belong to the Google AI Ultra
+/// plan, and an absent selection uses Loop's default model there.
 pub fn pi_cli_model(model: Option<&str>) -> (Option<&'static str>, &str) {
     match model.map(str::trim).filter(|value| !value.is_empty()) {
         Some(model) if model.contains('/') => (None, model),
+        Some(model) if model.starts_with("deepseek-") => (Some(PI_OPENCODE_PROVIDER), model),
         Some(model) => (Some(PI_DEFAULT_PROVIDER), model),
         None => (Some(PI_DEFAULT_PROVIDER), PI_DEFAULT_MODEL),
     }
@@ -874,6 +878,14 @@ mod tests {
         assert_eq!(
             pi_cli_model(Some("gemini-4-carbon")),
             (Some(PI_DEFAULT_PROVIDER), "gemini-4-carbon")
+        );
+        assert_eq!(
+            pi_cli_model(Some("deepseek-v4.1-flash")),
+            (Some(PI_OPENCODE_PROVIDER), "deepseek-v4.1-flash")
+        );
+        assert_eq!(
+            pi_cli_model(Some("opencode-go/deepseek-v4.1-flash")),
+            (None, "opencode-go/deepseek-v4.1-flash")
         );
         assert_eq!(
             pi_cli_model(Some("radius/gemini-4-neon")),

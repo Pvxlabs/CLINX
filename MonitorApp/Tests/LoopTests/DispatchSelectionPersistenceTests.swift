@@ -34,7 +34,7 @@ final class DispatchSelectionPersistenceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = DispatchStore(defaults: defaults)
-        XCTAssertEqual(store.selectedCLI, "claude")
+        XCTAssertEqual(store.selectedCLI, "pi")
 
         // Changing model inside an existing agy conversation should remember agy for next + Loop.
         store.setSelectedModelID("gemini-4-hydrogen", for: "agy")
@@ -58,6 +58,14 @@ final class DispatchSelectionPersistenceTests: XCTestCase {
         XCTAssertEqual(store.selectedCLI, "agy")
         store.selectedTarget = .local
         XCTAssertEqual(store.selectedCLI, "agy")
+
+        store.selectedCLI = "pi"
+        store.setSelectedModelID("opencode-go/deepseek-v4.1-flash", for: "pi")
+        store.selectedTarget = .ssh(alias: "p620")
+        XCTAssertEqual(store.selectedCLI, "pi")
+        XCTAssertEqual(store.selectedModelID(for: "pi"), "opencode-go/deepseek-v4.1-flash")
+        store.selectedTarget = .local
+        XCTAssertEqual(store.selectedCLI, "pi")
     }
 
     private func makeTask(
@@ -173,38 +181,66 @@ final class DispatchSelectionPersistenceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = DispatchStore(defaults: defaults)
-        // Global default for agy is 4 Neon high.
-        XCTAssertEqual(store.selectedModelID(for: "agy"), "gemini-4-neon")
+        // Global default for agy is 4 Carbon high; pi defaults to 4 Neon.
+        XCTAssertEqual(store.selectedModelID(for: "agy"), "gemini-4-carbon")
+        XCTAssertEqual(store.selectedModelID(for: "pi"), "gemini-4-neon")
 
-        let carbonTask = makeTask(
-            ref: "tsk_carbon_1",
+        let neonTask = makeTask(
+            ref: "tsk_neon_1",
             provider: "agy",
-            resolvedModel: "gemini-4-carbon",
+            resolvedModel: "gemini-4-neon",
             reasoning: "high"
         )
-        let threadID = "thread_carbon_1"
+        let threadID = "thread_neon_1"
 
-        // Composer reflects the task's actual Carbon High model instead of global 4 Neon.
-        XCTAssertEqual(store.effectiveModelPreset(for: carbonTask, threadIdentity: threadID).compactBadge, "4 Carbon")
-        XCTAssertEqual(store.effectiveEffort(for: carbonTask, threadIdentity: threadID), .high)
+        // Composer reflects the task's actual Neon High model instead of global 4 Carbon.
+        XCTAssertEqual(store.effectiveModelPreset(for: neonTask, threadIdentity: threadID).compactBadge, "4 Neon")
+        XCTAssertEqual(store.effectiveEffort(for: neonTask, threadIdentity: threadID), .high)
 
-        // Follow-up inherits Carbon High instead of silently downgrading to 4 Neon.
-        let inherited = store.resolvedFollowUpDispatchConfig(for: carbonTask, threadIdentity: threadID)
-        XCTAssertEqual(inherited.model, "gemini-4-carbon-high")
+        // Follow-up inherits Neon High instead of silently switching to 4 Carbon.
+        let inherited = store.resolvedFollowUpDispatchConfig(for: neonTask, threadIdentity: threadID)
+        XCTAssertEqual(inherited.model, "gemini-4-neon-high")
         XCTAssertEqual(inherited.effort, "high")
 
         // Explicit per-thread override only changes that thread and never mutates global default.
-        store.setThreadModelID("gemini-4-hydrogen", for: carbonTask, threadIdentity: threadID)
-        store.setThreadEffort(.xhigh, for: carbonTask, threadIdentity: threadID)
-        let overridden = store.resolvedFollowUpDispatchConfig(for: carbonTask, threadIdentity: threadID)
+        store.setThreadModelID("gemini-4-hydrogen", for: neonTask, threadIdentity: threadID)
+        store.setThreadEffort(.xhigh, for: neonTask, threadIdentity: threadID)
+        let overridden = store.resolvedFollowUpDispatchConfig(for: neonTask, threadIdentity: threadID)
         XCTAssertEqual(overridden.model, "gemini-4-hydrogen-xhigh")
         XCTAssertEqual(overridden.effort, "xhigh")
-        XCTAssertEqual(store.selectedModelID(for: "agy"), "gemini-4-neon")
+        XCTAssertEqual(store.selectedModelID(for: "agy"), "gemini-4-carbon")
 
-        // Reset restores the task's original Carbon High model.
+        // Reset restores the task's original Neon High model.
         store.resetThreadOverride(for: threadID)
-        XCTAssertEqual(store.effectiveModelPreset(for: carbonTask, threadIdentity: threadID).compactBadge, "4 Carbon")
-        XCTAssertEqual(store.effectiveEffort(for: carbonTask, threadIdentity: threadID), .high)
+        XCTAssertEqual(store.effectiveModelPreset(for: neonTask, threadIdentity: threadID).compactBadge, "4 Neon")
+        XCTAssertEqual(store.effectiveEffort(for: neonTask, threadIdentity: threadID), .high)
+    }
+
+    func testClaudeRemovedFromSelectorAndPiIncludesDeepSeekV41Flash() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let options = CLIProviderOption.options(from: ["claude", "agy", "pi"])
+        XCTAssertEqual(options.map(\.id), ["pi", "agy"])
+
+        let piPresets = CLIModelPreset.allPresets(for: "pi")
+        let deepseek = piPresets.first(where: { $0.id == "opencode-go/deepseek-v4.1-flash" })
+        XCTAssertNotNil(deepseek)
+        XCTAssertEqual(deepseek?.label, "DeepSeek V4.1 Flash")
+
+        let resolvedBare = CLIModelPreset.resolveForTask(
+            provider: "pi",
+            resolvedModel: "deepseek-v4.1-flash",
+            logicalModel: "pi",
+            reasoning: nil
+        )
+        XCTAssertEqual(resolvedBare.preset.id, "opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(resolvedBare.preset.compactBadge, "DS V4.1")
+
+        // Saved legacy "claude" selection migrates cleanly to "pi".
+        defaults.set("claude", forKey: "monitor.dispatch.selectedCLI.v1")
+        let migrated = DispatchStore(defaults: defaults)
+        XCTAssertEqual(migrated.selectedCLI, "pi")
     }
 
     func testSelectedCapsuleIDPersistsAndDefaultsToAuto() {

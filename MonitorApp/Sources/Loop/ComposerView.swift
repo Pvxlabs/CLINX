@@ -1878,10 +1878,10 @@ private struct CodexModelEffortPopoverView: View {
 
     private var autoTierMatrix: some View {
         let tiers: [(code: String, model: String)] = [
-            ("L0", "DeepSeek Flash"),
-            ("L1", "4 Hydrogen"),
-            ("L2", "4 Neon"),
-            ("L3", "4 Carbon"),
+            ("L0", "Pi · DeepSeek V4.1 Flash"),
+            ("L1", "Pi · 4 Hydrogen"),
+            ("L2", "Pi · 4 Neon"),
+            ("L3", "AGY · 4 Carbon"),
         ]
         return VStack(spacing: 5) {
             ForEach(tiers, id: \.code) { item in
