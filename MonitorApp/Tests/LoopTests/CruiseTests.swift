@@ -118,4 +118,64 @@ final class CruiseTests: XCTestCase {
         XCTAssertEqual(withPrefs.preferenceSignals.liked, ["极简卡片"])
         XCTAssertEqual(withPrefs.preferenceSignals.disliked, ["冗余弹窗"])
     }
+
+    @MainActor
+    func testAutoPendingCruiseProposalsAndActivationToggle() async throws {
+        let store = MonitorStore(service: SyntheticObserverService(scenario: .healthy))
+        XCTAssertFalse(store.isCruiseActiveOrRunning)
+        XCTAssertTrue(store.pendingCruiseProposals(for: "auto").isEmpty)
+
+        let json = """
+        {
+          "schema_version": "1",
+          "config": {
+            "auto_idle_enabled": false,
+            "frequency": "manual",
+            "idle_threshold_minutes": 30,
+            "max_proposals_per_run": 2
+          },
+          "proposals": [
+            {
+              "id": "crp_1",
+              "capsule_id": "loop-dev",
+              "capsule_name": "Loop 开发",
+              "title": "极简 Safari 巡航状态校验",
+              "why_now": "Auto 模式下应展示所有待决策提案",
+              "action_prompt": "检查 Cruise 同步",
+              "status": "pending",
+              "created_at": "2026-12-11T04:00:00Z"
+            },
+            {
+              "id": "crp_2",
+              "capsule_id": "strategy-dev",
+              "capsule_name": "策略研发",
+              "title": "忽略的已处理提案",
+              "why_now": "不应出现",
+              "action_prompt": "ignore",
+              "status": "dismissed",
+              "created_at": "2026-12-11T03:00:00Z"
+            }
+          ],
+          "last_runs": {}
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let snap = try decoder.decode(CruiseStateSnapshot.self, from: Data(json.utf8))
+
+        store.applyCruiseSnapshotForTesting(snap)
+
+        XCTAssertEqual(store.pendingCruiseProposals(for: "auto").map(\.id), ["crp_1"])
+        XCTAssertEqual(store.pendingCruiseProposals(for: "").map(\.id), ["crp_1"])
+        XCTAssertEqual(store.pendingCruiseProposals(for: "loop-dev").map(\.id), ["crp_1"])
+        XCTAssertTrue(store.pendingCruiseProposals(for: "strategy-dev").isEmpty)
+
+        store.toggleCruiseActivation(capsuleID: "auto")
+        XCTAssertTrue(store.cruiseActivated)
+        XCTAssertTrue(store.isCruiseActiveOrRunning)
+
+        store.toggleCruiseActivation(capsuleID: "auto")
+        XCTAssertFalse(store.cruiseActivated)
+        XCTAssertFalse(store.isCruiseActiveOrRunning)
+    }
 }

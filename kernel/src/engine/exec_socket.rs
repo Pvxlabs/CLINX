@@ -486,7 +486,7 @@ fn cruise_list(mem_root: &Path, arguments: &Value) -> Result<Value> {
 }
 
 fn cruise_run(mem_root: &Path, arguments: &Value) -> Result<Value> {
-    let capsule_id = required_str(arguments, "capsule_id")?;
+    let capsule_id = optional_str(arguments, "capsule_id")?.unwrap_or_else(|| "auto".to_owned());
     let cruise_root = mem_root
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -497,7 +497,7 @@ fn cruise_run(mem_root: &Path, arguments: &Value) -> Result<Value> {
         &cruise_root,
         &capsules_root,
         mem_root,
-        capsule_id,
+        &capsule_id,
         &[],
     )?;
     serde_json::to_value(outcome).map_err(|e| format!("CRUISE_ENCODE:{e}"))

@@ -111,21 +111,35 @@ fn run_cruise(
     store: &Store,
     arguments: &Value,
 ) -> std::result::Result<Value, (u16, &'static str)> {
-    let capsule_id = arguments["capsule_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or((400, "INVALID_QUERY"))?;
+    let sup_cfg = crate::engine::supervisor::SupervisorConfig::load();
+    let llm = cruise::OpenCodeCruiseLlm::from_supervisor_config(&sup_cfg);
+    run_cruise_with_llm(store, arguments, llm.as_ref().map(|v| v as &dyn cruise::CruiseLlm))
+}
+
+fn run_cruise_with_llm(
+    store: &Store,
+    arguments: &Value,
+    llm: Option<&dyn cruise::CruiseLlm>,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let capsule_id = match &arguments["capsule_id"] {
+        Value::Null => "auto",
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { "auto" } else { trimmed }
+        }
+        _ => return Err((400, "INVALID_QUERY")),
+    };
     let cruise_dir = cruise::cruise_dir_for_db(store.path());
     let capsules_dir = capsules::capsules_root_for_db(store.path());
     let mem_dir = memory::memory_root_for_db(store.path());
     let known_workspaces = store.list_workspace_memory(50).unwrap_or_default();
-    let outcome = cruise::run_cruise_for_capsule(
+    let outcome = cruise::run_cruise_for_capsule_with_llm(
         &cruise_dir,
         &capsules_dir,
         &mem_dir,
         capsule_id,
         &known_workspaces,
+        llm,
     )
     .map_err(|err| {
         if err.starts_with("CAPSULE_NOT_FOUND") {
@@ -750,6 +764,24 @@ mod tests {
         );
         assert_eq!(status, 404);
 
+        // Non-string capsule_id on POST /v1/cruise/run -> 400
+        let (status, _) = http_call(
+            "POST",
+            "/v1/cruise/run",
+            Some(r#"{"capsule_id":123}"#),
+        );
+        assert_eq!(status, 400);
+
+        // "auto", empty, and omitted capsule_id resolve automatically without 400/404.
+        let auto_snap = run_cruise_with_llm(&store, &json!({"capsule_id": "auto"}), None).unwrap();
+        assert!(!auto_snap["last_runs"].as_object().unwrap().is_empty());
+
+        let empty_snap = run_cruise_with_llm(&store, &json!({"capsule_id": ""}), None).unwrap();
+        assert!(!empty_snap["last_runs"].as_object().unwrap().is_empty());
+
+        let null_snap = run_cruise_with_llm(&store, &json!({}), None).unwrap();
+        assert!(!null_snap["last_runs"].as_object().unwrap().is_empty());
+
         // 3. Seed a pending proposal and test POST /v1/cruise/proposals/{id}/decide + GET ?capsule_id=
         let seeded = cruise::CruiseProposalsFile {
             proposals: vec![cruise::CruiseProposal {
@@ -776,6 +808,10 @@ mod tests {
         let (status, filtered) = http_call("GET", "/v1/cruise?capsule_id=loop-dev", None);
         assert_eq!(status, 200);
         assert_eq!(filtered["proposals"].as_array().unwrap().len(), 1);
+
+        let (status, auto_filtered) = http_call("GET", "/v1/cruise?capsule_id=auto", None);
+        assert_eq!(status, 200);
+        assert_eq!(auto_filtered["proposals"].as_array().unwrap().len(), 1);
 
         let (status, decided) = http_call(
             "POST",

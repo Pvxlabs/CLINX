@@ -1089,7 +1089,7 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing
         var query: [URLQueryItem] = []
         if let capsuleID {
             let trimmed = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+            if !trimmed.isEmpty && trimmed.caseInsensitiveCompare("auto") != .orderedSame {
                 query.append(URLQueryItem(name: "capsule_id", value: try checkedRef(trimmed)))
             }
         }
@@ -1108,7 +1108,8 @@ public actor ObserverClient: ObserverServing, ArchiveSyncServing, CapsuleServing
     }
 
     public func triggerCruiseRun(capsuleID: String) async throws -> CruiseStateSnapshot {
-        let checked = try checkedRef(capsuleID.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmed = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let checked = try checkedRef(trimmed.isEmpty ? "auto" : trimmed)
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let body = try encoder.encode(CruiseRunRequest(capsuleId: checked))

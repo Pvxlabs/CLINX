@@ -312,7 +312,7 @@ fn build_snapshot(
 ) -> CruiseStateSnapshot {
     let filter = capsule_id
         .map(capsules::sanitize_capsule_slug)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty() && s != "auto");
     let proposals = match &filter {
         Some(target) => file
             .proposals
@@ -415,6 +415,70 @@ pub fn run_cruise_for_capsule(
     )
 }
 
+/// Resolve the target capsule for a cruise pass.
+///
+/// When `capsule_id` is empty or `"auto"` (case-insensitive), automatically select
+/// the capsule with the highest `use_count` (tie-broken by most recent `updated_at`,
+/// then workspace match / canonical order) rather than looking up a literal `auto.json`.
+fn resolve_cruise_capsule(
+    capsules_root: &Path,
+    capsule_id: &str,
+    known_workspaces: &[WorkspaceMemoryRow],
+) -> Result<MemoryCapsule> {
+    let all_capsules = capsules::ensure_builtin_capsules(capsules_root)?;
+    let trimmed = capsule_id.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return select_auto_cruise_capsule(&all_capsules, known_workspaces)
+            .ok_or_else(|| "CAPSULE_NOT_FOUND:auto".to_owned());
+    }
+    let slug = capsules::sanitize_capsule_slug(trimmed);
+    if slug.is_empty() {
+        return Err("CAPSULE_ID_INVALID".into());
+    }
+    capsules::load_capsule(capsules_root, &slug)?
+        .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{slug}"))
+}
+
+fn select_auto_cruise_capsule(
+    capsules: &[MemoryCapsule],
+    known_workspaces: &[WorkspaceMemoryRow],
+) -> Option<MemoryCapsule> {
+    if capsules.is_empty() {
+        return None;
+    }
+    if let Some(best) = capsules
+        .iter()
+        .rev()
+        .filter(|c| c.use_count > 0)
+        .max_by(|a, b| {
+            a.use_count
+                .cmp(&b.use_count)
+                .then_with(|| a.updated_at.cmp(&b.updated_at))
+        })
+    {
+        return Some(best.clone());
+    }
+    for ws in known_workspaces {
+        let ws_name = Path::new(&ws.workspace)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(ws.name.as_str());
+        if let Some(matched) = capsules.iter().find(|cap| {
+            cap.repos
+                .iter()
+                .any(|repo| repo.eq_ignore_ascii_case(ws_name) || repo.eq_ignore_ascii_case(&ws.name))
+        }) {
+            return Some(matched.clone());
+        }
+    }
+    capsules
+        .iter()
+        .rev()
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .cloned()
+        .or_else(|| capsules.first().cloned())
+}
+
 pub fn run_cruise_for_capsule_with_llm(
     cruise_root: &Path,
     capsules_root: &Path,
@@ -423,14 +487,8 @@ pub fn run_cruise_for_capsule_with_llm(
     known_workspaces: &[WorkspaceMemoryRow],
     llm: Option<&dyn CruiseLlm>,
 ) -> Result<CruiseRunOutcome> {
-    let slug = capsules::sanitize_capsule_slug(capsule_id);
-    if slug.is_empty() {
-        return Err("CAPSULE_ID_INVALID".into());
-    }
     let config = load_config(cruise_root)?;
-    let _ = capsules::ensure_builtin_capsules(capsules_root)?;
-    let capsule = capsules::load_capsule(capsules_root, &slug)?
-        .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{slug}"))?;
+    let capsule = resolve_cruise_capsule(capsules_root, capsule_id, known_workspaces)?;
 
     // Strictly read-only context assembly: repo FACTS.md + capsule-scoped whitelist memory.
     let facts_blocks = collect_capsule_facts(&capsule, known_workspaces);
@@ -1480,5 +1538,68 @@ mod tests {
             cap.preference_signals.disliked,
             vec!["增加花哨的全屏仪表盘弹窗（原因：偏离 Linear 极简）"]
         );
+    }
+
+    #[test]
+    fn cruise_auto_and_empty_capsule_id_selects_active_capsule() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+
+        let seeded = capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+        assert!(!seeded.is_empty());
+
+        // Bump loop-dev use_count so "auto" / "" resolves to loop-dev instead of failing with CAPSULE_NOT_FOUND:auto.
+        let mut loop_cap = capsules::load_capsule(&capsules_root, "loop-dev")
+            .unwrap()
+            .unwrap();
+        loop_cap.use_count = 7;
+        loop_cap.updated_at = "2026-12-11T10:00:00Z".to_owned();
+        capsules::save_capsule(&capsules_root, &loop_cap).unwrap();
+
+        let mock = MockLlm {
+            response: Ok(r#"{
+              "summary": "Auto 巡航命中 loop-dev",
+              "proposals": [
+                {
+                  "title": "检查 Safari 巡航状态同步",
+                  "why_now": "最近高频使用 loop-dev",
+                  "action_prompt": "只读检查 MonitorState cruise 状态同步",
+                  "demo_hint": null
+                }
+              ]
+            }"#
+            .into()),
+        };
+
+        let out_auto = run_cruise_for_capsule_with_llm(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "auto",
+            &[],
+            Some(&mock),
+        )
+        .unwrap();
+        assert_eq!(out_auto.capsule_id, "loop-dev");
+        assert_eq!(out_auto.new_proposals.len(), 1);
+        assert_eq!(out_auto.new_proposals[0].capsule_id, "loop-dev");
+
+        // Empty capsule_id also resolves cleanly and filters out "auto" in get_cruise_state.
+        let out_empty = run_cruise_for_capsule_with_llm(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "   ",
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(out_empty.capsule_id, "loop-dev");
+
+        let snap = get_cruise_state(cruise_root, Some("auto")).unwrap();
+        assert_eq!(snap.proposals.len(), 1);
+        assert_eq!(snap.proposals[0].capsule_id, "loop-dev");
     }
 }

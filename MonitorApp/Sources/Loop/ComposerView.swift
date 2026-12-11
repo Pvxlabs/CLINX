@@ -129,13 +129,8 @@ struct TaskComposerCard: View {
     @State private var attachments: [ComposerAttachment] = []
     @State private var editorHeight: CGFloat = 28
     @State private var isEditorFocused = false
-    @State private var customPathOpen = false
-    @State private var customPathInput = ""
     @State private var hostMenuHovering = false
-    @State private var projectMenuHovering = false
-    @State private var clearProjectHovering = false
     @State private var sendButtonHovering = false
-    @State private var capsuleMenuHovering = false
     @State private var cruiseButtonHovering = false
     @State private var usageStripHovering = false
     @State private var usagePopoverOpen = false
@@ -247,26 +242,6 @@ struct TaskComposerCard: View {
             guard let restoredDraft else { return }
             text = restoredDraft.text
             attachments = restoredDraft.attachments
-        }
-        .nativeFloatingPopover(isPresented: $customPathOpen, preferredEdge: .maxY) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("输入远端项目路径")
-                    .interfaceFont(size: 12.5, weight: .regular)
-                    .foregroundStyle(DS.Palette.textPrimary)
-                TextField("/work/dev/loop", text: $customPathInput)
-                    .textFieldStyle(.roundedBorder)
-                    .font(DS.Font.mono(11.5))
-                    .frame(width: 280)
-                    .onSubmit { applyCustomPath() }
-                HStack {
-                    Spacer()
-                    Button("取消") { customPathOpen = false }
-                    Button("确定") { applyCustomPath() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(customPathInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(14)
         }
     }
 
@@ -393,8 +368,6 @@ struct TaskComposerCard: View {
                         }
 
                         Spacer(minLength: 8)
-                        cruiseTriggerButton
-                        capsuleSelector
                         cliSelector
                         sendButton
                     }
@@ -409,6 +382,12 @@ struct TaskComposerCard: View {
             }
         }
         .task {
+            if dispatch.selectedCapsuleID != "auto" {
+                dispatch.selectedCapsuleID = "auto"
+            }
+            if !dispatch.selectedProject.isEmpty {
+                dispatch.selectedProject = ""
+            }
             await store.refreshCapsules()
             await store.refreshCruise()
         }
@@ -599,83 +578,7 @@ struct TaskComposerCard: View {
             .onHover { hostMenuHovering = $0 }
             .help("选择目标运行主机")
 
-            if dispatch.selectedProject.isEmpty {
-                Menu {
-                    workspaceOverrideMenuItems
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11.5, weight: .regular))
-                        .foregroundStyle(projectMenuHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(projectMenuHovering ? DS.Palette.hover : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(projectMenuHovering ? DS.Palette.border.opacity(0.8) : Color.clear, lineWidth: 1)
-                )
-                .onHover { projectMenuHovering = $0 }
-                .help("工作区自动推断 · 点击可手动指定目录")
-            } else {
-                HStack(spacing: 2) {
-                    Menu {
-                        workspaceOverrideMenuItems
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 11))
-                                .foregroundStyle(DS.Palette.textSecondary)
-                            Text(dispatch.selectedProjectDisplayName)
-                                .interfaceFont(size: 12, weight: .medium)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(DS.Palette.textPrimary)
-                        }
-                        .padding(.leading, 7)
-                        .padding(.trailing, 4)
-                        .frame(height: 20)
-                        .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help(dispatch.selectedProject)
-
-                    Button {
-                        dispatch.selectedProject = ""
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(clearProjectHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
-                            .frame(width: 18, height: 18)
-                            .background(
-                                Circle()
-                                    .fill(clearProjectHovering ? Color.primary.opacity(0.10) : Color.clear)
-                            )
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .padding(.trailing, 3)
-                    .onHover { clearProjectHovering = $0 }
-                    .help("清除目录覆盖，恢复自动推断")
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(projectMenuHovering ? DS.Palette.hover : Color.primary.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(DS.Palette.border.opacity(0.8), lineWidth: 1)
-                )
-                .onHover { projectMenuHovering = $0 }
-            }
+            cruiseSafariButton
 
             Button {
                 usagePopoverOpen.toggle()
@@ -776,244 +679,55 @@ struct TaskComposerCard: View {
         return DS.Palette.success
     }
 
-    @ViewBuilder
-    private var workspaceOverrideMenuItems: some View {
-        Button {
-            dispatch.selectedProject = ""
+    private var cruiseSafariButton: some View {
+        let isActive = store.isCruiseActiveOrRunning
+        return Button {
+            store.toggleCruiseActivation(capsuleID: "auto")
         } label: {
-            Label("自动推断（默认）", systemImage: dispatch.selectedProject.isEmpty ? "checkmark" : "sparkles")
+            SafariCruiseIconView(
+                isActive: isActive,
+                isHovering: cruiseButtonHovering,
+                size: 16.5
+            )
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
         }
-        Divider()
-        if dispatch.currentProjectOptions.isEmpty {
-            Text(dispatch.selectedTarget.isSSH ? "尚未扫描到远端项目" : "暂无最近项目")
-        } else {
-            ForEach(dispatch.currentProjectOptions, id: \.self) { path in
-                Button {
-                    dispatch.selectedProject = path
-                } label: {
-                    let name = (path as NSString).lastPathComponent
-                    Label(name, systemImage: dispatch.selectedProject == path ? "checkmark" : "folder")
-                }
-            }
-        }
-        Divider()
-        if dispatch.selectedTarget == .local {
-            Button {
-                dispatch.selectLocalFolder()
-            } label: {
-                Label("选择本地文件夹…", systemImage: "folder.badge.plus")
-            }
-            Button {
-                Task { await dispatch.probeLocal() }
-            } label: {
-                Label("刷新本地项目与 CLI", systemImage: "arrow.clockwise")
-            }
-        } else {
-            Button {
-                customPathInput = dispatch.selectedProject.isEmpty
-                    ? (dispatch.currentHostProfile?.workspaceRoot ?? "/work/dev/")
-                    : dispatch.selectedProject
-                customPathOpen = true
-            } label: {
-                Label("输入自定义远端路径…", systemImage: "pencil")
-            }
-            if let host = dispatch.currentHostProfile {
-                Button {
-                    Task { _ = await dispatch.probeHost(host) }
-                } label: {
-                    Label("刷新远端项目与 CLI", systemImage: "arrow.clockwise")
-                }
-            }
-        }
-    }
-
-    private var capsuleSelector: some View {
-        let selectedID = dispatch.selectedCapsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let availableCapsules = store.capsules.isEmpty ? MemoryCapsule.builtinDefaults : store.capsules
-        let builtinCapsules = availableCapsules.filter { $0.origin == .builtin }
-        let dynamicCapsules = availableCapsules.filter { $0.origin != .builtin }
-
-        let badge: (icon: String, label: String, help: String) = {
-            if selectedID.isEmpty || selectedID.caseInsensitiveCompare("auto") == .orderedSame {
-                return ("sparkles", "Auto", "记忆体胶囊：Auto（JEV 自动识别或按需孵化）")
-            }
-            if selectedID.caseInsensitiveCompare("none") == .orderedSame {
-                return ("circle.slash", "无记忆体", "记忆体胶囊：无记忆体（裸奔模式）")
-            }
-            if let matched = availableCapsules.first(where: { $0.id == selectedID }) {
-                return (matched.icon, matched.name, "记忆体胶囊：\(matched.name)")
-            }
-            return ("sparkles", selectedID, "记忆体胶囊：\(selectedID)")
-        }()
-
-        return Menu {
-            Button {
-                dispatch.selectedCapsuleID = "auto"
-            } label: {
-                let isSelected = selectedID.isEmpty || selectedID.caseInsensitiveCompare("auto") == .orderedSame
-                Label("Auto", systemImage: isSelected ? "checkmark" : "sparkles")
-            }
-
-            Divider()
-
-            ForEach(builtinCapsules) { cap in
-                Button {
-                    dispatch.selectedCapsuleID = cap.id
-                } label: {
-                    Label(cap.name, systemImage: selectedID == cap.id ? "checkmark" : cap.icon)
-                }
-            }
-
-            if !dynamicCapsules.isEmpty {
-                Divider()
-                ForEach(dynamicCapsules) { cap in
-                    Button {
-                        dispatch.selectedCapsuleID = cap.id
-                    } label: {
-                        Label(cap.name, systemImage: selectedID == cap.id ? "checkmark" : cap.icon)
-                    }
-                }
-            }
-
-            Divider()
-
-            Button {
-                dispatch.selectedCapsuleID = "none"
-            } label: {
-                let isSelected = selectedID.caseInsensitiveCompare("none") == .orderedSame
-                Label("无记忆体", systemImage: isSelected ? "checkmark" : "circle.slash")
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: badge.icon)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(
-                        selectedID.caseInsensitiveCompare("none") == .orderedSame
-                            ? DS.Palette.textTertiary
-                            : DS.Palette.textSecondary
-                    )
-                Text(badge.label)
-                    .interfaceFont(size: 12, weight: .regular)
-                    .foregroundStyle(
-                        selectedID.caseInsensitiveCompare("none") == .orderedSame
-                            ? DS.Palette.textSecondary
-                            : DS.Palette.textPrimary
-                    )
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 27)
-            .contentShape(Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .buttonStyle(.plain)
+        .focusable(false)
         .background(
-            Capsule()
-                .fill(Color.primary.opacity(capsuleMenuHovering ? 0.08 : 0.04))
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(cruiseButtonHovering ? DS.Palette.hover : Color.clear)
         )
         .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(capsuleMenuHovering ? 0.14 : 0.07), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(cruiseButtonHovering ? DS.Palette.border.opacity(0.8) : Color.clear, lineWidth: 1)
         )
-        .onHover { capsuleMenuHovering = $0 }
-        .help(badge.help)
-    }
-
-    private var effectiveCruiseCapsule: MemoryCapsule? {
-        let selectedID = dispatch.selectedCapsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if selectedID.caseInsensitiveCompare("none") == .orderedSame {
-            return nil
-        }
-        let availableCapsules = store.capsules.isEmpty ? MemoryCapsule.builtinDefaults : store.capsules
-        if !selectedID.isEmpty && selectedID.caseInsensitiveCompare("auto") != .orderedSame {
-            return availableCapsules.first(where: { $0.id == selectedID })
-                ?? MemoryCapsule(id: selectedID, name: selectedID, icon: "sparkles", origin: .custom, description: "")
-        }
-        let projectPath = dispatch.selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !projectPath.isEmpty {
-            let repoName = (projectPath as NSString).lastPathComponent
-            if let matched = availableCapsules.first(where: { cap in
-                cap.repos.contains { $0.caseInsensitiveCompare(repoName) == .orderedSame }
-            }) {
-                return matched
-            }
-        }
-        if let mostUsed = availableCapsules.max(by: { $0.useCount < $1.useCount }), mostUsed.useCount > 0 {
-            return mostUsed
-        }
-        return availableCapsules.first
-    }
-
-    @ViewBuilder
-    private var cruiseTriggerButton: some View {
-        if let targetCapsule = effectiveCruiseCapsule {
-            let isRunning = store.cruiseRunningCapsules.contains(targetCapsule.id)
-            let lastRun = store.cruiseLastRuns[targetCapsule.id]
-            let helpText: String = {
-                if isRunning {
-                    return "正在巡航：\(targetCapsule.name)…"
-                }
-                if let lastRun, !lastRun.summary.isEmpty {
-                    return "手动巡航：\(targetCapsule.name)（\(lastRun.summary)）"
-                }
-                return "手动巡航：\(targetCapsule.name)"
-            }()
-            Button {
-                Task { await store.triggerCruiseRun(capsuleID: targetCapsule.id) }
-            } label: {
-                Image(systemName: "safari")
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(isRunning ? DS.Palette.accent : (cruiseButtonHovering ? DS.Palette.textPrimary : DS.Palette.textSecondary))
-                    .rotationEffect(.degrees(isRunning ? 360 : 0))
-                    .animation(
-                        isRunning
-                            ? .linear(duration: 1.4).repeatForever(autoreverses: false)
-                            : .default,
-                        value: isRunning
-                    )
-                    .frame(width: 27, height: 27)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .disabled(isRunning || store.cruiseService == nil)
-            .background(
-                Circle()
-                    .fill(Color.primary.opacity(cruiseButtonHovering ? 0.08 : 0.04))
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(Color.primary.opacity(cruiseButtonHovering ? 0.14 : 0.07), lineWidth: 1)
-            )
-            .onHover { cruiseButtonHovering = $0 }
-            .help(helpText)
-        }
+        .onHover { cruiseButtonHovering = $0 }
+        .help("后台巡航")
+        .accessibilityLabel("后台巡航")
     }
 
     @ViewBuilder
     private var cruiseProposalStrip: some View {
-        if let targetCapsule = effectiveCruiseCapsule {
-            let pending = store.pendingCruiseProposals(for: targetCapsule.id)
-            if !pending.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(pending) { proposal in
-                        CruiseProposalCard(
-                            proposal: proposal,
-                            onAdopt: {
-                                text = proposal.actionPrompt
-                                isEditorFocused = true
-                                Task {
-                                    await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
-                                }
-                            },
-                            onDismiss: {
-                                Task {
-                                    await store.decideCruiseProposal(id: proposal.id, decision: "dismiss")
-                                }
+        let pending = store.pendingCruiseProposals(for: "auto")
+        if !pending.isEmpty {
+            VStack(spacing: 6) {
+                ForEach(pending) { proposal in
+                    CruiseProposalCard(
+                        proposal: proposal,
+                        onAdopt: {
+                            text = proposal.actionPrompt
+                            isEditorFocused = true
+                            Task {
+                                await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
                             }
-                        )
-                    }
+                        },
+                        onDismiss: {
+                            Task {
+                                await store.decideCruiseProposal(id: proposal.id, decision: "dismiss")
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -1047,9 +761,13 @@ struct TaskComposerCard: View {
         let draftAttachments = attachments
         text = ""
         attachments = []
-        if case .newTask = mode, let onSubmitNewTask {
-            onSubmitNewTask(content, draftAttachments)
-            return
+        if case .newTask = mode {
+            dispatch.selectedCapsuleID = "auto"
+            dispatch.selectedProject = ""
+            if let onSubmitNewTask {
+                onSubmitNewTask(content, draftAttachments)
+                return
+            }
         }
         Task {
             let created: String?
@@ -1078,16 +796,138 @@ struct TaskComposerCard: View {
         }
     }
 
-    private func applyCustomPath() {
-        let trimmed = customPathInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        dispatch.selectedProject = trimmed
-        dispatch.rememberProject(trimmed, for: dispatch.selectedTarget)
-        customPathOpen = false
-    }
-
     private func openSSHManagement() {
         SettingsOpener.open(section: .ssh)
+    }
+}
+
+private struct SafariCruiseIconView: View {
+    let isActive: Bool
+    let isHovering: Bool
+    var size: CGFloat = 16.5
+
+    @State private var spinActive = false
+
+    var body: some View {
+        Group {
+            if isActive {
+                coloredSafariDisc
+            } else {
+                Image(systemName: "safari")
+                    .font(.system(size: size - 2.0, weight: .regular))
+                    .foregroundStyle(isHovering ? DS.Palette.textPrimary : DS.Palette.textTertiary)
+            }
+        }
+        .frame(width: size, height: size)
+        .rotationEffect(.degrees(spinActive ? 360 : 0))
+        .animation(
+            spinActive
+                ? .linear(duration: 1.8).repeatForever(autoreverses: false)
+                : .easeOut(duration: 0.25),
+            value: spinActive
+        )
+        .onAppear {
+            if isActive {
+                DispatchQueue.main.async {
+                    spinActive = true
+                }
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            spinActive = active
+        }
+    }
+
+    private var coloredSafariDisc: some View {
+        Canvas { context, canvasSize in
+            let rect = CGRect(origin: .zero, size: canvasSize)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            let radius = min(rect.width, rect.height) * 0.5
+            let discRect = rect.insetBy(dx: 0.25, dy: 0.25)
+
+            // Blue linear gradient disc (#19D7FF top -> #1E64F0 bottom)
+            let discPath = Path(ellipseIn: discRect)
+            context.fill(
+                discPath,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0x19 / 255.0, green: 0xD7 / 255.0, blue: 0xFF / 255.0),
+                        Color(red: 0x1E / 255.0, green: 0x64 / 255.0, blue: 0xF0 / 255.0),
+                    ]),
+                    startPoint: CGPoint(x: center.x, y: discRect.minY),
+                    endPoint: CGPoint(x: center.x, y: discRect.maxY)
+                )
+            )
+
+            // Circular white tick marks
+            let tickCount = 24
+            for idx in 0..<tickCount {
+                let angle = Double(idx) * (.pi * 2.0 / Double(tickCount))
+                let isMajor = idx.isMultiple(of: 2)
+                let outerR = radius * 0.87
+                let innerR = radius * (isMajor ? 0.67 : 0.76)
+                var tick = Path()
+                tick.move(to: CGPoint(
+                    x: center.x + CGFloat(cos(angle)) * innerR,
+                    y: center.y + CGFloat(sin(angle)) * innerR
+                ))
+                tick.addLine(to: CGPoint(
+                    x: center.x + CGFloat(cos(angle)) * outerR,
+                    y: center.y + CGFloat(sin(angle)) * outerR
+                ))
+                context.stroke(
+                    tick,
+                    with: .color(Color.white.opacity(isMajor ? 0.92 : 0.72)),
+                    style: StrokeStyle(lineWidth: isMajor ? 0.75 : 0.55, lineCap: .round)
+                )
+            }
+
+            // Classic two-tone faceted needle (45 deg): top-right red (#FF0000 / #D01414), bottom-left white/gray (#FFFFFF / #ACACAC)
+            let tipLength = radius * 0.70
+            let waistHalf = radius * 0.17
+            let diag: CGFloat = 0.7071067811865475 // cos(45 deg)
+            let tipTR = CGPoint(x: center.x + diag * tipLength, y: center.y - diag * tipLength)
+            let tipBL = CGPoint(x: center.x - diag * tipLength, y: center.y + diag * tipLength)
+            let waistUL = CGPoint(x: center.x - diag * waistHalf, y: center.y - diag * waistHalf)
+            let waistLR = CGPoint(x: center.x + diag * waistHalf, y: center.y + diag * waistHalf)
+
+            var shadow = Path()
+            shadow.move(to: CGPoint(x: tipTR.x, y: tipTR.y + 0.35))
+            shadow.addLine(to: CGPoint(x: waistLR.x, y: waistLR.y + 0.35))
+            shadow.addLine(to: CGPoint(x: tipBL.x, y: tipBL.y + 0.35))
+            shadow.addLine(to: CGPoint(x: waistUL.x, y: waistUL.y + 0.35))
+            shadow.closeSubpath()
+            context.fill(shadow, with: .color(Color.black.opacity(0.22)))
+
+            var redLight = Path()
+            redLight.move(to: center)
+            redLight.addLine(to: waistUL)
+            redLight.addLine(to: tipTR)
+            redLight.closeSubpath()
+            context.fill(redLight, with: .color(Color(red: 1.0, green: 0.0, blue: 0.0)))
+
+            var redDark = Path()
+            redDark.move(to: center)
+            redDark.addLine(to: tipTR)
+            redDark.addLine(to: waistLR)
+            redDark.closeSubpath()
+            context.fill(redDark, with: .color(Color(red: 0xD0 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0)))
+
+            var whiteLight = Path()
+            whiteLight.move(to: center)
+            whiteLight.addLine(to: waistUL)
+            whiteLight.addLine(to: tipBL)
+            whiteLight.closeSubpath()
+            context.fill(whiteLight, with: .color(Color.white))
+
+            var grayDark = Path()
+            grayDark.move(to: center)
+            grayDark.addLine(to: tipBL)
+            grayDark.addLine(to: waistLR)
+            grayDark.closeSubpath()
+            context.fill(grayDark, with: .color(Color(red: 0xAC / 255.0, green: 0xAC / 255.0, blue: 0xAC / 255.0)))
+        }
+        .frame(width: size, height: size)
     }
 }
 

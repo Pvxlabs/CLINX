@@ -150,6 +150,7 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var cruiseProposals: [CruiseProposal] = []
     @Published private(set) var cruiseLastRuns: [String: CruiseRunStatus] = [:]
     @Published private(set) var cruiseRunningCapsules: Set<String> = []
+    @Published private(set) var cruiseActivated: Bool = false
     @Published private(set) var cruiseError: String? = nil
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
@@ -176,6 +177,7 @@ final class MonitorStore: ObservableObject {
     /// Current endpoint's app-release channel; `nil` for synthetic sources.
     var appUpdateService: (any AppUpdateServing)? { service as? any AppUpdateServing }
     var cruiseService: (any CruiseServing)? { service as? any CruiseServing }
+    var isCruiseActiveOrRunning: Bool { cruiseActivated || !cruiseRunningCapsules.isEmpty }
     var activitySource: String { archiveSource }
 
     private var service: (any ObserverServing)?
@@ -183,6 +185,7 @@ final class MonitorStore: ObservableObject {
     private var networkObservations: [NetworkObservation] = [] { didSet { bumpDataRevision() } }
     private var observationRows: [ObservedTask] = []
     private var pollTask: Task<Void, Never>?
+    private var activeCruiseTask: Task<Void, Never>?
     private var pollSleepTask: Task<Void, Never>?
     private var activeRefreshTask: Task<Void, Never>?
     private var needsAnotherRefresh = false
@@ -475,14 +478,35 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    func pendingCruiseProposals(for capsuleID: String) -> [CruiseProposal] {
+    func pendingCruiseProposals(for capsuleID: String = "auto") -> [CruiseProposal] {
         let target = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty else { return [] }
+        if target.isEmpty || target.caseInsensitiveCompare("auto") == .orderedSame {
+            return Array(
+                cruiseProposals
+                    .filter { $0.status.lowercased() == "pending" }
+                    .prefix(2)
+            )
+        }
         return Array(
             cruiseProposals
                 .filter { $0.capsuleId == target && $0.status.lowercased() == "pending" }
                 .prefix(2)
         )
+    }
+
+    func toggleCruiseActivation(capsuleID: String = "auto") {
+        if isCruiseActiveOrRunning {
+            cruiseActivated = false
+            activeCruiseTask?.cancel()
+            activeCruiseTask = nil
+            cruiseRunningCapsules.removeAll()
+        } else {
+            cruiseActivated = true
+            activeCruiseTask?.cancel()
+            activeCruiseTask = Task { [weak self] in
+                await self?.triggerCruiseRun(capsuleID: capsuleID)
+            }
+        }
     }
 
     func refreshCruise(capsuleID: String? = nil) async {
@@ -517,18 +541,25 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    func triggerCruiseRun(capsuleID: String) async {
-        let target = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !cruiseRunningCapsules.contains(target) else { return }
+    func triggerCruiseRun(capsuleID: String = "auto") async {
+        let trimmed = capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = trimmed.isEmpty ? "auto" : trimmed
+        guard !cruiseRunningCapsules.contains(target) else { return }
         guard let provider = cruiseService, syntheticScenario == nil else { return }
         cruiseRunningCapsules.insert(target)
         cruiseError = nil
         defer { cruiseRunningCapsules.remove(target) }
         do {
             let snap = try await provider.triggerCruiseRun(capsuleID: target)
+            guard !Task.isCancelled else { return }
             applyCruiseSnapshot(snap)
+            await refreshCapsules()
+        } catch is CancellationError {
+            // Cancelled when user turns off cruise activation.
         } catch {
-            cruiseError = Self.category(error)
+            if !Task.isCancelled {
+                cruiseError = Self.category(error)
+            }
         }
     }
 
@@ -542,6 +573,10 @@ final class MonitorStore: ObservableObject {
         } catch {
             cruiseError = Self.category(error)
         }
+    }
+
+    func applyCruiseSnapshotForTesting(_ snap: CruiseStateSnapshot) {
+        applyCruiseSnapshot(snap)
     }
 
     private func applyCruiseSnapshot(_ snap: CruiseStateSnapshot) {
