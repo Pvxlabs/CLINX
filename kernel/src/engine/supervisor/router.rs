@@ -81,7 +81,7 @@ pub struct RouteDecision {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// Wire model string ready for `loop_submit_task` (`opencode-go/deepseek-v4.1-flash`, `gemini-4-carbon-high`, `gemini-pro-orchestrator-neon`, etc.).
+    /// Wire model string ready for `loop_submit_task` (`opencode-go/deepseek-v4.1-flash`, `gemini-4-carbon-high`, `gemini-pro-orchestrator`, etc.).
     pub wire_model: Option<String>,
     pub use_orchestrator: bool,
     pub confidence: f64,
@@ -178,7 +178,7 @@ pub fn route_with_jev(client: &JevClient, req: &RouteRequest) -> Result<RouteDec
     questions.insert(
         "use_orchestrator".to_owned(),
         JevQuestion::Noul {
-            instructions: json!("Does this task combine multi-step planning with broad multi-file code edits and test loops where pairing a Planner (Carbon/Neon) with a fast Executor (Hydrogen) is better than a single monolithic reasoning model?"),
+            instructions: json!("Does this task combine multi-step planning with broad multi-file code edits and test loops where pairing a Carbon Planner with a fast Executor (Hydrogen) is better than a single monolithic reasoning model?"),
             criteria: Some(NoulCriteria {
                 when_true: json!("Multi-file feature build, module refactor, or architecture redesign that also requires implementing files and running build/test loops."),
                 when_false: json!("Pure root-cause diagnosis, subtle race condition debugging, mathematical/quantitative strategy research, or short single-file edits."),
