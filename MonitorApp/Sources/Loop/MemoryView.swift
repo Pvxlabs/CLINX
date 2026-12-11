@@ -745,7 +745,13 @@ struct MemoryView: View {
     // MARK: - Neural Memory Graph Canvas
 
     private var neuralGraphCanvas: some View {
-        ZStack(alignment: .trailing) {
+        let showsRightInspector: Bool = {
+            guard let selection = graphSelection else { return false }
+            if case .entry = selection { return false }
+            return true
+        }()
+
+        return ZStack(alignment: .trailing) {
             MemoryNeuralGraphView(
                 capsules: store.capsules,
                 entries: filteredEntriesForGraph,
@@ -753,10 +759,33 @@ struct MemoryView: View {
                 cruisingCapsuleIDs: store.cruiseRunningCapsules,
                 searchText: searchText,
                 lastSyncDate: memoryStore.lastSyncDate,
-                selection: $graphSelection
+                selection: $graphSelection,
+                onEditEntry: { entry, newText in
+                    await memoryStore.editEntry(
+                        entry,
+                        newText: newText,
+                        sshAlias: p620Alias,
+                        activeScope: selectedScope,
+                        query: searchText
+                    )
+                },
+                onDeleteEntry: { entry in
+                    await memoryStore.deleteEntry(
+                        entry,
+                        sshAlias: p620Alias,
+                        activeScope: selectedScope,
+                        query: searchText
+                    )
+                },
+                onOpenTask: { taskRef in
+                    openTaskRef(taskRef)
+                },
+                onCopyText: { value, label in
+                    copyValue(value, label: label)
+                }
             )
 
-            if let selection = graphSelection {
+            if showsRightInspector, let selection = graphSelection {
                 MemoryCapsuleInspectorView(
                     store: store,
                     memoryStore: memoryStore,

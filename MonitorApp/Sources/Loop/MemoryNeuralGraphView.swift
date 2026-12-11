@@ -49,6 +49,7 @@ struct NeuralGraphNode: Identifiable, Sendable, Equatable {
     let clusterCapsuleID: String?
     let isCruising: Bool
     let pendingProposalCount: Int
+    var isPinned: Bool = false
 
     var isCapsule: Bool {
         if case .capsule = kind { return true }
@@ -68,6 +69,7 @@ struct NeuralGraphEdge: Identifiable, Sendable, Equatable {
     let kind: NeuralGraphEdgeKind
     let restLength: CGFloat
     let stiffness: CGFloat
+    var isBridge: Bool = false
 }
 
 struct MemoryNeuralGraphModel: Sendable {
@@ -87,6 +89,22 @@ struct MemoryNeuralGraphModel: Sendable {
         adjacency[id] ?? []
     }
 
+    func boundingBox() -> CGRect {
+        guard let first = nodes.first else { return .zero }
+        var minX = first.position.x - first.baseRadius
+        var maxX = first.position.x + first.baseRadius
+        var minY = first.position.y - first.baseRadius
+        var maxY = first.position.y + first.baseRadius
+        for node in nodes.dropFirst() {
+            let pad = node.baseRadius + (node.isCapsule ? 22 : 8)
+            minX = min(minX, node.position.x - pad)
+            maxX = max(maxX, node.position.x + pad)
+            minY = min(minY, node.position.y - pad)
+            maxY = max(maxY, node.position.y + pad)
+        }
+        return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+    }
+
     func matchingNodeIDs(for rawQuery: String) -> Set<String> {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return [] }
@@ -103,7 +121,7 @@ struct MemoryNeuralGraphModel: Sendable {
                     hits.insert(node.id)
                 }
             case .globalHub:
-                if "global 共享 枢纽 hub".contains(query) {
+                if "global 通用 共享 枢纽 hub".contains(query) {
                     hits.insert(node.id)
                 }
             case .entry(let entry):
@@ -137,9 +155,11 @@ struct MemoryNeuralGraphModel: Sendable {
         entries: [MemoryEntryItem],
         pendingProposalsByCapsule: [String: Int] = [:],
         cruisingCapsuleIDs: Set<String> = [],
+        pinnedPositions: [String: CGPoint] = [:],
         showRepos: Bool = true,
         showTools: Bool = true,
         showEntries: Bool = true,
+        showGlobal: Bool = false,
         maxEntries: Int = 120,
         settleIterations: Int = 48
     ) -> MemoryNeuralGraphModel {
@@ -148,32 +168,19 @@ struct MemoryNeuralGraphModel: Sendable {
         var capsulePositions: [String: CGPoint] = [:]
         var capsuleBySanitizedProject: [String: [MemoryCapsule]] = [:]
 
-        // 1. Central Global Hub
         let activeEntries = entries.filter { !$0.deleted && !$0.isArchived }
-        let globalCount = activeEntries.filter { $0.project == "global" }.count
-        nodes.append(NeuralGraphNode(
-            id: globalHubID,
-            label: "Global",
-            subtitle: "\(globalCount) 条共享记忆",
-            kind: .globalHub(entryCount: globalCount),
-            position: .zero,
-            homePosition: .zero,
-            velocity: .zero,
-            baseRadius: 17,
-            clusterCapsuleID: nil,
-            isCruising: false,
-            pendingProposalCount: 0
-        ))
 
-        // 2. Capsule Hubs arranged deterministically on the macro ring
+        // 1. Capsule Hubs arranged organically with generous breathing room
         let capCount = capsules.count
-        let capsuleRingRadius: CGFloat = capCount <= 1 ? 0 : max(178, 118 + CGFloat(capCount) * 26)
+        let capsuleRingRadius: CGFloat = capCount <= 1 ? 0 : max(210, 140 + CGFloat(capCount) * 32)
         for (idx, cap) in capsules.enumerated() {
             let angle = -Double.pi / 2.0 + (Double(idx) / Double(max(1, capCount))) * (2.0 * Double.pi)
-            let pt = capCount <= 1
-                ? CGPoint(x: 0, y: -120)
+            let defaultPt = capCount <= 1
+                ? CGPoint.zero
                 : CGPoint(x: cos(angle) * capsuleRingRadius, y: sin(angle) * capsuleRingRadius)
             let nodeID = "capsule:\(cap.id)"
+            let pinnedPt = pinnedPositions[nodeID]
+            let pt = pinnedPt ?? defaultPt
             capsulePositions[cap.id] = pt
 
             for rawProj in cap.memoryProjects {
@@ -187,7 +194,7 @@ struct MemoryNeuralGraphModel: Sendable {
                 }
             }
 
-            let radiusScale = min(10.0, log2(Double(cap.useCount) + 1.0) * 2.6)
+            let radiusScale = min(9.0, log2(Double(cap.useCount) + 1.0) * 2.4)
             let pendingCount = pendingProposalsByCapsule[cap.id] ?? 0
             let isCruising = cruisingCapsuleIDs.contains(cap.id)
 
@@ -199,23 +206,38 @@ struct MemoryNeuralGraphModel: Sendable {
                 position: pt,
                 homePosition: pt,
                 velocity: .zero,
-                baseRadius: 23 + CGFloat(radiusScale),
+                baseRadius: 22 + CGFloat(radiusScale),
                 clusterCapsuleID: cap.id,
                 isCruising: isCruising,
-                pendingProposalCount: pendingCount
-            ))
-
-            edges.append(NeuralGraphEdge(
-                id: "edge:hub->\(cap.id)",
-                sourceID: globalHubID,
-                targetID: nodeID,
-                kind: .hubToCapsule,
-                restLength: max(140, capsuleRingRadius),
-                stiffness: 0.025
+                pendingProposalCount: pendingCount,
+                isPinned: pinnedPt != nil
             ))
         }
 
-        // 3. Repo Anchors & FACTS.md status
+        // Optional peripheral Global hub only when explicitly toggled on
+        var globalHubPosition = CGPoint(x: 0, y: capsuleRingRadius + 150)
+        if showGlobal {
+            if let pinnedGlobal = pinnedPositions[globalHubID] {
+                globalHubPosition = pinnedGlobal
+            }
+            let globalCount = activeEntries.filter { $0.project == "global" }.count
+            nodes.append(NeuralGraphNode(
+                id: globalHubID,
+                label: "通用记忆",
+                subtitle: "\(globalCount) 条跨项目记忆",
+                kind: .globalHub(entryCount: globalCount),
+                position: globalHubPosition,
+                homePosition: globalHubPosition,
+                velocity: .zero,
+                baseRadius: 15,
+                clusterCapsuleID: nil,
+                isCruising: false,
+                pendingProposalCount: 0,
+                isPinned: pinnedPositions[globalHubID] != nil
+            ))
+        }
+
+        // 2. Repo Anchors & FACTS.md status
         if showRepos {
             struct RepoAgg {
                 var displayName: String
@@ -260,12 +282,14 @@ struct MemoryNeuralGraphModel: Sendable {
                     return cur
                 } ?? 0
 
+                let isBridge = agg.capsuleIDs.count > 1
                 let pos: CGPoint
-                if agg.capsuleIDs.count > 1 {
-                    pos = jitteredPoint(centroid, seed: key, radius: 28)
+                if isBridge {
+                    pos = jitteredPoint(centroid, seed: key, radius: 26)
                 } else {
-                    let outAngle = atan2(centroid.y, centroid.x) + Double(localIdx - 1) * 0.45 - 0.35
-                    pos = CGPoint(x: centroid.x + cos(outAngle) * 86, y: centroid.y + sin(outAngle) * 86)
+                    let baseAngle = (centroid == .zero ? -Double.pi * 0.25 : atan2(centroid.y, centroid.x))
+                    let outAngle = baseAngle + Double(localIdx) * 0.62 - 0.52
+                    pos = CGPoint(x: centroid.x + cos(outAngle) * 92, y: centroid.y + sin(outAngle) * 92)
                 }
 
                 nodes.append(NeuralGraphNode(
@@ -280,8 +304,8 @@ struct MemoryNeuralGraphModel: Sendable {
                     position: pos,
                     homePosition: pos,
                     velocity: .zero,
-                    baseRadius: 12.5,
-                    clusterCapsuleID: agg.capsuleIDs.count == 1 ? primaryID : nil,
+                    baseRadius: 11.0,
+                    clusterCapsuleID: isBridge ? nil : primaryID,
                     isCruising: false,
                     pendingProposalCount: 0
                 ))
@@ -292,14 +316,15 @@ struct MemoryNeuralGraphModel: Sendable {
                         sourceID: "capsule:\(capID)",
                         targetID: nodeID,
                         kind: .capsuleToRepo,
-                        restLength: agg.capsuleIDs.count > 1 ? 118 : 82,
-                        stiffness: 0.08
+                        restLength: isBridge ? 128 : 88,
+                        stiffness: 0.075,
+                        isBridge: isBridge
                     ))
                 }
             }
         }
 
-        // 4. Tool Micro-nodes (MCP & Skills)
+        // 3. Tool Micro-nodes (MCP & Skills)
         if showTools {
             struct ToolAgg {
                 let kind: NeuralGraphToolKind
@@ -347,13 +372,14 @@ struct MemoryNeuralGraphModel: Sendable {
                     return cur
                 } ?? 0
 
+                let isBridge = agg.capsuleIDs.count > 1
                 let pos: CGPoint
-                if agg.capsuleIDs.count > 1 {
+                if isBridge {
                     pos = jitteredPoint(centroid, seed: key, radius: 34)
                 } else {
-                    let baseAngle = atan2(centroid.y, centroid.x) + Double.pi * 0.55
-                    let angle = baseAngle + Double(localIdx) * 0.42
-                    let dist: CGFloat = agg.kind == .mcp ? 62 : 76
+                    let baseAngle = (centroid == .zero ? Double.pi * 0.5 : atan2(centroid.y, centroid.x) + Double.pi * 0.65)
+                    let angle = baseAngle + Double(localIdx) * 0.50
+                    let dist: CGFloat = agg.kind == .mcp ? 68 : 80
                     pos = CGPoint(x: centroid.x + cos(angle) * dist, y: centroid.y + sin(angle) * dist)
                 }
 
@@ -370,8 +396,8 @@ struct MemoryNeuralGraphModel: Sendable {
                     position: pos,
                     homePosition: pos,
                     velocity: .zero,
-                    baseRadius: agg.kind == .mcp ? 8.5 : 7.5,
-                    clusterCapsuleID: agg.capsuleIDs.count == 1 ? primaryID : nil,
+                    baseRadius: agg.kind == .mcp ? 7.2 : 6.4,
+                    clusterCapsuleID: isBridge ? nil : primaryID,
                     isCruising: false,
                     pendingProposalCount: 0
                 ))
@@ -382,14 +408,15 @@ struct MemoryNeuralGraphModel: Sendable {
                         sourceID: "capsule:\(capID)",
                         targetID: key,
                         kind: .capsuleToTool,
-                        restLength: agg.capsuleIDs.count > 1 ? 105 : 64,
-                        stiffness: 0.09
+                        restLength: isBridge ? 116 : 68,
+                        stiffness: 0.085,
+                        isBridge: isBridge
                     ))
                 }
             }
         }
 
-        // 5. Synaptic Knowledge Nodes (Memory Entries)
+        // 4. Synaptic Knowledge Nodes (Memory Entries — refined 3.2pt star dots)
         if showEntries {
             let capped = Array(activeEntries.prefix(maxEntries))
             var perClusterEntryIdx: [String: Int] = [:]
@@ -413,36 +440,38 @@ struct MemoryNeuralGraphModel: Sendable {
                 let pos: CGPoint
                 let clusterID: String?
                 if matchedCapsules.isEmpty {
+                    guard showGlobal else { continue }
                     let idx = perClusterEntryIdx[globalHubID, default: 0]
                     perClusterEntryIdx[globalHubID] = idx + 1
-                    let angle = Double(idx) * 2.39996 // golden angle spiral
-                    let r = 46.0 + sqrt(Double(idx + 1)) * 15.5
-                    pos = CGPoint(x: cos(angle) * r, y: sin(angle) * r)
+                    let angle = Double(idx) * 2.39996
+                    let r = 38.0 + sqrt(Double(idx + 1)) * 13.5
+                    pos = CGPoint(x: globalHubPosition.x + cos(angle) * r, y: globalHubPosition.y + sin(angle) * r)
                     clusterID = nil
                     edges.append(NeuralGraphEdge(
                         id: "edge:\(globalHubID)->\(entry.id)",
                         sourceID: globalHubID,
                         targetID: nodeID,
                         kind: .hubToEntry,
-                        restLength: entry.project == "global" ? 68 : 96,
+                        restLength: 64,
                         stiffness: 0.065
                     ))
                 } else if matchedCapsules.count == 1, let cap = matchedCapsules.first {
                     let capPos = capsulePositions[cap.id] ?? .zero
                     let idx = perClusterEntryIdx[cap.id, default: 0]
                     perClusterEntryIdx[cap.id] = idx + 1
-                    let outAngle = atan2(capPos.y, capPos.x)
-                    let fan = outAngle + Double(idx % 9 - 4) * 0.24 + (Double(idx / 9) * 0.14)
-                    let r: CGFloat = 104 + CGFloat(idx / 9) * 20
-                    pos = CGPoint(x: capPos.x + cos(fan) * r, y: capPos.y + sin(fan) * r)
+                    // Organic golden-angle spiral cluster around capsule instead of spiky fan
+                    let baseAngle = (capPos == .zero ? 0.0 : atan2(capPos.y, capPos.x))
+                    let spiralAngle = baseAngle + Double(idx) * 2.39996
+                    let r: CGFloat = 68 + CGFloat(sqrt(Double(idx + 1))) * 16.5
+                    pos = CGPoint(x: capPos.x + cos(spiralAngle) * r, y: capPos.y + sin(spiralAngle) * r)
                     clusterID = cap.id
                     edges.append(NeuralGraphEdge(
                         id: "edge:\(cap.id)->\(entry.id)",
                         sourceID: "capsule:\(cap.id)",
                         targetID: nodeID,
                         kind: .capsuleToEntry,
-                        restLength: 108,
-                        stiffness: 0.055
+                        restLength: min(145, 76 + CGFloat(idx / 6) * 14),
+                        stiffness: 0.052
                     ))
                 } else {
                     // Bridge node spanning multiple capsules
@@ -452,7 +481,7 @@ struct MemoryNeuralGraphModel: Sendable {
                     let idx = perClusterEntryIdx[bridgeKey, default: 0]
                     perClusterEntryIdx[bridgeKey] = idx + 1
                     let spreadAngle = Double(idx) * 2.39996
-                    let spreadR = 14.0 + Double(idx) * 6.0
+                    let spreadR = 16.0 + Double(idx) * 7.0
                     pos = CGPoint(
                         x: centroid.x + cos(spreadAngle) * spreadR,
                         y: centroid.y + sin(spreadAngle) * spreadR
@@ -464,13 +493,14 @@ struct MemoryNeuralGraphModel: Sendable {
                             sourceID: "capsule:\(cap.id)",
                             targetID: nodeID,
                             kind: .capsuleToEntry,
-                            restLength: 132,
-                            stiffness: 0.05
+                            restLength: 138,
+                            stiffness: 0.048,
+                            isBridge: true
                         ))
                     }
                 }
 
-                let compactLabel = String(entry.text.prefix(22)) + (entry.text.count > 22 ? "…" : "")
+                let compactLabel = String(entry.text.prefix(24)) + (entry.text.count > 24 ? "…" : "")
                 nodes.append(NeuralGraphNode(
                     id: nodeID,
                     label: compactLabel,
@@ -479,7 +509,7 @@ struct MemoryNeuralGraphModel: Sendable {
                     position: pos,
                     homePosition: pos,
                     velocity: .zero,
-                    baseRadius: 5.5,
+                    baseRadius: 3.3,
                     clusterCapsuleID: clusterID,
                     isCruising: false,
                     pendingProposalCount: 0
@@ -509,6 +539,14 @@ struct MemoryNeuralGraphModel: Sendable {
         return model
     }
 
+    mutating func pinNode(id: String, at position: CGPoint) {
+        guard let idx = nodeIndexByID[id] else { return }
+        nodes[idx].position = position
+        nodes[idx].homePosition = position
+        nodes[idx].velocity = .zero
+        nodes[idx].isPinned = true
+    }
+
     mutating func settle(iterations: Int = 45) {
         for _ in 0..<iterations {
             _ = stepPhysics(pinnedNodeID: nil)
@@ -534,13 +572,13 @@ struct MemoryNeuralGraphModel: Sendable {
                 let dx = p2.x - p1.x
                 let dy = p2.y - p1.y
                 let distSq = dx * dx + dy * dy
-                let minDist = (r1 + nodes[j].baseRadius + 16)
+                let minDist = (r1 + nodes[j].baseRadius + 18)
                 if distSq > minDist * minDist * 6.5 {
                     continue
                 }
                 let softened = max(distSq, 140.0)
                 let dist = sqrt(softened)
-                let strength: CGFloat = (nodes[i].isCapsule || nodes[j].isCapsule) ? 620.0 : 210.0
+                let strength: CGFloat = (nodes[i].isCapsule || nodes[j].isCapsule) ? 720.0 : 220.0
                 let mag = min(2.4, strength / softened)
                 let fx = (dx / dist) * mag
                 let fy = (dy / dist) * mag
@@ -568,25 +606,28 @@ struct MemoryNeuralGraphModel: Sendable {
             forces[j].y -= fy
         }
 
-        // 3. Soft home/hub tether so macro clusters keep graceful spacing
+        // 3. Soft home tether for unpinned capsules; pinned capsules stay exactly where placed
         for i in 0..<count {
             let node = nodes[i]
+            if node.isPinned || node.id == pinnedNodeID {
+                continue
+            }
             if node.id == Self.globalHubID {
-                forces[i].x += (0 - node.position.x) * 0.14
-                forces[i].y += (0 - node.position.y) * 0.14
+                forces[i].x += (node.homePosition.x - node.position.x) * 0.08
+                forces[i].y += (node.homePosition.y - node.position.y) * 0.08
             } else if node.isCapsule {
-                forces[i].x += (node.homePosition.x - node.position.x) * 0.06
-                forces[i].y += (node.homePosition.y - node.position.y) * 0.06
+                forces[i].x += (node.homePosition.x - node.position.x) * 0.055
+                forces[i].y += (node.homePosition.y - node.position.y) * 0.055
             } else {
-                forces[i].x += -node.position.x * 0.0025
-                forces[i].y += -node.position.y * 0.0025
+                forces[i].x += -node.position.x * 0.0012
+                forces[i].y += -node.position.y * 0.0012
             }
         }
 
         // 4. Velocity integration with strong damping & displacement clamp
         var energy: CGFloat = 0
         for i in 0..<count {
-            if nodes[i].id == pinnedNodeID {
+            if nodes[i].id == pinnedNodeID || (nodes[i].isPinned && (nodes[i].isCapsule || nodes[i].id == Self.globalHubID)) {
                 nodes[i].velocity = .zero
                 continue
             }
@@ -643,9 +684,41 @@ enum MemoryGraphSelection: Equatable, Sendable {
     }
 }
 
+// MARK: - Persistent Custom Capsule Positions
+
+private enum MemoryGraphLayoutStore {
+    private static let key = "loop.memory.graph.pinnedPositions.v1"
+
+    static func load() -> [String: CGPoint] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [Double]] else {
+            return [:]
+        }
+        var out: [String: CGPoint] = [:]
+        for (id, pair) in raw where pair.count == 2 {
+            let x = CGFloat(pair[0])
+            let y = CGFloat(pair[1])
+            if x.isFinite && y.isFinite {
+                out[id] = CGPoint(x: x, y: y)
+            }
+        }
+        return out
+    }
+
+    static func save(_ positions: [String: CGPoint]) {
+        var dict: [String: [Double]] = [:]
+        for (id, pt) in positions where pt.x.isFinite && pt.y.isFinite {
+            dict[id] = [Double(pt.x), Double(pt.y)]
+        }
+        UserDefaults.standard.set(dict, forKey: key)
+    }
+}
+
 // MARK: - Neural Memory Graph Canvas View
 
 struct MemoryNeuralGraphView: View {
+    static let minZoom: CGFloat = 0.30
+    static let maxZoom: CGFloat = 4.00
+
     let capsules: [MemoryCapsule]
     let entries: [MemoryEntryItem]
     let pendingProposalsByCapsule: [String: Int]
@@ -653,12 +726,18 @@ struct MemoryNeuralGraphView: View {
     let searchText: String
     let lastSyncDate: Date?
     @Binding var selection: MemoryGraphSelection?
+    var onEditEntry: ((MemoryEntryItem, String) async -> Bool)? = nil
+    var onDeleteEntry: ((MemoryEntryItem) async -> Void)? = nil
+    var onOpenTask: ((String) -> Void)? = nil
+    var onCopyText: ((String, String) -> Void)? = nil
 
     @State private var graph = MemoryNeuralGraphModel(nodes: [], edges: [], nodeIndexByID: [:], adjacency: [:])
     @State private var showRepos = true
     @State private var showTools = true
     @State private var showEntries = true
+    @State private var showGlobal = false
 
+    @State private var pinnedPositions: [String: CGPoint] = MemoryGraphLayoutStore.load()
     @State private var panOffset: CGSize = .zero
     @State private var dragBaseOffset: CGSize?
     @State private var zoomScale: CGFloat = 1.0
@@ -666,14 +745,12 @@ struct MemoryNeuralGraphView: View {
 
     @State private var hoveredNodeID: String?
     @State private var draggedNodeID: String?
+    @State private var isDraggingActive = false
+    @State private var lastEmptyTapDate: Date = .distantPast
     @State private var physicsActive = false
     @State private var lastSyncPulseUntil: Date = .distantPast
     @State private var canvasSize: CGSize = CGSize(width: 900, height: 600)
-
-    private static let tealColor = Color(nsColor: NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return NSColor(srgbRed: isDark ? 0.30 : 0.16, green: isDark ? 0.72 : 0.61, blue: isDark ? 0.67 : 0.56, alpha: 1.0)
-    })
+    @State private var hasAutoFitted = false
 
     private var topologySignature: String {
         let capSig = capsules.map {
@@ -682,7 +759,7 @@ struct MemoryNeuralGraphView: View {
         let entrySig = entries.prefix(120).map { "\($0.id):\($0.project):\($0.bucket.rawValue)" }.joined(separator: ",")
         let propSig = pendingProposalsByCapsule.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ",")
         let cruiseSig = cruisingCapsuleIDs.sorted().joined(separator: ",")
-        return "\(capSig)#\(entrySig)#\(propSig)#\(cruiseSig)#\(showRepos)#\(showTools)#\(showEntries)"
+        return "\(capSig)#\(entrySig)#\(propSig)#\(cruiseSig)#\(showRepos)#\(showTools)#\(showEntries)#\(showGlobal)"
     }
 
     private var shouldAnimatePulse: Bool {
@@ -702,11 +779,20 @@ struct MemoryNeuralGraphView: View {
         return set
     }
 
+    private var selectedEntryAndPosition: (entry: MemoryEntryItem, screenPt: CGPoint)? {
+        guard case .entry(let entryID) = selection,
+              let node = graph.node(for: "entry:\(entryID)"),
+              case .entry(let entry) = node.kind else {
+            return nil
+        }
+        return (entry, screenPoint(for: node.position, in: canvasSize))
+    }
+
     var body: some View {
         ZStack {
             GeometryReader { geo in
                 let size = geo.size
-                ZStack(alignment: .bottom) {
+                ZStack(alignment: .topLeading) {
                     SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimatePulse)) { timeline in
                         Canvas { context, canvasSize in
                             drawDotGrid(context: &context, size: canvasSize)
@@ -720,7 +806,7 @@ struct MemoryNeuralGraphView: View {
                                     .tag("capsule-icon:\(cap.id)")
                             }
                             Image(systemName: "globe")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(DS.Palette.textSecondary)
                                 .tag("hub-icon:global")
                         }
@@ -734,43 +820,75 @@ struct MemoryNeuralGraphView: View {
                             hoveredNodeID = nil
                         }
                     }
-                    .gesture(canvasDragGesture(in: size))
-                    .gesture(
+                    .gesture(unifiedPointerGesture(in: size))
+                    .simultaneousGesture(
                         MagnificationGesture()
                             .onChanged { value in
                                 let base = magnifyBaseScale ?? zoomScale
                                 magnifyBaseScale = base
-                                zoomScale = min(2.4, max(0.45, base * value))
+                                zoomScale = min(Self.maxZoom, max(Self.minZoom, base * value))
                             }
                             .onEnded { _ in
                                 magnifyBaseScale = nil
                             }
                     )
-                    .simultaneousGesture(
-                        TapGesture(count: 2).onEnded {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                                panOffset = .zero
-                                zoomScale = 1.0
+                    .background(
+                        ScrollWheelZoomCatcher { deltaY, localPt in
+                            zoomAround(anchor: localPt, deltaY: deltaY, size: size)
+                        }
+                    )
+                    .onAppear {
+                        canvasSize = size
+                        if !hasAutoFitted && !graph.nodes.isEmpty {
+                            fitToViewport(size: size, animated: false)
+                            hasAutoFitted = true
+                        }
+                    }
+                    .onChange(of: size) {
+                        canvasSize = size
+                    }
+
+                    // In-place floating memory bubble directly beside clicked entry dot
+                    if let active = selectedEntryAndPosition {
+                        let bubbleWidth: CGFloat = 296
+                        let bubbleHeight: CGFloat = 172
+                        let anchor = clampedBubbleOrigin(
+                            for: active.screenPt,
+                            bubbleSize: CGSize(width: bubbleWidth, height: bubbleHeight),
+                            in: size
+                        )
+                        MemoryEntryBubbleCard(
+                            entry: active.entry,
+                            onEdit: onEditEntry,
+                            onDelete: { entry in
+                                await onDeleteEntry?(entry)
+                                await MainActor.run {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        selection = nil
+                                    }
+                                }
+                            },
+                            onOpenTask: onOpenTask,
+                            onCopy: onCopyText,
+                            onClose: {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    selection = nil
+                                }
                             }
-                        }
-                    )
-                    .simultaneousGesture(
-                        SpatialTapGesture().onEnded { event in
-                            handleTap(at: event.location, size: size)
-                        }
-                    )
-                    .overlay(ScrollWheelZoomCatcher { deltaY in
-                        let factor = 1.0 + deltaY * 0.008
-                        zoomScale = min(2.4, max(0.45, zoomScale * factor))
-                    })
-                    .onAppear { canvasSize = size }
-                    .onChange(of: size) { canvasSize = size }
+                        )
+                        .frame(width: bubbleWidth)
+                        .position(x: anchor.x + bubbleWidth * 0.5, y: anchor.y + bubbleHeight * 0.5)
+                        .transition(.scale(scale: 0.94, anchor: .center).combined(with: .opacity))
+                        .zIndex(20)
+                    }
                 }
             }
 
-            // Bottom floating pills (restrained .ultraThinMaterial)
+            // Floating HUD pills
             VStack {
-                if let hoveredID = hoveredNodeID, let node = graph.node(for: hoveredID) {
+                if let hoveredID = hoveredNodeID,
+                   hoveredID != selection?.nodeID,
+                   let node = graph.node(for: hoveredID) {
                     HStack {
                         hoverBadge(for: node)
                         Spacer()
@@ -792,6 +910,10 @@ struct MemoryNeuralGraphView: View {
         .background(DS.Palette.surface)
         .onAppear {
             rebuildGraph(preserveExistingPositions: false)
+            if canvasSize.width > 100 && !hasAutoFitted {
+                fitToViewport(size: canvasSize, animated: false)
+                hasAutoFitted = true
+            }
         }
         .onChange(of: topologySignature) {
             rebuildGraph(preserveExistingPositions: true)
@@ -807,7 +929,7 @@ struct MemoryNeuralGraphView: View {
                 try? await Task.sleep(nanoseconds: 16_000_000)
                 if Task.isCancelled { break }
                 let energy = graph.stepPhysics(pinnedNodeID: draggedNodeID)
-                if energy < 0.04 && draggedNodeID == nil {
+                if energy < 0.035 && draggedNodeID == nil {
                     physicsActive = false
                 }
             }
@@ -825,14 +947,21 @@ struct MemoryNeuralGraphView: View {
             entries: entries,
             pendingProposalsByCapsule: pendingProposalsByCapsule,
             cruisingCapsuleIDs: cruisingCapsuleIDs,
+            pinnedPositions: pinnedPositions,
             showRepos: showRepos,
             showTools: showTools,
             showEntries: showEntries,
+            showGlobal: showGlobal,
             settleIterations: preserveExistingPositions ? 14 : 48
         )
         if !oldPositions.isEmpty {
             for idx in built.nodes.indices {
-                if let prev = oldPositions[built.nodes[idx].id] {
+                let id = built.nodes[idx].id
+                if let pinned = pinnedPositions[id] {
+                    built.nodes[idx].position = pinned
+                    built.nodes[idx].homePosition = pinned
+                    built.nodes[idx].isPinned = true
+                } else if let prev = oldPositions[id] {
                     built.nodes[idx].position = prev
                 }
             }
@@ -855,14 +984,29 @@ struct MemoryNeuralGraphView: View {
         )
     }
 
+    private func visualRadius(for node: NeuralGraphNode) -> CGFloat {
+        switch node.kind {
+        case .entry:
+            // Sublinear growth so memory dots stay crisp & delicate even at 400% zoom
+            return node.baseRadius * pow(max(0.45, zoomScale), 0.28)
+        case .tool:
+            return node.baseRadius * pow(max(0.50, zoomScale), 0.34)
+        case .repo:
+            return node.baseRadius * pow(max(0.55, zoomScale), 0.38)
+        case .capsule, .globalHub:
+            return node.baseRadius * pow(max(0.60, zoomScale), 0.36)
+        }
+    }
+
+    /// Screen-pixel hit testing so adjacent memory dots never steal clicks at high zoom.
     private func hitTestNode(at screenPt: CGPoint, size: CGSize) -> String? {
-        let gp = graphPoint(for: screenPt, in: size)
         var bestID: String?
         var bestDist = CGFloat.greatestFiniteMagnitude
-        // Prioritize larger hubs first if radii overlap
-        for node in graph.nodes.reversed() {
-            let hitR = max(14, node.baseRadius + 7 / max(0.5, zoomScale))
-            let dist = hypot(node.position.x - gp.x, node.position.y - gp.y)
+        for node in graph.nodes {
+            let pt = screenPoint(for: node.position, in: size)
+            let vr = visualRadius(for: node)
+            let hitR: CGFloat = node.isEntry ? max(9.5, vr + 5.5) : max(12.0, vr + 5.0)
+            let dist = hypot(pt.x - screenPt.x, pt.y - screenPt.y)
             if dist <= hitR && dist < bestDist {
                 bestDist = dist
                 bestID = node.id
@@ -871,20 +1015,119 @@ struct MemoryNeuralGraphView: View {
         return bestID
     }
 
+    private func zoomAround(anchor: CGPoint, deltaY: CGFloat, size: CGSize) {
+        let factor = 1.0 + deltaY * 0.0085
+        let clamped = min(Self.maxZoom, max(Self.minZoom, zoomScale * factor))
+        guard abs(clamped - zoomScale) > 0.0005 else { return }
+        let gp = graphPoint(for: anchor, in: size)
+        zoomScale = clamped
+        panOffset = CGSize(
+            width: anchor.x - size.width * 0.5 - gp.x * clamped,
+            height: anchor.y - size.height * 0.5 - gp.y * clamped
+        )
+    }
+
+    private func fitToViewport(size: CGSize, animated: Bool = true) {
+        guard !graph.nodes.isEmpty, size.width > 80, size.height > 80 else {
+            panOffset = .zero
+            zoomScale = 1.0
+            return
+        }
+        let bbox = graph.boundingBox()
+        let padX: CGFloat = 90
+        let padY: CGFloat = 96
+        let usableW = max(120, size.width - padX * 2)
+        let usableH = max(120, size.height - padY * 2)
+        let targetScale = min(1.35, max(0.45, min(usableW / max(1, bbox.width), usableH / max(1, bbox.height))))
+        let targetOffset = CGSize(
+            width: -bbox.midX * targetScale,
+            height: -bbox.midY * targetScale
+        )
+        if animated {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                zoomScale = targetScale
+                panOffset = targetOffset
+            }
+        } else {
+            zoomScale = targetScale
+            panOffset = targetOffset
+        }
+    }
+
+    /// Unified single pointer gesture: zero conflict between node click, node drag, and canvas pan.
+    private func unifiedPointerGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let dist = hypot(value.translation.width, value.translation.height)
+                if !isDraggingActive && dist >= 4 {
+                    isDraggingActive = true
+                    if let hitID = hitTestNode(at: value.startLocation, size: size) {
+                        draggedNodeID = hitID
+                        physicsActive = true
+                    } else {
+                        dragBaseOffset = panOffset
+                    }
+                }
+                guard isDraggingActive else { return }
+
+                if let activeID = draggedNodeID, let idx = graph.nodeIndexByID[activeID] {
+                    let gp = graphPoint(for: value.location, in: size)
+                    graph.nodes[idx].position = gp
+                    graph.nodes[idx].velocity = .zero
+                    if graph.nodes[idx].isCapsule || activeID == MemoryNeuralGraphModel.globalHubID {
+                        graph.nodes[idx].homePosition = gp
+                        graph.nodes[idx].isPinned = true
+                    }
+                    if !physicsActive { physicsActive = true }
+                } else if let base = dragBaseOffset {
+                    panOffset = CGSize(
+                        width: base.width + value.translation.width,
+                        height: base.height + value.translation.height
+                    )
+                }
+            }
+            .onEnded { value in
+                if isDraggingActive {
+                    if let activeID = draggedNodeID, let node = graph.node(for: activeID),
+                       (node.isCapsule || activeID == MemoryNeuralGraphModel.globalHubID) {
+                        pinnedPositions[activeID] = node.position
+                        MemoryGraphLayoutStore.save(pinnedPositions)
+                    }
+                } else {
+                    handleTap(at: value.location, size: size)
+                }
+                isDraggingActive = false
+                draggedNodeID = nil
+                dragBaseOffset = nil
+            }
+    }
+
     private func handleTap(at pt: CGPoint, size: CGSize) {
         guard let hitID = hitTestNode(at: pt, size: size),
               let node = graph.node(for: hitID) else {
-            withAnimation(.easeOut(duration: 0.18)) {
-                selection = nil
+            let now = Date()
+            if now.timeIntervalSince(lastEmptyTapDate) < 0.30 {
+                fitToViewport(size: size, animated: true)
+                lastEmptyTapDate = .distantPast
+            } else {
+                lastEmptyTapDate = now
+                withAnimation(.easeOut(duration: 0.16)) {
+                    selection = nil
+                }
             }
             return
         }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        lastEmptyTapDate = .distantPast
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
             switch node.kind {
             case .capsule(let cap):
                 selection = .capsule(id: cap.id)
             case .entry(let entry):
-                selection = .entry(id: entry.id)
+                if selection == .entry(id: entry.id) {
+                    selection = nil
+                } else {
+                    selection = .entry(id: entry.id)
+                }
             case .repo(let payload):
                 selection = .repo(repoName: payload.repo, capsuleIDs: payload.capsuleIDs)
             case .tool:
@@ -895,48 +1138,39 @@ struct MemoryNeuralGraphView: View {
         }
     }
 
-    private func canvasDragGesture(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 3)
-            .onChanged { value in
-                if draggedNodeID == nil && dragBaseOffset == nil {
-                    if let hitID = hitTestNode(at: value.startLocation, size: size) {
-                        draggedNodeID = hitID
-                        physicsActive = true
-                    } else {
-                        dragBaseOffset = panOffset
-                    }
-                }
-                if let activeID = draggedNodeID, let idx = graph.nodeIndexByID[activeID] {
-                    let gp = graphPoint(for: value.location, in: size)
-                    graph.nodes[idx].position = gp
-                    graph.nodes[idx].velocity = .zero
-                    if !physicsActive { physicsActive = true }
-                } else if let base = dragBaseOffset {
-                    panOffset = CGSize(
-                        width: base.width + value.translation.width,
-                        height: base.height + value.translation.height
-                    )
-                }
-            }
-            .onEnded { _ in
-                draggedNodeID = nil
-                dragBaseOffset = nil
-            }
+    private func clampedBubbleOrigin(
+        for pt: CGPoint,
+        bubbleSize: CGSize,
+        in canvasSize: CGSize
+    ) -> CGPoint {
+        let margin: CGFloat = 14
+        let offset: CGFloat = 16
+        var x = pt.x + offset
+        if x + bubbleSize.width + margin > canvasSize.width {
+            x = pt.x - bubbleSize.width - offset
+        }
+        x = max(margin, min(canvasSize.width - bubbleSize.width - margin, x))
+
+        var y = pt.y - bubbleSize.height * 0.42
+        let bottomReserved: CGFloat = 62
+        y = max(margin, min(canvasSize.height - bubbleSize.height - bottomReserved, y))
+        return CGPoint(x: x, y: y)
     }
 
     // MARK: - Canvas Drawing
 
     private func drawDotGrid(context: inout GraphicsContext, size: CGSize) {
-        let spacing = max(16, 26 * zoomScale)
+        let rawSpacing = 28 * zoomScale
+        let spacing = rawSpacing < 14 ? rawSpacing * 2 : (rawSpacing > 64 ? rawSpacing * 0.5 : rawSpacing)
         let originX = (size.width * 0.5 + panOffset.width).truncatingRemainder(dividingBy: spacing)
         let originY = (size.height * 0.5 + panOffset.height).truncatingRemainder(dividingBy: spacing)
-        let dotColor = DS.Palette.border.opacity(0.6)
+        let dotColor = DS.Palette.border.opacity(0.55)
         var path = Path()
         var x = originX < 0 ? originX + spacing : originX
         while x < size.width {
             var y = originY < 0 ? originY + spacing : originY
             while y < size.height {
-                path.addEllipse(in: CGRect(x: x - 0.85, y: y - 0.85, width: 1.7, height: 1.7))
+                path.addEllipse(in: CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5))
                 y += spacing
             }
             x += spacing
@@ -966,24 +1200,13 @@ struct MemoryNeuralGraphView: View {
                 || activeSearch.contains(edge.sourceID)
                 || activeSearch.contains(edge.targetID)
 
-            let baseAlpha: Double = {
-                if focus != nil && !isFocusedEdge { return 0.14 }
-                if isSearching && !matchesSearch && focus == nil { return 0.16 }
-                switch edge.kind {
-                case .hubToCapsule: return 0.30
-                case .capsuleToEntry, .hubToEntry: return isFocusedEdge && focus != nil ? 0.72 : 0.42
-                case .capsuleToRepo: return isFocusedEdge && focus != nil ? 0.78 : 0.45
-                case .capsuleToTool: return isFocusedEdge && focus != nil ? 0.65 : 0.34
-                }
-            }()
-
             let strokeColor: Color = {
                 switch edge.kind {
                 case .hubToCapsule:
                     return DS.Palette.border
                 case .capsuleToEntry, .hubToEntry:
                     if case .entry(let e) = target.kind {
-                        return e.bucket == .decisions ? DS.Palette.accent : Self.tealColor
+                        return entryBucketColor(e.bucket)
                     }
                     return DS.Palette.accent
                 case .capsuleToRepo:
@@ -997,27 +1220,56 @@ struct MemoryNeuralGraphView: View {
             bezier.move(to: p1)
             bezier.addQuadCurve(to: p2, control: control)
 
-            let lineWidth: CGFloat = (focus != nil && isFocusedEdge) ? 1.55 : (edge.kind == .hubToCapsule ? 0.9 : 1.05)
-            if edge.kind == .hubToCapsule {
+            let isDimmed = (focus != nil && !isFocusedEdge) || (isSearching && !matchesSearch && focus == nil)
+            let lineWidth: CGFloat = {
+                if focus != nil && isFocusedEdge { return edge.isBridge ? 1.65 : 1.35 }
+                if edge.isBridge { return 1.15 }
+                if edge.kind == .capsuleToEntry || edge.kind == .hubToEntry { return 0.78 }
+                return 0.95
+            }()
+
+            if isDimmed {
                 context.stroke(
                     bezier,
-                    with: .color(strokeColor.opacity(baseAlpha)),
-                    style: StrokeStyle(lineWidth: lineWidth, dash: [4, 4])
+                    with: .color(strokeColor.opacity(0.09)),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+            } else if edge.kind == .capsuleToEntry || edge.kind == .hubToEntry {
+                // Organic synaptic gradient: soft fade near capsule core, crisper near tip
+                let startAlpha = (focus != nil && isFocusedEdge) ? 0.55 : (edge.isBridge ? 0.42 : 0.16)
+                let endAlpha = (focus != nil && isFocusedEdge) ? 0.85 : (edge.isBridge ? 0.62 : 0.36)
+                let gradient = Gradient(colors: [
+                    strokeColor.opacity(startAlpha),
+                    strokeColor.opacity(endAlpha)
+                ])
+                context.stroke(
+                    bezier,
+                    with: .linearGradient(gradient, startPoint: p1, endPoint: p2),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
             } else {
+                let alpha: Double = {
+                    if focus != nil && isFocusedEdge { return 0.72 }
+                    if edge.isBridge { return 0.56 }
+                    switch edge.kind {
+                    case .capsuleToRepo: return 0.38
+                    case .capsuleToTool: return 0.28
+                    default: return 0.24
+                    }
+                }()
                 context.stroke(
                     bezier,
-                    with: .color(strokeColor.opacity(baseAlpha)),
+                    with: .color(strokeColor.opacity(alpha)),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
             }
 
             // Subtle synaptic signal dot gliding along active cruise / sync edges
-            if pulseActive && (source.isCruising || Date() < lastSyncPulseUntil) && edge.kind != .hubToCapsule {
+            if pulseActive && !isDimmed && (source.isCruising || Date() < lastSyncPulseUntil) && edge.kind != .hubToCapsule {
                 let speed = source.isCruising ? 0.55 : 0.75
                 let phase = (time * speed + Double(edgeIdx) * 0.19).truncatingRemainder(dividingBy: 1.0)
                 let pt = quadBezierPoint(p1: p1, control: control, p2: p2, t: CGFloat(phase))
-                let dotRect = CGRect(x: pt.x - 2.3, y: pt.y - 2.3, width: 4.6, height: 4.6)
+                let dotRect = CGRect(x: pt.x - 1.9, y: pt.y - 1.9, width: 3.8, height: 3.8)
                 context.fill(Path(ellipseIn: dotRect), with: .color(strokeColor.opacity(0.85)))
             }
         }
@@ -1033,8 +1285,8 @@ struct MemoryNeuralGraphView: View {
         let ordered = graph.nodes.sorted { lhs, rhs in
             let rank: (NeuralGraphNode) -> Int = { n in
                 switch n.kind {
-                case .tool: return 0
-                case .entry: return 1
+                case .entry: return 0
+                case .tool: return 1
                 case .repo: return 2
                 case .globalHub: return 3
                 case .capsule: return 4
@@ -1043,19 +1295,23 @@ struct MemoryNeuralGraphView: View {
             return rank(lhs) < rank(rhs)
         }
 
+        // Track label rects to prevent any overlapping text clutter
+        var placedLabels: [CGRect] = []
+
+        // First pass: draw all node shapes
         for node in ordered {
             let pt = screenPoint(for: node.position, in: size)
-            let r = node.baseRadius * min(1.35, max(0.75, zoomScale))
+            let r = visualRadius(for: node)
             let isSelected = (node.id == selectedID)
             let isHovered = (node.id == hoveredNodeID)
             let isMatch = activeSearch.contains(node.id)
 
             let alpha: Double = {
                 if let focus {
-                    return focus.contains(node.id) ? 1.0 : 0.20
+                    return focus.contains(node.id) ? 1.0 : 0.18
                 }
                 if isSearching {
-                    return isMatch ? 1.0 : 0.22
+                    return isMatch ? 1.0 : 0.20
                 }
                 return 1.0
             }()
@@ -1077,7 +1333,7 @@ struct MemoryNeuralGraphView: View {
                     time: time
                 )
             case .globalHub:
-                drawGlobalHubNode(context: &nodeContext, node: node, at: pt, radius: r, isHovered: isHovered)
+                drawGlobalHubNode(context: &nodeContext, at: pt, radius: r, isHovered: isHovered)
             case .entry(let entry):
                 drawEntryNode(
                     context: &nodeContext,
@@ -1110,6 +1366,119 @@ struct MemoryNeuralGraphView: View {
                 )
             }
         }
+
+        // Second pass: semantic zoom (LOD) labels with collision avoidance
+        // Priority: hovered/selected > capsules > repos > tools (>115%) > entries (>195%)
+        let labelOrder = graph.nodes.sorted { lhs, rhs in
+            let prio: (NeuralGraphNode) -> Int = { n in
+                if n.id == hoveredNodeID || n.id == selectedID { return 0 }
+                switch n.kind {
+                case .capsule: return 1
+                case .globalHub: return 2
+                case .repo: return 3
+                case .tool: return 4
+                case .entry: return 5
+                }
+            }
+            return prio(lhs) < prio(rhs)
+        }
+
+        for node in labelOrder {
+            let isPriority = (node.id == hoveredNodeID || node.id == selectedID || activeSearch.contains(node.id))
+            let pt = screenPoint(for: node.position, in: size)
+            let r = visualRadius(for: node)
+
+            let alpha: Double = {
+                if let focus {
+                    return focus.contains(node.id) ? 1.0 : 0.14
+                }
+                if isSearching {
+                    return activeSearch.contains(node.id) ? 1.0 : 0.16
+                }
+                return 1.0
+            }()
+
+            var labelContext = context
+            labelContext.opacity = alpha
+
+            switch node.kind {
+            case .capsule(let cap):
+                let rect = estimatedLabelRect(text: cap.name, centerX: pt.x, centerY: pt.y + r + 11, fontSize: 11)
+                placedLabels.append(rect)
+                let titleText = Text(cap.name)
+                    .font(SwiftUI.Font.system(size: 11, weight: .medium))
+                    .foregroundStyle(DS.Palette.textPrimary)
+                labelContext.draw(titleText, at: CGPoint(x: pt.x, y: pt.y + r + 11), anchor: .center)
+
+            case .globalHub:
+                let rect = estimatedLabelRect(text: node.label, centerX: pt.x, centerY: pt.y + r + 10, fontSize: 9.5)
+                if isPriority || !collides(rect, with: placedLabels) {
+                    placedLabels.append(rect)
+                    let label = Text(node.label)
+                        .font(SwiftUI.Font.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    labelContext.draw(label, at: CGPoint(x: pt.x, y: pt.y + r + 10), anchor: .center)
+                }
+
+            case .repo(let payload):
+                guard isPriority || zoomScale >= 0.72 else { continue }
+                let labelY = pt.y + r + 11.5
+                let display = (zoomScale >= 1.30 && payload.factsStatus?.exists == true)
+                    ? "\(payload.repo) · \(payload.factsStatus?.lineCount ?? 0)L"
+                    : payload.repo
+                let rect = estimatedLabelRect(text: display, centerX: pt.x, centerY: labelY, fontSize: 9)
+                if isPriority || !collides(rect, with: placedLabels) {
+                    placedLabels.append(rect)
+                    let label = Text(display)
+                        .font(SwiftUI.Font.system(size: 9, weight: isPriority ? .semibold : .medium, design: .monospaced))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    labelContext.draw(label, at: CGPoint(x: pt.x, y: labelY), anchor: .center)
+                }
+
+            case .tool(let payload):
+                guard isPriority || zoomScale >= 1.15 else { continue }
+                let short = String(payload.name.prefix(14))
+                let labelY = pt.y + r + 9
+                let rect = estimatedLabelRect(text: short, centerX: pt.x, centerY: labelY, fontSize: 8.5)
+                if isPriority || !collides(rect, with: placedLabels) {
+                    placedLabels.append(rect)
+                    let label = Text(short)
+                        .font(SwiftUI.Font.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                    labelContext.draw(label, at: CGPoint(x: pt.x, y: labelY), anchor: .center)
+                }
+
+            case .entry(let entry):
+                // Semantic zoom: reveal concise memory snippets when zoomed in >= 195%
+                guard zoomScale >= 1.95 || activeSearch.contains(node.id) else { continue }
+                let short = String(entry.text.prefix(16)) + (entry.text.count > 16 ? "…" : "")
+                let labelY = pt.y + r + 8.5
+                let rect = estimatedLabelRect(text: short, centerX: pt.x, centerY: labelY, fontSize: 8.5)
+                if !collides(rect, with: placedLabels) {
+                    placedLabels.append(rect)
+                    let label = Text(short)
+                        .font(SwiftUI.Font.system(size: 8.5))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    labelContext.draw(label, at: CGPoint(x: pt.x, y: labelY), anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func estimatedLabelRect(text: String, centerX: CGFloat, centerY: CGFloat, fontSize: CGFloat) -> CGRect {
+        // Approximate CJK & ASCII width generously to prevent overlap
+        let width = text.reduce(CGFloat(0)) { acc, ch in
+            acc + (ch.isASCII ? fontSize * 0.62 : fontSize * 1.08)
+        } + 8
+        let height = fontSize + 5
+        return CGRect(x: centerX - width * 0.5, y: centerY - height * 0.5, width: width, height: height)
+    }
+
+    private func collides(_ rect: CGRect, with existing: [CGRect]) -> Bool {
+        for other in existing where rect.intersects(other) {
+            return true
+        }
+        return false
     }
 
     private func drawCapsuleNode(
@@ -1140,7 +1509,7 @@ struct MemoryNeuralGraphView: View {
         // Soft breathing halo scaled by useCount
         let haloR = r + (isSelected || isHovered ? 9 : 6)
         let haloRect = CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2)
-        context.fill(Path(ellipseIn: haloRect), with: .color(accent.opacity(isSelected ? 0.20 : 0.09)))
+        context.fill(Path(ellipseIn: haloRect), with: .color(accent.opacity(isSelected ? 0.20 : 0.08)))
 
         // Auto capsule dashed outer ring
         if capsule.origin == .auto {
@@ -1156,22 +1525,16 @@ struct MemoryNeuralGraphView: View {
         // Core disc
         let coreRect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
         context.fill(Path(ellipseIn: coreRect), with: .color(DS.Palette.surface))
-        context.fill(Path(ellipseIn: coreRect), with: .color(accent.opacity(isSelected ? 0.22 : 0.12)))
+        context.fill(Path(ellipseIn: coreRect), with: .color(accent.opacity(isSelected ? 0.22 : 0.11)))
         context.stroke(
             Path(ellipseIn: coreRect),
             with: .color(isSelected || isSearchMatch ? accent : accent.opacity(isHovered ? 0.9 : 0.58)),
-            lineWidth: isSelected || isSearchMatch ? 2.2 : 1.4
+            lineWidth: isSelected || isSearchMatch ? 2.1 : 1.35
         )
 
         if let symbol = context.resolveSymbol(id: "capsule-icon:\(capsule.id)") {
             context.draw(symbol, at: pt)
         }
-
-        // Capsule name + useCount badge below
-        let titleText = Text(capsule.name)
-            .font(SwiftUI.Font.system(size: 11, weight: .medium))
-            .foregroundStyle(DS.Palette.textPrimary)
-        context.draw(titleText, at: CGPoint(x: pt.x, y: pt.y + r + 11), anchor: .center)
 
         if capsule.useCount > 0 {
             let badgeText = Text("\(capsule.useCount)")
@@ -1188,7 +1551,6 @@ struct MemoryNeuralGraphView: View {
 
     private func drawGlobalHubNode(
         context: inout GraphicsContext,
-        node: NeuralGraphNode,
         at pt: CGPoint,
         radius r: CGFloat,
         isHovered: Bool
@@ -1198,15 +1560,11 @@ struct MemoryNeuralGraphView: View {
         context.stroke(
             Path(ellipseIn: rect),
             with: .color(isHovered ? DS.Palette.accent : DS.Palette.border),
-            lineWidth: isHovered ? 1.5 : 1.1
+            lineWidth: isHovered ? 1.5 : 1.0
         )
         if let symbol = context.resolveSymbol(id: "hub-icon:global") {
             context.draw(symbol, at: pt)
         }
-        let label = Text("Global")
-            .font(SwiftUI.Font.system(size: 9.5, weight: .medium, design: .monospaced))
-            .foregroundStyle(DS.Palette.textSecondary)
-        context.draw(label, at: CGPoint(x: pt.x, y: pt.y + r + 9), anchor: .center)
     }
 
     private func drawEntryNode(
@@ -1218,16 +1576,17 @@ struct MemoryNeuralGraphView: View {
         isHovered: Bool,
         isSearchMatch: Bool
     ) {
-        let color = entry.bucket == .decisions ? DS.Palette.accent : Self.tealColor
+        let color = entryBucketColor(entry.bucket)
+        let activeR = (isSelected || isHovered) ? r + 1.5 : r
         if isSelected || isHovered || isSearchMatch {
-            let haloR = r + 4.5
+            let haloR = activeR + 4.5
             let halo = CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2)
             context.fill(Path(ellipseIn: halo), with: .color(color.opacity(0.24)))
         }
-        let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
-        context.fill(Path(ellipseIn: rect), with: .color(color.opacity(isSelected || isHovered ? 0.95 : 0.78)))
+        let rect = CGRect(x: pt.x - activeR, y: pt.y - activeR, width: activeR * 2, height: activeR * 2)
+        context.fill(Path(ellipseIn: rect), with: .color(color.opacity(isSelected || isHovered ? 0.96 : 0.78)))
         if isSelected || isSearchMatch {
-            context.stroke(Path(ellipseIn: rect), with: .color(DS.Palette.textPrimary), lineWidth: 1.2)
+            context.stroke(Path(ellipseIn: rect), with: .color(DS.Palette.surface), lineWidth: 1.2)
         }
     }
 
@@ -1242,9 +1601,8 @@ struct MemoryNeuralGraphView: View {
     ) {
         let hasFacts = payload.factsStatus?.exists == true
         let ringColor = hasFacts ? DS.Palette.success : DS.Palette.unknown
-        let outerR = r + 3.5
+        let outerR = r + 3.2
 
-        // FACTS.md freshness arc around repo anchor
         var arc = Path()
         if hasFacts {
             let ratio = min(1.0, max(0.25, Double(payload.factsStatus?.lineCount ?? 30) / 60.0))
@@ -1255,10 +1613,10 @@ struct MemoryNeuralGraphView: View {
                 endAngle: .degrees(-90 + 360 * ratio),
                 clockwise: false
             )
-            context.stroke(arc, with: .color(DS.Palette.success.opacity(0.85)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+            context.stroke(arc, with: .color(DS.Palette.success.opacity(0.85)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
         } else {
             arc.addEllipse(in: CGRect(x: pt.x - outerR, y: pt.y - outerR, width: outerR * 2, height: outerR * 2))
-            context.stroke(arc, with: .color(DS.Palette.unknown.opacity(0.55)), style: StrokeStyle(lineWidth: 1.1, dash: [2.5, 2.5]))
+            context.stroke(arc, with: .color(DS.Palette.unknown.opacity(0.50)), style: StrokeStyle(lineWidth: 1.0, dash: [2.5, 2.5]))
         }
 
         let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
@@ -1266,14 +1624,9 @@ struct MemoryNeuralGraphView: View {
         context.fill(Path(ellipseIn: rect), with: .color(ringColor.opacity(0.14)))
         context.stroke(
             Path(ellipseIn: rect),
-            with: .color(isSelected || isSearchMatch ? ringColor : ringColor.opacity(isHovered ? 0.9 : 0.6)),
-            lineWidth: isSelected ? 1.8 : 1.1
+            with: .color(isSelected || isSearchMatch ? ringColor : ringColor.opacity(isHovered ? 0.9 : 0.58)),
+            lineWidth: isSelected ? 1.8 : 1.05
         )
-
-        let label = Text(payload.repo)
-            .font(SwiftUI.Font.system(size: 9, weight: isSelected || isHovered ? .semibold : .medium, design: .monospaced))
-            .foregroundStyle(DS.Palette.textSecondary)
-        context.draw(label, at: CGPoint(x: pt.x, y: pt.y + outerR + 8), anchor: .center)
     }
 
     private func drawToolNode(
@@ -1288,14 +1641,12 @@ struct MemoryNeuralGraphView: View {
         let color = payload.toolKind == .mcp ? DS.Palette.textSecondary : DS.Palette.synthetic
         var shape = Path()
         if payload.toolKind == .mcp {
-            // Diamond drawn directly via Path points (never .rotationEffect on Canvas)
             shape.move(to: CGPoint(x: pt.x, y: pt.y - r))
             shape.addLine(to: CGPoint(x: pt.x + r, y: pt.y))
             shape.addLine(to: CGPoint(x: pt.x, y: pt.y + r))
             shape.addLine(to: CGPoint(x: pt.x - r, y: pt.y))
             shape.closeSubpath()
         } else {
-            // Micro hexagon for Skills
             for step in 0..<6 {
                 let a = Double(step) * Double.pi / 3.0 - Double.pi / 6.0
                 let p = CGPoint(x: pt.x + cos(a) * r, y: pt.y + sin(a) * r)
@@ -1304,23 +1655,19 @@ struct MemoryNeuralGraphView: View {
             shape.closeSubpath()
         }
         context.fill(shape, with: .color(DS.Palette.surface))
-        context.fill(shape, with: .color(color.opacity(isSelected || isHovered || isSearchMatch ? 0.30 : 0.14)))
+        context.fill(shape, with: .color(color.opacity(isSelected || isHovered || isSearchMatch ? 0.28 : 0.14)))
         context.stroke(
             shape,
-            with: .color(isSelected || isSearchMatch ? DS.Palette.accent : color.opacity(0.75)),
-            lineWidth: isSelected || isSearchMatch ? 1.6 : 1.0
+            with: .color(isSelected || isSearchMatch ? DS.Palette.accent : color.opacity(0.72)),
+            lineWidth: isSelected || isSearchMatch ? 1.5 : 0.95
         )
-
-        if isHovered || isSelected || isSearchMatch || zoomScale >= 1.15 {
-            let short = String(payload.name.prefix(14))
-            let label = Text(short)
-                .font(SwiftUI.Font.system(size: 8.5, design: .monospaced))
-                .foregroundStyle(DS.Palette.textTertiary)
-            context.draw(label, at: CGPoint(x: pt.x, y: pt.y + r + 8), anchor: .center)
-        }
     }
 
-    // MARK: - Bezier Helpers & Colors
+    // MARK: - Bezier Helpers & Unified Colors
+
+    private func entryBucketColor(_ bucket: MemoryBucket) -> Color {
+        bucket == .decisions ? DS.Palette.accent : DS.Palette.synthetic
+    }
 
     private func bezierControlPoint(p1: CGPoint, p2: CGPoint, seed: String) -> CGPoint {
         let mid = CGPoint(x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5)
@@ -1328,7 +1675,7 @@ struct MemoryNeuralGraphView: View {
         let dy = p2.y - p1.y
         let len = max(1, hypot(dx, dy))
         let sign: CGFloat = (seed.utf8.reduce(0) { $0 &+ Int($1) } % 2 == 0) ? 1 : -1
-        let bow = min(22.0, len * 0.10) * sign
+        let bow = min(20.0, len * 0.09) * sign
         return CGPoint(x: mid.x + (-dy / len) * bow, y: mid.y + (dx / len) * bow)
     }
 
@@ -1387,7 +1734,7 @@ struct MemoryNeuralGraphView: View {
         switch node.kind {
         case .capsule(let cap): return capsuleAccentColor(for: cap)
         case .globalHub: return DS.Palette.textSecondary
-        case .entry(let entry): return entry.bucket == .decisions ? DS.Palette.accent : Self.tealColor
+        case .entry(let entry): return entryBucketColor(entry.bucket)
         case .repo(let p): return p.factsStatus?.exists == true ? DS.Palette.success : DS.Palette.unknown
         case .tool(let p): return p.toolKind == .mcp ? DS.Palette.textSecondary : DS.Palette.synthetic
         }
@@ -1398,6 +1745,7 @@ struct MemoryNeuralGraphView: View {
             layerToggleChip(title: "仓库", dot: DS.Palette.success, isOn: $showRepos)
             layerToggleChip(title: "工具", dot: DS.Palette.synthetic, isOn: $showTools)
             layerToggleChip(title: "记忆条", dot: DS.Palette.accent, isOn: $showEntries)
+            layerToggleChip(title: "通用", dot: DS.Palette.textTertiary, isOn: $showGlobal)
         }
         .padding(4)
         .background(.ultraThinMaterial, in: Capsule())
@@ -1453,7 +1801,7 @@ struct MemoryNeuralGraphView: View {
 
             Button {
                 withAnimation(.easeOut(duration: 0.15)) {
-                    zoomScale = max(0.45, zoomScale - 0.18)
+                    zoomScale = max(Self.minZoom, zoomScale / 1.25)
                 }
             } label: {
                 Image(systemName: "minus")
@@ -1468,11 +1816,11 @@ struct MemoryNeuralGraphView: View {
                 .font(DS.Font.mono(9.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(DS.Palette.textSecondary)
-                .frame(minWidth: 34)
+                .frame(minWidth: 36)
 
             Button {
                 withAnimation(.easeOut(duration: 0.15)) {
-                    zoomScale = min(2.4, zoomScale + 0.18)
+                    zoomScale = min(Self.maxZoom, zoomScale * 1.25)
                 }
             } label: {
                 Image(systemName: "plus")
@@ -1484,10 +1832,7 @@ struct MemoryNeuralGraphView: View {
             .focusable(false)
 
             Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    panOffset = .zero
-                    zoomScale = 1.0
-                }
+                fitToViewport(size: canvasSize, animated: true)
             } label: {
                 Image(systemName: "scope")
                     .font(.system(size: 10.5, weight: .medium))
@@ -1496,7 +1841,7 @@ struct MemoryNeuralGraphView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .help("居中复位")
+            .help("适配全图")
         }
         .padding(4)
         .background(.ultraThinMaterial, in: Capsule())
@@ -1504,10 +1849,167 @@ struct MemoryNeuralGraphView: View {
     }
 }
 
-// MARK: - Scroll-Wheel Zoom Event Catcher
+// MARK: - In-Place Floating Memory Bubble Card
+
+private struct MemoryEntryBubbleCard: View {
+    let entry: MemoryEntryItem
+    let onEdit: ((MemoryEntryItem, String) async -> Bool)?
+    let onDelete: ((MemoryEntryItem) async -> Void)?
+    let onOpenTask: ((String) -> Void)?
+    let onCopy: ((String, String) -> Void)?
+    let onClose: () -> Void
+
+    @State private var isEditing = false
+    @State private var draftText = ""
+    @State private var isSaving = false
+
+    private var bucketColor: Color {
+        entry.bucket == .decisions ? DS.Palette.accent : DS.Palette.synthetic
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(bucketColor)
+                    .frame(width: 6.5, height: 6.5)
+                Text(entry.bucket.title)
+                    .font(DS.Font.mono(9.5, weight: .semibold))
+                    .foregroundStyle(bucketColor)
+                Text(entry.scopeLabel)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                Spacer(minLength: 4)
+                Text("\(entry.host) · \(entry.shortDay)")
+                    .font(DS.Font.mono(9))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            }
+
+            if isEditing {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("编辑记忆内容…", text: $draftText, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .lineLimit(2...5)
+                        .padding(7)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("取消") {
+                            isEditing = false
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+
+                        Button(isSaving ? "保存中…" : "保存") {
+                            guard !isSaving else { return }
+                            isSaving = true
+                            let text = draftText
+                            Task {
+                                let ok = await onEdit?(entry, text) ?? false
+                                await MainActor.run {
+                                    isSaving = false
+                                    if ok { isEditing = false }
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.metaEmphasis)
+                        .foregroundStyle(DS.Palette.accent)
+                        .disabled(isSaving || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            } else {
+                ScrollView {
+                    Text(entry.text)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 92)
+
+                HStack(spacing: 10) {
+                    if onEdit != nil {
+                        bubbleAction(title: "编辑", icon: "pencil") {
+                            draftText = entry.text
+                            isEditing = true
+                        }
+                    }
+                    if let onCopy {
+                        bubbleAction(title: "复制", icon: "doc.on.doc") {
+                            onCopy(entry.text, entry.id)
+                        }
+                    }
+                    if let taskRef = entry.taskRef, let onOpenTask {
+                        bubbleAction(title: "任务", icon: "arrow.up.right.square") {
+                            onOpenTask(taskRef)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let onDelete {
+                        Button {
+                            Task { await onDelete(entry) }
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 10))
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .help("删除记忆")
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(DS.Palette.border.opacity(0.95), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 6)
+        .onChange(of: entry.id) {
+            isEditing = false
+        }
+    }
+
+    private func bubbleAction(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .medium))
+                Text(title)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+            }
+            .foregroundStyle(DS.Palette.textSecondary)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+}
+
+// MARK: - Scroll-Wheel Zoom Event Catcher (Zero Hit-Test Interference)
 
 private struct ScrollWheelZoomCatcher: NSViewRepresentable {
-    let onScrollZoom: (CGFloat) -> Void
+    let onScrollZoom: (CGFloat, CGPoint) -> Void
 
     func makeNSView(context: Context) -> ScrollWheelNSView {
         let view = ScrollWheelNSView()
@@ -1520,8 +2022,15 @@ private struct ScrollWheelZoomCatcher: NSViewRepresentable {
     }
 
     final class ScrollWheelNSView: NSView {
-        var onScrollZoom: ((CGFloat) -> Void)?
+        var onScrollZoom: ((CGFloat, CGPoint) -> Void)?
         private var monitor: Any?
+
+        override var isFlipped: Bool { true }
+
+        // Never intercept clicks, drags, or hover events meant for the SwiftUI Canvas
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
@@ -1542,7 +2051,8 @@ private struct ScrollWheelZoomCatcher: NSViewRepresentable {
                     guard self.bounds.contains(localPt) else { return event }
                     let delta = event.scrollingDeltaY
                     if abs(delta) > 0.01 {
-                        self.onScrollZoom?(event.hasPreciseScrollingDeltas ? delta * 0.45 : delta * 3.0)
+                        let scaledDelta = event.hasPreciseScrollingDeltas ? delta * 0.45 : delta * 3.0
+                        self.onScrollZoom?(scaledDelta, localPt)
                     }
                     return event
                 }

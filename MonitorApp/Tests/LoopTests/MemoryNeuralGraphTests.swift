@@ -103,6 +103,10 @@ final class MemoryNeuralGraphTests: XCTestCase {
             showEntries: true
         )
 
+        // Default graph omits central Global hub so capsules take center stage
+        XCTAssertNil(model.node(for: MemoryNeuralGraphModel.globalHubID))
+        XCTAssertNil(model.node(for: "entry:e_global"))
+
         // Verify capsule hubs & cruise/proposal state
         let stratNode = model.node(for: "capsule:strategy-dev")
         let loopNode = model.node(for: "capsule:loop-dev")
@@ -113,12 +117,37 @@ final class MemoryNeuralGraphTests: XCTestCase {
         XCTAssertTrue(loopNode?.isCruising ?? false)
         XCTAssertGreaterThan(stratNode?.baseRadius ?? 0, loopNode?.baseRadius ?? 0)
 
+        // Verify entry synaptic dots stay compact (< 4pt base radius)
+        let loopEntry = model.node(for: "entry:e_loop")
+        XCTAssertNotNil(loopEntry)
+        XCTAssertLessThan(loopEntry?.baseRadius ?? 10, 4.0)
+
         // Verify cross-capsule bridging entry links to BOTH strategy-dev and loop-dev
         let bridgeNeighbors = model.neighbors(of: "entry:e_bridge")
         XCTAssertEqual(bridgeNeighbors, Set(["capsule:strategy-dev", "capsule:loop-dev"]))
 
-        // Verify global entry links to Global Hub
-        XCTAssertEqual(model.neighbors(of: "entry:e_global"), Set([MemoryNeuralGraphModel.globalHubID]))
+        // Verify optional showGlobal: true brings back peripheral Global hub & entries
+        let withGlobal = MemoryNeuralGraphModel.build(
+            capsules: [capA, capB],
+            entries: entries,
+            showGlobal: true
+        )
+        XCTAssertNotNil(withGlobal.node(for: MemoryNeuralGraphModel.globalHubID))
+        XCTAssertEqual(withGlobal.neighbors(of: "entry:e_global"), Set([MemoryNeuralGraphModel.globalHubID]))
+
+        // Verify pinned/dragged capsule stays firmly at its user-placed coordinates
+        var mutableModel = model
+        let customSpot = CGPoint(x: 320, y: -180)
+        mutableModel.pinNode(id: "capsule:strategy-dev", at: customSpot)
+        for _ in 0..<25 {
+            _ = mutableModel.stepPhysics(pinnedNodeID: nil)
+        }
+        let afterPos = mutableModel.node(for: "capsule:strategy-dev")?.position
+        XCTAssertEqual(afterPos?.x ?? 0, customSpot.x, accuracy: 0.01)
+        XCTAssertEqual(afterPos?.y ?? 0, customSpot.y, accuracy: 0.01)
+
+        // Verify 400% max zoom ceiling
+        XCTAssertEqual(MemoryNeuralGraphView.maxZoom, 4.0, accuracy: 0.001)
 
         // Verify Repo FACTS.md anchor nodes
         if case .repo(let orionRepo)? = model.node(for: "repo:orion")?.kind {
