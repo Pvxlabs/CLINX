@@ -1442,7 +1442,7 @@ pub fn consolidate_memory(
             Return ONLY a valid JSON object:\n\
             {\"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"极简简体中文结论（<= 100字）\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"superseded_or_duplicate_id\"], \"promote_to_global\": [{\"bucket\": \"decisions\", \"text\": \"极简简体中文跨项目铁律（<= 90字）\", \"replaces_ids\": [\"id\"]}], \"summary\": \"一句简短中文总结\"}\n\
             Rules:\n\
-            - Language & Style: ALWAYS write `merge[].text` and `promote_to_global[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English file paths, CLI commands, symbol/field names, error codes, and concrete numbers verbatim. Every entry currently written mostly in English MUST be rewritten into concise Simplified Chinese via `merge` (using `replaces_ids: [id]` even for a single entry) or merged with related entries.\n\
+            - Language & Style: ALWAYS write `merge[].text` and `promote_to_global[].text` in concise Simplified Chinese (简体中文, <= 100 chars), preserving exact English file paths, CLI commands, symbol/field names, error codes, and concrete numbers verbatim. MANDATORY: EVERY entry whose prose is in English (even if short, already concise, or standalone) MUST be rewritten into concise Simplified Chinese via `merge` (using `replaces_ids: [id]` for single-entry translation) or merged with related entries. Do NOT skip English entries.\n\
             - Only reference IDs that appear verbatim in the input.\n\
             - Only use `promote_to_global` for rare universal cross-project rules with ZERO repo/file/strategy specifics (usually []).\n\
             - When newer entries supersede older ones on the same topic, archive the older IDs or merge them into one crisp current truth.\n\
@@ -1450,9 +1450,9 @@ pub fn consolidate_memory(
             - Output valid JSON only."
         };
 
-        // Process sequentially in batches of 10 entries with 4096 max_tokens so reasoning models
-        // (deepseek-v4.1-flash) neither exhaust token budget nor trip gateway concurrency limits.
-        const CHUNK_SIZE: usize = 10;
+        // Process sequentially in batches of 6 entries with 4096 max_tokens so reasoning models
+        // (deepseek-v4.1-flash) reliably finish JSON output without truncating or timing out.
+        const CHUNK_SIZE: usize = 6;
         let mut combined = ConsolidationPlan::default();
         let mut summaries = Vec::new();
         for (chunk_idx, chunk) in entries.chunks(CHUNK_SIZE).enumerate() {
