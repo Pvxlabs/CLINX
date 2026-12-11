@@ -229,11 +229,7 @@ struct MonitorRootView: View {
             SidebarView(store: store, workspace: workspace)
                 .frame(width: DS.Metric.workspaceSidebarWidth,
                        height: max(0, proxy.size.height - DS.Metric.contentHeaderHeight - 12))
-                .background(RoundedRectangle(cornerRadius: 10).fill(DS.Palette.canvas))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
-                .shadow(color: .black.opacity(0.18), radius: 18, x: 6, y: 4)
+                .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
                 .padding(.top, DS.Metric.contentHeaderHeight + 6)
                 .padding(.leading, 6)
         }
@@ -252,11 +248,7 @@ struct MonitorRootView: View {
                     case .options: FilterPopover(store: store)
                     }
                 }
-                .background(DS.Palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(DS.Palette.border, lineWidth: borderWidth))
-                .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+                .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
                 .padding(.leading, popover == .archive ? 12 : 96)
                 .padding(.top, DS.Metric.contentHeaderHeight)
             }

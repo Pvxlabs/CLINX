@@ -160,7 +160,7 @@ struct InspectorView: View {
                 originDraft = turnMetaStore.geminiOrigin(for: threadID) ?? ""
                 diagnosticsOpen.toggle()
             }
-            .popover(isPresented: $diagnosticsOpen, arrowEdge: .bottom) {
+            .nativeFloatingPopover(isPresented: $diagnosticsOpen, preferredEdge: .minY) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         SectionLabel(title: "OVERVIEW")
@@ -200,7 +200,6 @@ struct InspectorView: View {
                 .padding(16)
                 .frame(width: 440)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(DS.Palette.surface)
             }
         }
         .padding(.horizontal, 20)

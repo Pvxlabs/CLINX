@@ -24,7 +24,7 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
     private let trailingControls: TrailingControls
 
     static var barHeight: CGFloat { 32 }
-    static var cornerRadius: CGFloat { 16 }
+    static var cornerRadius: CGFloat { DS.Glass.cornerRadius }
     static var maxExpandedListHeight: CGFloat { 360 }
 
     @State private var expanded = false
@@ -249,10 +249,6 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
         return .unknown
     }
 
-    private var panelShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             masterBar
@@ -285,9 +281,7 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(panelShape)
-        .glassEffect(.regular, in: panelShape)
-        .shadow(color: Color.black.opacity(expanded ? 0.14 : 0.05), radius: expanded ? 14 : 6, y: expanded ? 6 : 2)
+        .loopGlassSurface(cornerRadius: Self.cornerRadius, elevated: expanded)
         .alert("Stop job?",
                isPresented: Binding(get: { cancelTarget != nil },
                                     set: { if !$0 { cancelTarget = nil } }),

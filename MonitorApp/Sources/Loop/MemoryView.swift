@@ -879,9 +879,7 @@ struct MemoryView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 3)
+        .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
     }
 
     private func headerActionButton(

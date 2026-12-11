@@ -95,4 +95,16 @@ final class PromptMarkdownAndTitleTests: XCTestCase {
             360
         )
     }
+
+    func testUnifiedGlassSurfaceTokensMatchRuntimeModule() {
+        XCTAssertEqual(DS.Glass.cornerRadius, ManagedJobsPanelView<EmptyView>.cornerRadius)
+        XCTAssertEqual(DS.Glass.cornerRadius, 16)
+        XCTAssertEqual(DS.Glass.compactShadowOpacity, 0.05)
+        XCTAssertEqual(DS.Glass.compactShadowRadius, 6)
+        XCTAssertEqual(DS.Glass.compactShadowY, 2)
+        XCTAssertEqual(DS.Glass.elevatedShadowOpacity, 0.14)
+        XCTAssertEqual(DS.Glass.elevatedShadowRadius, 14)
+        XCTAssertEqual(DS.Glass.elevatedShadowY, 6)
+        XCTAssertGreaterThanOrEqual(DS.Glass.popoverShadowPadding, DS.Glass.elevatedShadowRadius + DS.Glass.elevatedShadowY)
+    }
 }

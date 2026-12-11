@@ -333,15 +333,7 @@ struct LinearSettingsModal<BodyContent: View, FooterLeading: View, FooterTrailin
         }
         .padding(20)
         .frame(width: width)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(DS.Palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(DS.Palette.border, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 3)
+        .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
     }
 }
 
@@ -362,7 +354,8 @@ extension LinearSettingsModal where FooterLeading == EmptyView {
     }
 }
 
-/// Flat grouped inner card inside a `LinearSettingsModal`, matching Linear's hairline field block.
+/// Flat grouped inner card inside a `LinearSettingsModal` — zero drop shadows,
+/// translucent glass-compatible fill with crisp 1px hairline border.
 struct LinearModalCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -371,12 +364,12 @@ struct LinearModalCard<Content: View>: View {
             content()
         }
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(DS.Palette.surface)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(DS.Palette.surface.opacity(0.55))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(DS.Palette.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 1)
         )
     }
 }
@@ -550,9 +543,9 @@ struct LinearPillButton: View {
         case .primary:
             return hovering ? DS.Palette.accent.opacity(0.9) : DS.Palette.accent
         case .secondary:
-            return hovering ? Color.primary.opacity(0.06) : DS.Palette.surface
+            return hovering ? Color.primary.opacity(0.09) : DS.Palette.surface.opacity(0.65)
         case .destructive:
-            return hovering ? DS.Palette.error.opacity(0.14) : DS.Palette.surface
+            return hovering ? DS.Palette.error.opacity(0.14) : DS.Palette.surface.opacity(0.65)
         }
     }
 
@@ -677,9 +670,9 @@ struct LinearInlineField: View {
             .padding(.horizontal, 10)
             .frame(width: width, height: height)
             .frame(maxWidth: width == nil ? .infinity : nil)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface.opacity(0.72)))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(focused ? DS.Palette.accent.opacity(0.75) : DS.Palette.border, lineWidth: 1))
+                .strokeBorder(focused ? DS.Palette.accent.opacity(0.75) : DS.Palette.border.opacity(0.8), lineWidth: 1))
     }
 }
 
@@ -780,9 +773,9 @@ struct LinearInlineSecureField: View {
         .padding(.horizontal, 10)
         .frame(width: width, height: height)
         .frame(maxWidth: width == nil ? .infinity : nil)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(DS.Palette.surface.opacity(0.72)))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .strokeBorder(focused ? DS.Palette.accent.opacity(0.75) : DS.Palette.border, lineWidth: 1))
+            .strokeBorder(focused ? DS.Palette.accent.opacity(0.75) : DS.Palette.border.opacity(0.8), lineWidth: 1))
         .clipped()
     }
 }
