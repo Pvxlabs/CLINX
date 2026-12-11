@@ -773,7 +773,7 @@ struct MemoryNeuralGraphView: View {
     }
 
     private var focusedNodeIDs: Set<String>? {
-        guard let target = hoveredNodeID ?? selection?.nodeID else { return nil }
+        guard let target = selection?.nodeID else { return nil }
         var set = graph.neighbors(of: target)
         set.insert(target)
         return set
@@ -1182,7 +1182,8 @@ struct MemoryNeuralGraphView: View {
         let focus = focusedNodeIDs
         let activeSearch = searchMatchedIDs
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hoveredOrSelected = hoveredNodeID ?? selection?.nodeID
+        let selectedCenter = selection?.nodeID
+        let hoveredCenter = hoveredNodeID
         let pulseActive = shouldAnimatePulse
 
         for (edgeIdx, edge) in graph.edges.enumerated() {
@@ -1192,10 +1193,15 @@ struct MemoryNeuralGraphView: View {
             let p2 = screenPoint(for: target.position, in: size)
             let control = bezierControlPoint(p1: p1, p2: p2, seed: edge.id)
 
-            let isFocusedEdge: Bool = {
-                guard let center = hoveredOrSelected else { return true }
+            let isSelectedEdge: Bool = {
+                guard let center = selectedCenter else { return true }
                 return edge.sourceID == center || edge.targetID == center
             }()
+            let isHoveredEdge: Bool = {
+                guard let hover = hoveredCenter else { return false }
+                return edge.sourceID == hover || edge.targetID == hover
+            }()
+            let isEmphasizedEdge = (focus != nil && isSelectedEdge) || isHoveredEdge
             let matchesSearch = !isSearching
                 || activeSearch.contains(edge.sourceID)
                 || activeSearch.contains(edge.targetID)
@@ -1220,15 +1226,15 @@ struct MemoryNeuralGraphView: View {
             bezier.move(to: p1)
             bezier.addQuadCurve(to: p2, control: control)
 
-            let isDimmed = (focus != nil && !isFocusedEdge) || (isSearching && !matchesSearch && focus == nil)
+            let isDimmed = (focus != nil && !isSelectedEdge) || (isSearching && !matchesSearch && focus == nil)
             let lineWidth: CGFloat = {
-                if focus != nil && isFocusedEdge { return edge.isBridge ? 1.65 : 1.35 }
+                if isEmphasizedEdge { return edge.isBridge ? 1.65 : 1.35 }
                 if edge.isBridge { return 1.15 }
                 if edge.kind == .capsuleToEntry || edge.kind == .hubToEntry { return 0.78 }
                 return 0.95
             }()
 
-            if isDimmed {
+            if isDimmed && !isHoveredEdge {
                 context.stroke(
                     bezier,
                     with: .color(strokeColor.opacity(0.09)),
@@ -1236,8 +1242,8 @@ struct MemoryNeuralGraphView: View {
                 )
             } else if edge.kind == .capsuleToEntry || edge.kind == .hubToEntry {
                 // Organic synaptic gradient: soft fade near capsule core, crisper near tip
-                let startAlpha = (focus != nil && isFocusedEdge) ? 0.55 : (edge.isBridge ? 0.42 : 0.16)
-                let endAlpha = (focus != nil && isFocusedEdge) ? 0.85 : (edge.isBridge ? 0.62 : 0.36)
+                let startAlpha = isEmphasizedEdge ? 0.50 : (edge.isBridge ? 0.42 : 0.16)
+                let endAlpha = isEmphasizedEdge ? 0.82 : (edge.isBridge ? 0.62 : 0.36)
                 let gradient = Gradient(colors: [
                     strokeColor.opacity(startAlpha),
                     strokeColor.opacity(endAlpha)
@@ -1249,7 +1255,7 @@ struct MemoryNeuralGraphView: View {
                 )
             } else {
                 let alpha: Double = {
-                    if focus != nil && isFocusedEdge { return 0.72 }
+                    if isEmphasizedEdge { return 0.72 }
                     if edge.isBridge { return 0.56 }
                     switch edge.kind {
                     case .capsuleToRepo: return 0.38
@@ -1493,13 +1499,14 @@ struct MemoryNeuralGraphView: View {
         time: TimeInterval
     ) {
         let accent = capsuleAccentColor(for: capsule)
+        let drawR = isHovered ? r * 1.09 : r
 
         // Concentric pulse ripples when cruising or holding pending cruise proposals
         if node.isCruising || node.pendingProposalCount > 0 {
             let period = node.isCruising ? 1.8 : 2.8
             for ringIdx in 0..<2 {
                 let p = ((time / period) + Double(ringIdx) * 0.5).truncatingRemainder(dividingBy: 1.0)
-                let ringR = r + CGFloat(p) * 24.0
+                let ringR = drawR + CGFloat(p) * 24.0
                 let ringAlpha = (1.0 - p) * (node.isCruising ? 0.40 : 0.24)
                 let ringRect = CGRect(x: pt.x - ringR, y: pt.y - ringR, width: ringR * 2, height: ringR * 2)
                 context.stroke(Path(ellipseIn: ringRect), with: .color(accent.opacity(ringAlpha)), lineWidth: 1.2)
@@ -1507,13 +1514,13 @@ struct MemoryNeuralGraphView: View {
         }
 
         // Soft breathing halo scaled by useCount
-        let haloR = r + (isSelected || isHovered ? 9 : 6)
+        let haloR = drawR + (isSelected || isHovered ? 10 : 6)
         let haloRect = CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2)
-        context.fill(Path(ellipseIn: haloRect), with: .color(accent.opacity(isSelected ? 0.20 : 0.08)))
+        context.fill(Path(ellipseIn: haloRect), with: .color(accent.opacity(isSelected ? 0.20 : (isHovered ? 0.15 : 0.08))))
 
         // Auto capsule dashed outer ring
         if capsule.origin == .auto {
-            let autoR = r + 4.5
+            let autoR = drawR + 4.5
             let autoRect = CGRect(x: pt.x - autoR, y: pt.y - autoR, width: autoR * 2, height: autoR * 2)
             context.stroke(
                 Path(ellipseIn: autoRect),
@@ -1523,13 +1530,13 @@ struct MemoryNeuralGraphView: View {
         }
 
         // Core disc
-        let coreRect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+        let coreRect = CGRect(x: pt.x - drawR, y: pt.y - drawR, width: drawR * 2, height: drawR * 2)
         context.fill(Path(ellipseIn: coreRect), with: .color(DS.Palette.surface))
-        context.fill(Path(ellipseIn: coreRect), with: .color(accent.opacity(isSelected ? 0.22 : 0.11)))
+        context.fill(Path(ellipseIn: coreRect), with: .color(accent.opacity(isSelected ? 0.22 : (isHovered ? 0.17 : 0.11))))
         context.stroke(
             Path(ellipseIn: coreRect),
-            with: .color(isSelected || isSearchMatch ? accent : accent.opacity(isHovered ? 0.9 : 0.58)),
-            lineWidth: isSelected || isSearchMatch ? 2.1 : 1.35
+            with: .color(isSelected || isSearchMatch || isHovered ? accent : accent.opacity(0.58)),
+            lineWidth: isSelected || isSearchMatch ? 2.1 : (isHovered ? 1.8 : 1.35)
         )
 
         if let symbol = context.resolveSymbol(id: "capsule-icon:\(capsule.id)") {
@@ -1540,8 +1547,8 @@ struct MemoryNeuralGraphView: View {
             let badgeText = Text("\(capsule.useCount)")
                 .font(SwiftUI.Font.system(size: 8.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(accent)
-            let bx = pt.x + r * 0.72
-            let by = pt.y - r * 0.72
+            let bx = pt.x + drawR * 0.72
+            let by = pt.y - drawR * 0.72
             let badgeRect = CGRect(x: bx - 9, y: by - 7.5, width: 18, height: 15)
             context.fill(Path(roundedRect: badgeRect, cornerRadius: 7.5), with: .color(DS.Palette.surface))
             context.stroke(Path(roundedRect: badgeRect, cornerRadius: 7.5), with: .color(accent.opacity(0.45)), lineWidth: 1)
@@ -1555,12 +1562,13 @@ struct MemoryNeuralGraphView: View {
         radius r: CGFloat,
         isHovered: Bool
     ) {
-        let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+        let drawR = isHovered ? r * 1.15 : r
+        let rect = CGRect(x: pt.x - drawR, y: pt.y - drawR, width: drawR * 2, height: drawR * 2)
         context.fill(Path(ellipseIn: rect), with: .color(DS.Palette.surfaceSecondary))
         context.stroke(
             Path(ellipseIn: rect),
             with: .color(isHovered ? DS.Palette.accent : DS.Palette.border),
-            lineWidth: isHovered ? 1.5 : 1.0
+            lineWidth: isHovered ? 1.6 : 1.0
         )
         if let symbol = context.resolveSymbol(id: "hub-icon:global") {
             context.draw(symbol, at: pt)
@@ -1577,16 +1585,20 @@ struct MemoryNeuralGraphView: View {
         isSearchMatch: Bool
     ) {
         let color = entryBucketColor(entry.bucket)
-        let activeR = (isSelected || isHovered) ? r + 1.5 : r
+        let activeR: CGFloat = {
+            if isHovered { return r * 1.65 + 1.4 }
+            if isSelected { return r * 1.45 + 1.0 }
+            return r
+        }()
         if isSelected || isHovered || isSearchMatch {
-            let haloR = activeR + 4.5
+            let haloR = activeR + (isHovered ? 5.5 : 4.5)
             let halo = CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2)
-            context.fill(Path(ellipseIn: halo), with: .color(color.opacity(0.24)))
+            context.fill(Path(ellipseIn: halo), with: .color(color.opacity(isHovered ? 0.28 : 0.22)))
         }
         let rect = CGRect(x: pt.x - activeR, y: pt.y - activeR, width: activeR * 2, height: activeR * 2)
-        context.fill(Path(ellipseIn: rect), with: .color(color.opacity(isSelected || isHovered ? 0.96 : 0.78)))
-        if isSelected || isSearchMatch {
-            context.stroke(Path(ellipseIn: rect), with: .color(DS.Palette.surface), lineWidth: 1.2)
+        context.fill(Path(ellipseIn: rect), with: .color(color.opacity(isSelected || isHovered ? 1.0 : 0.78)))
+        if isSelected || isHovered || isSearchMatch {
+            context.stroke(Path(ellipseIn: rect), with: .color(DS.Palette.surface), lineWidth: 1.3)
         }
     }
 
@@ -1601,7 +1613,8 @@ struct MemoryNeuralGraphView: View {
     ) {
         let hasFacts = payload.factsStatus?.exists == true
         let ringColor = hasFacts ? DS.Palette.success : DS.Palette.unknown
-        let outerR = r + 3.2
+        let drawR = isHovered ? r * 1.18 : r
+        let outerR = drawR + 3.2
 
         var arc = Path()
         if hasFacts {
@@ -1613,19 +1626,19 @@ struct MemoryNeuralGraphView: View {
                 endAngle: .degrees(-90 + 360 * ratio),
                 clockwise: false
             )
-            context.stroke(arc, with: .color(DS.Palette.success.opacity(0.85)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+            context.stroke(arc, with: .color(DS.Palette.success.opacity(isHovered ? 0.95 : 0.85)), style: StrokeStyle(lineWidth: isHovered ? 2.1 : 1.8, lineCap: .round))
         } else {
             arc.addEllipse(in: CGRect(x: pt.x - outerR, y: pt.y - outerR, width: outerR * 2, height: outerR * 2))
             context.stroke(arc, with: .color(DS.Palette.unknown.opacity(0.50)), style: StrokeStyle(lineWidth: 1.0, dash: [2.5, 2.5]))
         }
 
-        let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+        let rect = CGRect(x: pt.x - drawR, y: pt.y - drawR, width: drawR * 2, height: drawR * 2)
         context.fill(Path(ellipseIn: rect), with: .color(DS.Palette.surface))
-        context.fill(Path(ellipseIn: rect), with: .color(ringColor.opacity(0.14)))
+        context.fill(Path(ellipseIn: rect), with: .color(ringColor.opacity(isHovered ? 0.22 : 0.14)))
         context.stroke(
             Path(ellipseIn: rect),
-            with: .color(isSelected || isSearchMatch ? ringColor : ringColor.opacity(isHovered ? 0.9 : 0.58)),
-            lineWidth: isSelected ? 1.8 : 1.05
+            with: .color(isSelected || isSearchMatch || isHovered ? ringColor : ringColor.opacity(0.58)),
+            lineWidth: isSelected ? 1.8 : (isHovered ? 1.5 : 1.05)
         )
     }
 
@@ -1639,27 +1652,28 @@ struct MemoryNeuralGraphView: View {
         isSearchMatch: Bool
     ) {
         let color = payload.toolKind == .mcp ? DS.Palette.textSecondary : DS.Palette.synthetic
+        let drawR = isHovered ? r * 1.28 : r
         var shape = Path()
         if payload.toolKind == .mcp {
-            shape.move(to: CGPoint(x: pt.x, y: pt.y - r))
-            shape.addLine(to: CGPoint(x: pt.x + r, y: pt.y))
-            shape.addLine(to: CGPoint(x: pt.x, y: pt.y + r))
-            shape.addLine(to: CGPoint(x: pt.x - r, y: pt.y))
+            shape.move(to: CGPoint(x: pt.x, y: pt.y - drawR))
+            shape.addLine(to: CGPoint(x: pt.x + drawR, y: pt.y))
+            shape.addLine(to: CGPoint(x: pt.x, y: pt.y + drawR))
+            shape.addLine(to: CGPoint(x: pt.x - drawR, y: pt.y))
             shape.closeSubpath()
         } else {
             for step in 0..<6 {
                 let a = Double(step) * Double.pi / 3.0 - Double.pi / 6.0
-                let p = CGPoint(x: pt.x + cos(a) * r, y: pt.y + sin(a) * r)
+                let p = CGPoint(x: pt.x + cos(a) * drawR, y: pt.y + sin(a) * drawR)
                 if step == 0 { shape.move(to: p) } else { shape.addLine(to: p) }
             }
             shape.closeSubpath()
         }
         context.fill(shape, with: .color(DS.Palette.surface))
-        context.fill(shape, with: .color(color.opacity(isSelected || isHovered || isSearchMatch ? 0.28 : 0.14)))
+        context.fill(shape, with: .color(color.opacity(isSelected || isHovered || isSearchMatch ? 0.30 : 0.14)))
         context.stroke(
             shape,
-            with: .color(isSelected || isSearchMatch ? DS.Palette.accent : color.opacity(0.72)),
-            lineWidth: isSelected || isSearchMatch ? 1.5 : 0.95
+            with: .color(isSelected || isSearchMatch || isHovered ? DS.Palette.accent : color.opacity(0.72)),
+            lineWidth: isSelected || isSearchMatch ? 1.5 : (isHovered ? 1.35 : 0.95)
         )
     }
 
@@ -1876,14 +1890,8 @@ private struct MemoryEntryBubbleCard: View {
                 Text(entry.bucket.title)
                     .font(DS.Font.mono(9.5, weight: .semibold))
                     .foregroundStyle(bucketColor)
-                Text(entry.scopeLabel)
-                    .font(DS.Font.mono(9.5, weight: .medium))
-                    .foregroundStyle(DS.Palette.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(DS.Palette.surfaceSecondary))
                 Spacer(minLength: 4)
-                Text("\(entry.host) · \(entry.shortDay)")
+                Text(entry.shortDay)
                     .font(DS.Font.mono(9))
                     .monospacedDigit()
                     .foregroundStyle(DS.Palette.textTertiary)
@@ -1979,13 +1987,8 @@ private struct MemoryEntryBubbleCard: View {
                 }
             }
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(DS.Palette.border.opacity(0.95), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.12), radius: 14, x: 0, y: 6)
+        .padding(14)
+        .loopPopoverGlassSurface(cornerRadius: DS.Glass.cornerRadius)
         .onChange(of: entry.id) {
             isEditing = false
         }
