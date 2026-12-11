@@ -1432,6 +1432,12 @@
     "kernel/src/engine/mod.rs"
    ]
   },
+  "kernel/src/engine/dataprep.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
   "kernel/src/engine/agy_hooks.rs": {
    "role": "runtime",
    "dependencies": [
@@ -1556,6 +1562,7 @@
     "kernel/src/engine/capsules.rs",
     "kernel/src/engine/config.rs",
     "kernel/src/engine/cruise.rs",
+    "kernel/src/engine/dataprep.rs",
     "kernel/src/engine/exec_socket.rs",
     "kernel/src/engine/external/mod.rs",
     "kernel/src/engine/http.rs",

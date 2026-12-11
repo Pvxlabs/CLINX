@@ -6,7 +6,7 @@
 //! shares one server-side archive preference.
 
 use crate::engine::{
-    Result, Store, capsules, cruise, memory, model, projection,
+    Result, Store, capsules, cruise, dataprep, memory, model, projection,
     store::{ArchiveWrite, ArchivedTaskRow},
 };
 use serde_json::{Value, json};
@@ -53,6 +53,8 @@ fn write(store: &Store, args: &Value) -> Value {
         ("store", "cruise_config") => update_cruise_config(store, arguments),
         ("store", "cruise_run") => run_cruise(store, arguments),
         ("store", "cruise_decide") => decide_cruise(store, arguments),
+        ("store", "dataprep_run") => run_dataprep(store, arguments),
+        ("store", "dataprep_schedule") => update_dataprep_schedule(store, arguments),
         ("store", "upsert_capsule") => upsert_capsule(store, arguments),
         ("store", "delete_capsule") => delete_capsule(store, arguments),
         _ => Err((404, "NOT_FOUND")),
@@ -236,6 +238,51 @@ fn decide_cruise(
     serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
 }
 
+fn dataprep_state(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
+    let dir = dataprep::data_dir_for_db(store.path());
+    let snap = dataprep::get_snapshot(&dir);
+    serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn run_dataprep(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let req: dataprep::DataPrepRunRequest =
+        serde_json::from_value(arguments.clone()).map_err(|_| (400, "INVALID_QUERY"))?;
+    let dir = dataprep::data_dir_for_db(store.path());
+    let snap = dataprep::start_run(&dir, req).map_err(|err| match err.as_str() {
+        "DATAPREP_ALREADY_RUNNING" => (409, "CONFLICT"),
+        "INVALID_DATASET_ID"
+        | "INVALID_DATE_UTC"
+        | "INVALID_WINDOW_START"
+        | "INVALID_WINDOW_END"
+        | "INVALID_WINDOW_RANGE" => (400, "INVALID_QUERY"),
+        "RECORDER_BIN_NOT_FOUND" | "COLD_ROOT_NOT_FOUND" | "HFT_REPLAY_BIN_NOT_FOUND" => {
+            (503, "PROJECTION_UNAVAILABLE")
+        }
+        _ => (503, "PROJECTION_UNAVAILABLE"),
+    })?;
+    serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
+fn update_dataprep_schedule(
+    store: &Store,
+    arguments: &Value,
+) -> std::result::Result<Value, (u16, &'static str)> {
+    let req: dataprep::DataPrepScheduleRequest =
+        serde_json::from_value(arguments.clone()).map_err(|_| (400, "INVALID_QUERY"))?;
+    let dir = dataprep::data_dir_for_db(store.path());
+    let snap = dataprep::update_schedule(&dir, req).map_err(|err| {
+        if err.starts_with("INVALID_") {
+            (400, "INVALID_QUERY")
+        } else {
+            (503, "PROJECTION_UNAVAILABLE")
+        }
+    })?;
+    serde_json::to_value(snap).map_err(|_| (503, "PROJECTION_UNAVAILABLE"))
+}
+
 fn list_archives(store: &Store) -> std::result::Result<Value, (u16, &'static str)> {
     let rows = store
         .list_archived_tasks()
@@ -346,6 +393,7 @@ fn read(store: &Store, heartbeat: &AtomicU64, args: &Value) -> Value {
         ("store", "list_archives") => list_archives(store),
         ("store", "list_capsules") => list_capsules(store),
         ("store", "cruise_state") => cruise_state(store, arguments),
+        ("store", "dataprep_state") => dataprep_state(store),
         ("network", "list") => Ok(projection::observation_page()),
         ("network", _) => Err((404, "OBSERVATION_NOT_FOUND")),
         _ => Err((503, "PROJECTION_UNAVAILABLE")),

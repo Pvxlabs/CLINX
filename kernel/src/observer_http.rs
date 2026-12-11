@@ -413,6 +413,37 @@ fn cruise(
     Err(Failure::api(404, "NOT_FOUND"))
 }
 
+fn flywheel_dataprep_route(
+    call: &Callback,
+    method: &str,
+    path: &str,
+    query: &BTreeMap<String, Value>,
+    body: &Value,
+) -> Response {
+    if !query.is_empty() {
+        return Err(Failure::api(400, "INVALID_QUERY"));
+    }
+    match (method, path) {
+        ("GET", "/v1/flywheel/dataprep") => read(call, "store", "dataprep_state", json!({})),
+        ("POST", "/v1/flywheel/dataprep/run") => {
+            let parsed = if body.as_str().unwrap_or("").trim().is_empty() {
+                json!({})
+            } else {
+                cruise_json_body(body)?
+            };
+            write(call, "store", "dataprep_run", parsed)
+        }
+        ("POST", "/v1/flywheel/dataprep/schedule") => {
+            let parsed = cruise_json_body(body)?;
+            write(call, "store", "dataprep_schedule", parsed)
+        }
+        (_, "/v1/flywheel/dataprep")
+        | (_, "/v1/flywheel/dataprep/run")
+        | (_, "/v1/flywheel/dataprep/schedule") => Err(Failure::api(405, "READ_ONLY")),
+        _ => Err(Failure::api(404, "NOT_FOUND")),
+    }
+}
+
 fn capsules_route(
     call: &Callback,
     method: &str,
@@ -591,6 +622,9 @@ fn request(a: &Value, call: &Callback) -> Response {
     }
     if path == "/v1/cruise" || path.starts_with("/v1/cruise/") {
         return cruise(call, method, &path, &query, &a["body"]);
+    }
+    if path == "/v1/flywheel/dataprep" || path.starts_with("/v1/flywheel/dataprep/") {
+        return flywheel_dataprep_route(call, method, &path, &query, &a["body"]);
     }
     if path == "/v1/capsules" || path.starts_with("/v1/capsules/") {
         return capsules_route(call, method, &path, &query, &a["body"]);

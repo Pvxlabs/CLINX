@@ -204,4 +204,86 @@ final class FlywheelStoreTests: XCTestCase {
         XCTAssertEqual(snap.runs.first?.winnerRow?.rescuedSummaryText, "8/9 · $1.23")
         XCTAssertEqual(snap.runs.first?.liveChampionRow?.arm, "V2_cross_accel_gbdt")
     }
+
+    func testDecodesDataPrepSnapshotWithActiveRunAndHFTTape() throws {
+        let json = """
+        {
+          "schema_version": "1",
+          "generated_at_utc": "2026-12-11T01:15:05Z",
+          "host_ready": true,
+          "recorder_bin": "/home/tinzleung/.local/bin/orion-mkt-recorder",
+          "replay_bin": "/home/tinzleung/.local/bin/hft-replay",
+          "cold_sync": {
+            "cold_root": "/cold/orion-market-data/v2-multi-venue",
+            "cold_root_exists": true,
+            "latest_utc_date": "2026-12-11",
+            "latest_utc_hour": "00",
+            "timer_enabled": true,
+            "service_running": false,
+            "last_sync_utc": "Fri 2026-12-11 01:00:00 UTC",
+            "next_sync_utc": "Fri 2026-12-11 01:30:00 UTC"
+          },
+          "daily_schedule": {
+            "enabled": true,
+            "utc_time": "01:15",
+            "include_parquet": true,
+            "include_tape": true,
+            "symbols": ["BTC", "ETH"],
+            "threads": 16,
+            "timer_active": true,
+            "next_trigger_utc": "Sat 2026-12-12 01:15:00 UTC",
+            "last_trigger_utc": null
+          },
+          "active_run": {
+            "run_id": "dp_1765415700",
+            "dataset_id": "daily-20261210",
+            "start_utc": "2026-12-10T00:00:00+00:00",
+            "end_utc": "2026-12-11T00:00:00+00:00",
+            "symbols": ["BTC", "ETH"],
+            "threads": 16,
+            "include_parquet": true,
+            "include_tape": true,
+            "status": "running",
+            "current_step": "tape",
+            "started_at": "2026-12-11T01:15:00Z",
+            "finished_at": null,
+            "elapsed_secs": 42,
+            "error": null,
+            "owner_pid": 12345,
+            "steps": [
+              {"key": "stage", "label": "01 Stage", "status": "done", "started_at": null, "finished_at": null, "elapsed_secs": 8, "detail": "ok", "error": null},
+              {"key": "tape", "label": "06 HFTTAPE", "status": "running", "started_at": null, "finished_at": null, "elapsed_secs": null, "detail": null, "error": null}
+            ]
+          },
+          "recent_runs": [],
+          "datasets": [
+            {
+              "dataset_id": "daily-20261209",
+              "sealed": true,
+              "has_raw": true,
+              "has_parquet": true,
+              "has_tape": true,
+              "has_qa": true,
+              "has_gaps": true,
+              "files": 120,
+              "rows": 5000000,
+              "bytes": 1073741824,
+              "unreadable": 0,
+              "generated_at_utc": "2026-12-10T01:22:00Z",
+              "window_start_utc": "2026-12-09T00:00:00Z",
+              "window_end_utc": "2026-12-10T00:00:00Z"
+            }
+          ]
+        }
+        """
+        let dp = try FlywheelStore.decodeDataPrepSnapshot(from: Data(json.utf8))
+        XCTAssertTrue(dp.hostReady)
+        XCTAssertEqual(dp.coldSync.latestUTCDate, "2026-12-11")
+        XCTAssertEqual(dp.dailySchedule.utcTime, "01:15")
+        XCTAssertTrue(dp.dailySchedule.includeTape)
+        XCTAssertEqual(dp.activeRun?.datasetID, "daily-20261210")
+        XCTAssertEqual(dp.activeRun?.steps.last?.key, "tape")
+        XCTAssertEqual(dp.datasets.first?.sealed, true)
+        XCTAssertEqual(dp.datasets.first?.hasTape, true)
+    }
 }

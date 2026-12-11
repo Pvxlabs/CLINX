@@ -1,0 +1,1224 @@
+//! Strategy-dev Data Preprocessing Flywheel stage (`stage → gaps → convert → qa → seal → hft-replay prep`).
+//!
+//! Pure Rust orchestration (ADR-007 compliant):
+//! - Scans `/cold/orion-market-data/v2-multi-venue` + `orion-gdrive-sync.timer` for cold-sync watermark.
+//! - Scans `/hot/orion-data/{meta,raw,parquet,tape-cache}` for sealed hot datasets.
+//! - Runs the 6-stage `orion-mkt-recorder dataset` + `hft-replay prep` pipeline in a background thread
+//!   with live step-by-step progress persisted to `<data_dir>/dataprep-state.json`.
+//! - Manages the daily UTC incremental systemd user timer (`orion-dataprep-daily.timer`) on Linux.
+
+use crate::engine::model;
+use chrono::{Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
+
+const STATE_FILE: &str = "dataprep-state.json";
+const SCHEDULE_FILE: &str = "dataprep-schedule.json";
+const MAX_RECENT_RUNS: usize = 12;
+
+const DEFAULT_COLD_ROOT: &str = "/cold/orion-market-data/v2-multi-venue";
+const DEFAULT_HOT_ROOT: &str = "/hot/orion-data";
+
+const DAILY_TIMER_UNIT: &str = "orion-dataprep-daily.timer";
+#[cfg(target_os = "linux")]
+const DAILY_SERVICE_UNIT: &str = "orion-dataprep-daily.service";
+
+static STATE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ColdSyncStatus {
+    pub cold_root: String,
+    pub cold_root_exists: bool,
+    pub latest_utc_date: Option<String>,
+    pub latest_utc_hour: Option<String>,
+    pub timer_enabled: bool,
+    pub service_running: bool,
+    pub last_sync_utc: Option<String>,
+    pub next_sync_utc: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataPrepSchedule {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_utc_time")]
+    pub utc_time: String,
+    #[serde(default = "default_true")]
+    pub include_parquet: bool,
+    #[serde(default = "default_true")]
+    pub include_tape: bool,
+    #[serde(default)]
+    pub symbols: Vec<String>,
+    #[serde(default = "default_threads")]
+    pub threads: usize,
+    #[serde(default)]
+    pub timer_active: bool,
+    #[serde(default)]
+    pub next_trigger_utc: Option<String>,
+    #[serde(default)]
+    pub last_trigger_utc: Option<String>,
+}
+
+impl Default for DataPrepSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            utc_time: default_utc_time(),
+            include_parquet: true,
+            include_tape: true,
+            symbols: Vec::new(),
+            threads: default_threads(),
+            timer_active: false,
+            next_trigger_utc: None,
+            last_trigger_utc: None,
+        }
+    }
+}
+
+fn default_utc_time() -> String {
+    "01:15".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_threads() -> usize {
+    16
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataPrepStep {
+    pub key: String,
+    pub label: String,
+    pub status: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub elapsed_secs: Option<u64>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataPrepRun {
+    pub run_id: String,
+    pub dataset_id: String,
+    pub start_utc: String,
+    pub end_utc: String,
+    #[serde(default)]
+    pub symbols: Vec<String>,
+    #[serde(default = "default_threads")]
+    pub threads: usize,
+    #[serde(default = "default_true")]
+    pub include_parquet: bool,
+    #[serde(default = "default_true")]
+    pub include_tape: bool,
+    pub status: String,
+    #[serde(default)]
+    pub current_step: Option<String>,
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub elapsed_secs: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub owner_pid: Option<u32>,
+    pub steps: Vec<DataPrepStep>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct DataPrepStateFile {
+    #[serde(default)]
+    active_run: Option<DataPrepRun>,
+    #[serde(default)]
+    recent_runs: Vec<DataPrepRun>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HotDatasetInfo {
+    pub dataset_id: String,
+    pub sealed: bool,
+    pub has_raw: bool,
+    pub has_parquet: bool,
+    pub has_tape: bool,
+    pub has_qa: bool,
+    pub has_gaps: bool,
+    pub files: Option<u64>,
+    pub rows: Option<u64>,
+    pub bytes: Option<u64>,
+    pub unreadable: Option<u64>,
+    pub generated_at_utc: Option<String>,
+    pub window_start_utc: Option<String>,
+    pub window_end_utc: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataPrepSnapshot {
+    pub schema_version: String,
+    pub generated_at_utc: String,
+    pub host_ready: bool,
+    pub recorder_bin: Option<String>,
+    pub replay_bin: Option<String>,
+    pub cold_sync: ColdSyncStatus,
+    pub daily_schedule: DataPrepSchedule,
+    pub active_run: Option<DataPrepRun>,
+    pub recent_runs: Vec<DataPrepRun>,
+    pub datasets: Vec<HotDatasetInfo>,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct DataPrepRunRequest {
+    #[serde(default)]
+    pub dataset_id: Option<String>,
+    #[serde(default)]
+    pub date_utc: Option<String>,
+    #[serde(default)]
+    pub start_utc: Option<String>,
+    #[serde(default)]
+    pub end_utc: Option<String>,
+    #[serde(default)]
+    pub symbols: Option<Vec<String>>,
+    #[serde(default)]
+    pub threads: Option<usize>,
+    #[serde(default)]
+    pub include_parquet: Option<bool>,
+    #[serde(default)]
+    pub include_tape: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DataPrepScheduleRequest {
+    pub enabled: bool,
+    pub utc_time: String,
+    #[serde(default = "default_true")]
+    pub include_parquet: bool,
+    #[serde(default = "default_true")]
+    pub include_tape: bool,
+    #[serde(default)]
+    pub symbols: Vec<String>,
+    #[serde(default = "default_threads")]
+    pub threads: usize,
+}
+
+pub fn data_dir_for_db(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn state_path(dir: &Path) -> PathBuf {
+    dir.join(STATE_FILE)
+}
+
+fn schedule_path(dir: &Path) -> PathBuf {
+    dir.join(SCHEDULE_FILE)
+}
+
+fn cold_root() -> PathBuf {
+    std::env::var_os("ORION_COLD_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_COLD_ROOT))
+}
+
+fn hot_root() -> PathBuf {
+    std::env::var_os("ORION_HOT_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_HOT_ROOT))
+}
+
+fn resolve_bin(name: &str) -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let local = PathBuf::from(home).join(".local/bin").join(name);
+        if local.is_file() {
+            return Some(local);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn load_state_unlocked(dir: &Path) -> DataPrepStateFile {
+    let path = state_path(dir);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return DataPrepStateFile::default();
+    };
+    let mut state: DataPrepStateFile = serde_json::from_str(&raw).unwrap_or_default();
+    // Recover stale running state left behind by a previous process crash/restart.
+    if let Some(run) = state.active_run.as_mut() {
+        if run.status == "running" && run.owner_pid != Some(std::process::id()) {
+            run.status = "failed".to_string();
+            run.finished_at = Some(model::now());
+            run.error = Some("ENGINE_RESTARTED_DURING_RUN".to_string());
+            for step in &mut run.steps {
+                if step.status == "running" {
+                    step.status = "failed".to_string();
+                    step.error = Some("引擎重启导致中断".to_string());
+                }
+            }
+            let finished = run.clone();
+            state.active_run = None;
+            state.recent_runs.insert(0, finished);
+            state.recent_runs.truncate(MAX_RECENT_RUNS);
+            let _ = save_state_unlocked(dir, &state);
+        }
+    }
+    state
+}
+
+fn save_state_unlocked(dir: &Path, state: &DataPrepStateFile) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("DATAPREP_DIR_CREATE_FAILED: {e}"))?;
+    let tmp = dir.join(format!(".{STATE_FILE}.tmp.{}", std::process::id()));
+    let body = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("DATAPREP_STATE_SERIALIZE_FAILED: {e}"))?;
+    fs::write(&tmp, body).map_err(|e| format!("DATAPREP_STATE_WRITE_FAILED: {e}"))?;
+    fs::rename(&tmp, state_path(dir)).map_err(|e| format!("DATAPREP_STATE_RENAME_FAILED: {e}"))
+}
+
+fn load_schedule_file(dir: &Path) -> DataPrepSchedule {
+    let path = schedule_path(dir);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_schedule_file(dir: &Path, sched: &DataPrepSchedule) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("DATAPREP_DIR_CREATE_FAILED: {e}"))?;
+    let tmp = dir.join(format!(".{SCHEDULE_FILE}.tmp.{}", std::process::id()));
+    let body = serde_json::to_string_pretty(sched)
+        .map_err(|e| format!("DATAPREP_SCHED_SERIALIZE_FAILED: {e}"))?;
+    fs::write(&tmp, body).map_err(|e| format!("DATAPREP_SCHED_WRITE_FAILED: {e}"))?;
+    fs::rename(&tmp, schedule_path(dir)).map_err(|e| format!("DATAPREP_SCHED_RENAME_FAILED: {e}"))
+}
+
+pub fn validate_utc_hhmm(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some((hh, mm)) = trimmed.split_once(':') else {
+        return Err("INVALID_UTC_TIME".to_string());
+    };
+    if hh.len() != 2 || mm.len() != 2 {
+        return Err("INVALID_UTC_TIME".to_string());
+    }
+    let h: u32 = hh.parse().map_err(|_| "INVALID_UTC_TIME".to_string())?;
+    let m: u32 = mm.parse().map_err(|_| "INVALID_UTC_TIME".to_string())?;
+    if h > 23 || m > 59 {
+        return Err("INVALID_UTC_TIME".to_string());
+    }
+    Ok(format!("{h:02}:{m:02}"))
+}
+
+pub fn validate_dataset_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 96
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+    {
+        return Err("INVALID_DATASET_ID".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn resolve_window(
+    req: &DataPrepRunRequest,
+    now_utc: chrono::DateTime<Utc>,
+) -> Result<(String, String, String), String> {
+    let (start_utc, end_utc, default_id) =
+        if let (Some(s), Some(e)) = (req.start_utc.as_deref(), req.end_utc.as_deref()) {
+            let s_dt = chrono::DateTime::parse_from_rfc3339(s.trim())
+                .map_err(|_| "INVALID_WINDOW_START".to_string())?;
+            let e_dt = chrono::DateTime::parse_from_rfc3339(e.trim())
+                .map_err(|_| "INVALID_WINDOW_END".to_string())?;
+            if e_dt <= s_dt {
+                return Err("INVALID_WINDOW_RANGE".to_string());
+            }
+            let tag = s_dt.format("%Y%m%d").to_string();
+            (
+                s_dt.with_timezone(&Utc).to_rfc3339(),
+                e_dt.with_timezone(&Utc).to_rfc3339(),
+                format!("custom-{tag}"),
+            )
+        } else {
+            let target_date = match req.date_utc.as_deref().map(str::trim) {
+                None | Some("") | Some("yesterday") => {
+                    now_utc.date_naive() - ChronoDuration::days(1)
+                }
+                Some("today") => now_utc.date_naive(),
+                Some(raw) => NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                    .map_err(|_| "INVALID_DATE_UTC".to_string())?,
+            };
+            let next_date = target_date + ChronoDuration::days(1);
+            let start_dt = Utc
+                .from_utc_datetime(&target_date.and_hms_opt(0, 0, 0).unwrap());
+            let end_dt = Utc
+                .from_utc_datetime(&next_date.and_hms_opt(0, 0, 0).unwrap());
+            (
+                start_dt.to_rfc3339(),
+                end_dt.to_rfc3339(),
+                format!("daily-{}", target_date.format("%Y%m%d")),
+            )
+        };
+
+    let dataset_id = match req.dataset_id.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => validate_dataset_id(raw)?,
+        _ => default_id,
+    };
+    Ok((dataset_id, start_utc, end_utc))
+}
+
+fn clean_symbols(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        for part in item.split(',') {
+            let sym = part.trim().to_ascii_uppercase();
+            if !sym.is_empty()
+                && sym.len() <= 24
+                && sym
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                && seen.insert(sym.clone())
+            {
+                out.push(sym);
+            }
+        }
+    }
+    out
+}
+
+fn systemctl_show_props(unit: &str, props: &[&str]) -> std::collections::BTreeMap<String, String> {
+    #[allow(unused_mut)]
+    let mut map = std::collections::BTreeMap::new();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (unit, props);
+        return map;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = Command::new("systemctl");
+        cmd.arg("--user").arg("show").arg(unit);
+        for p in props {
+            cmd.arg("-p").arg(p);
+        }
+        let Ok(out) = cmd.output() else {
+            return map;
+        };
+        if !out.status.success() {
+            return map;
+        }
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let val = v.trim();
+                if !val.is_empty() && val != "n/a" {
+                    map.insert(k.to_string(), val.to_string());
+                }
+            }
+        }
+        map
+    }
+}
+
+fn probe_cold_sync(cold_dir: &Path) -> ColdSyncStatus {
+    let exists = cold_dir.is_dir();
+    let mut latest_date: Option<String> = None;
+    let mut latest_hour: Option<String> = None;
+
+    if exists {
+        let probe_dir = cold_dir.join("binance/perp/bbo/BTC");
+        if let Ok(entries) = fs::read_dir(&probe_dir) {
+            let mut dates: Vec<(String, PathBuf, bool)> = Vec::new();
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let date_str = name.strip_suffix(".tar.zst").unwrap_or(&name);
+                if date_str.len() == 10
+                    && NaiveDate::parse_from_str(date_str, "%Y-%m-%d").is_ok()
+                {
+                    let is_dir = entry.path().is_dir();
+                    dates.push((date_str.to_string(), entry.path(), is_dir));
+                }
+            }
+            dates.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some((d, p, is_dir)) = dates.last() {
+                latest_date = Some(d.clone());
+                if *is_dir {
+                    if let Ok(hours) = fs::read_dir(p) {
+                        let mut hh: Vec<String> = hours
+                            .flatten()
+                            .filter(|e| e.path().is_dir())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
+                            .collect();
+                        hh.sort();
+                        latest_hour = hh.last().cloned();
+                    }
+                } else {
+                    latest_hour = Some("23 (tar.zst)".to_string());
+                }
+            }
+        }
+    }
+
+    let timer_props = systemctl_show_props(
+        "orion-gdrive-sync.timer",
+        &[
+            "UnitFileState",
+            "ActiveState",
+            "NextElapseUSecRealtime",
+            "LastTriggerUSec",
+        ],
+    );
+    let svc_props = systemctl_show_props("orion-gdrive-sync.service", &["ActiveState"]);
+
+    ColdSyncStatus {
+        cold_root: cold_dir.to_string_lossy().into_owned(),
+        cold_root_exists: exists,
+        latest_utc_date: latest_date,
+        latest_utc_hour: latest_hour,
+        timer_enabled: timer_props
+            .get("UnitFileState")
+            .map(|s| s == "enabled")
+            .unwrap_or(false)
+            || timer_props
+                .get("ActiveState")
+                .map(|s| s == "active")
+                .unwrap_or(false),
+        service_running: svc_props
+            .get("ActiveState")
+            .map(|s| s == "activating" || s == "active")
+            .unwrap_or(false),
+        last_sync_utc: timer_props.get("LastTriggerUSec").cloned(),
+        next_sync_utc: timer_props.get("NextElapseUSecRealtime").cloned(),
+    }
+}
+
+fn scan_hot_datasets(hot_dir: &Path) -> Vec<HotDatasetInfo> {
+    let meta_root = hot_dir.join("meta");
+    let raw_root = hot_dir.join("raw");
+    let parquet_root = hot_dir.join("parquet");
+    let tape_root = hot_dir.join("tape-cache");
+
+    let mut ids = BTreeSet::new();
+    for root in [&meta_root, &raw_root, &parquet_root, &tape_root] {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.starts_with('.') {
+                        ids.insert(name);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let meta_dir = meta_root.join(&id);
+        let sealed = meta_dir.join("_SEALED").is_file();
+        let qa_path = meta_dir.join("QA.json");
+        let gaps_path = meta_dir.join("GAPS_WINDOW.jsonl");
+        let manifest_path = meta_dir.join("MANIFEST.json");
+
+        let qa_json: Option<Value> = fs::read_to_string(&qa_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let manifest_json: Option<Value> = fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+
+        let files = qa_json.as_ref().and_then(|v| v["files"].as_u64());
+        let rows = qa_json.as_ref().and_then(|v| v["rows"].as_u64());
+        let bytes = qa_json
+            .as_ref()
+            .and_then(|v| v["bytes"].as_u64())
+            .or_else(|| manifest_json.as_ref().and_then(|v| v["total_bytes"].as_u64()));
+        let unreadable = qa_json.as_ref().and_then(|v| v["unreadable"].as_u64());
+        let generated_at_utc = qa_json
+            .as_ref()
+            .and_then(|v| v["generated_at_utc"].as_str().map(str::to_string))
+            .or_else(|| {
+                manifest_json
+                    .as_ref()
+                    .and_then(|v| v["generated_at_utc"].as_str().map(str::to_string))
+            });
+        let window_start_utc = manifest_json
+            .as_ref()
+            .and_then(|v| v["window"]["t_start_utc"].as_str().map(str::to_string));
+        let window_end_utc = manifest_json
+            .as_ref()
+            .and_then(|v| v["window"]["t_end_utc"].as_str().map(str::to_string));
+
+        out.push(HotDatasetInfo {
+            dataset_id: id.clone(),
+            sealed,
+            has_raw: raw_root.join(&id).is_dir(),
+            has_parquet: parquet_root.join(&id).is_dir(),
+            has_tape: tape_root.join(&id).is_dir(),
+            has_qa: qa_path.is_file(),
+            has_gaps: gaps_path.is_file(),
+            files,
+            rows,
+            bytes,
+            unreadable,
+            generated_at_utc,
+            window_start_utc,
+            window_end_utc,
+        });
+    }
+
+    // Sort newest first by generated_at_utc, then dataset_id descending.
+    out.sort_by(|a, b| {
+        b.generated_at_utc
+            .cmp(&a.generated_at_utc)
+            .then_with(|| b.dataset_id.cmp(&a.dataset_id))
+    });
+    out
+}
+
+fn hydrate_schedule_systemd(mut sched: DataPrepSchedule) -> DataPrepSchedule {
+    let props = systemctl_show_props(
+        DAILY_TIMER_UNIT,
+        &[
+            "ActiveState",
+            "UnitFileState",
+            "NextElapseUSecRealtime",
+            "LastTriggerUSec",
+        ],
+    );
+    if !props.is_empty() {
+        sched.timer_active = props
+            .get("ActiveState")
+            .map(|s| s == "active")
+            .unwrap_or(false);
+        sched.next_trigger_utc = props.get("NextElapseUSecRealtime").cloned();
+        sched.last_trigger_utc = props.get("LastTriggerUSec").cloned();
+    }
+    sched
+}
+
+pub fn get_snapshot(data_dir: &Path) -> DataPrepSnapshot {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = load_state_unlocked(data_dir);
+    let schedule = hydrate_schedule_systemd(load_schedule_file(data_dir));
+    drop(_guard);
+
+    let c_root = cold_root();
+    let h_root = hot_root();
+    let recorder = resolve_bin("orion-mkt-recorder");
+    let replay = resolve_bin("hft-replay");
+    let cold_sync = probe_cold_sync(&c_root);
+    let datasets = scan_hot_datasets(&h_root);
+
+    DataPrepSnapshot {
+        schema_version: "1".to_string(),
+        generated_at_utc: model::now(),
+        host_ready: recorder.is_some() && cold_sync.cold_root_exists,
+        recorder_bin: recorder.map(|p| p.to_string_lossy().into_owned()),
+        replay_bin: replay.map(|p| p.to_string_lossy().into_owned()),
+        cold_sync,
+        daily_schedule: schedule,
+        active_run: state.active_run,
+        recent_runs: state.recent_runs,
+        datasets,
+    }
+}
+
+pub fn update_schedule(
+    data_dir: &Path,
+    req: DataPrepScheduleRequest,
+) -> Result<DataPrepSnapshot, String> {
+    let utc_time = validate_utc_hhmm(&req.utc_time)?;
+    let symbols = clean_symbols(&req.symbols);
+    let threads = req.threads.clamp(1, 32);
+
+    let sched = DataPrepSchedule {
+        enabled: req.enabled,
+        utc_time: utc_time.clone(),
+        include_parquet: req.include_parquet,
+        include_tape: req.include_tape,
+        symbols: symbols.clone(),
+        threads,
+        timer_active: false,
+        next_trigger_utc: None,
+        last_trigger_utc: None,
+    };
+
+    {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        save_schedule_file(data_dir, &sched)?;
+    }
+
+    #[cfg(target_os = "linux")]
+    install_systemd_daily_timer(&sched)?;
+
+    Ok(get_snapshot(data_dir))
+}
+
+#[cfg(target_os = "linux")]
+fn install_systemd_daily_timer(sched: &DataPrepSchedule) -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME_UNSET".to_string())?;
+    let unit_dir = home.join(".config/systemd/user");
+    fs::create_dir_all(&unit_dir).map_err(|e| format!("SYSTEMD_DIR_CREATE_FAILED: {e}"))?;
+
+    let port = std::env::var("LOOP_ENGINE_PORT").unwrap_or_else(|_| "18788".to_string());
+    let endpoint = format!("{}://{}:{}/v1/flywheel/dataprep/run", "http", "127.0.0.1", port);
+    let payload = serde_json::json!({
+        "date_utc": "yesterday",
+        "include_parquet": sched.include_parquet,
+        "include_tape": sched.include_tape,
+        "symbols": sched.symbols,
+        "threads": sched.threads,
+    })
+    .to_string();
+    let escaped_payload = payload.replace('\'', "'\\''");
+
+    let service_body = format!(
+        "[Unit]\n\
+         Description=ORION Daily Incremental Data Preprocessing (stage -> gaps -> convert -> qa -> seal -> hft-replay prep)\n\
+         After=network-online.target orion-gdrive-sync.service loop-engine.service\n\
+         \n\
+         [Service]\n\
+         Type=oneshot\n\
+         ExecStart=/bin/sh -c 'TOKEN=$(cat \"$HOME/.config/loop/engine-token\") && exec curl -fsS -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d '\''{escaped_payload}'\'' \"{endpoint}\"'\n\
+         Nice=10\n\
+         IOSchedulingClass=idle\n"
+    );
+
+    let timer_body = format!(
+        "[Unit]\n\
+         Description=Daily UTC Trigger for ORION Incremental Data Preprocessing\n\
+         \n\
+         [Timer]\n\
+         OnCalendar=*-*-* {}:00 UTC\n\
+         Persistent=true\n\
+         Unit={DAILY_SERVICE_UNIT}\n\
+         \n\
+         [Install]\n\
+         WantedBy=timers.target\n",
+        sched.utc_time
+    );
+
+    fs::write(unit_dir.join(DAILY_SERVICE_UNIT), service_body)
+        .map_err(|e| format!("SYSTEMD_SERVICE_WRITE_FAILED: {e}"))?;
+    fs::write(unit_dir.join(DAILY_TIMER_UNIT), timer_body)
+        .map_err(|e| format!("SYSTEMD_TIMER_WRITE_FAILED: {e}"))?;
+
+    let _ = Command::new("systemctl")
+        .args(["--user", "daemon-reload"])
+        .status();
+
+    let action = if sched.enabled { "enable" } else { "disable" };
+    let status = Command::new("systemctl")
+        .args(["--user", action, "--now", DAILY_TIMER_UNIT])
+        .status()
+        .map_err(|e| format!("SYSTEMCTL_EXEC_FAILED: {e}"))?;
+    if !status.success() {
+        return Err(format!("SYSTEMCTL_{}_FAILED", action.to_ascii_uppercase()));
+    }
+    Ok(())
+}
+
+fn initial_steps(include_parquet: bool, include_tape: bool) -> Vec<DataPrepStep> {
+    let mk = |key: &str, label: &str, enabled: bool| DataPrepStep {
+        key: key.to_string(),
+        label: label.to_string(),
+        status: if enabled { "pending" } else { "skipped" }.to_string(),
+        started_at: None,
+        finished_at: None,
+        elapsed_secs: None,
+        detail: if enabled {
+            None
+        } else {
+            Some("已跳过".to_string())
+        },
+        error: None,
+    };
+    vec![
+        mk("stage", "01 Stage", true),
+        mk("gaps", "02 Gaps", true),
+        mk("convert", "03 Parquet", include_parquet),
+        mk("qa", "04 QA", true),
+        mk("seal", "05 Seal", true),
+        mk("tape", "06 HFTTAPE", include_tape),
+    ]
+}
+
+pub fn start_run(
+    data_dir: &Path,
+    req: DataPrepRunRequest,
+) -> Result<DataPrepSnapshot, String> {
+    let recorder_bin =
+        resolve_bin("orion-mkt-recorder").ok_or_else(|| "RECORDER_BIN_NOT_FOUND".to_string())?;
+    let c_root = cold_root();
+    if !c_root.is_dir() {
+        return Err("COLD_ROOT_NOT_FOUND".to_string());
+    }
+    let h_root = hot_root();
+
+    let now_utc = chrono::DateTime::<Utc>::from(std::time::SystemTime::now());
+    let (dataset_id, start_utc, end_utc) = resolve_window(&req, now_utc)?;
+    let sched_defaults = load_schedule_file(data_dir);
+    let include_parquet = req.include_parquet.unwrap_or(sched_defaults.include_parquet);
+    let include_tape = req.include_tape.unwrap_or(sched_defaults.include_tape);
+    let replay_bin = resolve_bin("hft-replay");
+    if include_tape && replay_bin.is_none() {
+        return Err("HFT_REPLAY_BIN_NOT_FOUND".to_string());
+    }
+    let threads = req.threads.unwrap_or(sched_defaults.threads).clamp(1, 32);
+    let symbols = req
+        .symbols
+        .as_deref()
+        .map(clean_symbols)
+        .unwrap_or_else(|| clean_symbols(&sched_defaults.symbols));
+
+    let run = DataPrepRun {
+        run_id: format!("dp_{}", model::unix_now()),
+        dataset_id: dataset_id.clone(),
+        start_utc: start_utc.clone(),
+        end_utc: end_utc.clone(),
+        symbols: symbols.clone(),
+        threads,
+        include_parquet,
+        include_tape,
+        status: "running".to_string(),
+        current_step: Some("stage".to_string()),
+        started_at: model::now(),
+        finished_at: None,
+        elapsed_secs: 0,
+        error: None,
+        owner_pid: Some(std::process::id()),
+        steps: initial_steps(include_parquet, include_tape),
+    };
+
+    {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load_state_unlocked(data_dir);
+        if state
+            .active_run
+            .as_ref()
+            .is_some_and(|r| r.status == "running")
+        {
+            return Err("DATAPREP_ALREADY_RUNNING".to_string());
+        }
+        state.active_run = Some(run.clone());
+        save_state_unlocked(data_dir, &state)?;
+    }
+
+    let bg_dir = data_dir.to_path_buf();
+    std::thread::spawn(move || {
+        execute_pipeline_bg(
+            bg_dir,
+            run,
+            recorder_bin,
+            replay_bin,
+            c_root,
+            h_root,
+        );
+    });
+
+    Ok(get_snapshot(data_dir))
+}
+
+fn update_active_run(data_dir: &Path, mutator: impl FnOnce(&mut DataPrepRun)) {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_state_unlocked(data_dir);
+    if let Some(run) = state.active_run.as_mut() {
+        mutator(run);
+    }
+    let _ = save_state_unlocked(data_dir, &state);
+}
+
+fn finalize_active_run(data_dir: &Path, status: &str, err: Option<String>, total_elapsed: u64) {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_state_unlocked(data_dir);
+    if let Some(mut run) = state.active_run.take() {
+        run.status = status.to_string();
+        run.current_step = None;
+        run.finished_at = Some(model::now());
+        run.elapsed_secs = total_elapsed;
+        run.error = err;
+        state.recent_runs.insert(0, run);
+        state.recent_runs.truncate(MAX_RECENT_RUNS);
+        let _ = save_state_unlocked(data_dir, &state);
+    }
+}
+
+fn last_nonempty_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| {
+            let mut s = line.to_string();
+            if s.len() > 180 {
+                let mut end = 180;
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                s.truncate(end);
+                s.push('…');
+            }
+            s
+        })
+}
+
+fn run_step_cmd(
+    data_dir: &Path,
+    step_key: &str,
+    mut cmd: Command,
+    run_started: Instant,
+) -> Result<(), String> {
+    let step_start = Instant::now();
+    update_active_run(data_dir, |run| {
+        run.current_step = Some(step_key.to_string());
+        run.elapsed_secs = run_started.elapsed().as_secs();
+        if let Some(step) = run.steps.iter_mut().find(|s| s.key == step_key) {
+            step.status = "running".to_string();
+            step.started_at = Some(model::now());
+        }
+    });
+
+    let output = cmd.output();
+    let elapsed = step_start.elapsed().as_secs();
+    match output {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let detail = last_nonempty_line(&stdout).or_else(|| last_nonempty_line(&stderr));
+            update_active_run(data_dir, |run| {
+                run.elapsed_secs = run_started.elapsed().as_secs();
+                if let Some(step) = run.steps.iter_mut().find(|s| s.key == step_key) {
+                    step.status = "done".to_string();
+                    step.finished_at = Some(model::now());
+                    step.elapsed_secs = Some(elapsed);
+                    step.detail = detail;
+                }
+            });
+            Ok(())
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let err_line = last_nonempty_line(&stderr)
+                .or_else(|| last_nonempty_line(&stdout))
+                .unwrap_or_else(|| format!("exit code {:?}", out.status.code()));
+            update_active_run(data_dir, |run| {
+                run.elapsed_secs = run_started.elapsed().as_secs();
+                if let Some(step) = run.steps.iter_mut().find(|s| s.key == step_key) {
+                    step.status = "failed".to_string();
+                    step.finished_at = Some(model::now());
+                    step.elapsed_secs = Some(elapsed);
+                    step.error = Some(err_line.clone());
+                }
+            });
+            Err(format!("{step_key}: {err_line}"))
+        }
+        Err(e) => {
+            let msg = format!("spawn failed: {e}");
+            update_active_run(data_dir, |run| {
+                run.elapsed_secs = run_started.elapsed().as_secs();
+                if let Some(step) = run.steps.iter_mut().find(|s| s.key == step_key) {
+                    step.status = "failed".to_string();
+                    step.finished_at = Some(model::now());
+                    step.elapsed_secs = Some(elapsed);
+                    step.error = Some(msg.clone());
+                }
+            });
+            Err(format!("{step_key}: {msg}"))
+        }
+    }
+}
+
+fn execute_pipeline_bg(
+    data_dir: PathBuf,
+    run: DataPrepRun,
+    recorder_bin: PathBuf,
+    replay_bin: Option<PathBuf>,
+    cold_root: PathBuf,
+    hot_root: PathBuf,
+) {
+    let run_started = Instant::now();
+    let raw_dir = hot_root
+        .join("raw")
+        .join(&run.dataset_id)
+        .join("v2-multi-venue");
+    let meta_dir = hot_root.join("meta").join(&run.dataset_id);
+    let parquet_dir = hot_root.join("parquet").join(&run.dataset_id);
+    let tape_dir = hot_root.join("tape-cache").join(&run.dataset_id);
+
+    for d in [&raw_dir, &meta_dir] {
+        if let Err(e) = fs::create_dir_all(d) {
+            finalize_active_run(
+                &data_dir,
+                "failed",
+                Some(format!("create dir {}: {e}", d.display())),
+                run_started.elapsed().as_secs(),
+            );
+            return;
+        }
+    }
+
+    // Optional symbols file for `dataset stage`
+    let symbols_file = if !run.symbols.is_empty() {
+        let p = meta_dir.join(".symbols.txt");
+        if fs::write(&p, run.symbols.join("\n") + "\n").is_ok() {
+            Some(p)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 1. stage
+    let mut stage_cmd = Command::new(&recorder_bin);
+    stage_cmd
+        .args(["dataset", "stage", "--dataset", &run.dataset_id])
+        .arg("--src")
+        .arg(&cold_root)
+        .arg("--dest")
+        .arg(&raw_dir)
+        .args(["--start", &run.start_utc, "--end", &run.end_utc]);
+    if let Some(ref sf) = symbols_file {
+        stage_cmd.arg("--symbols-file").arg(sf);
+    }
+    if let Err(err) = run_step_cmd(&data_dir, "stage", stage_cmd, run_started) {
+        finalize_active_run(&data_dir, "failed", Some(err), run_started.elapsed().as_secs());
+        return;
+    }
+
+    // 2. gaps
+    let gaps_out = meta_dir.join("GAPS_WINDOW.jsonl");
+    let mut gaps_cmd = Command::new(&recorder_bin);
+    gaps_cmd
+        .args(["dataset", "gaps", "--dataset", &run.dataset_id])
+        .arg("--raw")
+        .arg(&raw_dir)
+        .arg("--out")
+        .arg(&gaps_out)
+        .args(["--start", &run.start_utc, "--end", &run.end_utc]);
+    let cold_gaps = cold_root.join("GAPS.jsonl");
+    if cold_gaps.is_file() {
+        gaps_cmd.arg("--gaps").arg(&cold_gaps);
+    }
+    if let Err(err) = run_step_cmd(&data_dir, "gaps", gaps_cmd, run_started) {
+        finalize_active_run(&data_dir, "failed", Some(err), run_started.elapsed().as_secs());
+        return;
+    }
+
+    // 3. convert (Parquet)
+    if run.include_parquet {
+        let _ = fs::create_dir_all(&parquet_dir);
+        let mut convert_cmd = Command::new(&recorder_bin);
+        convert_cmd
+            .args(["dataset", "convert", "--dataset", &run.dataset_id])
+            .arg("--raw")
+            .arg(&raw_dir)
+            .arg("--out")
+            .arg(&parquet_dir)
+            .args(["--threads", &run.threads.to_string()]);
+        if let Err(err) = run_step_cmd(&data_dir, "convert", convert_cmd, run_started) {
+            finalize_active_run(&data_dir, "failed", Some(err), run_started.elapsed().as_secs());
+            return;
+        }
+    }
+
+    // 4. qa
+    let qa_out = meta_dir.join("QA.json");
+    let mut qa_cmd = Command::new(&recorder_bin);
+    qa_cmd
+        .args(["dataset", "qa", "--dataset", &run.dataset_id])
+        .arg("--raw")
+        .arg(&raw_dir)
+        .arg("--out")
+        .arg(&qa_out);
+    if let Err(err) = run_step_cmd(&data_dir, "qa", qa_cmd, run_started) {
+        finalize_active_run(&data_dir, "failed", Some(err), run_started.elapsed().as_secs());
+        return;
+    }
+
+    // 5. seal
+    let mut seal_cmd = Command::new(&recorder_bin);
+    seal_cmd
+        .args(["dataset", "seal", "--dataset", &run.dataset_id])
+        .arg("--raw")
+        .arg(&raw_dir)
+        .arg("--out")
+        .arg(&meta_dir)
+        .arg("--qa")
+        .arg(&qa_out)
+        .arg("--gaps-window")
+        .arg(&gaps_out);
+    if let Err(err) = run_step_cmd(&data_dir, "seal", seal_cmd, run_started) {
+        finalize_active_run(&data_dir, "failed", Some(err), run_started.elapsed().as_secs());
+        return;
+    }
+
+    // 6. HFTTAPE replay cache (`hft-replay prep`)
+    if run.include_tape {
+        if let Some(bin) = replay_bin {
+            let _ = fs::create_dir_all(&tape_dir);
+            let mut tape_cmd = Command::new(bin);
+            tape_cmd
+                .arg("prep")
+                .arg("--root")
+                .arg(&raw_dir)
+                .arg("--cache-dir")
+                .arg(&tape_dir)
+                .args([
+                    "--start",
+                    &run.start_utc,
+                    "--end",
+                    &run.end_utc,
+                    "--threads",
+                    &run.threads.to_string(),
+                ]);
+            if !run.symbols.is_empty() {
+                tape_cmd.args(["--symbols", &run.symbols.join(",")]);
+            }
+            if let Err(err) = run_step_cmd(&data_dir, "tape", tape_cmd, run_started) {
+                finalize_active_run(
+                    &data_dir,
+                    "failed",
+                    Some(err),
+                    run_started.elapsed().as_secs(),
+                );
+                return;
+            }
+        }
+    }
+
+    if let Some(sf) = symbols_file {
+        let _ = fs::remove_file(sf);
+    }
+
+    finalize_active_run(&data_dir, "completed", None, run_started.elapsed().as_secs());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_utc_time_and_dataset_id() {
+        assert_eq!(validate_utc_hhmm("01:15").unwrap(), "01:15");
+        assert_eq!(validate_utc_hhmm("23:59").unwrap(), "23:59");
+        assert!(validate_utc_hhmm("24:00").is_err());
+        assert!(validate_utc_hhmm("1:15").is_err());
+        assert!(validate_utc_hhmm("12:60").is_err());
+
+        assert_eq!(validate_dataset_id("daily-20261210").unwrap(), "daily-20261210");
+        assert!(validate_dataset_id("../escape").is_err());
+        assert!(validate_dataset_id("bad/slash").is_err());
+        assert!(validate_dataset_id("").is_err());
+    }
+
+    #[test]
+    fn resolves_yesterday_and_explicit_windows() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 11, 20, 30, 0).unwrap();
+        let (id, s, e) = resolve_window(&DataPrepRunRequest::default(), now).unwrap();
+        assert_eq!(id, "daily-20261210");
+        assert_eq!(s, "2026-12-10T00:00:00+00:00");
+        assert_eq!(e, "2026-12-11T00:00:00+00:00");
+
+        let req = DataPrepRunRequest {
+            dataset_id: Some("custom-win".into()),
+            start_utc: Some("2026-12-09T00:00:00Z".into()),
+            end_utc: Some("2026-12-10T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let (id2, s2, e2) = resolve_window(&req, now).unwrap();
+        assert_eq!(id2, "custom-win");
+        assert_eq!(s2, "2026-12-09T00:00:00+00:00");
+        assert_eq!(e2, "2026-12-10T00:00:00+00:00");
+    }
+
+    #[test]
+    fn scans_hot_datasets_and_parses_qa_and_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().join("meta/daily-20261210");
+        fs::create_dir_all(&meta).unwrap();
+        fs::create_dir_all(dir.path().join("raw/daily-20261210")).unwrap();
+        fs::create_dir_all(dir.path().join("parquet/daily-20261210")).unwrap();
+        fs::create_dir_all(dir.path().join("tape-cache/daily-20261210")).unwrap();
+        fs::write(meta.join("_SEALED"), "ok").unwrap();
+        fs::write(meta.join("GAPS_WINDOW.jsonl"), "").unwrap();
+        fs::write(
+            meta.join("QA.json"),
+            r#"{"files":120,"rows":50000,"bytes":1048576,"unreadable":0,"generated_at_utc":"2026-12-11T01:20:00Z"}"#,
+        )
+        .unwrap();
+
+        let items = scan_hot_datasets(dir.path());
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.dataset_id, "daily-20261210");
+        assert!(item.sealed);
+        assert!(item.has_raw && item.has_parquet && item.has_tape && item.has_qa && item.has_gaps);
+        assert_eq!(item.files, Some(120));
+        assert_eq!(item.rows, Some(50000));
+        assert_eq!(item.bytes, Some(1048576));
+        assert_eq!(item.unreadable, Some(0));
+    }
+
+    #[test]
+    fn recovers_stale_running_state_from_previous_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = DataPrepStateFile {
+            active_run: Some(DataPrepRun {
+                run_id: "dp_1".into(),
+                dataset_id: "daily-20261210".into(),
+                start_utc: "2026-12-10T00:00:00Z".into(),
+                end_utc: "2026-12-11T00:00:00Z".into(),
+                symbols: vec![],
+                threads: 16,
+                include_parquet: true,
+                include_tape: true,
+                status: "running".into(),
+                current_step: Some("stage".into()),
+                started_at: "2026-12-11T00:00:00Z".into(),
+                finished_at: None,
+                elapsed_secs: 10,
+                error: None,
+                owner_pid: Some(999_999_999),
+                steps: initial_steps(true, true),
+            }),
+            recent_runs: vec![],
+        };
+        save_state_unlocked(dir.path(), &stale).unwrap();
+        let recovered = load_state_unlocked(dir.path());
+        assert!(recovered.active_run.is_none());
+        assert_eq!(recovered.recent_runs.len(), 1);
+        assert_eq!(recovered.recent_runs[0].status, "failed");
+    }
+}

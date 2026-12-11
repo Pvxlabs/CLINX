@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Self-Recursive ML Flywheel closed-loop control console.
+/// 5-Stage Closed-Loop Flywheel Console.
 ///
 /// Strict Linear aesthetic: flat surfaces, 1px hairline borders, tabular figures,
-/// zero redundant subtitles.
+/// progressive disclosure per stage instead of dumping every table at once.
 struct FlywheelDashboardView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var workspace: WorkspaceStore
@@ -24,6 +24,25 @@ struct FlywheelDashboardView: View {
     @State private var lessonInput: String = ""
     @State private var selectedFailureFilter: String?
 
+    @State private var quickLessonText: String = ""
+    @State private var quickLessonCategory: String = "FALSIFIED"
+
+    // Stage 02 DataPrep Trigger & Schedule Draft State
+    @State private var prepUseCustomDate = false
+    @State private var prepCustomDateUTC = ""
+    @State private var prepDatasetIDOverride = ""
+    @State private var prepSymbolsText = ""
+    @State private var prepIncludeParquet = true
+    @State private var prepIncludeTape = true
+    @State private var prepThreads = 16
+
+    @State private var schedEnabled = false
+    @State private var schedUTCTime = "01:15"
+    @State private var schedIncludeParquet = true
+    @State private var schedIncludeTape = true
+    @State private var schedSymbolsText = ""
+    @State private var schedInitialized = false
+
     private var p620Alias: String {
         if let host = dispatch.hosts.first(where: {
             $0.alias.lowercased().contains("p620") || $0.hostname.lowercased().contains("p620")
@@ -33,6 +52,20 @@ struct FlywheelDashboardView: View {
         return "p620"
     }
 
+    private var pendingCruiseProposals: [CruiseProposal] {
+        store.cruiseProposals.filter { $0.status.lowercased() == "pending" }
+    }
+
+    private var strategyTasks: [ObservedTask] {
+        store.allTasks
+            .filter { task in
+                let p = task.projectText.lowercased()
+                return p.contains("orion") || p.contains("replay") || p.contains("toxshield") || p.contains("strategy")
+            }
+            .prefix(12)
+            .map { $0 }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             topBar
@@ -40,66 +73,46 @@ struct FlywheelDashboardView: View {
             Divider().overlay(DS.Palette.divider)
 
             if let banner = flywheel.actionBanner {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(DS.Palette.accent)
-                        .frame(width: 5.5, height: 5.5)
-                    Text(banner)
-                        .font(DS.Font.mono(10.5, weight: .medium))
-                        .foregroundStyle(DS.Palette.textPrimary)
-                    Spacer()
-                    Button {
-                        flywheel.actionBanner = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(DS.Palette.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 7)
-                .background(DS.Palette.accent.opacity(0.08))
+                actionBannerStrip(banner)
                 Divider().overlay(DS.Palette.divider)
             }
 
-            if let error = flywheel.errorMessage, flywheel.snapshot == nil {
-                errorState(error)
-            } else if flywheel.snapshot == nil && flywheel.isLoading {
-                loadingState
-            } else if let snap = flywheel.snapshot {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        kpiStrip(snap: snap, run: flywheel.selectedRun)
+            flywheelStageRail
 
-                        liveRollupAndDriftStrip(live: snap.liveChampion)
+            Divider().overlay(DS.Palette.divider)
 
-                        if let run = flywheel.selectedRun {
-                            pipelineStrip(run: run)
-                            arenaSection(run: run, live: snap.liveChampion)
-                        }
-
-                        badCasesSection(snap: snap)
-
-                        campaignsSection(campaigns: snap.campaigns)
-
-                        memorySection(items: snap.memory, currentRunID: flywheel.selectedRun?.runID)
-
-                        experimentLedgerSection(exps: snap.experiments)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch flywheel.activeStage {
+                    case .sense:
+                        stage01SenseAndCruiseView
+                    case .dataprep:
+                        stage02DataPrepView
+                    case .experiment:
+                        stage03ExperimentView
+                    case .verdict:
+                        stage04VerdictView
+                    case .distill:
+                        stage05DistillView
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 16)
-                    .padding(.bottom, 30)
                 }
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 30)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Palette.surface)
         .onAppear {
             flywheel.startPolling(sshAlias: p620Alias)
+            Task { await store.refreshCruise() }
+            syncScheduleDraftIfNeeded(flywheel.dataPrep?.dailySchedule)
         }
         .onDisappear {
             flywheel.stopPolling()
+        }
+        .onChange(of: flywheel.dataPrep?.dailySchedule) { _, newSchedule in
+            syncScheduleDraftIfNeeded(newSchedule)
         }
         .alert("释放 Colab GPU 运行时？", isPresented: $confirmStopColab) {
             Button("立即释放", role: .destructive) {
@@ -127,58 +140,12 @@ struct FlywheelDashboardView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(DS.Palette.accent)
 
-            instancePicker
+            domainSwitcher
 
-            if let sched = flywheel.snapshot?.scheduler {
-                let active = sched.serviceRunning || sched.lockHeld
-                let color: Color = active ? DS.Palette.running : (sched.timerEnabled ? DS.Palette.success : DS.Palette.textTertiary)
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 5, height: 5)
-                    Text(active ? "INNER RUNNING" : "00:25 UTC · \(sched.countdownText)")
-                        .font(DS.Font.mono(9.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(DS.Palette.textSecondary)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
-            }
-
-            if let runs = flywheel.snapshot?.runs, !runs.isEmpty {
-                Menu {
-                    ForEach(runs) { r in
-                        Button {
-                            flywheel.selectRun(r.runID)
-                        } label: {
-                            HStack {
-                                Text("\(r.runID) · \(r.winnerArm ?? r.verdict)")
-                                if r.runID == flywheel.selectedRun?.runID {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(flywheel.selectedRun?.runID ?? "选择批次")
-                            .font(DS.Font.mono(10.5, weight: .medium))
-                            .foregroundStyle(DS.Palette.textPrimary)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(DS.Palette.textTertiary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(DS.Palette.surfaceSecondary))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(DS.Palette.border, lineWidth: 1))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+            if flywheel.activeDomain == .strategyDev {
+                strategyStatusPill
+            } else {
+                toxshieldStatusControls
             }
 
             Spacer(minLength: 8)
@@ -189,49 +156,51 @@ struct FlywheelDashboardView: View {
                     .foregroundStyle(DS.Palette.success)
             }
 
-            headerActionButton(
-                title: "同步实盘",
-                icon: "arrow.down.circle",
-                spinning: flywheel.isSyncingLive
-            ) {
-                Task { await flywheel.syncLiveFeedback(sshAlias: p620Alias) }
-            }
-            .help("从东京实盘只读拉取最新成交与特征快照，并重新提炼 Bad Cases")
+            if flywheel.activeDomain == .toxshield {
+                headerActionButton(
+                    title: "同步实盘",
+                    icon: "arrow.down.circle",
+                    spinning: flywheel.isSyncingLive
+                ) {
+                    Task { await flywheel.syncLiveFeedback(sshAlias: p620Alias) }
+                }
 
-            headerActionButton(
-                title: "运行内环",
-                icon: "play.circle",
-                spinning: flywheel.isTriggeringInner
-            ) {
-                confirmTriggerInner = true
-            }
-            .help("立即在 P620 触发一轮 5 阶段内环训练与擂台评估")
+                headerActionButton(
+                    title: "运行内环",
+                    icon: "play.circle",
+                    spinning: flywheel.isTriggeringInner
+                ) {
+                    confirmTriggerInner = true
+                }
 
-            headerPrimaryButton(
-                title: "外环自进化",
-                icon: "sparkles",
-                spinning: flywheel.isStartingCampaign
-            ) {
-                Task {
-                    if let taskRef = await flywheel.startOuterCampaign(
-                        sshAlias: p620Alias,
-                        focusMode: selectedFailureFilter,
-                        monitor: store
-                    ) {
-                        openTaskIfAvailable(taskRef)
+                headerPrimaryButton(
+                    title: "外环自进化",
+                    icon: "sparkles",
+                    spinning: flywheel.isStartingCampaign
+                ) {
+                    Task {
+                        if let taskRef = await flywheel.startOuterCampaign(
+                            sshAlias: p620Alias,
+                            focusMode: selectedFailureFilter,
+                            monitor: store
+                        ) {
+                            openTaskIfAvailable(taskRef)
+                        }
                     }
                 }
             }
-            .help("基于自动提炼的实盘残余亏损靶点与已证伪禁区，在隔离 Worktree 启动多轮 Researcher+Critic 自进化 Campaign")
 
             headerActionButton(
                 title: "刷新",
                 icon: "arrow.clockwise",
-                spinning: flywheel.isLoading || flywheel.isProbingColab
+                spinning: flywheel.isLoading || flywheel.isLoadingDataPrep || flywheel.isProbingColab
             ) {
                 Task {
-                    await flywheel.refresh(sshAlias: p620Alias)
-                    await flywheel.probeColab(sshAlias: p620Alias)
+                    async let a: Void = flywheel.refreshDataPrep(sshAlias: p620Alias)
+                    async let b: Void = flywheel.refresh(sshAlias: p620Alias)
+                    async let c: Void = store.refreshCruise()
+                    async let d: Void = flywheel.probeColab(sshAlias: p620Alias)
+                    _ = await (a, b, c, d)
                 }
             }
         }
@@ -239,39 +208,1198 @@ struct FlywheelDashboardView: View {
         .frame(height: 46)
     }
 
+    private var domainSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(FlywheelDomain.allCases) { domain in
+                let selected = flywheel.activeDomain == domain
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        flywheel.activeDomain = domain
+                    }
+                } label: {
+                    Text(domain.displayName)
+                        .font(DS.Font.mono(10, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(selected ? DS.Palette.surface : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(DS.Palette.surfaceSecondary))
+        .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
     @ViewBuilder
-    private var instancePicker: some View {
-        let instances = flywheel.snapshot?.instances ?? []
-        if instances.count > 1 {
+    private var strategyStatusPill: some View {
+        if let dp = flywheel.dataPrep {
+            let running = dp.activeRun != nil
+            let dotColor: Color = running
+                ? DS.Palette.running
+                : (dp.dailySchedule.timerActive ? DS.Palette.success : DS.Palette.textTertiary)
+            let label: String = {
+                if let run = dp.activeRun {
+                    return "PREP RUNNING · \(run.currentStep ?? "stage")"
+                }
+                if dp.dailySchedule.timerActive {
+                    return "DAILY \(dp.dailySchedule.utcTime) UTC · ARMED"
+                }
+                if let d = dp.coldSync.latestUTCDate {
+                    return "COLD \(d) \(dp.coldSync.latestUTCHour ?? "")Z"
+                }
+                return dp.hostReady ? "P620 READY" : "P620 CHECK"
+            }()
+
+            HStack(spacing: 5) {
+                Circle().fill(dotColor).frame(width: 5.5, height: 5.5)
+                Text(label)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textSecondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private var toxshieldStatusControls: some View {
+        if let sched = flywheel.snapshot?.scheduler {
+            let active = sched.serviceRunning || sched.lockHeld
+            let color: Color = active ? DS.Palette.running : (sched.timerEnabled ? DS.Palette.success : DS.Palette.textTertiary)
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 5, height: 5)
+                Text(active ? "INNER RUNNING" : "00:25 UTC · \(sched.countdownText)")
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textSecondary)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+        }
+
+        if let runs = flywheel.snapshot?.runs, !runs.isEmpty {
             Menu {
-                ForEach(instances) { inst in
+                ForEach(runs) { r in
                     Button {
-                        flywheel.selectInstance(inst.specPath, sshAlias: p620Alias)
+                        flywheel.selectRun(r.runID)
                     } label: {
                         HStack {
-                            Text(inst.displayName)
-                            if inst.isSelected { Image(systemName: "checkmark") }
+                            Text("\(r.runID) · \(r.winnerArm ?? r.verdict)")
+                            if r.runID == flywheel.selectedRun?.runID {
+                                Image(systemName: "checkmark")
+                            }
                         }
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Text(instances.first(where: { $0.isSelected })?.displayName ?? "Flywheel")
-                        .interfaceFont(size: 13.5, weight: .semibold)
+                HStack(spacing: 5) {
+                    Text(flywheel.selectedRun?.runID ?? "选择批次")
+                        .font(DS.Font.mono(10, weight: .medium))
                         .foregroundStyle(DS.Palette.textPrimary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(DS.Palette.textTertiary)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.surfaceSecondary))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-        } else {
-            Text(instances.first?.displayName ?? "ToxShield · LeadMM")
-                .interfaceFont(size: 13.5, weight: .semibold)
-                .foregroundStyle(DS.Palette.textPrimary)
         }
     }
+
+    private func actionBannerStrip(_ banner: String) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(DS.Palette.accent).frame(width: 5.5, height: 5.5)
+            Text(banner)
+                .font(DS.Font.mono(10.5, weight: .medium))
+                .foregroundStyle(DS.Palette.textPrimary)
+            Spacer()
+            Button {
+                flywheel.actionBanner = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(DS.Palette.textTertiary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 7)
+        .background(DS.Palette.accent.opacity(0.08))
+    }
+
+    // MARK: - 5-Stage Closed-Loop Flow Rail
+
+    private var flywheelStageRail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(Array(FlywheelStage.allCases.enumerated()), id: \.element.id) { idx, stage in
+                    stageNodeCard(stage)
+                    if idx < FlywheelStage.allCases.count - 1 {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DS.Palette.textTertiary.opacity(0.75))
+                    }
+                }
+            }
+
+            // Closed-loop feedback arc indicator
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.uturn.left")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accent.opacity(0.85))
+                Text("闭环反哺链路：05 沉淀与反哺（已证伪禁区 · 有效规律 · 实盘漂移）→ 自动注入 01 感知与巡航，驱动下一轮实验")
+                    .font(DS.Font.mono(9))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary.opacity(0.38)))
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 11)
+        .background(DS.Palette.surface)
+    }
+
+    private func stageNodeCard(_ stage: FlywheelStage) -> some View {
+        let selected = flywheel.activeStage == stage
+        let badge = stageBadge(for: stage)
+
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                flywheel.activeStage = stage
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Text(stage.indexBadge)
+                        .font(DS.Font.mono(9, weight: .bold))
+                        .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textTertiary)
+                    Spacer(minLength: 2)
+                    HStack(spacing: 4) {
+                        Circle().fill(badge.color).frame(width: 5, height: 5)
+                        Text(badge.text)
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(badge.color)
+                            .lineLimit(1)
+                    }
+                }
+
+                Text(stage.title)
+                    .interfaceFont(size: 12, weight: selected ? .semibold : .medium)
+                    .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    .lineLimit(1)
+
+                Text(stage.subtitle)
+                    .font(DS.Font.mono(8.5))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? DS.Palette.accent.opacity(0.08) : DS.Palette.surfaceSecondary.opacity(0.42))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(selected ? DS.Palette.accent.opacity(0.65) : DS.Palette.border, lineWidth: selected ? 1.25 : 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+
+    private func stageBadge(for stage: FlywheelStage) -> (text: String, color: Color) {
+        switch stage {
+        case .sense:
+            if !store.cruiseRunningCapsules.isEmpty {
+                return ("巡航中", DS.Palette.running)
+            }
+            let cnt = pendingCruiseProposals.count
+            return cnt > 0 ? ("\(cnt) 提案", DS.Palette.accent) : ("待命", DS.Palette.textTertiary)
+
+        case .dataprep:
+            if flywheel.activeDomain == .strategyDev {
+                if flywheel.dataPrep?.activeRun != nil {
+                    return ("RUNNING", DS.Palette.running)
+                }
+                let sealed = flywheel.dataPrep?.datasets.filter(\.sealed).count ?? 0
+                return sealed > 0 ? ("\(sealed) Sealed", DS.Palette.success) : ("未就绪", DS.Palette.textTertiary)
+            } else {
+                let rds = flywheel.snapshot?.liveChampion.roundsTotal ?? 0
+                return rds > 0 ? ("\(rds) rds", DS.Palette.success) : ("同步", DS.Palette.textTertiary)
+            }
+
+        case .experiment:
+            if flywheel.activeDomain == .strategyDev {
+                let running = strategyTasks.filter { store.status(of: $0) == .running }.count
+                return running > 0 ? ("\(running) 运行", DS.Palette.running) : ("\(strategyTasks.count) 记录", DS.Palette.textSecondary)
+            } else {
+                let bc = flywheel.snapshot?.badCases.count ?? 0
+                return bc > 0 ? ("\(bc) 靶点", DS.Palette.warning) : ("IDLE", DS.Palette.textTertiary)
+            }
+
+        case .verdict:
+            if flywheel.activeDomain == .strategyDev {
+                let tapeCount = flywheel.dataPrep?.datasets.filter(\.hasTape).count ?? 0
+                return tapeCount > 0 ? ("\(tapeCount) Tape", DS.Palette.success) : ("OOS 门禁", DS.Palette.textSecondary)
+            } else {
+                let v = flywheel.selectedRun?.verdict ?? "IDLE"
+                return (v, verdictColor(v))
+            }
+
+        case .distill:
+            let count = flywheel.snapshot?.memory.count ?? 0
+            return count > 0 ? ("\(count) 规律", DS.Palette.accent) : ("共享记忆", DS.Palette.textSecondary)
+        }
+    }
+
+    // MARK: - Stage 01 · 感知与巡航 (Sense & Cruise)
+
+    private var stage01SenseAndCruiseView: some View {
+        let isCruising = !store.cruiseRunningCapsules.isEmpty
+        let targetCapsule = flywheel.activeDomain == .strategyDev ? "strategy-dev" : "auto"
+        let proposals = pendingCruiseProposals
+
+        return VStack(alignment: .leading, spacing: 14) {
+            // Cruise Control Strip
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        sectionHeader("PROACTIVE CRUISE · 自动巡航雷达")
+                        Text(store.cruiseConfig.autoIdleEnabled ? "IDLE AUTO ON" : "MANUAL")
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .foregroundStyle(store.cruiseConfig.autoIdleEnabled ? DS.Palette.success : DS.Palette.textTertiary)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill((store.cruiseConfig.autoIdleEnabled ? DS.Palette.success : DS.Palette.textTertiary).opacity(0.12)))
+                    }
+                    Text("内循环扫描仓库状态、历史记忆与回测缺口；外循环扫描高信噪比研究信号（arXiv / 市场微结构），筛选高价值可执行提案。")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                }
+
+                Spacer(minLength: 10)
+
+                headerPrimaryButton(
+                    title: isCruising ? "巡航扫描中…" : "立即巡航",
+                    icon: "radar",
+                    spinning: isCruising
+                ) {
+                    Task { await store.triggerCruiseRun(capsuleID: targetCapsule) }
+                }
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary.opacity(0.45)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+            // Pending Proposals List
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    sectionHeader("PENDING PROPOSALS · 待决策提案")
+                    Text("\(proposals.count)")
+                        .font(DS.Font.mono(9.5, weight: .semibold))
+                        .foregroundStyle(DS.Palette.accent)
+                    Spacer()
+                }
+
+                if proposals.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        Text("当前无待审巡航提案 — 点击右上「立即巡航」可主动触发一次内/外循环扫描。")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                        Spacer()
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.3)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(proposals) { prop in
+                            cruiseProposalCard(prop)
+                        }
+                    }
+                }
+            }
+
+            if flywheel.activeDomain == .toxshield, let snap = flywheel.snapshot {
+                badCasesSection(snap: snap)
+            }
+        }
+    }
+
+    private func cruiseProposalCard(_ proposal: CruiseProposal) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(proposal.title)
+                    .interfaceFont(size: 12.5, weight: .semibold)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(2)
+
+                Spacer(minLength: 8)
+
+                Text(proposal.displayType)
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.accent.opacity(0.12)))
+
+                Text(proposal.capsuleId)
+                    .font(DS.Font.mono(8.5))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+            }
+
+            Text(proposal.displayImpact)
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                if let url = proposal.validSourceURL {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text("来源：\(proposal.displaySourceLabel)")
+                                .font(DS.Font.mono(9.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(DS.Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help(url.absoluteString)
+                }
+
+                Spacer(minLength: 8)
+
+                Button("忽略") {
+                    Task { await store.decideCruiseProposal(id: proposal.id, decision: "dismiss") }
+                }
+                .buttonStyle(.plain)
+                .font(DS.Font.mono(9.5, weight: .medium))
+                .foregroundStyle(DS.Palette.textTertiary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
+
+                Button("采纳并进入实验") {
+                    adoptCruiseProposal(proposal)
+                }
+                .buttonStyle(.plain)
+                .font(DS.Font.mono(9.5, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.accent))
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private func adoptCruiseProposal(_ proposal: CruiseProposal) {
+        let draft = store.stageAdoptedCruiseProposal(proposal)
+        _ = dispatch.applyAdoptedCruiseDraft(draft, capsules: store.capsules)
+        workspace.openNewChat(placement: .currentPane)
+        Task {
+            await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
+        }
+    }
+
+    // MARK: - Stage 02 · 数据预处理 (Data Prep: stage → gaps → convert → qa → seal → HFTTAPE)
+
+    @ViewBuilder
+    private var stage02DataPrepView: some View {
+        if flywheel.activeDomain == .toxshield {
+            if let snap = flywheel.snapshot {
+                liveRollupAndDriftStrip(live: snap.liveChampion)
+                if let run = flywheel.selectedRun {
+                    pipelineStrip(run: run)
+                }
+                HStack(spacing: 8) {
+                    Text("策略底层行情底座与 Strategy Dev 共享 P620 `/hot/orion-data/` 预处理流水线。")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    Spacer()
+                    Button("切换至 Strategy Dev 数据预处理 →") {
+                        flywheel.activeDomain = .strategyDev
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.mono(9.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accent)
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.4)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+            } else {
+                toxshieldEmptyOrError
+            }
+        } else {
+            strategyDataPrepWorkbench
+        }
+    }
+
+    private var strategyDataPrepWorkbench: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let err = flywheel.dataPrepError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(DS.Palette.warning)
+                    Text(err)
+                        .font(DS.Font.mono(10))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    Spacer()
+                    Button("重试") {
+                        Task { await flywheel.refreshDataPrep(sshAlias: p620Alias) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.Font.mono(9.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accent)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 7).fill(DS.Palette.warning.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DS.Palette.warning.opacity(0.3), lineWidth: 1))
+            }
+
+            // 1. Cold Sync Watermark + Daily UTC Schedule
+            HStack(alignment: .top, spacing: 12) {
+                coldSyncCard
+                dailyScheduleCard
+            }
+
+            // 2. One-click Trigger Panel
+            dataPrepTriggerPanel
+
+            // 3. Live 6-Stage Pipeline Progress (active run or latest run)
+            if let run = flywheel.dataPrep?.activeRun ?? flywheel.dataPrep?.recentRuns.first {
+                dataPrepRunProgressCard(run: run, isActive: flywheel.dataPrep?.activeRun?.runID == run.runID)
+            }
+
+            // 4. Sealed Hot Datasets Ledger
+            hotDatasetsLedgerSection
+        }
+    }
+
+    private var coldSyncCard: some View {
+        let cold = flywheel.dataPrep?.coldSync
+        let ready = cold?.coldRootExists == true
+        let badgeColor: Color = (cold?.serviceRunning == true)
+            ? DS.Palette.running
+            : (cold?.timerEnabled == true ? DS.Palette.success : DS.Palette.textTertiary)
+        let badgeText: String = (cold?.serviceRunning == true)
+            ? "SYNCING"
+            : (cold?.timerEnabled == true ? "TIMER ON" : (ready ? "READY" : "OFFLINE"))
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("COLD ARCHIVE WATERMARK")
+                    .font(DS.Font.mono(9, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 4)
+                Text(badgeText)
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(badgeColor.opacity(0.12)))
+            }
+
+            let watermark: String = {
+                if let d = cold?.latestUTCDate {
+                    if let h = cold?.latestUTCHour {
+                        return "\(d)  \(h):00 UTC"
+                    }
+                    return d
+                }
+                return flywheel.isLoadingDataPrep ? "探测中…" : "—"
+            }()
+
+            Text(watermark)
+                .font(DS.Font.mono(13.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(DS.Palette.textPrimary)
+
+            HStack(spacing: 8) {
+                Text(cold?.coldRoot ?? "/cold/orion-market-data/v2-multi-venue")
+                    .font(DS.Font.mono(9))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let next = cold?.nextSyncUTC {
+                    Text("下次同步 \(shortTimestamp(next))")
+                        .font(DS.Font.mono(8.5))
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 8) {
+                binaryBadge(name: "orion-mkt-recorder", present: flywheel.dataPrep?.recorderBin != nil)
+                binaryBadge(name: "hft-replay", present: flywheel.dataPrep?.replayBin != nil)
+                Spacer()
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary.opacity(0.48)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private func binaryBadge(name: String, present: Bool) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(present ? DS.Palette.success : DS.Palette.warning)
+                .frame(width: 5, height: 5)
+            Text(name)
+                .font(DS.Font.mono(8.5))
+                .foregroundStyle(DS.Palette.textSecondary)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 0.8))
+    }
+
+    private var dailyScheduleCard: some View {
+        let sched = flywheel.dataPrep?.dailySchedule
+        let active = sched?.timerActive == true
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("DAILY UTC INCREMENTAL TIMER")
+                    .font(DS.Font.mono(9, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 4)
+                Text(active ? "ACTIVE · \(sched?.utcTime ?? schedUTCTime) UTC" : "PAUSED")
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .foregroundStyle(active ? DS.Palette.success : DS.Palette.textTertiary)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill((active ? DS.Palette.success : DS.Palette.textTertiary).opacity(0.12)))
+            }
+
+            HStack(spacing: 8) {
+                Toggle("每日自动对前一日 UTC 执行", isOn: $schedEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textPrimary)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    TextField("01:15", text: $schedUTCTime)
+                        .textFieldStyle(.plain)
+                        .font(DS.Font.mono(10.5, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .frame(width: 46)
+                    Text("UTC")
+                        .font(DS.Font.mono(9, weight: .semibold))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+            }
+
+            HStack(spacing: 8) {
+                compactCheckbox(label: "Parquet", isOn: $schedIncludeParquet)
+                compactCheckbox(label: "HFTTAPE", isOn: $schedIncludeTape)
+
+                TextField("全部品种（可选如 BTC,ETH）", text: $schedSymbolsText)
+                    .textFieldStyle(.plain)
+                    .font(DS.Font.mono(9.5))
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(RoundedRectangle(cornerRadius: 4.5).fill(DS.Palette.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                Button {
+                    let syms = schedSymbolsText
+                        .split(separator: ",")
+                        .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    Task {
+                        await flywheel.saveDataPrepSchedule(
+                            sshAlias: p620Alias,
+                            enabled: schedEnabled,
+                            utcTime: schedUTCTime,
+                            includeParquet: schedIncludeParquet,
+                            includeTape: schedIncludeTape,
+                            symbols: syms
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if flywheel.isSavingSchedule {
+                            ProgressView().controlSize(.mini).scaleEffect(0.65)
+                        }
+                        Text("保存定时")
+                            .font(DS.Font.mono(9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(RoundedRectangle(cornerRadius: 4.5).fill(DS.Palette.accent.opacity(0.12)))
+                    .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(DS.Palette.accent.opacity(0.35), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(flywheel.isSavingSchedule)
+            }
+
+            if let next = sched?.nextTriggerUTC {
+                Text("下次触发：\(shortTimestamp(next))")
+                    .font(DS.Font.mono(8.5))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary.opacity(0.48)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private var dataPrepTriggerPanel: some View {
+        let isBusy = flywheel.isTriggeringDataPrep || flywheel.dataPrep?.activeRun != nil
+
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                sectionHeader("ONE-CLICK PIPELINE TRIGGER · 6 阶段增量预处理")
+                Text("Stage → Gaps → Parquet → QA → Seal → HFTTAPE")
+                    .font(DS.Font.mono(9))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                // Window Mode Switcher
+                HStack(spacing: 2) {
+                    modeChip(title: "前一日 UTC 增量", selected: !prepUseCustomDate) {
+                        prepUseCustomDate = false
+                    }
+                    modeChip(title: "指定 UTC 日期", selected: prepUseCustomDate) {
+                        prepUseCustomDate = true
+                        if prepCustomDateUTC.isEmpty {
+                            prepCustomDateUTC = flywheel.dataPrep?.coldSync.latestUTCDate ?? defaultYesterdayUTCString()
+                        }
+                    }
+                }
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 5.5).fill(DS.Palette.surfaceSecondary))
+                .overlay(RoundedRectangle(cornerRadius: 5.5).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                if prepUseCustomDate {
+                    TextField("YYYY-MM-DD", text: $prepCustomDateUTC)
+                        .textFieldStyle(.plain)
+                        .font(DS.Font.mono(10))
+                        .padding(.horizontal, 7)
+                        .frame(width: 96, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+                }
+
+                TextField("Dataset ID（留空自动 daily-YYYYMMDD）", text: $prepDatasetIDOverride)
+                    .textFieldStyle(.plain)
+                    .font(DS.Font.mono(9.5))
+                    .padding(.horizontal, 7)
+                    .frame(minWidth: 150, maxWidth: 210, minHeight: 24, maxHeight: 24)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                TextField("品种过滤（留空全量，如 BTC,ETH）", text: $prepSymbolsText)
+                    .textFieldStyle(.plain)
+                    .font(DS.Font.mono(9.5))
+                    .padding(.horizontal, 7)
+                    .frame(minWidth: 130, maxWidth: 190, minHeight: 24, maxHeight: 24)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                compactCheckbox(label: "Parquet", isOn: $prepIncludeParquet)
+                compactCheckbox(label: "HFTTAPE", isOn: $prepIncludeTape)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    let syms = prepSymbolsText
+                        .split(separator: ",")
+                        .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    let dateArg = prepUseCustomDate ? prepCustomDateUTC.trimmingCharacters(in: .whitespacesAndNewlines) : "yesterday"
+                    Task {
+                        await flywheel.triggerDataPrepRun(
+                            sshAlias: p620Alias,
+                            dateUTC: dateArg,
+                            datasetID: prepDatasetIDOverride.isEmpty ? nil : prepDatasetIDOverride,
+                            symbols: syms,
+                            includeParquet: prepIncludeParquet,
+                            includeTape: prepIncludeTape,
+                            threads: prepThreads
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isBusy {
+                            ProgressView().controlSize(.mini).scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        Text(flywheel.dataPrep?.activeRun != nil ? "流水线运行中" : "一键预处理")
+                            .font(DS.Font.mono(10, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isBusy ? DS.Palette.accent.opacity(0.55) : DS.Palette.accent))
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private func dataPrepRunProgressCard(run: DataPrepRun, isActive: Bool) -> some View {
+        let statusColor = runStateColor(run.status)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle().fill(statusColor).frame(width: 6.5, height: 6.5)
+                Text(isActive ? "LIVE PIPELINE PROGRESS" : "LATEST PIPELINE RUN")
+                    .font(DS.Font.mono(9, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Text(run.datasetID)
+                    .font(DS.Font.mono(11, weight: .semibold))
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Text("\(String(run.startUTC.prefix(10))) → \(String(run.endUTC.prefix(10)))")
+                    .font(DS.Font.mono(9.5))
+                    .foregroundStyle(DS.Palette.textSecondary)
+                if !run.symbols.isEmpty {
+                    Text(run.symbols.joined(separator: ","))
+                        .font(DS.Font.mono(9))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+                Spacer(minLength: 4)
+                Text(formatDuration(Int(run.elapsedSecs)))
+                    .font(DS.Font.mono(9.5))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textSecondary)
+                Text(run.status.uppercased())
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(statusColor.opacity(0.12)))
+            }
+
+            HStack(spacing: 8) {
+                ForEach(run.steps) { step in
+                    let sColor = runStateColor(step.status)
+                    let running = step.status.lowercased() == "running"
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            if running {
+                                ProgressView().controlSize(.mini).scaleEffect(0.55)
+                            } else {
+                                Circle().fill(sColor).frame(width: 5.5, height: 5.5)
+                            }
+                            Text(step.label)
+                                .font(DS.Font.mono(9.5, weight: .semibold))
+                                .foregroundStyle(DS.Palette.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            if let sec = step.elapsedSecs {
+                                Text(formatDuration(Int(sec)))
+                                    .font(DS.Font.mono(8.5))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                            }
+                        }
+                        Text(step.error ?? step.detail ?? stepStatusLabel(step.status))
+                            .font(DS.Font.mono(8.5))
+                            .foregroundStyle(step.error != nil ? DS.Palette.error : DS.Palette.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surfaceSecondary.opacity(running ? 0.8 : 0.4)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(running ? DS.Palette.running : DS.Palette.border, lineWidth: 1))
+                }
+            }
+
+            if let err = run.error, !err.isEmpty {
+                Text("错误详情：\(err)")
+                    .font(DS.Font.mono(9.5))
+                    .foregroundStyle(DS.Palette.error)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isActive ? DS.Palette.running.opacity(0.6) : DS.Palette.border, lineWidth: 1))
+    }
+
+    private var hotDatasetsLedgerSection: some View {
+        let datasets = flywheel.dataPrep?.datasets ?? []
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                sectionHeader("SEALED HOT DATASETS · /hot/orion-data/")
+                Text("已封装就绪的本地热数据与 HFTTAPE 回放磁带缓存")
+                    .font(DS.Font.mono(9))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer()
+                Text("\(datasets.count)")
+                    .font(DS.Font.mono(9.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+            }
+
+            if datasets.isEmpty {
+                HStack(spacing: 8) {
+                    Text(flywheel.isLoadingDataPrep ? "正在扫描 P620 热数据集…" : "暂无热数据集 — 点击上方「一键预处理」即可生成首个 Sealed + HFTTAPE 数据集。")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    Spacer()
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.3)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("DATASET").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("ARTIFACTS").frame(width: 215, alignment: .leading)
+                        Text("FILES").frame(width: 58, alignment: .trailing)
+                        Text("ROWS").frame(width: 82, alignment: .trailing)
+                        Text("SIZE").frame(width: 68, alignment: .trailing)
+                        Text("STATUS").frame(width: 70, alignment: .trailing)
+                    }
+                    .font(DS.Font.mono(8.5, weight: .semibold))
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 27)
+                    .background(DS.Palette.surfaceSecondary.opacity(0.7))
+
+                    Divider().overlay(DS.Palette.divider)
+
+                    ForEach(datasets.prefix(20)) { ds in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(ds.datasetID)
+                                    .font(DS.Font.mono(10.5, weight: .semibold))
+                                    .foregroundStyle(DS.Palette.textPrimary)
+                                    .lineLimit(1)
+                                if let s = ds.windowStartUTC, let e = ds.windowEndUTC {
+                                    Text("\(String(s.prefix(10))) → \(String(e.prefix(10)))")
+                                        .font(DS.Font.mono(8.5))
+                                        .foregroundStyle(DS.Palette.textTertiary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            HStack(spacing: 4) {
+                                artifactTag("RAW", active: ds.hasRaw)
+                                artifactTag("PARQUET", active: ds.hasParquet)
+                                artifactTag("TAPE", active: ds.hasTape, accent: DS.Palette.accent)
+                                artifactTag("QA", active: ds.hasQA)
+                                artifactTag("GAPS", active: ds.hasGaps)
+                            }
+                            .frame(width: 215, alignment: .leading)
+
+                            Text(ds.files.map { "\($0)" } ?? "—")
+                                .font(DS.Font.mono(9.5))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .frame(width: 58, alignment: .trailing)
+
+                            Text(ds.rows.map { formatCompactCount($0) } ?? "—")
+                                .font(DS.Font.mono(9.5))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .frame(width: 82, alignment: .trailing)
+
+                            Text(ds.bytes.map { formatBytes($0) } ?? "—")
+                                .font(DS.Font.mono(9.5))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .frame(width: 68, alignment: .trailing)
+
+                            let sColor = ds.sealed ? DS.Palette.success : DS.Palette.warning
+                            Text(ds.sealed ? "SEALED" : "PARTIAL")
+                                .font(DS.Font.mono(8.5, weight: .semibold))
+                                .foregroundStyle(sColor)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(sColor.opacity(0.12)))
+                                .frame(width: 70, alignment: .trailing)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+
+                        if ds.id != datasets.prefix(20).last?.id {
+                            Divider().overlay(DS.Palette.divider.opacity(0.6))
+                        }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    private func artifactTag(_ label: String, active: Bool, accent: Color = DS.Palette.success) -> some View {
+        Text(label)
+            .font(DS.Font.mono(8, weight: .semibold))
+            .foregroundStyle(active ? accent : DS.Palette.textTertiary.opacity(0.55))
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1.5)
+            .background(RoundedRectangle(cornerRadius: 3.5).fill(active ? accent.opacity(0.12) : DS.Palette.surfaceSecondary.opacity(0.5)))
+    }
+
+    // MARK: - Stage 03 · 假说与实验 (Hypothesize & Run)
+
+    @ViewBuilder
+    private var stage03ExperimentView: some View {
+        if flywheel.activeDomain == .toxshield {
+            if let snap = flywheel.snapshot {
+                badCasesSection(snap: snap)
+                campaignsSection(campaigns: snap.campaigns)
+                experimentLedgerSection(exps: snap.experiments)
+            } else {
+                toxshieldEmptyOrError
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        sectionHeader("HYPOTHESIZE & RUN · 策略研发实验会话")
+                        Text("基于已封装的 Sealed + HFTTAPE 数据集发起研究假说与回测任务，或直接查看正在运行的策略研发会话。")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
+                    Spacer()
+                    headerPrimaryButton(title: "发起策略实验", icon: "plus.bubble") {
+                        workspace.openNewChat(placement: .currentPane)
+                    }
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.45)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+
+                if strategyTasks.isEmpty {
+                    Text("暂无关联策略研发会话 — 可在 Stage 01 采纳巡航提案，或点击右上「发起策略实验」。")
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.3)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(strategyTasks) { task in
+                            let st = store.status(of: task)
+                            let stColor: Color = {
+                                switch st {
+                                case .running: return DS.Palette.running
+                                case .completed: return DS.Palette.success
+                                case .failed, .blocked: return DS.Palette.error
+                                default: return DS.Palette.textTertiary
+                                }
+                            }()
+                            HStack(spacing: 10) {
+                                Circle().fill(stColor).frame(width: 6, height: 6)
+                                Text(store.threadTitle(for: task))
+                                    .font(DS.Font.mono(10.5, weight: .medium))
+                                    .foregroundStyle(DS.Palette.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(task.projectText)
+                                    .font(DS.Font.mono(9))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
+                                Text(task.hostText)
+                                    .font(DS.Font.mono(9))
+                                    .foregroundStyle(DS.Palette.textTertiary)
+                                Button("打开会话") {
+                                    workspace.open(task: task, store: store, placement: .currentPane)
+                                }
+                                .buttonStyle(.plain)
+                                .font(DS.Font.mono(9.5, weight: .semibold))
+                                .foregroundStyle(DS.Palette.accent)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
+                            if task.id != strategyTasks.last?.id {
+                                Divider().overlay(DS.Palette.divider.opacity(0.6))
+                            }
+                        }
+                    }
+                    .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+    }
+
+    // MARK: - Stage 04 · 门禁与裁决 (Verify & Verdict)
+
+    @ViewBuilder
+    private var stage04VerdictView: some View {
+        if flywheel.activeDomain == .toxshield {
+            if let snap = flywheel.snapshot {
+                kpiStrip(snap: snap, run: flywheel.selectedRun)
+                if let run = flywheel.selectedRun {
+                    pipelineStrip(run: run)
+                    arenaSection(run: run, live: snap.liveChampion)
+                }
+            } else {
+                toxshieldEmptyOrError
+            }
+        } else {
+            let sealedWithTape = flywheel.dataPrep?.datasets.filter { $0.sealed && $0.hasTape } ?? []
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("STRATEGY VERIFICATION GATES · 严格晋升门禁")
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {
+                        kpiCard(
+                            label: "GATE 1 · TAPE & DATA INTEGRITY",
+                            value: "\(sealedWithTape.count) 个就绪",
+                            subline: "已封装 _SEALED + HFTTAPE 回放磁带缓存",
+                            accent: sealedWithTape.isEmpty ? DS.Palette.warning : DS.Palette.success,
+                            badge: sealedWithTape.isEmpty ? "NEED PREP" : "READY"
+                        )
+                        kpiCard(
+                            label: "GATE 2 · STRICT OOS REPLAY",
+                            value: "1.2ms / 2.5ms",
+                            subline: "多延迟敏感性 + 零未来函数逐笔撮合校验",
+                            accent: DS.Palette.accent,
+                            badge: "CONTRACT"
+                        )
+                        kpiCard(
+                            label: "GATE 3 · LIVE ALIGNMENT",
+                            value: flywheel.snapshot?.liveChampion.drift.state ?? "MONITORING",
+                            subline: flywheel.snapshot?.liveChampion.drift.summary ?? "对齐实盘与回测净值基点差",
+                            accent: driftColor(flywheel.snapshot?.liveChampion.drift.state ?? "HEALTHY"),
+                            badge: "LIVE REF"
+                        )
+                    }
+                }
+
+                if let snap = flywheel.snapshot, let run = flywheel.selectedRun {
+                    arenaSection(run: run, live: snap.liveChampion)
+                }
+            }
+        }
+    }
+
+    // MARK: - Stage 05 · 沉淀与反哺 (Promote & Distill)
+
+    @ViewBuilder
+    private var stage05DistillView: some View {
+        let capsule = store.capsules.first { $0.id == "strategy-dev" }
+        VStack(alignment: .leading, spacing: 14) {
+            if flywheel.activeDomain == .strategyDev, let cap = capsule {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        sectionHeader("STRATEGY-DEV CAPSULE · 领域知识沉淀")
+                        Spacer()
+                        Button("前往 Memory 完整视图 →") {
+                            workspace.openMemory(placement: .currentPane)
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.mono(9.5, weight: .semibold))
+                        .foregroundStyle(DS.Palette.accent)
+                    }
+                    Text(cap.description)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                    HStack(spacing: 6) {
+                        ForEach(cap.repos, id: \.self) { repo in
+                            Text(repo)
+                                .font(DS.Font.mono(9))
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surface))
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.Palette.border, lineWidth: 0.8))
+                        }
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(DS.Palette.surfaceSecondary.opacity(0.45)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.Palette.border, lineWidth: 1))
+            }
+
+            if let snap = flywheel.snapshot {
+                memorySection(items: snap.memory, currentRunID: flywheel.selectedRun?.runID)
+            } else {
+                toxshieldEmptyOrError
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var toxshieldEmptyOrError: some View {
+        if let error = flywheel.errorMessage, flywheel.snapshot == nil {
+            errorState(error)
+        } else if flywheel.snapshot == nil && flywheel.isLoading {
+            loadingState
+        } else {
+            Text("暂无 ToxShield 飞轮快照数据")
+                .font(DS.Font.meta)
+                .foregroundStyle(DS.Palette.textSecondary)
+                .padding(20)
+        }
+    }
+
+    // MARK: - Preserved ToxShield Components
 
     private func headerActionButton(title: String,
                                     icon: String,
@@ -320,7 +1448,39 @@ struct FlywheelDashboardView: View {
         .disabled(spinning)
     }
 
-    // MARK: - 4-Card KPI & Drift Strip
+    private func modeChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(DS.Font.mono(9.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: 4).fill(selected ? DS.Palette.surface : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+
+    private func compactCheckbox(label: String, isOn: Binding<Bool>) -> some View {
+        Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isOn.wrappedValue ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(isOn.wrappedValue ? DS.Palette.accent : DS.Palette.textTertiary)
+                Text(label)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .foregroundStyle(DS.Palette.textSecondary)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 4.5).fill(DS.Palette.surfaceSecondary.opacity(0.6)))
+            .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(DS.Palette.border, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
 
     private func kpiStrip(snap: FlywheelSnapshot, run: FlywheelRun?) -> some View {
         let live = snap.liveChampion
@@ -457,19 +1617,14 @@ struct FlywheelDashboardView: View {
             .strokeBorder(leaking ? DS.Palette.error.opacity(0.45) : DS.Palette.border, lineWidth: 1))
     }
 
-    // MARK: - Live Daily Rollups & Drift Diagnostic Bar
-
     private func liveRollupAndDriftStrip(live: FlywheelLiveChampion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(driftColor(live.drift.state))
-                    .frame(width: 6, height: 6)
+                Circle().fill(driftColor(live.drift.state)).frame(width: 6, height: 6)
                 Text(live.versionLabel)
                     .font(DS.Font.mono(10, weight: .semibold))
                     .foregroundStyle(DS.Palette.textPrimary)
-                Text("·")
-                    .foregroundStyle(DS.Palette.textTertiary)
+                Text("·").foregroundStyle(DS.Palette.textTertiary)
                 Text(live.drift.summary)
                     .font(DS.Font.meta)
                     .foregroundStyle(DS.Palette.textSecondary)
@@ -488,7 +1643,6 @@ struct FlywheelDashboardView: View {
                                 .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
                         }
                         .buttonStyle(.plain)
-                        .help("点击复制线上 \(sym) 模型 SHA-256: \(sha)")
                     }
                 }
             }
@@ -529,16 +1683,12 @@ struct FlywheelDashboardView: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
     }
 
-    // MARK: - 5-Stage Pipeline Strip
-
     private func pipelineStrip(run: FlywheelRun) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 sectionHeader("INNER PIPELINE")
                 if let ts = run.updatedAtUTC {
-                    Text(ts)
-                        .font(DS.Font.mono(9.5))
-                        .foregroundStyle(DS.Palette.textTertiary)
+                    Text(ts).font(DS.Font.mono(9.5)).foregroundStyle(DS.Palette.textTertiary)
                 }
                 Spacer()
                 if run.gate1TotalCount > 0 {
@@ -580,8 +1730,6 @@ struct FlywheelDashboardView: View {
             }
         }
     }
-
-    // MARK: - Dynamic Arena Leaderboard + Attribution + Promotion Gate
 
     private func arenaSection(run: FlywheelRun, live: FlywheelLiveChampion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -637,7 +1785,6 @@ struct FlywheelDashboardView: View {
                         }
                     }
 
-                    // Winner Promotion & Rejection Gate Footer
                     if let winner = run.winnerRow, !winner.isLiveChampion {
                         Divider().overlay(DS.Palette.divider)
                         promotionGateFooter(run: run, winner: winner)
@@ -805,7 +1952,6 @@ struct FlywheelDashboardView: View {
                             .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
                         }
                         .buttonStyle(.plain)
-                        .help("点击复制候选 \(sym) 模型 SHA-256: \(sha)")
                     }
                 }
 
@@ -838,10 +1984,8 @@ struct FlywheelDashboardView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "checkmark.shield")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("发起晋升预检")
-                            .font(DS.Font.mono(9.5, weight: .semibold))
+                        Image(systemName: "checkmark.shield").font(.system(size: 10, weight: .semibold))
+                        Text("发起晋升预检").font(DS.Font.mono(9.5, weight: .semibold))
                     }
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 9)
@@ -849,7 +1993,6 @@ struct FlywheelDashboardView: View {
                     .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.success))
                 }
                 .buttonStyle(.plain)
-                .help("在 /work/dev/orion-hft 创建只读一致性与灰度晋升预检会话（不自动重启东京实盘）")
             }
 
             if showRejectComposer {
@@ -885,8 +2028,6 @@ struct FlywheelDashboardView: View {
         .padding(.vertical, 8)
         .background(DS.Palette.surfaceSecondary.opacity(0.25))
     }
-
-    // MARK: - Auto-Mined Bad Cases & Targeted Outer-Loop Trigger
 
     private func badCasesSection(snap: FlywheelSnapshot) -> some View {
         let filteredCases = snap.badCases.filter { bc in
@@ -944,7 +2085,6 @@ struct FlywheelDashboardView: View {
                                     .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.accent.opacity(0.12)))
                             }
                             .buttonStyle(.plain)
-                            .help("针对「\(fm.label)」自动打包亏损切片并启动外环 Campaign")
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
@@ -1037,8 +2177,6 @@ struct FlywheelDashboardView: View {
             }
         }
     }
-
-    // MARK: - Outer-Loop Self-Evolution Campaigns (loop-job campaign)
 
     private func campaignsSection(campaigns: [FlywheelCampaign]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1162,11 +2300,6 @@ struct FlywheelDashboardView: View {
         }
     }
 
-    // MARK: - Self-Learning Knowledge Stream (research.md Priors & Guardrails)
-
-    @State private var quickLessonText: String = ""
-    @State private var quickLessonCategory: String = "FALSIFIED"
-
     private func memorySection(items: [FlywheelMemoryItem], currentRunID: String?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -1276,8 +2409,6 @@ struct FlywheelDashboardView: View {
         }
     }
 
-    // MARK: - Experiment Ledger (loop-exp)
-
     private func experimentLedgerSection(exps: [FlywheelExperiment]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -1319,9 +2450,7 @@ struct FlywheelDashboardView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(runStateColor(exp.state))
-                    .frame(width: 5.5, height: 5.5)
+                Circle().fill(runStateColor(exp.state)).frame(width: 5.5, height: 5.5)
 
                 Text(exp.name)
                     .font(DS.Font.mono(10.5, weight: .medium))
@@ -1345,13 +2474,8 @@ struct FlywheelDashboardView: View {
 
                 ForEach(exp.metricsSummary.prefix(3)) { kv in
                     HStack(spacing: 3) {
-                        Text(kv.key)
-                            .font(DS.Font.mono(8.5))
-                            .foregroundStyle(DS.Palette.textTertiary)
-                        Text(kv.value)
-                            .font(DS.Font.mono(9.5, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(DS.Palette.textPrimary)
+                        Text(kv.key).font(DS.Font.mono(8.5)).foregroundStyle(DS.Palette.textTertiary)
+                        Text(kv.value).font(DS.Font.mono(9.5, weight: .medium)).monospacedDigit().foregroundStyle(DS.Palette.textPrimary)
                     }
                 }
 
@@ -1379,10 +2503,7 @@ struct FlywheelDashboardView: View {
             if isExpanded {
                 HStack(spacing: 8) {
                     if let note = exp.verdictNote, !note.isEmpty {
-                        Text(note)
-                            .font(DS.Font.meta)
-                            .foregroundStyle(DS.Palette.textSecondary)
-                            .lineLimit(3)
+                        Text(note).font(DS.Font.meta).foregroundStyle(DS.Palette.textSecondary).lineLimit(3)
                     }
                     Spacer(minLength: 8)
                     Button("复制 ID") {
@@ -1408,7 +2529,71 @@ struct FlywheelDashboardView: View {
         .padding(.vertical, 8)
     }
 
-    // MARK: - States & Helpers
+    // MARK: - Helpers
+
+    private func syncScheduleDraftIfNeeded(_ sched: DataPrepSchedule?) {
+        guard let sched, !schedInitialized else { return }
+        schedEnabled = sched.enabled
+        schedUTCTime = sched.utcTime
+        schedIncludeParquet = sched.includeParquet
+        schedIncludeTape = sched.includeTape
+        schedSymbolsText = sched.symbols.joined(separator: ",")
+        schedInitialized = true
+    }
+
+    private func defaultYesterdayUTCString() -> String {
+        let cal = Calendar(identifier: .gregorian)
+        var utcCal = cal
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let yesterday = utcCal.date(byAdding: .day, value: -1, to: Date()) ?? Date()
+        let fmt = DateFormatter()
+        fmt.calendar = utcCal
+        fmt.timeZone = utcCal.timeZone
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: yesterday)
+    }
+
+    private func shortTimestamp(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count > 24 {
+            return String(trimmed.prefix(24))
+        }
+        return trimmed
+    }
+
+    private func stepStatusLabel(_ status: String) -> String {
+        switch status.lowercased() {
+        case "pending": return "等待中"
+        case "running": return "执行中…"
+        case "done", "completed": return "已完成"
+        case "skipped": return "已跳过"
+        case "failed", "error": return "失败"
+        default: return status
+        }
+    }
+
+    private func formatCompactCount(_ value: UInt64) -> String {
+        if value >= 1_000_000_000 {
+            return String(format: "%.2fB", Double(value) / 1_000_000_000)
+        } else if value >= 1_000_000 {
+            return String(format: "%.2fM", Double(value) / 1_000_000)
+        } else if value >= 1_000 {
+            return String(format: "%.1fK", Double(value) / 1_000)
+        }
+        return "\(value)"
+    }
+
+    private func formatBytes(_ bytes: UInt64) -> String {
+        let b = Double(bytes)
+        if b >= 1_073_741_824 {
+            return String(format: "%.2f GB", b / 1_073_741_824)
+        } else if b >= 1_048_576 {
+            return String(format: "%.1f MB", b / 1_048_576)
+        } else if b >= 1_024 {
+            return String(format: "%.0f KB", b / 1_024)
+        }
+        return "\(bytes) B"
+    }
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
@@ -1445,7 +2630,7 @@ struct FlywheelDashboardView: View {
                 .foregroundStyle(DS.Palette.textSecondary)
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 240)
     }
 
     private func errorState(_ message: String) -> some View {
@@ -1464,7 +2649,7 @@ struct FlywheelDashboardView: View {
             }
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 240)
     }
 
     private func copyValue(_ value: String, label: String) {

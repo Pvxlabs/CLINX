@@ -512,6 +512,233 @@ struct ColabSentinelStatus: Equatable {
     var isLeaking: Bool { (activeAssignments ?? 0) > 0 }
 }
 
+// MARK: - 5-Stage Closed-Loop Flywheel & DataPrep Models
+
+enum FlywheelDomain: String, CaseIterable, Identifiable {
+    case strategyDev = "strategy-dev"
+    case toxshield = "toxshield"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .strategyDev: return "Strategy Dev · 策略研发"
+        case .toxshield: return "ToxShield · LeadMM"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .strategyDev: return "Strategy Dev"
+        case .toxshield: return "ToxShield"
+        }
+    }
+}
+
+enum FlywheelStage: Int, CaseIterable, Identifiable {
+    case sense = 1
+    case dataprep = 2
+    case experiment = 3
+    case verdict = 4
+    case distill = 5
+
+    var id: Int { rawValue }
+
+    var indexBadge: String { String(format: "%02d", rawValue) }
+
+    var title: String {
+        switch self {
+        case .sense: return "感知与巡航"
+        case .dataprep: return "数据预处理"
+        case .experiment: return "假说与实验"
+        case .verdict: return "门禁与裁决"
+        case .distill: return "沉淀与反哺"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .sense: return "Sense & Cruise"
+        case .dataprep: return "Stage → Seal → HFTTAPE"
+        case .experiment: return "Hypothesize & Run"
+        case .verdict: return "Verify & Verdict"
+        case .distill: return "Promote & Distill"
+        }
+    }
+}
+
+struct DataPrepColdSyncStatus: Codable, Equatable {
+    let coldRoot: String
+    let coldRootExists: Bool
+    let latestUTCDate: String?
+    let latestUTCHour: String?
+    let timerEnabled: Bool
+    let serviceRunning: Bool
+    let lastSyncUTC: String?
+    let nextSyncUTC: String?
+
+    enum CodingKeys: String, CodingKey {
+        case coldRoot = "cold_root"
+        case coldRootExists = "cold_root_exists"
+        case latestUTCDate = "latest_utc_date"
+        case latestUTCHour = "latest_utc_hour"
+        case timerEnabled = "timer_enabled"
+        case serviceRunning = "service_running"
+        case lastSyncUTC = "last_sync_utc"
+        case nextSyncUTC = "next_sync_utc"
+    }
+}
+
+struct DataPrepSchedule: Codable, Equatable {
+    let enabled: Bool
+    let utcTime: String
+    let includeParquet: Bool
+    let includeTape: Bool
+    let symbols: [String]
+    let threads: Int
+    let timerActive: Bool
+    let nextTriggerUTC: String?
+    let lastTriggerUTC: String?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case utcTime = "utc_time"
+        case includeParquet = "include_parquet"
+        case includeTape = "include_tape"
+        case symbols
+        case threads
+        case timerActive = "timer_active"
+        case nextTriggerUTC = "next_trigger_utc"
+        case lastTriggerUTC = "last_trigger_utc"
+    }
+}
+
+struct DataPrepStep: Codable, Identifiable, Equatable {
+    let key: String
+    let label: String
+    let status: String
+    let startedAt: String?
+    let finishedAt: String?
+    let elapsedSecs: UInt64?
+    let detail: String?
+    let error: String?
+
+    var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key
+        case label
+        case status
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case elapsedSecs = "elapsed_secs"
+        case detail
+        case error
+    }
+}
+
+struct DataPrepRun: Codable, Identifiable, Equatable {
+    let runID: String
+    let datasetID: String
+    let startUTC: String
+    let endUTC: String
+    let symbols: [String]
+    let threads: Int
+    let includeParquet: Bool
+    let includeTape: Bool
+    let status: String
+    let currentStep: String?
+    let startedAt: String
+    let finishedAt: String?
+    let elapsedSecs: UInt64
+    let error: String?
+    let ownerPID: UInt32?
+    let steps: [DataPrepStep]
+
+    var id: String { runID }
+
+    enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case datasetID = "dataset_id"
+        case startUTC = "start_utc"
+        case endUTC = "end_utc"
+        case symbols
+        case threads
+        case includeParquet = "include_parquet"
+        case includeTape = "include_tape"
+        case status
+        case currentStep = "current_step"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case elapsedSecs = "elapsed_secs"
+        case error
+        case ownerPID = "owner_pid"
+        case steps
+    }
+}
+
+struct DataPrepHotDataset: Codable, Identifiable, Equatable {
+    let datasetID: String
+    let sealed: Bool
+    let hasRaw: Bool
+    let hasParquet: Bool
+    let hasTape: Bool
+    let hasQA: Bool
+    let hasGaps: Bool
+    let files: UInt64?
+    let rows: UInt64?
+    let bytes: UInt64?
+    let unreadable: UInt64?
+    let generatedAtUTC: String?
+    let windowStartUTC: String?
+    let windowEndUTC: String?
+
+    var id: String { datasetID }
+
+    enum CodingKeys: String, CodingKey {
+        case datasetID = "dataset_id"
+        case sealed
+        case hasRaw = "has_raw"
+        case hasParquet = "has_parquet"
+        case hasTape = "has_tape"
+        case hasQA = "has_qa"
+        case hasGaps = "has_gaps"
+        case files
+        case rows
+        case bytes
+        case unreadable
+        case generatedAtUTC = "generated_at_utc"
+        case windowStartUTC = "window_start_utc"
+        case windowEndUTC = "window_end_utc"
+    }
+}
+
+struct DataPrepSnapshot: Codable, Equatable {
+    let schemaVersion: String
+    let generatedAtUTC: String
+    let hostReady: Bool
+    let recorderBin: String?
+    let replayBin: String?
+    let coldSync: DataPrepColdSyncStatus
+    let dailySchedule: DataPrepSchedule
+    let activeRun: DataPrepRun?
+    let recentRuns: [DataPrepRun]
+    let datasets: [DataPrepHotDataset]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case generatedAtUTC = "generated_at_utc"
+        case hostReady = "host_ready"
+        case recorderBin = "recorder_bin"
+        case replayBin = "replay_bin"
+        case coldSync = "cold_sync"
+        case dailySchedule = "daily_schedule"
+        case activeRun = "active_run"
+        case recentRuns = "recent_runs"
+        case datasets
+    }
+}
+
 // MARK: - Store
 
 @MainActor
@@ -519,6 +746,9 @@ final class FlywheelStore: ObservableObject {
     static let shared = FlywheelStore()
     static let defaultSpecPath = "/hot/orion-research/toxshield-flywheel/manifest/flywheel_spec_v3.json"
     static let controlScriptPath = "/hot/orion-research/toxshield-flywheel/flywheel_control.py"
+
+    @Published var activeDomain: FlywheelDomain = .strategyDev
+    @Published var activeStage: FlywheelStage = .dataprep
 
     @Published private(set) var snapshot: FlywheelSnapshot?
     @Published private(set) var selectedSpecPath: String = FlywheelStore.defaultSpecPath
@@ -531,6 +761,12 @@ final class FlywheelStore: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published var actionBanner: String?
     @Published private(set) var lastUpdated: Date?
+
+    @Published private(set) var dataPrep: DataPrepSnapshot?
+    @Published private(set) var isLoadingDataPrep = false
+    @Published private(set) var isTriggeringDataPrep = false
+    @Published private(set) var isSavingSchedule = false
+    @Published private(set) var dataPrepError: String?
 
     @Published private(set) var colabSentinel: ColabSentinelStatus?
     @Published private(set) var isProbingColab = false
@@ -560,12 +796,22 @@ final class FlywheelStore: ObservableObject {
         stopPolling()
         pollTask = Task { [weak self] in
             guard let self else { return }
-            await self.refresh(sshAlias: sshAlias)
-            await self.probeColab(sshAlias: sshAlias)
+            async let dpTask: Void = self.refreshDataPrep(sshAlias: sshAlias)
+            async let toxTask: Void = self.refresh(sshAlias: sshAlias)
+            async let colabTask: Void = self.probeColab(sshAlias: sshAlias)
+            _ = await (dpTask, toxTask, colabTask)
+
+            var ticks = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                let fast = self.dataPrep?.activeRun != nil
+                let sleepNs: UInt64 = fast ? 2_500_000_000 : 15_000_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
                 if Task.isCancelled { break }
-                await self.refresh(sshAlias: sshAlias, silent: true)
+                ticks += 1
+                await self.refreshDataPrep(sshAlias: sshAlias, silent: true)
+                if !fast || ticks % 6 == 0 {
+                    await self.refresh(sshAlias: sshAlias, silent: true)
+                }
             }
         }
     }
@@ -573,6 +819,171 @@ final class FlywheelStore: ObservableObject {
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+    }
+
+    // MARK: - Strategy-Dev Data Preprocessing API (P620 loop-engine)
+
+    func refreshDataPrep(sshAlias: String, silent: Bool = false) async {
+        if !silent { isLoadingDataPrep = true }
+        defer { if !silent { isLoadingDataPrep = false } }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let out = await callEngineHTTP(alias: alias, method: "GET", path: "/v1/flywheel/dataprep", body: nil)
+        guard out.status == 0, let data = out.stdout.data(using: .utf8) else {
+            let err = out.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = err.isEmpty ? "无法获取 P620 数据预处理状态（exit \(out.status)）" : err
+            if dataPrepError != msg { dataPrepError = msg }
+            return
+        }
+        do {
+            let decoded = try Self.decodeDataPrepSnapshot(from: data)
+            if self.dataPrep != decoded {
+                self.dataPrep = decoded
+            }
+            self.lastUpdated = Date()
+            if self.dataPrepError != nil { self.dataPrepError = nil }
+        } catch {
+            if let apiErr = parseActionJSON(out.stdout)?["error"] as? String {
+                self.dataPrepError = apiErr
+            } else {
+                self.dataPrepError = "数据预处理快照解析失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func triggerDataPrepRun(
+        sshAlias: String,
+        dateUTC: String? = "yesterday",
+        datasetID: String? = nil,
+        startUTC: String? = nil,
+        endUTC: String? = nil,
+        symbols: [String] = [],
+        includeParquet: Bool = true,
+        includeTape: Bool = true,
+        threads: Int = 16
+    ) async {
+        guard !isTriggeringDataPrep else { return }
+        isTriggeringDataPrep = true
+        defer { isTriggeringDataPrep = false }
+
+        var payload: [String: Any] = [
+            "include_parquet": includeParquet,
+            "include_tape": includeTape,
+            "threads": max(1, min(32, threads)),
+        ]
+        if let datasetID, !datasetID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["dataset_id"] = datasetID.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let startUTC, let endUTC, !startUTC.isEmpty, !endUTC.isEmpty {
+            payload["start_utc"] = startUTC
+            payload["end_utc"] = endUTC
+        } else if let dateUTC, !dateUTC.isEmpty {
+            payload["date_utc"] = dateUTC
+        }
+        let cleanSymbols = symbols
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+            .filter { !$0.isEmpty }
+        if !cleanSymbols.isEmpty {
+            payload["symbols"] = cleanSymbols
+        }
+
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload),
+              let bodyStr = String(data: bodyData, encoding: .utf8) else {
+            flashBanner("请求参数序列化失败")
+            return
+        }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let out = await callEngineHTTP(alias: alias, method: "POST", path: "/v1/flywheel/dataprep/run", body: bodyStr)
+        if out.status == 0, let data = out.stdout.data(using: .utf8),
+           let decoded = try? Self.decodeDataPrepSnapshot(from: data) {
+            self.dataPrep = decoded
+            self.dataPrepError = nil
+            let dsName = decoded.activeRun?.datasetID ?? "增量批次"
+            flashBanner("已启动数据预处理流水线：\(dsName)")
+        } else {
+            let err = parseActionError(out) ?? "触发数据预处理失败"
+            flashBanner(err)
+            await refreshDataPrep(sshAlias: alias, silent: true)
+        }
+    }
+
+    func saveDataPrepSchedule(
+        sshAlias: String,
+        enabled: Bool,
+        utcTime: String,
+        includeParquet: Bool,
+        includeTape: Bool,
+        symbols: [String],
+        threads: Int = 16
+    ) async {
+        guard !isSavingSchedule else { return }
+        isSavingSchedule = true
+        defer { isSavingSchedule = false }
+
+        let cleanSymbols = symbols
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+            .filter { !$0.isEmpty }
+        let payload: [String: Any] = [
+            "enabled": enabled,
+            "utc_time": utcTime.trimmingCharacters(in: .whitespacesAndNewlines),
+            "include_parquet": includeParquet,
+            "include_tape": includeTape,
+            "symbols": cleanSymbols,
+            "threads": max(1, min(32, threads)),
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload),
+              let bodyStr = String(data: bodyData, encoding: .utf8) else {
+            flashBanner("定时配置序列化失败")
+            return
+        }
+
+        let alias = sshAlias.isEmpty ? "p620" : sshAlias
+        let out = await callEngineHTTP(alias: alias, method: "POST", path: "/v1/flywheel/dataprep/schedule", body: bodyStr)
+        if out.status == 0, let data = out.stdout.data(using: .utf8),
+           let decoded = try? Self.decodeDataPrepSnapshot(from: data) {
+            self.dataPrep = decoded
+            self.dataPrepError = nil
+            let stateText = enabled ? "已启用每日 \(decoded.dailySchedule.utcTime) UTC 增量预处理" : "已暂停每日定时预处理"
+            flashBanner(stateText)
+        } else {
+            let err = parseActionError(out) ?? "保存 UTC 定时配置失败"
+            flashBanner(err)
+        }
+    }
+
+    nonisolated static func decodeDataPrepSnapshot(from data: Data) throws -> DataPrepSnapshot {
+        try JSONDecoder().decode(DataPrepSnapshot.self, from: data)
+    }
+
+    private func callEngineHTTP(
+        alias: String,
+        method: String,
+        path: String,
+        body: String?
+    ) async -> (status: Int32, stdout: String, stderr: String) {
+        let scheme = "http"
+        let hostPort = "127.0.0.1:18788"
+        let endpoint = "\(scheme)://\(hostPort)\(path)"
+        let cmd: String
+        if let body {
+            cmd = """
+            TOKEN=$(cat "$HOME/.config/loop/engine-token" 2>/dev/null || true) && \
+            curl -sS --max-time 15 -X \(method) \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Content-Type: application/json" \
+              -d \(shellQuote(body)) \
+              \(shellQuote(endpoint))
+            """
+        } else {
+            cmd = """
+            TOKEN=$(cat "$HOME/.config/loop/engine-token" 2>/dev/null || true) && \
+            curl -sS --max-time 12 -X \(method) \
+              -H "Authorization: Bearer $TOKEN" \
+              \(shellQuote(endpoint))
+            """
+        }
+        return await runSSH(alias: alias, remoteCommand: cmd, timeoutSeconds: 18)
     }
 
     func refresh(sshAlias: String, silent: Bool = false) async {
