@@ -19,6 +19,7 @@ final class ActivityStore: ObservableObject {
     static let maxOlderPagesPerClick = 16
 
     private struct CachedSnapshot {
+        weak var service: AnyObject?
         let retained: [ActivityMessage]
         let cursor: String?
         let olderCursor: String?
@@ -55,19 +56,36 @@ final class ActivityStore: ObservableObject {
     private var retained: [ActivityMessage] = []
     private var visibleLimit = ActivityStore.liveWindowLimit
 
+    private static func referenceIdentity(for service: (any ActivityServing)?) -> AnyObject? {
+        guard let service, Swift.type(of: service) is AnyObject.Type else {
+            return nil
+        }
+        return service as AnyObject
+    }
+
+    private static func liveCachedSnapshot(forKey key: String, service: AnyObject) -> CachedSnapshot? {
+        guard let cached = snapshotCache[key] else { return nil }
+        guard cached.service === service else {
+            snapshotCache.removeValue(forKey: key)
+            snapshotCacheOrder.removeAll { $0 == key }
+            return nil
+        }
+        return cached
+    }
+
     /// Returns cached retained messages for a turn when already loaded by `ActivityView`.
     static func cachedMessages(
         taskRef: String,
         executionRef: String?,
         service: (any ActivityServing)?
     ) -> [ActivityMessage] {
-        guard let serviceObj = service as AnyObject?,
+        guard let serviceObj = referenceIdentity(for: service),
               let exec = executionRef?.trimmingCharacters(in: .whitespacesAndNewlines),
               !exec.isEmpty else {
             return []
         }
         let key = "\(ObjectIdentifier(serviceObj))::\(taskRef)::\(exec)"
-        return snapshotCache[key]?.retained ?? []
+        return liveCachedSnapshot(forKey: key, service: serviceObj)?.retained ?? []
     }
 
     init(taskRef: String, executionRef: String, service: (any ActivityServing)?, terminal: Bool = false,
@@ -79,10 +97,10 @@ final class ActivityStore: ObservableObject {
         self.terminal = terminal
         terminalPollsRemaining = terminal ? 3 : 0
 
-        if let serviceObj = service as AnyObject?, !executionRef.isEmpty {
+        if let serviceObj = Self.referenceIdentity(for: service), !executionRef.isEmpty {
             let key = "\(ObjectIdentifier(serviceObj))::\(taskRef)::\(executionRef)"
             self.cacheKey = key
-            if let cached = Self.snapshotCache[key] {
+            if let cached = Self.liveCachedSnapshot(forKey: key, service: serviceObj) {
                 self.retained = cached.retained
                 self.messages = Array(cached.retained.suffix(visibleLimit))
                 self.cursor = cached.cursor
@@ -340,7 +358,19 @@ final class ActivityStore: ObservableObject {
     }
 
     private func persistSnapshotToCache() {
-        guard let key = cacheKey, !retained.isEmpty else { return }
+        guard let key = cacheKey,
+              let serviceObj = Self.referenceIdentity(for: service),
+              !retained.isEmpty else { return }
+        let deadKeys = Self.snapshotCache.compactMap { entryKey, snapshot in
+            snapshot.service == nil ? entryKey : nil
+        }
+        if !deadKeys.isEmpty {
+            let deadSet = Set(deadKeys)
+            for deadKey in deadKeys {
+                Self.snapshotCache.removeValue(forKey: deadKey)
+            }
+            Self.snapshotCacheOrder.removeAll { deadSet.contains($0) }
+        }
         if Self.snapshotCache[key] == nil {
             Self.snapshotCacheOrder.append(key)
             if Self.snapshotCacheOrder.count > Self.maxCachedSnapshots {
@@ -349,6 +379,7 @@ final class ActivityStore: ObservableObject {
             }
         }
         Self.snapshotCache[key] = CachedSnapshot(
+            service: serviceObj,
             retained: retained,
             cursor: cursor,
             olderCursor: olderCursor

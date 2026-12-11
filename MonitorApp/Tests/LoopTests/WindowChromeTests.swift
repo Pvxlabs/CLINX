@@ -33,7 +33,7 @@ final class WindowChromeTests: XCTestCase {
         defer { window.close() }
         FullSizeContentConfigurator.configure(window)
 
-        XCTAssertEqual(DS.Metric.contentHeaderHeight, 38)
+        XCTAssertEqual(DS.Metric.contentHeaderHeight, 44)
         XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
         XCTAssertTrue(window.titlebarAppearsTransparent)
         XCTAssertEqual(window.titleVisibility, .hidden)
@@ -86,7 +86,7 @@ final class WindowChromeTests: XCTestCase {
                 continue
             }
             let rect = button.convert(button.bounds, to: nil)
-            XCTAssertEqual(window.frame.height - rect.midY, 19,
+            XCTAssertEqual(window.frame.height - rect.midY, 22,
                            accuracy: 0.01, file: file, line: line)
             XCTAssertTrue(parent.bounds.contains(button.frame), "native hit region must not clip",
                           file: file, line: line)

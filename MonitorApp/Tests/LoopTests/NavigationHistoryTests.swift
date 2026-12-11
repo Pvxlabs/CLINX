@@ -26,7 +26,7 @@ final class NavigationHistoryTests: XCTestCase {
         XCTAssertEqual(store.selectedRef, tasks[0].taskRef)
         XCTAssertEqual(store.view, .active)
         XCTAssertEqual(store.hostFilter, tasks[0].hostText)
-        XCTAssertEqual(store.timeWindow, .day)
+        XCTAssertEqual(store.timeWindow, .all)
         XCTAssertTrue(store.canGoForward)
         XCTAssertFalse(store.canGoBack)
         store.goForward()

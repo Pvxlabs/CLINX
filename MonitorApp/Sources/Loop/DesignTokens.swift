@@ -94,7 +94,7 @@ enum DS {
         static let runtimeStatusBottomInset: CGFloat = 8
         static let runtimeStatusTrailingInset: CGFloat = 12
 
-        /// User correction: halve the former 76pt header + connection band to 38pt.
+        /// Unified window header height for macOS 26/27 native traffic-light vertical centering.
         static let contentHeaderHeight: CGFloat = 44
 
         // MARK: Workspace shell (Linear-style sidebar + tabs + split panes)

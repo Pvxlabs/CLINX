@@ -324,8 +324,10 @@ final class MonitorStoreTests: XCTestCase {
         await store.refresh()
 
         XCTAssertEqual(store.allTasks.map(\.executionRef), ["exec_new", "exec_old"] as [String?])
+        XCTAssertEqual(store.allTasks.map(\.monitorStatus), [.running, .completed])
+        XCTAssertEqual(store.sidebarSnapshot.map(\.task.executionRef), ["exec_new"] as [String?])
         XCTAssertEqual(store.counts[.active], 1)
-        XCTAssertEqual(store.counts[.completed], 1)
+        XCTAssertEqual(store.counts[.completed], 0)
     }
 
     @MainActor

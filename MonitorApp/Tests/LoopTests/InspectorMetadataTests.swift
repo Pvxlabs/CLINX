@@ -85,7 +85,16 @@ final class InspectorMetadataTests: XCTestCase {
             "attach_new_command": "tmux new -As loop-demo"
         ])
         XCTAssertEqual(TmuxSessionAccess.command(for: task, template: TmuxSessionAccess.defaultTemplate),
-                       "ssh 'p620' -t 'tmux new -As loop-demo'")
+                       "ssh p620 -t 'tmux new -As loop-demo'")
+        let unsafeHostTask = try fixture([
+            "host": "weird host; $HOME",
+            "routing": route("claude"),
+            "execution_mode": "tmux",
+            "tmux_session": "loop-demo",
+            "attach_new_command": "tmux new -As loop-demo"
+        ])
+        XCTAssertEqual(TmuxSessionAccess.command(for: unsafeHostTask, template: TmuxSessionAccess.defaultTemplate),
+                       "ssh 'weird host; $HOME' -t 'tmux new -As loop-demo'")
         XCTAssertEqual(TmuxSessionAccess.command(for: task, template: "ssh jump -t {command}"),
                        "ssh jump -t 'tmux new -As loop-demo'")
         XCTAssertEqual(TmuxSessionAccess.shellQuoted("a'b"), "'a'\\''b'")

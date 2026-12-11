@@ -523,6 +523,51 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(userEntries.count, 1)
         XCTAssertEqual(assistantEntries, ["已完成修复并提交推送。"])
     }
+
+    func testSnapshotCacheDoesNotLeakAfterServiceDeallocation() async throws {
+        var service: ScriptedActivityService? = ScriptedActivityService(steps: [
+            .success(page([message("cached-msg", 1, 1, "cached")], execution: "exec_cache_leak"))
+        ])
+        do {
+            let store = ActivityStore(
+                taskRef: "task_test",
+                executionRef: "exec_cache_leak",
+                service: service
+            )
+            await store.refresh()
+            XCTAssertEqual(store.messages.map(\.id), ["cached-msg"])
+            XCTAssertEqual(
+                ActivityStore.cachedMessages(
+                    taskRef: "task_test",
+                    executionRef: "exec_cache_leak",
+                    service: service
+                ).map(\.id),
+                ["cached-msg"]
+            )
+        }
+        // Release the first service and verify a new service instance never inherits stale cache
+        // even if malloc reuses the freed address.
+        service = nil
+        let replacement = ScriptedActivityService(steps: [
+            .success(page([message("fresh-msg", 1, 1, "fresh")], execution: "exec_cache_leak"))
+        ])
+        XCTAssertEqual(
+            ActivityStore.cachedMessages(
+                taskRef: "task_test",
+                executionRef: "exec_cache_leak",
+                service: replacement
+            ),
+            []
+        )
+        let freshStore = ActivityStore(
+            taskRef: "task_test",
+            executionRef: "exec_cache_leak",
+            service: replacement
+        )
+        XCTAssertTrue(freshStore.messages.isEmpty)
+        await freshStore.refresh()
+        XCTAssertEqual(freshStore.messages.map(\.id), ["fresh-msg"])
+    }
 }
 
 private struct EmptyDeltaActivityService: ActivityServing {

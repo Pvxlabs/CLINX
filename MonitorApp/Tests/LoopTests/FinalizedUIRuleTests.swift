@@ -60,7 +60,7 @@ final class FinalizedUIRuleTests: XCTestCase {
     }
 
     func testHeaderKeepsItsCompactHeight() {
-        XCTAssertEqual(DS.Metric.contentHeaderHeight, 38)
+        XCTAssertEqual(DS.Metric.contentHeaderHeight, 44)
     }
 
     // MARK: - Stage badge

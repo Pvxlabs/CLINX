@@ -14,6 +14,7 @@ final class ExecutionRowSnapshotTests: XCTestCase {
         let service = RowRecoveryService(health: try await source.health(), task: task)
         var now = Date()
         let store = MonitorStore(service: service, now: { now }, lowPowerMode: { false })
+        store.view = .active
         await store.refresh()
         // Materialize the list before lazy rows render.
         let snapshot = ExecutionListView(store: store, popover: .constant(nil)).body
@@ -122,6 +123,7 @@ final class ExecutionRowSnapshotTests: XCTestCase {
         let service = RowRecoveryService(health: try await source.health(), task: task)
         var now = Date()
         let store = MonitorStore(service: service, now: { now }, lowPowerMode: { false })
+        store.view = .active
         await store.refresh()
         let snapshot = ExecutionHeaderView(task: task, stacked: false).body
         now = now.addingTimeInterval(11)
@@ -143,7 +145,16 @@ final class ExecutionRowSnapshotTests: XCTestCase {
         // Also exercise the real observing parent, including failed reads and
         // recovery while all task fields stay unchanged.
         await store.select(task.taskRef, executionRef: task.executionRef)
-        let inspector = NSHostingView(rootView: InspectorView(store: store, stacked: false))
+        let suite = "LOOPInspectorSnapshotTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dispatch = DispatchStore(defaults: defaults)
+        let supervisor = SupervisorStore(userDefaults: defaults)
+        let inspector = NSHostingView(
+            rootView: InspectorView(store: store, stacked: false)
+                .environmentObject(dispatch)
+                .environmentObject(supervisor)
+        )
         inspector.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         window.contentView = inspector
         for (unavailable, expected) in [(false, 1), (true, 1), (false, 1)] {
