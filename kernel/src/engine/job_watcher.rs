@@ -102,7 +102,7 @@ pub fn tick(store: &Store, state: &mut WatchState) -> Result<()> {
 pub fn purge_adopted_sidecar_rows(store: &Store) -> Result<usize> {
     let mut deleted = 0usize;
     for job in store.list_adopted_jobs()? {
-        if !command_is_sidecar(&job.command) {
+        if !should_reap_adopted_job(store, &job) {
             continue;
         }
         store.delete_job(&job.job_ref)?;
@@ -149,7 +149,7 @@ fn sample_active(store: &Store, state: &mut WatchState) -> Result<()> {
         // indistinguishable from a real cancelled job on the task panel. The
         // process itself is never signalled; it may still be serving a live
         // agent session, so only the ledger row is retired.
-        if is_adopted_job(job.params_json.as_deref()) && command_is_sidecar(&job.command) {
+        if is_adopted_job(job.params_json.as_deref()) && should_reap_adopted_job(store, &job) {
             store.delete_job(&job.job_ref)?;
             state.dead_since.remove(&job.job_ref);
             state.cpu.remove(&job.job_ref);
@@ -575,6 +575,40 @@ fn command_is_sidecar(command: &str) -> bool {
         return false;
     };
     is_sidecar_process(&token_basename(first), &argv)
+}
+
+/// Same classification for provider/agent harness processes (`pi`, `agy`,
+/// `claude`, `codex`, `tmux`, etc.) so self-heal purges any phantom row that
+/// an older engine binary adopted from a provider process.
+fn command_is_provider_or_harness(command: &str) -> bool {
+    let argv = normalize_argv(vec![command.trim().to_owned()]);
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    is_provider_or_harness_process(&token_basename(first), &argv)
+}
+
+/// Returns true when an auto-adopted job row must be reaped because it points
+/// to a resident sidecar, a provider/harness process, or the task/execution's
+/// own tmux pane PID.
+fn should_reap_adopted_job(store: &Store, job: &model::JobRow) -> bool {
+    if command_is_sidecar(&job.command) || command_is_provider_or_harness(&job.command) {
+        return true;
+    }
+    if let Some(pid) = job.pid.filter(|&v| v > 1) {
+        if let Some(exec_ref) = job.execution_ref.as_deref()
+            && let Ok(Some(exec)) = store.execution_for_task(&job.task_ref, exec_ref)
+            && exec.pid == Some(pid)
+        {
+            return true;
+        }
+        if let Ok(Some(exec)) = store.latest_execution(&job.task_ref)
+            && exec.pid == Some(pid)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// `pi` is a Node CLI: the pane may exec it directly (`pi`) or as
@@ -1030,6 +1064,14 @@ fn adopt_untracked_workloads_with(
     let Some(uptime_ticks) = system_uptime_ticks() else { return Ok(0); };
     let Ok(entries) = std::fs::read_dir("/proc") else { return Ok(0); };
 
+    let mut provider_pids = store.active_execution_pids().unwrap_or_default();
+    for task in &active_tasks {
+        if let Ok(Some(exec)) = store.latest_execution(&task.task_ref)
+            && let Some(pane_pid) = exec.pid.filter(|&v| v > 1)
+        {
+            provider_pids.insert(pane_pid);
+        }
+    }
     let mut provider_pgrps: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut candidates: Vec<ProcCandidate> = Vec::new();
 
@@ -1039,6 +1081,10 @@ fn adopt_untracked_workloads_with(
         let Some((raw_task_ref, raw_exec_ref, has_job_ref)) = read_proc_environ_vars(pid) else { continue };
         if has_job_ref { continue; }
         let Some((ppid, pgrp, starttime)) = parse_proc_stat_full(pid) else { continue };
+        if provider_pids.contains(&pid) {
+            provider_pgrps.insert(pgrp);
+            continue;
+        }
         let argv = read_proc_argv(pid);
         let Some(first) = argv.first() else { continue };
         let exe_base = token_basename(first);
@@ -1972,5 +2018,68 @@ mod tests {
             !has_live_bg_descendants(&store, &task.task_ref, None),
             "reaped sleep child must no longer report as live"
         );
+    }
+
+    #[test]
+    fn provider_harness_and_pane_pid_adopted_rows_are_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        store
+            .mark_tmux_running(
+                &task.task_ref,
+                "exe_1",
+                "loop-test",
+                Some("%1"),
+                Some(424242),
+                "pi-sess-1",
+            )
+            .unwrap();
+
+        let register = |job_ref: &str, name: &str, command: &str, pid: Option<i64>| {
+            store
+                .register_job(&crate::engine::store::JobRegistration {
+                    job_ref: job_ref.into(),
+                    task_ref: task.task_ref.clone(),
+                    execution_ref: Some("exe_1".into()),
+                    name: name.into(),
+                    command: command.into(),
+                    cwd: "/tmp".into(),
+                    pid,
+                    pgid: pid,
+                    state: model::JOB_RUNNING.into(),
+                    log_path: None,
+                    params_json: Some(r#"{"adopted":true,"source":"auto_adopt"}"#.into()),
+                    progress_file: None,
+                    metrics_file: None,
+                    expected_artifacts_json: None,
+                    on_complete_prompt: None,
+                    started_at: model::now(),
+                })
+                .unwrap();
+        };
+
+        register("job_auto_pi", "pi", "pi", Some(900001));
+        register(
+            "job_auto_node_pi",
+            "cli",
+            "node /usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+            Some(900002),
+        );
+        register("job_auto_pane_pid", "renamed-harness", "custom-title", Some(424242));
+        register(
+            "job_auto_real",
+            "microfm-replay",
+            "microfm-replay replay-q1 --threads 14",
+            Some(900003),
+        );
+
+        let reaped = purge_adopted_sidecar_rows(&store).unwrap();
+        assert_eq!(reaped, 3, "pi, node pi, and pane_pid rows must all be purged");
+
+        let remaining = store.list_jobs_for_task(&task.task_ref).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].job_ref, "job_auto_real");
     }
 }
