@@ -485,6 +485,23 @@ fn is_sidecar_process(exe_base: &str, argv: &[String]) -> bool {
     {
         return true;
     }
+    // Thin shell wrappers npm spawns around MCP/LSP binaries, e.g.
+    // `sh -c 'playwright-mcp'` or `sh -c 'chrome-devtools-mcp' --headless`.
+    if matches!(exe.as_str(), "sh" | "bash" | "zsh" | "dash")
+        && argv.get(1).is_some_and(|arg| arg == "-c")
+        && let Some(cmd) = argv.get(2)
+    {
+        let first_tok = cmd
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c| c == '\'' || c == '"');
+        let lower = first_tok.to_ascii_lowercase();
+        let base = token_basename(&lower);
+        if is_lsp_server_name(&base) || is_mcp_token(&base) || is_mcp_token(&lower) {
+            return true;
+        }
+    }
     // Provider CLI internal UI / statusline / hook scripts (e.g.
     // `~/.gemini/antigravity-cli/statusline.py`, `~/.gemini/hooks/*`, `~/.claude/*`)
     // spawn transiently around `SessionStart`/`Stop` and must never hijack `WAITING_JOBS`.
@@ -602,6 +619,190 @@ fn parse_proc_stat_full(pid: i64) -> Option<(i64, i64, u64)> {
     let rest = text.get(text.rfind(')')? + 1..)?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
     Some((fields.get(1)?.parse().ok()?, fields.get(2)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
+fn parse_proc_stat_state_ppid(pid: i64) -> Option<(char, i64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = text.get(text.rfind(')')? + 1..)?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let ppid: i64 = fields.next()?.parse().ok()?;
+    Some((state, ppid))
+}
+
+fn is_provider_or_harness_process(exe_base: &str, argv: &[String]) -> bool {
+    let lower = exe_base.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "tmux"
+            | "claude"
+            | "claude-go"
+            | "claude-router"
+            | "agy"
+            | "agy.real"
+            | "pi"
+            | "codex"
+            | "language_server"
+            | "loop-engine"
+            | "loop-mcp"
+            | "loop-supervisor"
+            | "loop-ask"
+            | "loop-job"
+            | "loop-exp"
+    ) {
+        return true;
+    }
+    if crate::engine::external::claude::looks_like_claude(argv) {
+        return true;
+    }
+    if matches!(lower.as_str(), "sh" | "bash" | "zsh" | "dash")
+        && argv.get(1).is_some_and(|arg| {
+            let base = token_basename(arg);
+            matches!(
+                base.as_str(),
+                "claude" | "claude-go" | "claude-router" | "agy" | "agy.real" | "pi" | "codex"
+            )
+        })
+    {
+        return true;
+    }
+    false
+}
+
+fn is_bg_sidecar_process(exe_base: &str, argv: &[String]) -> bool {
+    let lower = exe_base.to_ascii_lowercase();
+    if is_sidecar_process(&lower, argv) {
+        return true;
+    }
+    lower.ends_with("-mcp")
+        || lower.contains("_mcp")
+        || argv.get(1).is_some_and(|a| a.eq_ignore_ascii_case("mcp"))
+        || argv.iter().any(|a| a.contains("mcp-server") || a == "--mcp")
+}
+
+/// True when `/proc` is readable on this host (Linux).
+pub fn proc_available() -> bool {
+    std::path::Path::new("/proc").is_dir()
+}
+
+/// Read-only check for live background child processes belonging to `task_ref`
+/// (via `LOOP_TASK_REF`, including `resolve_active_turn_refs`) or under
+/// `pane_pid`'s process subtree.
+///
+/// Excludes top-level provider/tmux processes and resident sidecar subtrees
+/// (MCP, LSP, headless browsers, hooks/statusline), while intentionally
+/// preserving lightweight commands (`sleep`, `bash`, `sh`, `python3 -c`, etc.)
+/// that auto-adoption skips so a live `Bash(run_in_background: true)` script
+/// still keeps the task parked.
+pub fn has_live_bg_descendants(store: &Store, task_ref: &str, pane_pid: Option<i64>) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let mut ppid_map: HashMap<i64, i64> = HashMap::new();
+    let mut children_map: HashMap<i64, Vec<i64>> = HashMap::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<i64>() else {
+            continue;
+        };
+        let Some((state, ppid)) = parse_proc_stat_state_ppid(pid) else {
+            continue;
+        };
+        if matches!(state, 'Z' | 'X' | 'x') {
+            continue;
+        }
+        ppid_map.insert(pid, ppid);
+        children_map.entry(ppid).or_default().push(pid);
+    }
+
+    let root_pane = pane_pid.filter(|&pid| pid > 1 && ppid_map.contains_key(&pid));
+
+    // Path 1: live descendants inside the tmux pane's process tree, pruning
+    // resident sidecar subtrees (MCP/LSP/browser) completely.
+    if let Some(root) = root_pane {
+        let mut queue = std::collections::VecDeque::new();
+        let mut visited = std::collections::HashSet::new();
+        queue.push_back(root);
+        visited.insert(root);
+        while let Some(pid) = queue.pop_front() {
+            if pid != root {
+                let argv = read_proc_argv(pid);
+                if let Some(first) = argv.first() {
+                    let exe_base = token_basename(first);
+                    if is_bg_sidecar_process(&exe_base, &argv) {
+                        continue;
+                    }
+                    if !is_provider_or_harness_process(&exe_base, &argv) {
+                        return true;
+                    }
+                }
+            }
+            if visited.len() >= 512 {
+                continue;
+            }
+            if let Some(kids) = children_map.get(&pid) {
+                for &kid in kids {
+                    if visited.insert(kid) {
+                        queue.push_back(kid);
+                    }
+                }
+            }
+        }
+    }
+
+    // Path 2: live processes carrying `LOOP_TASK_REF` (including reparented
+    // `nohup`/`setsid` children or inherited `continue_session` refs).
+    for &pid in ppid_map.keys() {
+        if root_pane == Some(pid) {
+            continue;
+        }
+        let Some((raw_task_ref, raw_exec_ref, _has_job_ref)) = read_proc_environ_vars(pid) else {
+            continue;
+        };
+        let matches_task = raw_task_ref == task_ref
+            || store
+                .resolve_active_turn_refs(&raw_task_ref, raw_exec_ref.as_deref())
+                .is_ok_and(|(active_ref, _)| active_ref == task_ref);
+        if !matches_task {
+            continue;
+        }
+        let argv = read_proc_argv(pid);
+        let Some(first) = argv.first() else {
+            continue;
+        };
+        let exe_base = token_basename(first);
+        if is_provider_or_harness_process(&exe_base, &argv)
+            || is_bg_sidecar_process(&exe_base, &argv)
+        {
+            continue;
+        }
+        // Skip processes whose ancestor is a resident sidecar (e.g. a helper
+        // spawned by playwright-mcp or chrome-devtools-mcp that inherited
+        // `LOOP_TASK_REF`).
+        let mut under_sidecar = false;
+        let mut cursor = ppid_map.get(&pid).copied().unwrap_or(0);
+        for _ in 0..16 {
+            if cursor <= 1 || root_pane == Some(cursor) {
+                break;
+            }
+            let anc_argv = read_proc_argv(cursor);
+            if let Some(anc_first) = anc_argv.first() {
+                let anc_base = token_basename(anc_first);
+                if is_bg_sidecar_process(&anc_base, &anc_argv) {
+                    under_sidecar = true;
+                    break;
+                }
+            }
+            cursor = ppid_map.get(&cursor).copied().unwrap_or(0);
+        }
+        if !under_sidecar {
+            return true;
+        }
+    }
+
+    false
 }
 
 fn read_proc_environ_vars(pid: i64) -> Option<(String, Option<String>, bool)> {
@@ -1653,5 +1854,59 @@ mod tests {
         assert!(!command_is_sidecar(
             "python3 runs/20261210_outer_r2/build_and_train_r2.py"
         ));
+    }
+
+    #[test]
+    fn live_bg_descendants_detects_lightweight_child_and_ignores_sidecars() {
+        assert!(command_is_sidecar("sh -c 'playwright-mcp'"));
+        assert!(command_is_sidecar(
+            "sh -c 'chrome-devtools-mcp' --headless --isolated"
+        ));
+        for cmd in [
+            "sleep 30",
+            "bash -c 'sleep 30'",
+            "python3 -c 'import time; time.sleep(30)'",
+        ] {
+            let argv = argv_of(cmd);
+            let exe = token_basename(&argv[0]);
+            assert!(
+                !is_provider_or_harness_process(&exe, &argv),
+                "lightweight bg command wrongly treated as provider: {cmd}"
+            );
+            assert!(
+                !is_bg_sidecar_process(&exe, &argv),
+                "lightweight bg command wrongly treated as sidecar: {cmd}"
+            );
+        }
+
+        if !proc_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let task = queued_task(&store, &dir);
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        assert!(
+            !has_live_bg_descendants(&store, &task.task_ref, None),
+            "fresh task with no background child must report false"
+        );
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .env("LOOP_TASK_REF", &task.task_ref)
+            .env_remove("LOOP_JOB_REF")
+            .spawn()
+            .expect("spawn sleep child");
+        let detected = has_live_bg_descendants(&store, &task.task_ref, None);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            detected,
+            "live sleep child carrying LOOP_TASK_REF must be detected"
+        );
+        assert!(
+            !has_live_bg_descendants(&store, &task.task_ref, None),
+            "reaped sleep child must no longer report as live"
+        );
     }
 }

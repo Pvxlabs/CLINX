@@ -11,7 +11,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -60,6 +60,9 @@ pub struct Tailer {
     /// `end_turn` is *not* the end of the task while this set is non-empty:
     /// the provider wakes itself up when the background command finishes.
     pending_bg_tasks: HashSet<String>,
+    /// In-flight `TaskOutput`/`BashOutput`/`TaskStop`/`KillShell` tool calls:
+    /// `tool_use_id -> (target_bg_id, is_stop_tool)`.
+    pending_bg_tool_calls: HashMap<String, (String, bool)>,
     /// Structured `AskUserQuestion` payload whose `tool_result` has not been
     /// observed yet. Cleared by the answer, a new typed prompt or `end_turn`.
     pending_question: Option<Value>,
@@ -79,6 +82,7 @@ impl Tailer {
             last_end_turn: false,
             pending_tools: HashSet::new(),
             pending_bg_tasks: HashSet::new(),
+            pending_bg_tool_calls: HashMap::new(),
             pending_question: None,
             last_modified_unix: None,
         }
@@ -135,6 +139,12 @@ impl Tailer {
     pub fn inherit_pending_bg_tasks(&mut self, other: &Tailer) {
         self.pending_bg_tasks
             .extend(other.pending_bg_tasks.iter().cloned());
+        self.pending_bg_tool_calls.extend(
+            other
+                .pending_bg_tool_calls
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
     }
 
     /// The current interactive question the provider is blocked on, if any.
@@ -193,6 +203,7 @@ impl Tailer {
             self.last_end_turn = false;
             self.pending_tools.clear();
             self.pending_bg_tasks.clear();
+            self.pending_bg_tool_calls.clear();
         }
         if len == self.offset {
             return Ok(self.unchanged());
@@ -306,10 +317,18 @@ impl Tailer {
                                 batch.events.push(event);
                             }
                             "tool_use" => {
+                                let tool_name = block["name"].as_str().unwrap_or("");
                                 if let Some(id) = block["id"].as_str() {
                                     self.pending_tools.insert(id.to_owned());
+                                    if let Some(is_stop_tool) = bg_control_tool(tool_name)
+                                        && let Some(target_bg_id) =
+                                            bg_target_id(block.get("input").unwrap_or(&Value::Null))
+                                    {
+                                        self.pending_bg_tool_calls
+                                            .insert(id.to_owned(), (target_bg_id, is_stop_tool));
+                                    }
                                 }
-                                if is_question_tool(block["name"].as_str().unwrap_or(""))
+                                if is_question_tool(tool_name)
                                     && let Some(question) = question_payload(block)
                                 {
                                     self.pending_question = Some(question);
@@ -372,6 +391,7 @@ impl Tailer {
                         // A typed prompt starts a new turn; tool calls from the
                         // previous one can no longer be outstanding.
                         self.pending_tools.clear();
+                        self.pending_bg_tool_calls.clear();
                         self.pending_question = None;
                         let event = self.event(
                             "user.message",
@@ -386,14 +406,25 @@ impl Tailer {
                                     // A `Bash(run_in_background: true)` result
                                     // says "Command running in background with
                                     // ID: …". Remember it until the matching
-                                    // task notification clears it.
-                                    if let Some(id) =
-                                        background_task_id(&content_text(&block["content"]))
-                                    {
+                                    // task notification or TaskOutput/TaskStop
+                                    // tool result clears it.
+                                    let result_text = content_text(&block["content"]);
+                                    let is_error = block["is_error"].as_bool().unwrap_or(false);
+                                    if let Some(id) = background_task_id(&result_text) {
                                         self.pending_bg_tasks.insert(id);
                                     }
                                     if let Some(id) = block["tool_use_id"].as_str() {
                                         self.pending_tools.remove(id);
+                                        if let Some((target_bg_id, is_stop_tool)) =
+                                            self.pending_bg_tool_calls.remove(id)
+                                            && (is_stop_tool
+                                                || bg_tool_result_is_terminal(
+                                                    &result_text,
+                                                    is_error,
+                                                ))
+                                        {
+                                            self.pending_bg_tasks.remove(&target_bg_id);
+                                        }
                                         if self
                                             .pending_question
                                             .as_ref()
@@ -449,6 +480,32 @@ impl Tailer {
                 );
                 batch.events.push(event);
             }
+            "attachment" => {
+                // Claude Code 2.1.x delivers mid-turn absorbed background
+                // completion notifications as `attachment` (`queued_command`)
+                // records rather than synthetic `user` messages.
+                if record["attachment"]["type"].as_str() == Some("queued_command")
+                    && let Some(prompt) = record["attachment"]["prompt"].as_str()
+                {
+                    for id in extract_task_notification_ids(prompt) {
+                        self.pending_bg_tasks.remove(&id);
+                    }
+                }
+            }
+            "queue-operation" => {
+                // A removed queue entry (`reason: "absorbed_mid_turn"`) carries
+                // the absorbed `<task-notification>` envelope and clears the
+                // matching background task without waiting for a separate user
+                // record. Leave `enqueue` untouched so a queued notification
+                // arriving right before a phase-summary `end_turn` still waits
+                // for the follow-up wake turn.
+                if record["operation"].as_str() == Some("remove") {
+                    let content = content_text(&record["content"]);
+                    for id in extract_task_notification_ids(&content) {
+                        self.pending_bg_tasks.remove(&id);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -465,6 +522,140 @@ fn background_task_id(text: &str) -> Option<String> {
     let token = text[start..].trim_start().split_whitespace().next()?;
     let id = token.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
     (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Recognize Claude Code tools that query or stop a background task.
+/// Returns `Some(true)` for stop tools (`TaskStop`, `KillShell`) and
+/// `Some(false)` for output-polling tools (`TaskOutput`, `BashOutput`).
+fn bg_control_tool(name: &str) -> Option<bool> {
+    let lower = name.to_ascii_lowercase();
+    let leaf = lower.rsplit(['.', ':']).next().unwrap_or(lower.as_str());
+    let leaf = leaf.rsplit("__").next().unwrap_or(leaf);
+    match leaf {
+        "taskstop" | "task_stop" | "killshell" | "kill_shell" => Some(true),
+        "taskoutput" | "task_output" | "bashoutput" | "bash_output" => Some(false),
+        _ => None,
+    }
+}
+
+/// Extract the target background task/shell id from a `TaskOutput`,
+/// `BashOutput`, `TaskStop`, or `KillShell` tool input object.
+fn bg_target_id(input: &Value) -> Option<String> {
+    for key in [
+        "task_id", "shell_id", "bash_id", "taskId", "shellId", "bashId",
+    ] {
+        if let Some(id) = input.get(key).and_then(Value::as_str) {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn is_terminal_bg_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "failed" | "killed" | "stopped" | "exited" | "error" | "done" | "not_found"
+    )
+}
+
+fn is_running_bg_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "running" | "in_progress" | "pending"
+    )
+}
+
+/// True when a `TaskOutput` / `BashOutput` `tool_result` proves the targeted
+/// background task has reached a terminal state (or no longer exists). Explicit
+/// `running` status always wins and returns `false`.
+fn bg_tool_result_is_terminal(text: &str, is_error: bool) -> bool {
+    if let Some(status) = tag_value(text, "status") {
+        if is_running_bg_status(&status) {
+            return false;
+        }
+        if is_terminal_bg_status(&status) {
+            return true;
+        }
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(text.trim()) {
+        let status = parsed
+            .get("status")
+            .or_else(|| parsed.get("task").and_then(|task| task.get("status")))
+            .and_then(Value::as_str);
+        if let Some(status) = status {
+            if is_running_bg_status(status) {
+                return false;
+            }
+            if is_terminal_bg_status(status) {
+                return true;
+            }
+        }
+        if parsed
+            .get("retrieval_status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("not_found"))
+        {
+            return true;
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("\"status\":\"running\"")
+        || lower.contains("\"status\": \"running\"")
+        || lower.contains("status: running")
+    {
+        return false;
+    }
+    for marker in [
+        "\"status\":\"completed\"",
+        "\"status\": \"completed\"",
+        "\"status\":\"failed\"",
+        "\"status\": \"failed\"",
+        "\"status\":\"killed\"",
+        "\"status\": \"killed\"",
+        "\"status\":\"stopped\"",
+        "\"status\": \"stopped\"",
+        "status: completed",
+        "status: failed",
+        "status: killed",
+        "status: stopped",
+    ] {
+        if lower.contains(marker) {
+            return true;
+        }
+    }
+    for phrase in [
+        "no task found",
+        "task not found",
+        "no shell found",
+        "shell not found",
+        "no background task",
+        "no background shell",
+        "does not exist",
+        "no longer running",
+        "already exited",
+        "already finished",
+        "already completed",
+        "already stopped",
+        "already terminated",
+    ] {
+        if lower.contains(phrase) {
+            return true;
+        }
+    }
+    if is_error
+        && (lower.contains("not found")
+            || lower.contains("no task")
+            || lower.contains("no shell")
+            || lower.contains("unknown task")
+            || lower.contains("invalid task")
+            || lower.contains("not running"))
+    {
+        return true;
+    }
+    false
 }
 
 /// Flatten a transcript `content` field (string, or an array of blocks) to text.
@@ -523,7 +714,12 @@ fn extract_task_notification_ids(text: &str) -> Vec<String> {
             .map(|offset| block_start + offset)
             .unwrap_or(text.len());
         let block = &text[block_start..block_end];
-        if let Some(id) = tag_value(block, "task-id") {
+        let still_running = tag_value(block, "status")
+            .as_deref()
+            .is_some_and(is_running_bg_status);
+        if !still_running
+            && let Some(id) = tag_value(block, "task-id")
+        {
             ids.push(id);
         }
         if block_end >= text.len() {
@@ -966,6 +1162,315 @@ mod tests {
             Some("bash_abc-123")
         );
         assert_eq!(background_task_id("no marker here"), None);
+    }
+
+    #[test]
+    fn task_output_clears_pending_bg_task_only_on_terminal_status() {
+        let dir = root();
+        let session = "cccccccc-dddd-4eee-8fff-000000000002";
+        let path = dir.path().join("proj").join(format!("{session}.jsonl"));
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_launch_1",
+                            "content": "Command running in background with ID: bash_out_1. Output is being written to: /tmp/1.log"
+                        }]
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_launch_2",
+                            "content": "Command running in background with ID: bash_out_2. Output is being written to: /tmp/2.log"
+                        }]
+                    }
+                }),
+                // Polling TaskOutput while still running must keep bash_out_1 pending.
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_poll_running",
+                            "name": "TaskOutput",
+                            "input": {"task_id": "bash_out_1", "block": false}
+                        }],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_poll_running",
+                            "content": "<retrieval_status>success</retrieval_status>\n<task_id>bash_out_1</task_id>\n<status>running</status>\n<output>step 1/10</output>"
+                        }]
+                    }
+                }),
+                // BashOutput JSON status=running must also keep bash_out_1 pending.
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "toolu_bash_running",
+                            "name": "BashOutput",
+                            "input": {"bash_id": "bash_out_1"}
+                        }],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_bash_running",
+                            "content": "{\"status\":\"running\",\"stdout\":\"still running\"}"
+                        }]
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+
+        let mut tailer = Tailer::new(session);
+        tailer.poll(dir.path()).unwrap();
+        assert!(
+            tailer.has_pending_bg_tasks(),
+            "running TaskOutput/BashOutput must not clear pending_bg_tasks"
+        );
+
+        // Terminal TaskOutput clears bash_out_1; error not-found clears bash_out_2.
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_poll_done",
+                                "name": "TaskOutput",
+                                "input": {"task_id": "bash_out_1", "block": true}
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_poll_missing",
+                                "name": "TaskOutput",
+                                "input": {"task_id": "bash_out_2"}
+                            }
+                        ],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_poll_done",
+                                "content": "<retrieval_status>success</retrieval_status>\n<task_id>bash_out_1</task_id>\n<status>completed</status>\n<exit_code>0</exit_code>"
+                            },
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_poll_missing",
+                                "is_error": true,
+                                "content": "No task found with ID: bash_out_2"
+                            }
+                        ]
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+        tailer.poll(dir.path()).unwrap();
+        assert!(
+            !tailer.has_pending_bg_tasks(),
+            "terminal TaskOutput and not-found error must clear pending_bg_tasks"
+        );
+    }
+
+    #[test]
+    fn task_stop_and_kill_shell_clear_pending_bg_tasks() {
+        let dir = root();
+        let session = "cccccccc-dddd-4eee-8fff-000000000003";
+        let path = dir.path().join("proj").join(format!("{session}.jsonl"));
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "call_1",
+                                "content": "Command running in background with ID: bkyamvuid. Output is being written to: /tmp/a.log"
+                            },
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "call_2",
+                                "content": "Command running in background with ID: shell_9. Output is being written to: /tmp/b.log"
+                            }
+                        ]
+                    }
+                }),
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "call_stop_1",
+                            "name": "TaskStop",
+                            "input": {"task_id": "bkyamvuid"}
+                        }],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "call_stop_1",
+                            "content": "{\"message\":\"Successfully stopped task: bkyamvuid\",\"task_id\":\"bkyamvuid\",\"task_type\":\"local_bash\"}"
+                        }]
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+
+        let mut tailer = Tailer::new(session);
+        tailer.poll(dir.path()).unwrap();
+        assert!(
+            tailer.has_pending_bg_tasks(),
+            "stopping only the first task must keep shell_9 pending"
+        );
+
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "assistant",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "call_kill_2",
+                            "name": "KillShell",
+                            "input": {"shell_id": "shell_9"}
+                        }],
+                        "stop_reason": "tool_use"
+                    }
+                }),
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "call_kill_2",
+                            "content": "Successfully killed shell shell_9"
+                        }]
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+        tailer.poll(dir.path()).unwrap();
+        assert!(
+            !tailer.has_pending_bg_tasks(),
+            "KillShell must clear the remaining pending background task"
+        );
+    }
+
+    #[test]
+    fn absorbed_mid_turn_attachment_and_queue_remove_clear_pending_bg_tasks() {
+        let dir = root();
+        let session = "cccccccc-dddd-4eee-8fff-000000000004";
+        let path = dir.path().join("proj").join(format!("{session}.jsonl"));
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "user",
+                    "sessionId": session,
+                    "message": {
+                        "content": [{
+                            "type": "tool_result",
+                            "tool_use_id": "call_bg",
+                            "content": "Command running in background with ID: bg2zc35b0. Output is being written to: /tmp/bg.output"
+                        }]
+                    }
+                }),
+                // `enqueue` alone must keep the task pending so a phase-summary
+                // `end_turn` before delivery still waits for the wake turn.
+                json!({
+                    "type": "queue-operation",
+                    "operation": "enqueue",
+                    "sessionId": session,
+                    "content": "<task-notification>\n<task-id>bg2zc35b0</task-id>\n<status>completed</status>\n</task-notification>"
+                }),
+            ],
+        )
+        .unwrap();
+        let mut tailer = Tailer::new(session);
+        tailer.poll(dir.path()).unwrap();
+        assert!(
+            tailer.has_pending_bg_tasks(),
+            "queue-operation enqueue alone must not clear pending_bg_tasks prematurely"
+        );
+
+        append(
+            &path,
+            &[
+                json!({
+                    "type": "queue-operation",
+                    "operation": "remove",
+                    "reason": "absorbed_mid_turn",
+                    "sessionId": session,
+                    "content": "<task-notification>\n<task-id>bg2zc35b0</task-id>\n<status>completed</status>\n</task-notification>"
+                }),
+                json!({
+                    "type": "attachment",
+                    "sessionId": session,
+                    "attachment": {
+                        "type": "queued_command",
+                        "prompt": "<task-notification>\n<task-id>bg2zc35b0</task-id>\n<status>completed</status>\n</task-notification>"
+                    }
+                }),
+            ],
+        )
+        .unwrap();
+        let batch = tailer.poll(dir.path()).unwrap();
+        assert!(
+            !tailer.has_pending_bg_tasks(),
+            "absorbed_mid_turn queue-operation remove / queued_command attachment must clear pending_bg_tasks"
+        );
+        assert!(batch.events.is_empty());
     }
 
     #[test]

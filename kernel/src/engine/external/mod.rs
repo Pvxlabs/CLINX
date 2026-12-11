@@ -339,7 +339,10 @@ fn observe_post_completion_tmux(
     tailers: &mut Tailers,
 ) -> Result<()> {
     let rows = store.post_completion_tmux_tasks()?;
-    let live_sessions: HashSet<&str> = panes.iter().map(|pane| pane.session.as_str()).collect();
+    let live_panes: HashMap<&str, &tmux::Pane> = panes
+        .iter()
+        .map(|pane| (pane.session.as_str(), pane))
+        .collect();
     let tracked: HashSet<String> = rows.iter().map(|row| row.task_ref.clone()).collect();
     tailers
         .managed
@@ -347,7 +350,7 @@ fn observe_post_completion_tmux(
     let now_unix = model::unix_now();
 
     for row in rows {
-        if !live_sessions.contains(row.tmux_session.as_str()) {
+        let Some(pane) = live_panes.get(row.tmux_session.as_str()).copied() else {
             tailers.managed.remove(&row.task_ref);
             if row.state == model::TASK_RUNNING {
                 // A detached managed job still owns the task even after the
@@ -359,7 +362,8 @@ fn observe_post_completion_tmux(
                 }
             }
             continue;
-        }
+        };
+        let pane_pid = (pane.pane_pid > 1).then_some(pane.pane_pid as i64);
         let Some(reader) = tailers.ensure_managed(&row, config) else {
             continue;
         };
@@ -386,25 +390,48 @@ fn observe_post_completion_tmux(
             .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
             .and_then(|dt| u64::try_from(dt.timestamp()).ok())
             .unwrap_or(0);
+        let has_user_input = poll
+            .events
+            .iter()
+            .any(|event| event.kind == "user.message");
         let is_running = match row.provider.as_str() {
             "agy" => {
                 let summary = tailers
                     .summaries
                     .get(&config.agy_home, &row.provider_handle);
                 if row.state == model::TASK_RUNNING {
-                    agy::stage(summary, poll.activity, poll.last_event_unix, now_unix)
-                        == model::TASK_RUNNING
+                    if has_user_input {
+                        true
+                    } else if let Some(s) = summary
+                        && !s.not_fully_idle
+                        && !s.killed
+                        && s.status.eq_ignore_ascii_case("CASCADE_RUN_STATUS_IDLE")
+                        && poll.activity != agy::Activity::ToolCall
+                    {
+                        let newest = s.last_modified_unix.max(
+                            poll.last_event_unix
+                                .map(|value| value as i64)
+                                .unwrap_or(0),
+                        );
+                        let age = (now_unix as i64).saturating_sub(newest);
+                        if age >= 3 {
+                            false
+                        } else {
+                            agy::stage(summary, poll.activity, poll.last_event_unix, now_unix)
+                                == model::TASK_RUNNING
+                        }
+                    } else {
+                        agy::stage(summary, poll.activity, poll.last_event_unix, now_unix)
+                            == model::TASK_RUNNING
+                    }
                 } else {
-                    poll.grew
+                    has_user_input
                         || summary.is_some_and(|s| {
-                            s.not_fully_idle
-                                || (s.last_modified_unix > (completed_unix as i64) + 3
-                                    && agy::stage(
-                                        Some(s),
-                                        poll.activity,
-                                        poll.last_event_unix,
-                                        now_unix,
-                                    ) == model::TASK_RUNNING)
+                            !s.killed
+                                && s.not_fully_idle
+                                && !s.status.eq_ignore_ascii_case("CASCADE_RUN_STATUS_IDLE")
+                                && completed_unix > 0
+                                && s.last_modified_unix > (completed_unix as i64) + 5
                         })
                 }
             }
@@ -412,16 +439,29 @@ fn observe_post_completion_tmux(
                 if row.state == model::TASK_RUNNING {
                     poll.stage == model::TASK_RUNNING
                 } else {
-                    poll.grew && poll.stage == model::TASK_RUNNING
+                    let has_meaningful_event = poll
+                        .events
+                        .iter()
+                        .any(|event| event.kind != "system.event");
+                    poll.grew && has_meaningful_event && poll.stage == model::TASK_RUNNING
                 }
             }
             _ => false,
         };
         // An idle transcript is not proof the turn is over: a managed job or a
         // provider-side background task still owns the task. Never flip such a
-        // row back to `COMPLETED` in the gap between two turns.
-        let has_live_work =
-            store.has_active_jobs(&row.task_ref).unwrap_or(false) || pending_bg;
+        // row back to `COMPLETED` in the gap between two turns, but verify via
+        // `/proc` (when readable) that a stale `pending_bg` flag without any
+        // live background descendant cannot reopen a completed task.
+        let active_jobs = store.has_active_jobs(&row.task_ref).unwrap_or(false);
+        let live_pending_bg = pending_bg
+            && (!crate::engine::job_watcher::proc_available()
+                || crate::engine::job_watcher::has_live_bg_descendants(
+                    store,
+                    &row.task_ref,
+                    pane_pid,
+                ));
+        let has_live_work = active_jobs || live_pending_bg;
         if is_running || has_live_work {
             if row.state != model::TASK_RUNNING {
                 store.set_manual_tmux_state(&row.task_ref, true, poll.last_text.as_deref())?;
@@ -758,5 +798,334 @@ mod tests {
 
         let row = store.get_task(&task.task_ref).unwrap().unwrap();
         assert_eq!(row.state, model::TASK_COMPLETED);
+    }
+
+    fn completed_provider_tmux_task(
+        store: &Store,
+        dir: &std::path::Path,
+        provider: &str,
+        handle: &str,
+    ) -> model::TaskRow {
+        let task = store
+            .submit(SubmitRequest {
+                provider: provider.into(),
+                workspace: dir.display().to_string(),
+                prompt: "initial turn".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: None,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+        store.set_provider_handle("exe_1", handle).unwrap();
+        store
+            .finish(
+                &task.task_ref,
+                "exe_1",
+                Finish {
+                    state: model::TASK_COMPLETED,
+                    result_status: Some("PASS".into()),
+                    result_text: Some("done".into()),
+                    error_code: None,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+        task
+    }
+
+    fn write_agy_summary(
+        agy_home: &std::path::Path,
+        conversation_id: &str,
+        status: &str,
+        not_fully_idle: bool,
+        killed: bool,
+        modified_rfc3339: &str,
+    ) {
+        std::fs::create_dir_all(agy_home).unwrap();
+        let db_path = agy_home.join("conversation_summaries.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_uris TEXT NOT NULL,
+                status TEXT NOT NULL,
+                not_fully_idle INTEGER NOT NULL,
+                killed INTEGER NOT NULL,
+                last_modified_time TEXT NOT NULL
+            )",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries
+             (conversation_id, title, workspace_uris, status, not_fully_idle, killed, last_modified_time)
+             VALUES (?1, 'demo', '[]', ?2, ?3, ?4, ?5)
+             ON CONFLICT(conversation_id) DO UPDATE SET
+               status = excluded.status,
+               not_fully_idle = excluded.not_fully_idle,
+               killed = excluded.killed,
+               last_modified_time = excluded.last_modified_time",
+            rusqlite::params![
+                conversation_id,
+                status,
+                i64::from(not_fully_idle),
+                i64::from(killed),
+                modified_rfc3339,
+            ],
+        )
+        .unwrap();
+    }
+
+    fn append_agy_jsonl(agy_home: &std::path::Path, conversation_id: &str, records: &[Value]) {
+        use std::io::Write;
+        let path = agy::transcript_path(agy_home, conversation_id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+
+    #[test]
+    fn post_completion_agy_ignores_stale_not_fully_idle_and_trailing_logs() {
+        let (dir, store, mut config) = fixture();
+        config.agy_home = dir.path().join("agy-home");
+        let conv = "c1675ab5-4543-4d3e-ba85-14767db0302a";
+        append_agy_jsonl(
+            &config.agy_home,
+            conv,
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "content": "initial answer",
+                "created_at": model::now(),
+            })],
+        );
+        let task = completed_provider_tmux_task(&store, dir.path(), "agy", conv);
+        let session = task.tmux_session.clone().unwrap();
+
+        // Stale summary right at completed_at still reports `not_fully_idle = true`.
+        write_agy_summary(
+            &config.agy_home,
+            conv,
+            "CASCADE_RUN_STATUS_RUNNING",
+            true,
+            false,
+            &model::now(),
+        );
+
+        let mut tailers = Tailers::with_summary_interval(Duration::ZERO);
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(
+            row.state,
+            model::TASK_COMPLETED,
+            "stale not_fully_idle within completed_at + 5s must not reopen task"
+        );
+        assert!(row.completed_at.is_some());
+
+        // Trailing non-USER_INPUT transcript log after Stop hook must not reopen either.
+        append_agy_jsonl(
+            &config.agy_home,
+            conv,
+            &[json!({
+                "type": "SYSTEM_MESSAGE",
+                "step_index": 2,
+                "content": "post-stop flush",
+                "created_at": model::now(),
+            })],
+        );
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        let row = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(
+            row.state,
+            model::TASK_COMPLETED,
+            "trailing transcript growth without USER_INPUT must not reopen completed agy task"
+        );
+    }
+
+    #[test]
+    fn post_completion_agy_reopens_on_user_input_and_closes_fast_when_idle() {
+        let (dir, store, mut config) = fixture();
+        config.agy_home = dir.path().join("agy-home");
+        let conv = "c1675ab5-4543-4d3e-ba85-14767db0302b";
+        append_agy_jsonl(
+            &config.agy_home,
+            conv,
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "content": "initial answer",
+                "created_at": model::now(),
+            })],
+        );
+        let task = completed_provider_tmux_task(&store, dir.path(), "agy", conv);
+        let session = task.tmux_session.clone().unwrap();
+
+        let mut tailers = Tailers::with_summary_interval(Duration::ZERO);
+        // Prime the managed tailer at the post-completion offset.
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        assert_eq!(
+            store.get_task(&task.task_ref).unwrap().unwrap().state,
+            model::TASK_COMPLETED
+        );
+
+        // A real manual USER_INPUT typed in the tmux pane reopens the task.
+        append_agy_jsonl(
+            &config.agy_home,
+            conv,
+            &[json!({
+                "type": "USER_INPUT",
+                "step_index": 2,
+                "content": "follow up manually",
+                "created_at": model::now(),
+            })],
+        );
+        write_agy_summary(
+            &config.agy_home,
+            conv,
+            "CASCADE_RUN_STATUS_RUNNING",
+            true,
+            false,
+            &model::now(),
+        );
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        let reopened = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(reopened.state, model::TASK_RUNNING);
+        assert!(reopened.completed_at.is_none());
+
+        // Once the manual turn finishes and reports CASCADE_RUN_STATUS_IDLE
+        // with >= 3s silence (far below the 120s QUIET_SECONDS), close cleanly.
+        let five_secs_ago = rfc3339(model::unix_now().saturating_sub(5));
+        append_agy_jsonl(
+            &config.agy_home,
+            conv,
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 3,
+                "content": "manual reply done",
+                "created_at": five_secs_ago,
+            })],
+        );
+        write_agy_summary(
+            &config.agy_home,
+            conv,
+            "CASCADE_RUN_STATUS_IDLE",
+            false,
+            false,
+            &five_secs_ago,
+        );
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        let closed = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(
+            closed.state,
+            model::TASK_COMPLETED,
+            "manual agy turn must close quickly on CASCADE_RUN_STATUS_IDLE without waiting 120s"
+        );
+        assert!(closed.completed_at.is_some());
+    }
+
+    #[test]
+    fn post_completion_claude_ignores_trailing_system_records_and_stale_pending_bg() {
+        let (dir, store, mut config) = fixture();
+        config.transcript_root = dir.path().join("claude-projects");
+        let conv = "e42684a4-e4ca-4ee4-bd10-9d1921ddde6c";
+        let path = config
+            .transcript_root
+            .join("proj")
+            .join(format!("{conv}.jsonl"));
+        transcript::append(
+            &path,
+            &[json!({
+                "type": "assistant",
+                "sessionId": conv,
+                "message": {
+                    "content": [{"type": "text", "text": "done"}],
+                    "stop_reason": "end_turn"
+                }
+            })],
+        )
+        .unwrap();
+        let task = completed_provider_tmux_task(&store, dir.path(), "claude", conv);
+        let session = task.tmux_session.clone().unwrap();
+
+        let mut tailers = Tailers::new();
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        assert_eq!(
+            store.get_task(&task.task_ref).unwrap().unwrap().state,
+            model::TASK_COMPLETED
+        );
+
+        // Trailing post-end_turn system records (`stop_hook_summary`, `turn_duration`)
+        // must not reopen the completed Claude task.
+        transcript::append(
+            &path,
+            &[
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "sessionId": conv
+                }),
+                json!({
+                    "type": "system",
+                    "subtype": "turn_duration",
+                    "sessionId": conv
+                }),
+            ],
+        )
+        .unwrap();
+        observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+        assert_eq!(
+            store.get_task(&task.task_ref).unwrap().unwrap().state,
+            model::TASK_COMPLETED,
+            "trailing system records must not reopen a completed Claude task"
+        );
+
+        // A stale pending_bg marker with no live OS background child must not
+        // reopen a completed task on Linux where `/proc` is readable.
+        if crate::engine::job_watcher::proc_available() {
+            transcript::append(
+                &path,
+                &[
+                    json!({
+                        "type": "user",
+                        "sessionId": conv,
+                        "message": {
+                            "content": [{
+                                "type": "tool_result",
+                                "tool_use_id": "call_stale_bg",
+                                "content": "Command running in background with ID: bash_stale"
+                            }]
+                        }
+                    }),
+                    json!({
+                        "type": "assistant",
+                        "sessionId": conv,
+                        "message": {
+                            "content": [{"type": "text", "text": "finished"}],
+                            "stop_reason": "end_turn"
+                        }
+                    }),
+                ],
+            )
+            .unwrap();
+            observe_post_completion_tmux(&store, &config, &[pane(&session)], &mut tailers).unwrap();
+            assert_eq!(
+                store.get_task(&task.task_ref).unwrap().unwrap().state,
+                model::TASK_COMPLETED,
+                "stale pending_bg without live OS descendants must not reopen completed task"
+            );
+        }
     }
 }

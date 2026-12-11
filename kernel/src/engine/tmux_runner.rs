@@ -164,6 +164,82 @@ fn bg_notification_grace(config: &EngineConfig) -> Duration {
     })
 }
 
+/// Short delivery grace when `pending_bg_tasks` is still non-empty after
+/// `end_turn` but OS inspection confirms neither managed jobs nor live
+/// background child processes remain. Gives Claude Code a brief window to flush
+/// a final `<task-notification>` without stalling 30 minutes on a lost one.
+const BG_NO_DESCENDANT_GRACE: Duration = Duration::from_secs(5);
+const BG_PROC_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct ParkedBgWatch {
+    since: Option<Instant>,
+    no_descendants_since: Option<Instant>,
+    last_proc_probe: Option<Instant>,
+}
+
+impl ParkedBgWatch {
+    fn from_pending(pending: bool) -> Self {
+        Self {
+            since: pending.then(Instant::now),
+            no_descendants_since: None,
+            last_proc_probe: None,
+        }
+    }
+
+    fn park(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    fn clear(&mut self) -> bool {
+        self.no_descendants_since = None;
+        self.last_proc_probe = None;
+        self.since.take().is_some()
+    }
+
+    fn is_parked(&self) -> bool {
+        self.since.is_some()
+    }
+
+    /// True when a parked background wait should settle cleanly to
+    /// `Terminal::Completed`.
+    fn ready_to_settle(
+        &mut self,
+        store: &Store,
+        config: &EngineConfig,
+        task_ref: &str,
+        pane_pid: Option<i64>,
+    ) -> bool {
+        let Some(since) = self.since else {
+            return false;
+        };
+        if store.has_active_jobs(task_ref).unwrap_or(false) {
+            self.no_descendants_since = None;
+            return false;
+        }
+        if since.elapsed() >= bg_notification_grace(config) {
+            return true;
+        }
+        if !job_watcher::proc_available() {
+            return false;
+        }
+        let now = Instant::now();
+        let probe_due = self
+            .last_proc_probe
+            .is_none_or(|at| now.duration_since(at) >= BG_PROC_PROBE_INTERVAL);
+        if probe_due {
+            self.last_proc_probe = Some(now);
+            if job_watcher::has_live_bg_descendants(store, task_ref, pane_pid) {
+                self.no_descendants_since = None;
+            } else {
+                self.no_descendants_since.get_or_insert(now);
+            }
+        }
+        self.no_descendants_since
+            .is_some_and(|quiet_since| now.duration_since(quiet_since) >= BG_NO_DESCENDANT_GRACE)
+    }
+}
+
 const READY_DEADLINE: Duration = Duration::from_secs(30);
 /// The interactive screen must stay stable this long before the prompt paste.
 const READY_STABLE: Duration = Duration::from_millis(500);
@@ -834,7 +910,8 @@ fn run_claude(
     let mut question_dismissed = false;
     // Set when `end_turn` arrives while the provider still has background
     // tasks; the same loop keeps watching for the completion notification.
-    let mut bg_pending_since: Option<Instant> = None;
+    let initial_pane_pid = pane.pane_pid;
+    let mut bg_watch = ParkedBgWatch::default();
 
     let terminal = loop {
         if !injected {
@@ -948,7 +1025,7 @@ fn run_claude(
             }
             // A `<task-notification>` (or any new provider record) woke the
             // session: the parked task is running again.
-            if bg_pending_since.take().is_some() {
+            if bg_watch.clear() {
                 let _ = store.set_stage(&task.task_ref, "RUNNING");
             }
         }
@@ -1007,19 +1084,22 @@ fn run_claude(
                     // notification will produce another turn; only a final
                     // `end_turn` with nothing pending may finish the task.
                     last_activity = Instant::now();
-                    bg_pending_since.get_or_insert_with(Instant::now);
+                    bg_watch.park();
                 }
             }
         }
 
-        if let Some(since) = bg_pending_since {
+        if bg_watch.is_parked() {
             // The turn is parked on provider background work. Refresh the idle
-            // clock so `PROVIDER_STALLED` never fires, and use the safety grace
-            // only when no adopted job is alive any more.
+            // clock so `PROVIDER_STALLED` never fires, and settle quickly once
+            // OS inspection confirms no active jobs or background descendants
+            // remain (while keeping the full grace when a child is still live).
             last_activity = Instant::now();
-            if !store.has_active_jobs(&task.task_ref).unwrap_or(false)
-                && since.elapsed() >= bg_notification_grace(config)
-            {
+            let current_pane_pid = tmux::pane_state(&config.tmux_bin, session)
+                .ok()
+                .and_then(|state| state.pane_pid)
+                .or(initial_pane_pid);
+            if bg_watch.ready_to_settle(store, config, &task.task_ref, current_pane_pid) {
                 let text = tailer.last_text().unwrap_or("").to_owned();
                 break Terminal::Completed {
                     result_text: text,
@@ -1804,8 +1884,10 @@ fn reattach_claude(
     let mut last_activity = Instant::now();
     let mut question_seen: Option<String> = None;
     let mut question_dismissed = false;
-    let mut bg_pending_since: Option<Instant> =
-        pending_bg_after_restart.then(Instant::now);
+    let initial_pane_pid = tmux::pane_state(&config.tmux_bin, session)
+        .ok()
+        .and_then(|state| state.pane_pid);
+    let mut bg_watch = ParkedBgWatch::from_pending(pending_bg_after_restart);
 
     let terminal = loop {
         if !cancel_sent && store.is_cancel_requested(&task.task_ref)? {
@@ -1840,7 +1922,7 @@ fn reattach_claude(
             }
             // A `<task-notification>` (or any new provider record) woke the
             // session: the parked task is running again.
-            if bg_pending_since.take().is_some() {
+            if bg_watch.clear() {
                 let _ = store.set_stage(&task.task_ref, "RUNNING");
             }
         }
@@ -1891,19 +1973,22 @@ fn reattach_claude(
                     // notification will produce another turn; only a final
                     // `end_turn` with nothing pending may finish the task.
                     last_activity = Instant::now();
-                    bg_pending_since.get_or_insert_with(Instant::now);
+                    bg_watch.park();
                 }
             }
         }
 
-        if let Some(since) = bg_pending_since {
+        if bg_watch.is_parked() {
             // The turn is parked on provider background work. Refresh the idle
-            // clock so `PROVIDER_STALLED` never fires, and use the safety grace
-            // only when no adopted job is alive any more.
+            // clock so `PROVIDER_STALLED` never fires, and settle quickly once
+            // OS inspection confirms no active jobs or background descendants
+            // remain (while keeping the full grace when a child is still live).
             last_activity = Instant::now();
-            if !store.has_active_jobs(&task.task_ref).unwrap_or(false)
-                && since.elapsed() >= bg_notification_grace(config)
-            {
+            let current_pane_pid = tmux::pane_state(&config.tmux_bin, session)
+                .ok()
+                .and_then(|state| state.pane_pid)
+                .or(initial_pane_pid);
+            if bg_watch.ready_to_settle(store, config, &task.task_ref, current_pane_pid) {
                 let text = tailer.last_text().unwrap_or("").to_owned();
                 break Terminal::Completed {
                     result_text: text,
@@ -2834,5 +2919,62 @@ mod tests {
             "the execution must stay live while the background task runs, got {}",
             execution.state
         );
+    }
+
+    #[test]
+    fn parked_bg_watch_settles_quickly_only_when_no_descendants_remain() {
+        use crate::engine::store::SubmitRequest;
+
+        if !job_watcher::proc_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+        let mut cfg = config("claude");
+        cfg.tmux_idle_timeout_s = 1_800;
+        let task = store
+            .submit(SubmitRequest {
+                provider: "claude".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "background task without notification".into(),
+                title: None,
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: None,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exe_1").unwrap());
+
+        let mut watch = ParkedBgWatch::from_pending(true);
+        // First probe starts the short 5s delivery grace rather than completing
+        // immediately on tick 0.
+        assert!(!watch.ready_to_settle(&store, &cfg, &task.task_ref, None));
+        assert!(watch.no_descendants_since.is_some());
+
+        // Once the short delivery grace elapses with no live descendants, it
+        // settles cleanly without waiting 1800s.
+        watch.no_descendants_since = Some(Instant::now() - BG_NO_DESCENDANT_GRACE);
+        assert!(watch.ready_to_settle(&store, &cfg, &task.task_ref, None));
+
+        // When a real background child process IS alive, the short grace is
+        // reset and the task stays parked.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .env("LOOP_TASK_REF", &task.task_ref)
+            .spawn()
+            .expect("spawn sleep child");
+        watch.last_proc_probe = None;
+        let settled_with_child = watch.ready_to_settle(&store, &cfg, &task.task_ref, None);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            !settled_with_child,
+            "live background descendant must prevent early settlement"
+        );
+        assert!(watch.no_descendants_since.is_none());
     }
 }
