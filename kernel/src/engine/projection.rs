@@ -1288,7 +1288,7 @@ fn tool_kind(name: &str) -> ToolKind {
         "multiedit" | "multi_edit" | "multi_replace_file_content" => ToolKind::MultiEdit,
         "write" | "writefile" | "write_file" | "write_to_file" => ToolKind::Write,
         "bash" | "shell" | "exec" | "exec_command" | "local_shell" | "run_command" | "terminal"
-        | "command_status" => ToolKind::Exec,
+        | "command_status" | "codemode" => ToolKind::Exec,
         "grep" | "grep_search" | "glob" | "find_by_name" | "search" | "search_files"
         | "find_files" | "rg" | "websearch" | "web_search" => ToolKind::Search,
         _ => ToolKind::Other,
@@ -1389,7 +1389,7 @@ fn command_text(input: &Value, block: &Value) -> Option<String> {
     for source in [input, block] {
         if let Some(command) = text_field(
             source,
-            &["command", "cmd", "script", "CommandLine", "command_line"],
+            &["command", "cmd", "script", "code", "CommandLine", "command_line"],
         ) {
             return Some(command.to_owned());
         }
@@ -1527,14 +1527,35 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
             out
         }
         ToolKind::Edit => {
-            let old = text_field(&input, &["old_string", "TargetContent"]).unwrap_or("");
-            let new = text_field(&input, &["new_string", "ReplacementContent"]).unwrap_or("");
+            let edits = multi_edit_items(&input);
+            let mut added = 0usize;
+            let mut removed = 0usize;
+            if !edits.is_empty() {
+                for edit in &edits {
+                    added += line_count(
+                        text_field(edit, &["new_string", "newText", "ReplacementContent"])
+                            .unwrap_or(""),
+                    );
+                    removed += line_count(
+                        text_field(edit, &["old_string", "oldText", "TargetContent"])
+                            .unwrap_or(""),
+                    );
+                }
+            } else {
+                let old =
+                    text_field(&input, &["old_string", "oldText", "TargetContent"]).unwrap_or("");
+                let new = text_field(&input, &["new_string", "newText", "ReplacementContent"])
+                    .unwrap_or("");
+                added = line_count(new);
+                removed = line_count(old);
+            }
             let mut out = match file_path(&input, block, workspace) {
                 Some(path) => format!("**Edited** `{path}`"),
                 None => "**Edited**".to_owned(),
             };
-            let added = line_count(new);
-            let removed = line_count(old);
+            if edits.len() > 1 {
+                out.push_str(&format!(" · {} edits", edits.len()));
+            }
             if added > 0 || removed > 0 {
                 out.push_str(&format!(" · +{added}/-{removed} lines"));
             }
@@ -1546,10 +1567,12 @@ fn tool_use_text(payload: &Value, workspace: Option<&str>) -> String {
             let mut removed = 0usize;
             for edit in &edits {
                 added += line_count(
-                    text_field(edit, &["new_string", "ReplacementContent"]).unwrap_or(""),
+                    text_field(edit, &["new_string", "newText", "ReplacementContent"])
+                        .unwrap_or(""),
                 );
-                removed +=
-                    line_count(text_field(edit, &["old_string", "TargetContent"]).unwrap_or(""));
+                removed += line_count(
+                    text_field(edit, &["old_string", "oldText", "TargetContent"]).unwrap_or(""),
+                );
             }
             let mut out = match file_path(&input, block, workspace) {
                 Some(path) => format!("**Edited** `{path}`"),

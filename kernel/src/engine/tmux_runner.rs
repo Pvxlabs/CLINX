@@ -252,6 +252,11 @@ const TRUST_STABLE: Duration = Duration::from_millis(250);
 const TRUST_RETRY_INTERVAL: Duration = Duration::from_millis(750);
 const PANE_TAIL_LINES: usize = 8;
 const PANE_TAIL_BYTES: usize = 500;
+/// Hold retryable `pi` transport/5xx/429 errors so `pi`'s built-in `auto_retry`
+/// (`context_edit` + `Retrying (1/3) in 2s...`) can recover without falsely
+/// failing the Loop task.
+const PI_RETRY_GRACE: Duration = Duration::from_secs(25);
+const PI_RETRY_SCREEN_CAP: Duration = Duration::from_secs(60);
 /// Markers of the interactive main view. The splash banner and an unrendered
 /// pane deliberately do not count: injecting into those loses the prompt.
 const READY_MARKERS: [&str; 5] = [
@@ -1550,6 +1555,9 @@ fn run_pi(
     let ready_deadline = Instant::now() + READY_DEADLINE;
     let mut last_activity = Instant::now();
     let mut last_result: Option<String> = tailer.last_text().map(str::to_owned);
+    let mut pending_failure: Option<(pi_session::Failure, Instant)> = None;
+    let mut question_seen: Option<String> = None;
+    let mut question_dismissed = false;
 
     let terminal = loop {
         if !injected {
@@ -1661,8 +1669,14 @@ fn run_pi(
         let batch = tailer.poll(&config.pi_session_dir)?;
         if batch.grew {
             last_activity = Instant::now();
+            for event in &batch.events {
+                persist(store, task, execution_ref, event);
+            }
             if let Some(text) = batch.last_text {
                 last_result = Some(text);
+            }
+            if batch.error_retracted || !batch.events.is_empty() {
+                pending_failure = None;
             }
             let _ = store.touch(&task.task_ref);
         }
@@ -1677,37 +1691,14 @@ fn run_pi(
         }
         match batch.terminal {
             Some(pi_session::Terminal::Failed(failure)) => {
-                let tail = tmux::capture_tail(
-                    &config.tmux_bin,
-                    session,
-                    PANE_TAIL_LINES,
-                    PANE_TAIL_BYTES,
-                );
-                store.append_event(
-                    &task.task_ref,
-                    Some(execution_ref),
-                    "provider.error",
-                    "exact",
-                    None,
-                    &json!({
-                        "source": pi_session::SOURCE,
-                        "provider": "pi",
-                        "error_code": failure.code,
-                        "message": failure.message.clone(),
-                        "pane_tail": tail,
-                    }),
-                )?;
-                let mut message = failure.message;
-                if !tail.is_empty() {
-                    message.push('\n');
-                    message.push_str(&tail);
+                if failure.is_retryable() && !pane_is_dead(&config.tmux_bin, session) {
+                    pending_failure = Some((failure, Instant::now()));
+                } else {
+                    break emit_pi_failure(store, config, task, execution_ref, session, failure)?;
                 }
-                break Terminal::Failed {
-                    code: failure.code.into(),
-                    message,
-                };
             }
             Some(pi_session::Terminal::Completed(text)) => {
+                pending_failure = None;
                 let mut text = text;
                 let mut source = pi_session::SOURCE;
                 if text.trim().is_empty() {
@@ -1722,12 +1713,45 @@ fn run_pi(
                     source,
                 };
             }
-            None => {}
+            None => {
+                if let Some((_, failed_at)) = &pending_failure
+                    && pi_retry_grace_expired(&config.tmux_bin, session, *failed_at)
+                {
+                    let (failure, _) = pending_failure.take().unwrap();
+                    break emit_pi_failure(store, config, task, execution_ref, session, failure)?;
+                }
+            }
         }
 
-        // Cross-CLI `loop_ask_user` / `loop-ask` parks the task on a human; the
-        // idle watchdog must not turn that wait into PROVIDER_STALLED.
-        let awaiting_input = store.pending_question(&task.task_ref)?.is_some();
+        // Track interactive question tool calls and cross-CLI `loop_ask_user`
+        // waits so the idle watchdog never turns human input into PROVIDER_STALLED.
+        let mut awaiting_input = false;
+        if let Some(question) = tailer.pending_question().cloned() {
+            let id = question["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if question_seen.as_deref() != Some(id.as_str()) {
+                store.set_waiting_input(&task.task_ref, &question)?;
+                question_seen = Some(id);
+                question_dismissed = false;
+                awaiting_input = true;
+            } else if store.pending_question(&task.task_ref)?.is_none() {
+                if !question_dismissed {
+                    last_activity = Instant::now();
+                    question_dismissed = true;
+                }
+            } else {
+                awaiting_input = true;
+            }
+        } else if question_seen.is_some() {
+            store.clear_waiting_input(&task.task_ref, pi_session::SOURCE)?;
+            question_seen = None;
+            question_dismissed = false;
+            last_activity = Instant::now();
+        } else if store.pending_question(&task.task_ref)?.is_some() {
+            awaiting_input = true;
+        }
 
         if pane_is_dead(&config.tmux_bin, session) {
             break early_exit(store, config, task, execution_ref, session);
@@ -2633,28 +2657,51 @@ fn reattach_pi(
     // assistant records written after this execution started count: a sibling
     // follow-up shares the parent's session file, whose older terminal record
     // must not complete the child.
-    if let Some(terminal) = pi_session::terminal_after(
+    let mut pending_failure: Option<(pi_session::Failure, Instant)> = None;
+    match pi_session::terminal_after(
         &config.pi_session_dir,
         &session_id,
         execution.started_at.as_deref(),
     ) {
-        let _ = tmux::set_option(
-            &config.tmux_bin,
-            session,
-            tmux::OPT_FINISHED_AT,
-            &model::now(),
-        );
-        let terminal = match terminal {
-            pi_session::Terminal::Completed(result_text) => Terminal::Completed {
-                result_text,
-                source: pi_session::SOURCE,
-            },
-            pi_session::Terminal::Failed(failure) => Terminal::Failed {
-                code: failure.code.into(),
-                message: failure.message,
-            },
-        };
-        return finish_terminal(store, task, execution_ref, terminal);
+        Some(pi_session::Terminal::Completed(result_text)) => {
+            let _ = tmux::set_option(
+                &config.tmux_bin,
+                session,
+                tmux::OPT_FINISHED_AT,
+                &model::now(),
+            );
+            return finish_terminal(
+                store,
+                task,
+                execution_ref,
+                Terminal::Completed {
+                    result_text,
+                    source: pi_session::SOURCE,
+                },
+            );
+        }
+        Some(pi_session::Terminal::Failed(failure)) => {
+            if failure.is_retryable() && !pane_is_dead(&config.tmux_bin, session) {
+                pending_failure = Some((failure, Instant::now()));
+            } else {
+                let _ = tmux::set_option(
+                    &config.tmux_bin,
+                    session,
+                    tmux::OPT_FINISHED_AT,
+                    &model::now(),
+                );
+                return finish_terminal(
+                    store,
+                    task,
+                    execution_ref,
+                    Terminal::Failed {
+                        code: failure.code.into(),
+                        message: failure.message,
+                    },
+                );
+            }
+        }
+        None => {}
     }
 
     let mut tailer = pi_session::Tailer::new(&session_id);
@@ -2663,6 +2710,8 @@ fn reattach_pi(
     let mut cancel_sent = false;
     let mut cancel_deadline: Option<Instant> = None;
     let mut last_activity = Instant::now();
+    let mut question_seen: Option<String> = None;
+    let mut question_dismissed = false;
 
     let terminal = loop {
         if !cancel_sent && store.is_cancel_requested(&task.task_ref)? {
@@ -2694,8 +2743,14 @@ fn reattach_pi(
         let batch = tailer.poll(&config.pi_session_dir)?;
         if batch.grew {
             last_activity = Instant::now();
+            for event in &batch.events {
+                persist(store, task, execution_ref, event);
+            }
             if let Some(text) = batch.last_text {
                 last_result = Some(text);
+            }
+            if batch.error_retracted || !batch.events.is_empty() {
+                pending_failure = None;
             }
             let _ = store.touch(&task.task_ref);
         }
@@ -2709,37 +2764,14 @@ fn reattach_pi(
         }
         match batch.terminal {
             Some(pi_session::Terminal::Failed(failure)) => {
-                let tail = tmux::capture_tail(
-                    &config.tmux_bin,
-                    session,
-                    PANE_TAIL_LINES,
-                    PANE_TAIL_BYTES,
-                );
-                store.append_event(
-                    &task.task_ref,
-                    Some(execution_ref),
-                    "provider.error",
-                    "exact",
-                    None,
-                    &json!({
-                        "source": pi_session::SOURCE,
-                        "provider": "pi",
-                        "error_code": failure.code,
-                        "message": failure.message.clone(),
-                        "pane_tail": tail,
-                    }),
-                )?;
-                let mut message = failure.message;
-                if !tail.is_empty() {
-                    message.push('\n');
-                    message.push_str(&tail);
+                if failure.is_retryable() && !pane_is_dead(&config.tmux_bin, session) {
+                    pending_failure = Some((failure, Instant::now()));
+                } else {
+                    break emit_pi_failure(store, config, task, execution_ref, session, failure)?;
                 }
-                break Terminal::Failed {
-                    code: failure.code.into(),
-                    message,
-                };
             }
             Some(pi_session::Terminal::Completed(text)) => {
+                pending_failure = None;
                 let mut text = text;
                 let mut source = pi_session::SOURCE;
                 if text.trim().is_empty() {
@@ -2754,10 +2786,43 @@ fn reattach_pi(
                     source,
                 };
             }
-            None => {}
+            None => {
+                if let Some((_, failed_at)) = &pending_failure
+                    && pi_retry_grace_expired(&config.tmux_bin, session, *failed_at)
+                {
+                    let (failure, _) = pending_failure.take().unwrap();
+                    break emit_pi_failure(store, config, task, execution_ref, session, failure)?;
+                }
+            }
         }
 
-        let awaiting_input = store.pending_question(&task.task_ref)?.is_some();
+        let mut awaiting_input = false;
+        if let Some(question) = tailer.pending_question().cloned() {
+            let id = question["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if question_seen.as_deref() != Some(id.as_str()) {
+                store.set_waiting_input(&task.task_ref, &question)?;
+                question_seen = Some(id);
+                question_dismissed = false;
+                awaiting_input = true;
+            } else if store.pending_question(&task.task_ref)?.is_none() {
+                if !question_dismissed {
+                    last_activity = Instant::now();
+                    question_dismissed = true;
+                }
+            } else {
+                awaiting_input = true;
+            }
+        } else if question_seen.is_some() {
+            store.clear_waiting_input(&task.task_ref, pi_session::SOURCE)?;
+            question_seen = None;
+            question_dismissed = false;
+            last_activity = Instant::now();
+        } else if store.pending_question(&task.task_ref)?.is_some() {
+            awaiting_input = true;
+        }
         if pane_is_dead(&config.tmux_bin, session) {
             break early_exit(store, config, task, execution_ref, session);
         }
@@ -3237,6 +3302,55 @@ fn early_exit(
         code: "PROVIDER_EXITED_EARLY".into(),
         message,
     }
+}
+
+fn emit_pi_failure(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution_ref: &str,
+    session: &str,
+    failure: pi_session::Failure,
+) -> Result<Terminal> {
+    let tail = tmux::capture_tail(&config.tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
+    store.append_event(
+        &task.task_ref,
+        Some(execution_ref),
+        "provider.error",
+        "exact",
+        None,
+        &json!({
+            "source": pi_session::SOURCE,
+            "provider": "pi",
+            "error_code": failure.code,
+            "message": failure.message.clone(),
+            "pane_tail": tail,
+        }),
+    )?;
+    let mut message = failure.message;
+    if !tail.is_empty() {
+        message.push('\n');
+        message.push_str(&tail);
+    }
+    Ok(Terminal::Failed {
+        code: failure.code.into(),
+        message,
+    })
+}
+
+fn pi_retry_grace_expired(tmux_bin: &str, session: &str, failed_at: Instant) -> bool {
+    if pane_is_dead(tmux_bin, session) {
+        return true;
+    }
+    let elapsed = failed_at.elapsed();
+    if elapsed >= PI_RETRY_SCREEN_CAP {
+        return true;
+    }
+    if elapsed >= PI_RETRY_GRACE {
+        let tail = tmux::capture_tail(tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
+        return !tail.contains("Retrying (");
+    }
+    false
 }
 
 fn persist(store: &Store, task: &TaskRow, execution_ref: &str, event: &NormalizedEvent) {

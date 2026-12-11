@@ -2541,6 +2541,31 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
                     params![now, last_text, task_ref],
                 ))?;
                 finished_running = changed > 0;
+                if finished_running
+                    && let Some(text) = last_text.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let latest_exec: Option<String> = db(transaction
+                        .query_row(
+                            "SELECT execution_ref FROM executions WHERE task_ref = ?1 \
+                             ORDER BY attempt DESC LIMIT 1",
+                            params![task_ref],
+                            |row| row.get(0),
+                        )
+                        .optional())?;
+                    insert_event(
+                        &transaction,
+                        task_ref,
+                        latest_exec.as_deref(),
+                        "provider.result",
+                        "exact",
+                        Some(&now),
+                        &json!({
+                            "source": "post_completion_tmux",
+                            "result_status": "PASS",
+                            "text": text,
+                        }),
+                    )?;
+                }
             }
             db(transaction.commit())?;
         }

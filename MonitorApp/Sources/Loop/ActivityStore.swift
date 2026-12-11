@@ -405,7 +405,20 @@ final class ActivityStore: ObservableObject {
     }
 
     private var hasTerminalMessage: Bool {
-        retained.contains { $0.kind.lowercased() == "result" }
+        retained.contains { item in
+            if item.kind.lowercased() == "result" { return true }
+            if item.itemType == "result" || item.itemType == "error" { return true }
+            switch item.eventKind {
+            case "provider.result",
+                 "provider.error",
+                 "provider.interrupted",
+                 "provider.stalled",
+                 "provider.tmux.unavailable":
+                return true
+            default:
+                return false
+            }
+        }
     }
 
     private static func unavailableText(_ reason: String?) -> String {

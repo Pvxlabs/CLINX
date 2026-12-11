@@ -289,6 +289,25 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(store.messages.map(\.kind), ["result"])
     }
 
+    func testTerminalActivityRunStopsOnProviderErrorWithoutIndexingNotice() async throws {
+        let errItem = ActivityMessage(
+            id: "err-1", ordinal: 1, revision: 1, timestampMs: 1000,
+            kind: "feedback", text: "Execution failed", truncated: false,
+            role: "system", itemType: "error", eventKind: "provider.error",
+            isError: true, ephemeral: false
+        )
+        let service = ScriptedActivityService(steps: [
+            .success(page([errItem]))
+        ])
+        let store = ActivityStore(taskRef: "task_test", executionRef: "exec_test",
+                                  service: service, terminal: true, sleep: { _ in })
+
+        await store.run()
+
+        XCTAssertEqual(store.messages.map(\.id), ["err-1"])
+        XCTAssertNil(store.notice, "A terminal provider.error item must satisfy hasTerminalMessage without lingering indexing notice")
+    }
+
     func testTerminalTailRecoversAfterErrorAndLateResult() async {
         let service = ScriptedActivityService(steps: [
             .success(page([message("feedback-1", 1, 1, "开始")])),

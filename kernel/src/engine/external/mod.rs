@@ -14,7 +14,7 @@ pub mod record;
 pub mod registry;
 pub mod tmux;
 
-use crate::engine::{EngineConfig, Result, Store, model, transcript};
+use crate::engine::{EngineConfig, Result, Store, model, pi_session, transcript};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -39,6 +39,7 @@ struct Poll {
     offset: u64,
     grew: bool,
     last_text: Option<String>,
+    completed_text: Option<String>,
     stage: &'static str,
     activity: agy::Activity,
     last_event_unix: Option<u64>,
@@ -48,6 +49,7 @@ enum Reader {
     Claude(transcript::Tailer),
     Codex(codex::Tailer),
     Agy(agy::Tailer),
+    Pi(pi_session::Tailer),
 }
 
 impl Reader {
@@ -57,7 +59,7 @@ impl Reader {
     fn has_pending_bg_tasks(&self) -> bool {
         match self {
             Reader::Claude(tailer) => tailer.has_pending_bg_tasks(),
-            Reader::Codex(_) | Reader::Agy(_) => false,
+            Reader::Codex(_) | Reader::Agy(_) | Reader::Pi(_) => false,
         }
     }
 
@@ -84,6 +86,7 @@ impl Reader {
                     } else {
                         Some(batch.end_turn_text)
                     },
+                    completed_text: None,
                     stage,
                     activity: agy::Activity::None,
                     last_event_unix: None,
@@ -96,6 +99,7 @@ impl Reader {
                     offset: batch.offset,
                     grew: batch.grew,
                     last_text: batch.last_text,
+                    completed_text: None,
                     stage: batch.stage,
                     activity: agy::Activity::None,
                     last_event_unix: None,
@@ -108,10 +112,44 @@ impl Reader {
                     offset: batch.offset,
                     grew: batch.grew,
                     last_text: batch.last_text,
+                    completed_text: None,
                     // Refined by `observe_candidates` with the summary row.
                     stage: model::TASK_RUNNING,
                     activity: batch.activity,
                     last_event_unix: batch.last_event_unix,
+                })
+            }
+            Reader::Pi(tailer) => {
+                let batch = tailer.poll(&config.pi_session_dir)?;
+                let (stage, last_text, completed_text) = match batch.terminal {
+                    Some(pi_session::Terminal::Completed(text)) => {
+                        let resolved = (!text.trim().is_empty())
+                            .then_some(text)
+                            .or_else(|| tailer.last_text().map(str::to_owned));
+                        (STAGE_IDLE, resolved.clone(), resolved)
+                    }
+                    Some(pi_session::Terminal::Failed(_)) => {
+                        (STAGE_IDLE, tailer.last_text().map(str::to_owned), None)
+                    }
+                    None => (
+                        if tailer.in_progress() {
+                            model::TASK_RUNNING
+                        } else {
+                            STAGE_IDLE
+                        },
+                        tailer.last_text().map(str::to_owned),
+                        None,
+                    ),
+                };
+                Ok(Poll {
+                    events: batch.events,
+                    offset: tailer.offset(),
+                    grew: batch.grew,
+                    last_text,
+                    completed_text,
+                    stage,
+                    activity: agy::Activity::None,
+                    last_event_unix: None,
                 })
             }
         }
@@ -179,6 +217,18 @@ impl Tailers {
                         &row.provider_handle,
                         existing_len,
                     ))
+                }
+                "pi" => {
+                    let mut tailer = pi_session::Tailer::new(&row.provider_handle);
+                    if row.state == model::TASK_FAILED {
+                        tailer.start_after_timestamp(
+                            &config.pi_session_dir,
+                            row.completed_at.as_deref(),
+                        );
+                    } else {
+                        tailer.start_offset(&config.pi_session_dir);
+                    }
+                    Reader::Pi(tailer)
                 }
                 _ => return None,
             };
@@ -435,7 +485,7 @@ fn observe_post_completion_tmux(
                         })
                 }
             }
-            "claude" => {
+            "claude" | "pi" => {
                 if row.state == model::TASK_RUNNING {
                     poll.stage == model::TASK_RUNNING
                 } else {
@@ -462,7 +512,14 @@ fn observe_post_completion_tmux(
                     pane_pid,
                 ));
         let has_live_work = active_jobs || live_pending_bg;
-        if is_running || has_live_work {
+        if row.state == model::TASK_FAILED
+            && !is_running
+            && !has_live_work
+            && let Some(completed_text) = poll.completed_text.as_deref()
+        {
+            store.set_manual_tmux_state(&row.task_ref, true, Some(completed_text))?;
+            store.set_manual_tmux_state(&row.task_ref, false, Some(completed_text))?;
+        } else if is_running || has_live_work {
             if row.state != model::TASK_RUNNING {
                 store.set_manual_tmux_state(&row.task_ref, true, poll.last_text.as_deref())?;
             }
