@@ -36,6 +36,10 @@ use std::{
 pub const MAX_ACTIVE_ENTRIES_PER_FILE: usize = 160;
 /// Maximum characters injected into a fresh task's effective prompt (~1,200–1,500 tokens).
 pub const DEFAULT_PROMPT_MEMORY_CHARS: usize = 3200;
+/// Independent compact character budget for cross-project Global Iron Rules (~5–10 crisp rules).
+pub const DEFAULT_GLOBAL_IRON_RULES_CHARS: usize = 1000;
+/// Section header for the compact cross-project Global Iron Rules block.
+pub const GLOBAL_IRON_RULES_HEADER: &str = "[Loop Global Iron Rules — cross-project constraints]";
 /// Default lookback window in days for `memory-backfill`.
 pub const DEFAULT_BACKFILL_DAYS: u32 = 14;
 /// Default maximum tasks scanned per `memory-backfill` run.
@@ -722,6 +726,18 @@ fn build_prompt_render(
 }
 
 fn format_prompt_render(entries: Vec<MemoryEntry>, max_chars: usize) -> PromptRenderOutcome {
+    format_prompt_render_with_header(
+        entries,
+        "[Loop Shared Memory — cross-host decisions & research]",
+        max_chars,
+    )
+}
+
+fn format_prompt_render_with_header(
+    entries: Vec<MemoryEntry>,
+    header: &str,
+    max_chars: usize,
+) -> PromptRenderOutcome {
     let active_count = entries.len();
     if entries.is_empty() {
         return PromptRenderOutcome {
@@ -733,7 +749,6 @@ fn format_prompt_render(entries: Vec<MemoryEntry>, max_chars: usize) -> PromptRe
         };
     }
 
-    let header = "[Loop Shared Memory — cross-host decisions & research]";
     let header_chars = header.chars().count();
     let mut lines = vec![header.to_owned()];
     let mut used = header_chars;
@@ -824,6 +839,19 @@ pub fn render_prompt_preview_with_query(
     })
 }
 
+/// Format the compact `[Loop Global Iron Rules]` block from `global/` entries under its own
+/// independent budget (`DEFAULT_GLOBAL_IRON_RULES_CHARS`). Always filters `deleted=1` tombstones.
+pub fn render_global_iron_rules_context(
+    root: &Path,
+    prompt: &str,
+    max_chars: usize,
+) -> Option<String> {
+    let global_scope = vec!["global".to_owned()];
+    let entries = collect_ranked_whitelist_entries(root, &global_scope, None, Some(prompt), false);
+    let outcome = format_prompt_render_with_header(entries, GLOBAL_IRON_RULES_HEADER, max_chars);
+    (!outcome.included_ids.is_empty()).then_some(outcome.rendered_text)
+}
+
 /// Format a compact `[Loop Shared Memory]` context block strictly from a capsule's
 /// `memory_projects` whitelist. Always filters `deleted=1` tombstones.
 pub fn render_prompt_context_for_projects(
@@ -867,9 +895,10 @@ pub fn inject_memory_into_prompt(
     inject_memory_into_prompt_with_workspace(root, project, None, prompt, max_chars)
 }
 
-/// Compose a prompt with `[Loop Shared Memory]` (strictly filtered by capsule whitelist),
-/// `[Active Memory Capsule: <name>]`, `[Live Repo Facts (FACTS.md)]`, and
-/// `[Loop Runtime Capabilities]` injected before `[User Task]`.
+/// Compose a prompt with two-tier independent memory budgets:
+/// 1. `[Loop Global Iron Rules]` (`global/`, <= `DEFAULT_GLOBAL_IRON_RULES_CHARS`)
+/// 2. `[Loop Shared Memory]` (capsule non-global `memory_projects` whitelist, <= `max_chars`)
+/// 3. `[Active Memory Capsule: <name>]`, `[Live Repo Facts (FACTS.md)]`, `[Loop Runtime Capabilities]`
 #[allow(clippy::too_many_arguments)]
 pub fn inject_memory_into_prompt_with_capsule(
     root: &Path,
@@ -882,7 +911,9 @@ pub fn inject_memory_into_prompt_with_capsule(
     max_chars: usize,
 ) -> String {
     let lead = prompt.trim_start();
-    if lead.starts_with("[Loop Shared Memory")
+    if lead.starts_with(GLOBAL_IRON_RULES_HEADER)
+        || lead.starts_with("[Loop Global Iron Rules")
+        || lead.starts_with("[Loop Shared Memory")
         || lead.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
         || lead.starts_with(LIVE_REPO_FACTS_HEADER)
         || lead.starts_with("[Loop Runtime Capabilities]")
@@ -895,13 +926,18 @@ pub fn inject_memory_into_prompt_with_capsule(
     let Some(cap) = capsule else {
         return inject_memory_into_prompt_with_workspace(root, project, workspace, prompt, max_chars);
     };
-    let memory_block = render_prompt_context_for_projects(
-        root,
-        &cap.memory_projects,
-        project,
-        prompt,
-        max_chars,
-    );
+    let global_block = render_global_iron_rules_context(root, prompt, DEFAULT_GLOBAL_IRON_RULES_CHARS);
+    let domain_projects: Vec<String> = cap
+        .memory_projects
+        .iter()
+        .filter(|p| !p.trim().eq_ignore_ascii_case("global"))
+        .cloned()
+        .collect();
+    let memory_block = if domain_projects.is_empty() {
+        None
+    } else {
+        render_prompt_context_for_projects(root, &domain_projects, project, prompt, max_chars)
+    };
     let facts_block = workspace.and_then(render_live_repo_facts_block);
     let capsule_block = crate::engine::capsules::render_capsule_block(
         cap,
@@ -909,7 +945,10 @@ pub fn inject_memory_into_prompt_with_capsule(
         known_workspaces,
         facts_block.is_some(),
     );
-    let mut sections: Vec<String> = Vec::with_capacity(5);
+    let mut sections: Vec<String> = Vec::with_capacity(6);
+    if let Some(global) = global_block {
+        sections.push(global);
+    }
     if let Some(mem) = memory_block {
         sections.push(mem);
     }
@@ -932,7 +971,9 @@ pub fn inject_memory_into_prompt_with_workspace(
     max_chars: usize,
 ) -> String {
     let lead = prompt.trim_start();
-    if lead.starts_with("[Loop Shared Memory")
+    if lead.starts_with(GLOBAL_IRON_RULES_HEADER)
+        || lead.starts_with("[Loop Global Iron Rules")
+        || lead.starts_with("[Loop Shared Memory")
         || lead.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
         || lead.starts_with(LIVE_REPO_FACTS_HEADER)
         || lead.starts_with("[Loop Runtime Capabilities]")
@@ -1213,6 +1254,7 @@ pub fn distill_task_completion(
         {\"bucket\": \"decisions\"|\"research\", \"scope\": \"project\"|\"global\", \"text\": \"one crisp factual sentence <= 160 chars\"}\n\
         Rules:\n\
         - Record ONLY durable architectural/engineering decisions, root-cause bug pitfalls, verified data/file/service paths, or validated/disproven strategy/backtest hypotheses with concrete numbers.\n\
+        - Default to \"scope\": \"project\". Never put repo-specific, file-specific, service-specific, or experiment-specific findings into \"global\".\n\
         - Return [] for routine status checks, read-only progress/log polling, simple git push/sync ops, ephemeral E2E smoke tests, or vague summaries.\n\
         - Prefer concrete identifiers, metrics, parameters, and paths; never write generic fluff.\n\
         - Never wrap JSON in markdown fences if avoidable; output valid JSON array only.";
@@ -1233,13 +1275,22 @@ pub fn distill_task_completion(
     let raw = completion.content.unwrap_or_default();
     let extracted = parse_distilled_items(&raw);
 
+    // L1 write hygiene: when a task belongs to a concrete project, always route distilled items
+    // to that project's pool so project specifics never pollute `global/`. Cross-project iron
+    // rules enter `global/` via explicit owner writes or L2 `consolidate_memory` promotion.
+    let resolved_project = project
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("global"));
+
     let mut written = Vec::new();
     for item in extracted.into_iter().take(3) {
-        let target_proj = if item.scope == "global" {
-            None
-        } else {
-            project
-        };
+        let target_proj = resolved_project.or_else(|| {
+            if item.scope == "global" {
+                None
+            } else {
+                project
+            }
+        });
         if let Ok(entry) = append_entry(
             root,
             target_proj,
@@ -1252,6 +1303,387 @@ pub fn distill_task_completion(
         }
     }
     Ok(written)
+}
+
+// MARK: - L2 Memory Consolidation (DeepSeek Flash, Zero AGY Cost)
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConsolidateOptions {
+    pub memory_root: PathBuf,
+    pub project: Option<String>,
+    pub host: String,
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsolidateAction {
+    pub kind: String,
+    pub target_project: String,
+    pub bucket: String,
+    pub text: String,
+    pub replaces_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsolidateReport {
+    pub scope: String,
+    pub dry_run: bool,
+    pub scanned_entries: usize,
+    pub remaining_entries: usize,
+    pub merged_count: usize,
+    pub archived_count: usize,
+    pub demoted_to_project: usize,
+    pub promoted_to_global: usize,
+    pub summary: String,
+    pub actions: Vec<ConsolidateAction>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ConsolidationPlan {
+    #[serde(default)]
+    archive_ids: Vec<String>,
+    #[serde(default)]
+    demote: Vec<ConsolidationDemote>,
+    #[serde(default)]
+    merge: Vec<ConsolidationMerge>,
+    #[serde(default)]
+    promote_to_global: Vec<ConsolidationMerge>,
+    #[serde(default)]
+    summary: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ConsolidationDemote {
+    id: String,
+    target_project: String,
+    #[serde(default)]
+    bucket: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ConsolidationMerge {
+    #[serde(default = "default_decisions_bucket")]
+    bucket: String,
+    text: String,
+    #[serde(default)]
+    replaces_ids: Vec<String>,
+}
+
+fn default_decisions_bucket() -> String {
+    "decisions".to_owned()
+}
+
+fn parse_consolidation_plan(raw: &str) -> ConsolidationPlan {
+    let trimmed = raw.trim();
+    let unwrapped = if let Some(rest) = trimmed.strip_prefix("```") {
+        let body = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest)
+            .trim_start_matches(['\r', '\n']);
+        body.strip_suffix("```").unwrap_or(body).trim()
+    } else {
+        trimmed
+    };
+    if let Ok(plan) = serde_json::from_str::<ConsolidationPlan>(unwrapped) {
+        return plan;
+    }
+    if let (Some(start), Some(end)) = (unwrapped.find('{'), unwrapped.rfind('}'))
+        && start < end
+        && let Ok(plan) = serde_json::from_str::<ConsolidationPlan>(&unwrapped[start..=end])
+    {
+        return plan;
+    }
+    ConsolidationPlan::default()
+}
+
+/// Run L2 memory consolidation using System 2 (OpenCode Go DeepSeek Flash, zero AGY quota).
+pub fn consolidate_memory(
+    config: &SupervisorConfig,
+    opts: &ConsolidateOptions,
+) -> Result<ConsolidateReport> {
+    let Some(api_key) = config
+        .opencode_go_api_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+    else {
+        return Err("OPENCODE_GO_API_KEY_MISSING".into());
+    };
+    let client =
+        OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
+
+    consolidate_memory_with_planner(opts, |scope, known_projects, entries| {
+        let is_global = scope == "global";
+        let sys = if is_global {
+            "You consolidate Loop's `global` cross-project Iron Rules memory pool.\n\
+            `global` MUST stay ultra-compact (<= 1000 chars total, ~5-10 cross-project iron rules only: host topology, model routing, unified loop-job/loop-exp spine, universal coding/UI rules).\n\
+            Any entry mentioning a specific repository, file path, service unit, strategy/symbol, or project bug MUST be demoted to its concrete project.\n\
+            Return ONLY a valid JSON object:\n\
+            {\"demote\": [{\"id\": \"...\", \"target_project\": \"loop|orion-hft|orion-microfm|orion-research|...\", \"bucket\": \"decisions|research\"}], \"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"crisp merged rule <= 160 chars\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"obsolete_id\"], \"summary\": \"one short Chinese sentence\"}\n\
+            Rules:\n\
+            - Only reference IDs that appear verbatim in the input.\n\
+            - Prefer known project names when demoting (e.g. `loop`, `orion-hft`, `orion-microfm`, `orion-research`, `orion-mkt-recorder`).\n\
+            - Never invent facts or lose concrete numbers/paths when merging.\n\
+            - Output valid JSON only."
+        } else {
+            "You consolidate a project's active Loop memory pool to remove bloat, merge fragmented findings, and archive superseded decisions.\n\
+            Goal: keep active entries crisp, high-signal, and non-overlapping (ideally <= 25 entries, <= 3200 chars).\n\
+            Return ONLY a valid JSON object:\n\
+            {\"merge\": [{\"bucket\": \"decisions|research\", \"text\": \"crisp consolidated conclusion <= 160 chars\", \"replaces_ids\": [\"id1\", \"id2\"]}], \"archive_ids\": [\"superseded_or_duplicate_id\"], \"promote_to_global\": [{\"bucket\": \"decisions\", \"text\": \"rare truly cross-project iron rule <= 140 chars\", \"replaces_ids\": [\"id\"]}], \"summary\": \"one short Chinese sentence\"}\n\
+            Rules:\n\
+            - Only reference IDs that appear verbatim in the input.\n\
+            - Only use `promote_to_global` for rare universal cross-project rules with ZERO repo/file/strategy specifics (usually []).\n\
+            - When newer entries supersede older ones on the same topic, archive the older IDs or merge them into one crisp current truth.\n\
+            - Never drop verified metrics, file paths, or hard constraints when merging.\n\
+            - Output valid JSON only."
+        };
+
+        let mut lines = Vec::with_capacity(entries.len() + 2);
+        lines.push(format!("scope: {scope}"));
+        if !known_projects.is_empty() {
+            lines.push(format!("known_projects: {}", known_projects.join(", ")));
+        }
+        lines.push("[Active Entries]".to_owned());
+        for entry in entries {
+            let day = entry.timestamp.get(..10).unwrap_or("unknown");
+            lines.push(format!(
+                "- id={} day={} host={} bucket={} text={}",
+                entry.id, day, entry.host, entry.bucket, entry.text
+            ));
+        }
+        let user = lines.join("\n");
+        let session_id = format!("loop-mem-consolidate-{scope}-{}", model::now());
+        let completion = client.chat(
+            &session_id,
+            &[ChatMessage::system(sys), ChatMessage::user(user)],
+            &[],
+            Some(2048),
+        )?;
+        Ok(parse_consolidation_plan(&completion.content.unwrap_or_default()))
+    })
+}
+
+fn consolidate_memory_with_planner<F>(
+    opts: &ConsolidateOptions,
+    mut planner: F,
+) -> Result<ConsolidateReport>
+where
+    F: FnMut(&str, &[String], &[MemoryEntry]) -> Result<ConsolidationPlan>,
+{
+    let normalized_scope = opts
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("global"))
+        .map(sanitize_project);
+    let scope_label = normalized_scope
+        .clone()
+        .unwrap_or_else(|| "global".to_owned());
+
+    let scope_vec = vec![scope_label.clone()];
+    let entries = collect_ranked_whitelist_entries(&opts.memory_root, &scope_vec, None, None, false);
+    let scanned_entries = entries.len();
+    if entries.is_empty() {
+        return Ok(ConsolidateReport {
+            scope: scope_label,
+            dry_run: opts.dry_run,
+            scanned_entries: 0,
+            remaining_entries: 0,
+            merged_count: 0,
+            archived_count: 0,
+            demoted_to_project: 0,
+            promoted_to_global: 0,
+            summary: "当前作用域暂无活跃记忆条目".to_owned(),
+            actions: Vec::new(),
+        });
+    }
+
+    let mut known_projects_set = BTreeSet::new();
+    for rel in collect_local_markdown(&opts.memory_root).keys() {
+        let (proj, _) = infer_project_bucket_from_rel(rel);
+        if proj != "global" {
+            known_projects_set.insert(proj);
+        }
+    }
+    let known_projects: Vec<String> = known_projects_set.into_iter().collect();
+
+    let by_id: BTreeMap<String, MemoryEntry> = entries
+        .iter()
+        .map(|e| (e.id.clone(), e.clone()))
+        .collect();
+    let plan = planner(&scope_label, &known_projects, &entries)?;
+
+    let host_label = if opts.host.trim().is_empty() {
+        detect_host_label()
+    } else {
+        normalize_host_label(&opts.host).unwrap_or_else(|| opts.host.trim().to_owned())
+    };
+
+    let mut consumed_ids = BTreeSet::new();
+    let mut actions = Vec::new();
+    let mut demoted_to_project = 0usize;
+    let mut merged_count = 0usize;
+    let mut promoted_to_global = 0usize;
+    let mut archived_count = 0usize;
+
+    // 1. Demote leaked project entries out of `global/`
+    if scope_label == "global" {
+        for item in plan.demote {
+            let id = item.id.trim().to_owned();
+            let target_proj = sanitize_project(&item.target_project);
+            if target_proj == "global" || !by_id.contains_key(&id) || !consumed_ids.insert(id.clone()) {
+                continue;
+            }
+            let orig = &by_id[&id];
+            let bucket = item
+                .bucket
+                .as_deref()
+                .and_then(|b| resolve_bucket(b).ok())
+                .unwrap_or(if orig.bucket == "research" { "research" } else { "decisions" });
+            if !opts.dry_run {
+                let _ = append_entry(
+                    &opts.memory_root,
+                    Some(&target_proj),
+                    bucket,
+                    &orig.host,
+                    orig.task_ref.as_deref(),
+                    &orig.text,
+                );
+                let _ = delete_entry(&opts.memory_root, &id);
+            }
+            demoted_to_project += 1;
+            actions.push(ConsolidateAction {
+                kind: "demote".to_owned(),
+                target_project: target_proj,
+                bucket: bucket.to_owned(),
+                text: orig.text.clone(),
+                replaces_ids: vec![id],
+            });
+        }
+    }
+
+    // 2. Merge fragmented entries within the active scope
+    for item in plan.merge {
+        let text = item.text.trim().to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        let valid_ids: Vec<String> = item
+            .replaces_ids
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|id| by_id.contains_key(id) && !consumed_ids.contains(id))
+            .collect();
+        if valid_ids.is_empty() {
+            continue;
+        }
+        let bucket = resolve_bucket(&item.bucket).unwrap_or("decisions");
+        if !opts.dry_run {
+            let target = (scope_label != "global").then_some(scope_label.as_str());
+            let _ = append_entry(&opts.memory_root, target, bucket, &host_label, None, &text);
+            for id in &valid_ids {
+                let _ = delete_entry(&opts.memory_root, id);
+            }
+        }
+        for id in &valid_ids {
+            consumed_ids.insert(id.clone());
+        }
+        merged_count += 1;
+        archived_count += valid_ids.len();
+        actions.push(ConsolidateAction {
+            kind: "merge".to_owned(),
+            target_project: scope_label.clone(),
+            bucket: bucket.to_owned(),
+            text,
+            replaces_ids: valid_ids,
+        });
+    }
+
+    // 3. Promote rare cross-project iron rules to `global/`
+    if scope_label != "global" {
+        for item in plan.promote_to_global {
+            let text = item.text.trim().to_owned();
+            if text.is_empty() {
+                continue;
+            }
+            let valid_ids: Vec<String> = item
+                .replaces_ids
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|id| by_id.contains_key(id) && !consumed_ids.contains(id))
+                .collect();
+            let bucket = resolve_bucket(&item.bucket).unwrap_or("decisions");
+            if !opts.dry_run {
+                let _ = append_entry(&opts.memory_root, None, bucket, &host_label, None, &text);
+                for id in &valid_ids {
+                    let _ = delete_entry(&opts.memory_root, id);
+                }
+            }
+            for id in &valid_ids {
+                consumed_ids.insert(id.clone());
+            }
+            promoted_to_global += 1;
+            archived_count += valid_ids.len();
+            actions.push(ConsolidateAction {
+                kind: "promote_to_global".to_owned(),
+                target_project: "global".to_owned(),
+                bucket: bucket.to_owned(),
+                text,
+                replaces_ids: valid_ids,
+            });
+        }
+    }
+
+    // 4. Archive explicitly superseded/redundant IDs
+    for raw_id in plan.archive_ids {
+        let id = raw_id.trim().to_owned();
+        if !by_id.contains_key(&id) || !consumed_ids.insert(id.clone()) {
+            continue;
+        }
+        let orig = &by_id[&id];
+        if !opts.dry_run {
+            let _ = delete_entry(&opts.memory_root, &id);
+        }
+        archived_count += 1;
+        actions.push(ConsolidateAction {
+            kind: "archive".to_owned(),
+            target_project: scope_label.clone(),
+            bucket: orig.bucket.clone(),
+            text: orig.text.clone(),
+            replaces_ids: vec![id],
+        });
+    }
+
+    let remaining_entries = if opts.dry_run {
+        scanned_entries
+            .saturating_sub(consumed_ids.len())
+            .saturating_add(merged_count)
+    } else {
+        collect_ranked_whitelist_entries(&opts.memory_root, &scope_vec, None, None, false).len()
+    };
+
+    let summary = if !plan.summary.trim().is_empty() {
+        plan.summary.trim().to_owned()
+    } else if actions.is_empty() {
+        format!("{scope_label} 记忆池已较精简，无需调整")
+    } else {
+        format!(
+            "整理完成：合并 {merged_count} 组、归档 {archived_count} 条、下沉 {demoted_to_project} 条、上浮 {promoted_to_global} 条"
+        )
+    };
+
+    Ok(ConsolidateReport {
+        scope: scope_label,
+        dry_run: opts.dry_run,
+        scanned_entries,
+        remaining_entries,
+        merged_count,
+        archived_count,
+        demoted_to_project,
+        promoted_to_global,
+        summary,
+        actions,
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1323,7 +1755,9 @@ pub struct BackfillReport {
 /// header before `[User Task]` so System 2 and UI projections see only the actual user request.
 pub fn strip_injected_memory_prefix(prompt: &str) -> &str {
     let mut rest = prompt.trim();
-    if rest.starts_with("[Loop Shared Memory")
+    if rest.starts_with(GLOBAL_IRON_RULES_HEADER)
+        || rest.starts_with("[Loop Global Iron Rules")
+        || rest.starts_with("[Loop Shared Memory")
         || rest.starts_with(ACTIVE_MEMORY_CAPSULE_PREFIX)
         || rest.starts_with(LIVE_REPO_FACTS_HEADER)
         || rest.starts_with("[Loop Runtime Capabilities]")
@@ -3185,9 +3619,11 @@ mod tests {
             DEFAULT_PROMPT_MEMORY_CHARS,
         );
 
+        // Two-tier independent injection: Global Iron Rules (<= 1.0k) + Exclusive Capsule Memory (<= 3.2k)
+        assert!(injected.contains(GLOBAL_IRON_RULES_HEADER));
+        assert!(injected.contains("global memory excluded unless whitelisted"));
         assert!(injected.contains("ADR-007 Rust is sole backend runtime"));
         assert!(!injected.contains("leadmm slippage alpha only for ORION"));
-        assert!(!injected.contains("global memory excluded unless whitelisted"));
         assert!(injected.contains("[Active Memory Capsule: Loop 开发]"));
         assert!(injected.contains("MCP Whitelist: github, imac-loop, loop"));
         assert!(injected.contains(LIVE_REPO_FACTS_HEADER));
@@ -3291,5 +3727,97 @@ mod tests {
         assert!(resp.contains_key("__capsules__/hub-custom.json"));
         assert!(resp.contains_key("__capsules__/peer-custom.json"));
         assert!(hub_caps.join("peer-custom.json").is_file());
+    }
+
+    #[test]
+    fn consolidate_memory_demotes_leaked_global_entries_and_merges_with_tombstones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let iron = append_entry(
+            root,
+            None,
+            "decisions",
+            "p620",
+            None,
+            "Loop 4-tier routing: System 2 DeepSeek Flash for triage & distill",
+        )
+        .unwrap();
+        let leaked = append_entry(
+            root,
+            None,
+            "decisions",
+            "p620",
+            Some("tsk_leak"),
+            "cruise.rs caps proposals at 10 per run",
+        )
+        .unwrap();
+        let dup1 = append_entry(
+            root,
+            None,
+            "decisions",
+            "imac",
+            None,
+            "p620 unified loop-job spine for >30s jobs",
+        )
+        .unwrap();
+        let dup2 = append_entry(
+            root,
+            None,
+            "decisions",
+            "p620",
+            None,
+            "p620 loop-exp records all job metrics",
+        )
+        .unwrap();
+
+        let opts = ConsolidateOptions {
+            memory_root: root.to_path_buf(),
+            project: None,
+            host: "imac".to_owned(),
+            dry_run: false,
+        };
+        let report = consolidate_memory_with_planner(&opts, |scope, _known, _entries| {
+            assert_eq!(scope, "global");
+            Ok(ConsolidationPlan {
+                demote: vec![ConsolidationDemote {
+                    id: leaked.id.clone(),
+                    target_project: "loop".to_owned(),
+                    bucket: Some("decisions".to_owned()),
+                }],
+                merge: vec![ConsolidationMerge {
+                    bucket: "decisions".to_owned(),
+                    text: "p620 unified loop-job & loop-exp spine for all >30s jobs".to_owned(),
+                    replaces_ids: vec![dup1.id.clone(), dup2.id.clone()],
+                }],
+                archive_ids: Vec::new(),
+                promote_to_global: Vec::new(),
+                summary: "下沉 1 条并合并 2 条全局铁律".to_owned(),
+            })
+        })
+        .unwrap();
+
+        assert_eq!(report.scanned_entries, 4);
+        assert_eq!(report.demoted_to_project, 1);
+        assert_eq!(report.merged_count, 1);
+        assert_eq!(report.remaining_entries, 2);
+
+        // Verify global active entries contain only the 2 crisp iron rules
+        let global_active = read_whitelist_entries(root, &["global".to_owned()], None, None, 20);
+        assert_eq!(global_active.len(), 2);
+        assert!(global_active.iter().any(|e| e.id == iron.id));
+        assert!(global_active.iter().any(|e| e.text.contains("loop-job & loop-exp")));
+        assert!(!global_active.iter().any(|e| e.text.contains("cruise.rs")));
+
+        // Verify leaked entry moved to `loop` project
+        let loop_active = read_whitelist_entries(root, &["loop".to_owned()], None, None, 20);
+        assert_eq!(loop_active.len(), 1);
+        assert!(loop_active[0].text.contains("cruise.rs"));
+
+        // Verify CRDT tombstones exist in global so peer sync never resurrects demoted/merged items
+        let global_all = read_entries_with_options(root, None, None, None, 20, true);
+        assert!(global_all.iter().any(|e| e.id == leaked.id && e.deleted));
+        assert!(global_all.iter().any(|e| e.id == dup1.id && e.deleted));
+        assert!(global_all.iter().any(|e| e.id == dup2.id && e.deleted));
     }
 }

@@ -145,6 +145,58 @@ struct MemoryPromptPreview: Codable, Equatable, Sendable {
     let truncatedCount: Int
     let includedIDs: [String]
     let truncatedIDs: [String]
+    let globalChars: Int
+    let globalMaxChars: Int
+    let globalIncludedCount: Int
+    let memoryChars: Int
+    let capsuleHeaderChars: Int
+
+    init(
+        renderedText: String,
+        usedChars: Int,
+        maxChars: Int,
+        activeCount: Int,
+        maxActiveEntries: Int,
+        truncatedCount: Int,
+        includedIDs: [String],
+        truncatedIDs: [String],
+        globalChars: Int = 0,
+        globalMaxChars: Int = MemoryMarkdownCodec.defaultGlobalIronRulesChars,
+        globalIncludedCount: Int = 0,
+        memoryChars: Int? = nil,
+        capsuleHeaderChars: Int = 0
+    ) {
+        self.renderedText = renderedText
+        self.usedChars = usedChars
+        self.maxChars = maxChars
+        self.activeCount = activeCount
+        self.maxActiveEntries = maxActiveEntries
+        self.truncatedCount = truncatedCount
+        self.includedIDs = includedIDs
+        self.truncatedIDs = truncatedIDs
+        self.globalChars = globalChars
+        self.globalMaxChars = globalMaxChars
+        self.globalIncludedCount = globalIncludedCount
+        self.memoryChars = memoryChars ?? usedChars
+        self.capsuleHeaderChars = capsuleHeaderChars
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        renderedText = try c.decode(String.self, forKey: .renderedText)
+        usedChars = try c.decode(Int.self, forKey: .usedChars)
+        maxChars = try c.decode(Int.self, forKey: .maxChars)
+        activeCount = try c.decode(Int.self, forKey: .activeCount)
+        maxActiveEntries = try c.decode(Int.self, forKey: .maxActiveEntries)
+        truncatedCount = try c.decode(Int.self, forKey: .truncatedCount)
+        includedIDs = try c.decode([String].self, forKey: .includedIDs)
+        truncatedIDs = try c.decode([String].self, forKey: .truncatedIDs)
+        globalChars = try c.decodeIfPresent(Int.self, forKey: .globalChars) ?? 0
+        globalMaxChars = try c.decodeIfPresent(Int.self, forKey: .globalMaxChars) ?? MemoryMarkdownCodec.defaultGlobalIronRulesChars
+        globalIncludedCount = try c.decodeIfPresent(Int.self, forKey: .globalIncludedCount) ?? 0
+        memoryChars = try c.decodeIfPresent(Int.self, forKey: .memoryChars) ?? usedChars
+        capsuleHeaderChars = try c.decodeIfPresent(Int.self, forKey: .capsuleHeaderChars) ?? 0
+    }
 
     enum CodingKeys: String, CodingKey {
         case renderedText = "rendered_text"
@@ -155,7 +207,41 @@ struct MemoryPromptPreview: Codable, Equatable, Sendable {
         case truncatedCount = "truncated_count"
         case includedIDs = "included_ids"
         case truncatedIDs = "truncated_ids"
+        case globalChars = "global_chars"
+        case globalMaxChars = "global_max_chars"
+        case globalIncludedCount = "global_included_count"
+        case memoryChars = "memory_chars"
+        case capsuleHeaderChars = "capsule_header_chars"
     }
+}
+
+struct MemoryConsolidateReport: Codable, Equatable, Sendable {
+    let scope: String
+    let dryRun: Bool
+    let scannedEntries: Int
+    let remainingEntries: Int
+    let mergedCount: Int
+    let archivedCount: Int
+    let demotedToProject: Int
+    let promotedToGlobal: Int
+    let summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case scope
+        case dryRun = "dry_run"
+        case scannedEntries = "scanned_entries"
+        case remainingEntries = "remaining_entries"
+        case mergedCount = "merged_count"
+        case archivedCount = "archived_count"
+        case demotedToProject = "demoted_to_project"
+        case promotedToGlobal = "promoted_to_global"
+        case summary
+    }
+}
+
+private struct MemoryConsolidateEnvelope: Codable {
+    let report: MemoryConsolidateReport
+    let synced: MemorySyncReport?
 }
 
 struct MemorySyncReport: Codable, Equatable, Sendable {
@@ -250,8 +336,10 @@ enum MemoryNodeIdentity {
 
 enum MemoryMarkdownCodec {
     static let defaultMaxPromptChars = 3200
+    static let defaultGlobalIronRulesChars = 1000
     static let maxActiveEntriesPerFile = 160
     static let promptHeader = "[Loop Shared Memory — cross-host decisions & research]"
+    static let globalIronRulesHeader = "[Loop Global Iron Rules — cross-project constraints]"
 
     static func sanitizeProject(_ raw: String) -> String {
         let trimmedInput = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -447,20 +535,75 @@ enum MemoryMarkdownCodec {
         )
     }
 
-    /// Render the combined `[Loop Shared Memory]` + `[Active Memory Capsule]` prompt preview
-    /// strictly filtered by `capsule.memoryProjects` whitelist.
+    /// Render the two-tier independent prompt preview matching the Rust kernel:
+    /// 1. `[Loop Global Iron Rules]` (`global/`, <= `defaultGlobalIronRulesChars`)
+    /// 2. `[Loop Shared Memory]` (non-global `capsule.memoryProjects` whitelist, <= `maxChars`)
+    /// 3. `[Active Memory Capsule]` skeleton counted separately in `capsuleHeaderChars`.
     static func renderCapsulePromptPreview(
         entries: [MemoryEntryItem],
         capsule: MemoryCapsule,
         query: String? = nil,
-        maxChars: Int = defaultMaxPromptChars
+        maxChars: Int = defaultMaxPromptChars,
+        globalMaxChars: Int = defaultGlobalIronRulesChars
     ) -> MemoryPromptPreview {
-        let whitelist = Set(capsule.memoryProjects.map { sanitizeProject($0).lowercased() })
+        let queryTokens = query.map(extractKeywords)?.map { $0.lowercased() } ?? []
+
+        // Tier 1: Global Iron Rules (independent compact budget)
+        var globalByID: [String: MemoryEntryItem] = [:]
+        for entry in entries where !entry.isArchived && entry.project.caseInsensitiveCompare("global") == .orderedSame {
+            if let existing = globalByID[entry.id] {
+                if compareLWW(entry, existing) == .orderedDescending {
+                    globalByID[entry.id] = entry
+                }
+            } else {
+                globalByID[entry.id] = entry
+            }
+        }
+        let rankedGlobal = globalByID.values
+            .filter { !$0.deleted }
+            .sorted { lhs, rhs in
+                let sl = relevanceScore(lhs, normalizedProject: nil, queryTokens: queryTokens)
+                let sr = relevanceScore(rhs, normalizedProject: nil, queryTokens: queryTokens)
+                if sl != sr { return sl > sr }
+                let updOrder = compareTimestamps(rhs.effectiveUpdatedAt, lhs.effectiveUpdatedAt)
+                if updOrder != .orderedSame { return updOrder == .orderedAscending }
+                return lhs.id < rhs.id
+            }
+
+        let globalHeaderChars = globalIronRulesHeader.unicodeScalars.count
+        var globalLines = [globalIronRulesHeader]
+        var globalUsed = globalHeaderChars
+        var globalIncludedIDs: [String] = []
+        var globalSaturated = globalMaxChars <= globalHeaderChars
+        for entry in rankedGlobal {
+            if globalSaturated || globalIncludedIDs.count >= maxActiveEntriesPerFile {
+                globalSaturated = true
+                continue
+            }
+            let line = "- [\(entry.shortDay) · \(entry.host) · global] \(entry.text)"
+            let lineChars = line.unicodeScalars.count
+            if globalUsed + 1 + lineChars > globalMaxChars {
+                globalSaturated = true
+                continue
+            }
+            globalUsed += 1 + lineChars
+            globalLines.append(line)
+            globalIncludedIDs.append(entry.id)
+        }
+        let globalBlock = globalIncludedIDs.isEmpty ? "" : globalLines.joined(separator: "\n")
+        let globalChars = globalBlock.unicodeScalars.count
+
+        // Tier 2: Exclusive Capsule Memory (non-global whitelist)
+        let domainProjects = capsule.memoryProjects.filter {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("global") != .orderedSame
+        }
+        let whitelist = Set(domainProjects.map { sanitizeProject($0).lowercased() })
         var byID: [String: MemoryEntryItem] = [:]
         for entry in entries where !entry.isArchived {
+            if entry.project.caseInsensitiveCompare("global") == .orderedSame { continue }
             let projKey = sanitizeProject(entry.project).lowercased()
             let matches = whitelist.contains(projKey)
-                || capsule.memoryProjects.contains { $0.caseInsensitiveCompare(entry.project) == .orderedSame }
+                || domainProjects.contains { $0.caseInsensitiveCompare(entry.project) == .orderedSame }
             guard matches else { continue }
             if let existing = byID[entry.id] {
                 if compareLWW(entry, existing) == .orderedDescending {
@@ -471,12 +614,11 @@ enum MemoryMarkdownCodec {
             }
         }
 
-        let queryTokens = query.map(extractKeywords)?.map { $0.lowercased() } ?? []
         let ranked = byID.values
             .filter { !$0.deleted }
             .sorted { lhs, rhs in
-                let sl = relevanceScore(lhs, normalizedProject: capsule.memoryProjects.first, queryTokens: queryTokens)
-                let sr = relevanceScore(rhs, normalizedProject: capsule.memoryProjects.first, queryTokens: queryTokens)
+                let sl = relevanceScore(lhs, normalizedProject: domainProjects.first, queryTokens: queryTokens)
+                let sr = relevanceScore(rhs, normalizedProject: domainProjects.first, queryTokens: queryTokens)
                 if sl != sr { return sl > sr }
                 let updOrder = compareTimestamps(rhs.effectiveUpdatedAt, lhs.effectiveUpdatedAt)
                 if updOrder != .orderedSame { return updOrder == .orderedAscending }
@@ -496,7 +638,7 @@ enum MemoryMarkdownCodec {
                 truncatedIDs.append(entry.id)
                 continue
             }
-            let scopeLabel = entry.project == "global" ? "global" : "\(entry.project)/\(entry.bucket.rawValue)"
+            let scopeLabel = "\(entry.project)/\(entry.bucket.rawValue)"
             let line = "- [\(entry.shortDay) · \(entry.host) · \(scopeLabel)] \(entry.text)"
             let lineChars = line.unicodeScalars.count
             if used + 1 + lineChars > maxChars {
@@ -509,6 +651,7 @@ enum MemoryMarkdownCodec {
             includedIDs.append(entry.id)
         }
 
+        // Tier 3: Capsule skeleton metadata (counted separately)
         var capLines = [
             "[Active Memory Capsule: \(capsule.name)]",
             "- Capsule: \(capsule.id) (\(capsule.origin.rawValue)) — \(capsule.description)",
@@ -522,10 +665,10 @@ enum MemoryMarkdownCodec {
                 capLines.append("- \(role): \(repo)")
             }
         }
-        if capsule.memoryProjects.isEmpty {
+        if domainProjects.isEmpty {
             capLines.append("- Memory Scope (whitelist): (isolated empty)")
         } else {
-            capLines.append("- Memory Scope (whitelist): \(capsule.memoryProjects.joined(separator: ", "))")
+            capLines.append("- Memory Scope (whitelist): \(domainProjects.joined(separator: ", "))")
         }
         if !capsule.mcps.isEmpty {
             capLines.append("- MCP Whitelist: \(capsule.mcps.joined(separator: ", "))")
@@ -539,7 +682,10 @@ enum MemoryMarkdownCodec {
 
         let memBlock = includedIDs.isEmpty ? "" : memLines.joined(separator: "\n")
         let capBlock = capLines.joined(separator: "\n")
-        let combined = memBlock.isEmpty ? capBlock : "\(memBlock)\n\n\(capBlock)"
+        let memoryChars = memBlock.unicodeScalars.count
+        let capsuleHeaderChars = capBlock.unicodeScalars.count
+        let sections = [globalBlock, memBlock, capBlock].filter { !$0.isEmpty }
+        let combined = sections.joined(separator: "\n\n")
 
         return MemoryPromptPreview(
             renderedText: combined,
@@ -549,7 +695,12 @@ enum MemoryMarkdownCodec {
             maxActiveEntries: maxActiveEntriesPerFile,
             truncatedCount: truncatedIDs.count,
             includedIDs: includedIDs,
-            truncatedIDs: truncatedIDs
+            truncatedIDs: truncatedIDs,
+            globalChars: globalChars,
+            globalMaxChars: globalMaxChars,
+            globalIncludedCount: globalIncludedIDs.count,
+            memoryChars: memoryChars,
+            capsuleHeaderChars: capsuleHeaderChars
         )
     }
 
@@ -970,6 +1121,8 @@ final class MemoryStore: ObservableObject {
     @Published private(set) var lastSyncDate: Date?
     @Published private(set) var isSyncing = false
     @Published private(set) var isMutating = false
+    @Published private(set) var isConsolidating = false
+    @Published private(set) var lastConsolidateMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var mountItems: [InstructionMountItem] = []
     @Published private(set) var localBinaryPath: String?
@@ -1353,6 +1506,84 @@ final class MemoryStore: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
             return false
+        }
+    }
+
+    @discardableResult
+    func consolidateMemory(
+        project: String?,
+        sshAlias: String,
+        activeScope: MemoryScope,
+        query: String
+    ) async -> MemoryConsolidateReport? {
+        guard !isConsolidating else { return nil }
+        self.activeScope = activeScope
+        self.activeQuery = query
+        isConsolidating = true
+        defer { isConsolidating = false }
+
+        let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
+        let normalizedProj = project?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var baseArgs = ["memory-consolidate", "--host", localNodeLabel]
+        if let normalizedProj, !normalizedProj.isEmpty {
+            baseArgs.append(contentsOf: ["--project", normalizedProj])
+        } else {
+            baseArgs.append(contentsOf: ["--project", "global"])
+        }
+        let localArgs = baseArgs + ["--peer", peer]
+        let remoteArgs = baseArgs + ["--no-sync"]
+
+        do {
+            let bin = localBinaryResolver()
+            let stdout: String
+            var usedFallback = false
+            var syncReport: MemorySyncReport?
+
+            if let bin {
+                let runner = processRunner
+                let result = await Task.detached(priority: .userInitiated) {
+                    runner(bin, localArgs, nil)
+                }.value
+                if result.status == 0 {
+                    stdout = result.stdout
+                } else if Self.isUnknownSubcommandError(stderr: result.stderr, stdout: result.stdout) {
+                    stdout = try await runRemoteSupervisor(remoteArgs, sshAlias: peer)
+                    syncReport = try await syncViaMergeStdin(sshAlias: peer)
+                    usedFallback = true
+                } else {
+                    throw MemoryStoreError.commandFailed(result.stderr, result.status)
+                }
+            } else {
+                stdout = try await runRemoteSupervisor(remoteArgs, sshAlias: peer)
+                syncReport = try await syncViaMergeStdin(sshAlias: peer)
+                usedFallback = true
+            }
+
+            var decodedReport: MemoryConsolidateReport?
+            if let data = stdout.data(using: .utf8),
+               let envelope = try? JSONDecoder().decode(MemoryConsolidateEnvelope.self, from: data) {
+                decodedReport = envelope.report
+                if syncReport == nil { syncReport = envelope.synced }
+            }
+
+            applyMutationSuccess(
+                outcome: MutationExecutionOutcome(
+                    syncReport: syncReport,
+                    usedSSHFallback: usedFallback,
+                    resolvedBinary: bin
+                ),
+                scope: activeScope,
+                query: query
+            )
+            if let report = decodedReport {
+                lastConsolidateMessage = report.summary
+            } else {
+                lastConsolidateMessage = "记忆整理已完成"
+            }
+            return decodedReport
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
         }
     }
 

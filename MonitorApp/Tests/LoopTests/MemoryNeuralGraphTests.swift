@@ -248,6 +248,20 @@ final class MemoryNeuralGraphTests: XCTestCase {
 
         let entries = [
             MemoryEntryItem(
+                id: "m0",
+                timestamp: "2026-12-11T00:30:00Z",
+                updatedAt: "2026-12-11T00:30:00Z",
+                host: "p620",
+                project: "global",
+                bucket: .decisions,
+                taskRef: nil,
+                text: "Global iron rule: use loop-job spine",
+                deleted: false,
+                isArchived: false,
+                relativePath: "global/decisions.md",
+                localFilePath: "/tmp/global.md"
+            ),
+            MemoryEntryItem(
                 id: "m1",
                 timestamp: "2026-12-11T01:00:00Z",
                 updatedAt: "2026-12-11T01:00:00Z",
@@ -278,7 +292,15 @@ final class MemoryNeuralGraphTests: XCTestCase {
         ]
 
         let preview = MemoryMarkdownCodec.renderCapsulePromptPreview(entries: entries, capsule: cap)
+        XCTAssertEqual(preview.globalIncludedCount, 1)
+        XCTAssertEqual(preview.globalMaxChars, 1000)
+        XCTAssertGreaterThan(preview.globalChars, 0)
         XCTAssertEqual(preview.includedIDs, ["m1"])
+        XCTAssertGreaterThan(preview.memoryChars, 0)
+        XCTAssertGreaterThan(preview.capsuleHeaderChars, 0)
+        XCTAssertLessThanOrEqual(preview.memoryChars, preview.maxChars)
+        XCTAssertTrue(preview.renderedText.contains("[Loop Global Iron Rules — cross-project constraints]"))
+        XCTAssertTrue(preview.renderedText.contains("Global iron rule: use loop-job spine"))
         XCTAssertTrue(preview.renderedText.contains("Included loop decision"))
         XCTAssertFalse(preview.renderedText.contains("Excluded orion entry"))
         XCTAssertTrue(preview.renderedText.contains("[Active Memory Capsule: Loop 开发]"))

@@ -491,32 +491,34 @@ struct MemoryView: View {
     }
 
     private var promptBudgetIndicator: some View {
-        let preview = effectivePromptPreview
-        let used = preview?.usedChars ?? 0
-        let maxChars = max(1, preview?.maxChars ?? MemoryMarkdownCodec.defaultMaxPromptChars)
-        let ratio = min(1.0, Double(used) / Double(maxChars))
-        let truncated = preview?.truncatedCount ?? 0
-        let barColor: Color = truncated > 0 ? DS.Palette.error : (ratio >= 0.8 ? DS.Palette.warning : DS.Palette.accent)
+        let totalActive = memoryStore.totalActiveCount
+        let capsuleCount = store.capsules.count
 
-        return HStack(spacing: 6) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(DS.Palette.border)
-                    Capsule()
-                        .fill(barColor)
-                        .frame(width: max(used > 0 ? 3 : 0, geo.size.width * ratio))
-                }
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                canvasMode = .preview
             }
-            .frame(width: 48, height: 4)
-
-            Text("\(formatCharsK(used)) / \(formatCharsK(maxChars)) chars")
-                .font(DS.Font.mono(9.5, weight: .medium))
-                .monospacedDigit()
-                .lineLimit(1)
-                .foregroundStyle(truncated > 0 ? DS.Palette.error : DS.Palette.textSecondary)
+            memoryStore.refreshPromptPreview(scope: selectedScope, query: searchText)
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(DS.Palette.accent.opacity(0.85))
+                    .frame(width: 5.5, height: 5.5)
+                Text("活跃 \(totalActive) 条 · \(capsuleCount) 记忆体")
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(DS.Palette.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.surfaceSecondary))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
         }
+        .buttonStyle(.plain)
+        .focusable(false)
         .fixedSize()
-        .help("Prompt 注入预算（\(used) / \(maxChars) chars，截断 \(truncated) 条）")
+        .help("查看两层注入预算（全局铁律 1.0k + 专属记忆 3.2k）与蒸馏整理")
     }
 
     // MARK: - Main Canvas: Entries List + Quick-Add
@@ -826,6 +828,12 @@ struct MemoryView: View {
     private var promptPreviewCanvas: some View {
         let preview = effectivePromptPreview
         let selectedCapsule = activePreviewCapsule
+        let consolidateTargetProject: String? = {
+            if let cap = selectedCapsule {
+                return cap.memoryProjects.first { $0.caseInsensitiveCompare("global") != .orderedSame } ?? "global"
+            }
+            return selectedScope.cliProjectArgument ?? "global"
+        }()
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("PROMPT INJECTION PREVIEW")
@@ -841,22 +849,54 @@ struct MemoryView: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(selectedCapsule != nil ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
 
                 if let preview {
-                    Text("\(preview.usedChars) / \(preview.maxChars) chars · \(preview.includedIDs.count)/\(preview.activeCount) 条注入")
+                    if selectedCapsule != nil {
+                        HStack(spacing: 6) {
+                            Text("全局铁律 \(formatCharsK(preview.globalChars))/\(formatCharsK(preview.globalMaxChars))")
+                            Text("·").foregroundStyle(DS.Palette.textTertiary)
+                            Text("专属记忆 \(formatCharsK(preview.memoryChars))/\(formatCharsK(preview.maxChars))")
+                            if preview.capsuleHeaderChars > 0 {
+                                Text("·").foregroundStyle(DS.Palette.textTertiary)
+                                Text("胶囊骨架 \(preview.capsuleHeaderChars)")
+                            }
+                        }
                         .font(DS.Font.mono(10))
                         .monospacedDigit()
                         .foregroundStyle(DS.Palette.textSecondary)
+                    } else {
+                        Text("\(formatCharsK(preview.memoryChars)) / \(formatCharsK(preview.maxChars)) chars · \(preview.includedIDs.count)/\(preview.activeCount) 条入选")
+                            .font(DS.Font.mono(10))
+                            .monospacedDigit()
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
 
                     if preview.truncatedCount > 0 {
-                        Text("已截断 \(preview.truncatedCount) 条")
-                            .font(DS.Font.mono(9.5, weight: .semibold))
-                            .foregroundStyle(DS.Palette.warning)
+                        Text("按相关性折算 \(preview.includedIDs.count)/\(preview.activeCount) 条")
+                            .font(DS.Font.mono(9.5, weight: .medium))
+                            .foregroundStyle(DS.Palette.textSecondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.warning.opacity(0.14)))
+                            .background(RoundedRectangle(cornerRadius: 4).fill(DS.Palette.surfaceSecondary))
                     }
                 }
 
                 Spacer(minLength: 0)
+
+                headerActionButton(
+                    title: memoryStore.isConsolidating ? "整理中…" : "蒸馏整理",
+                    icon: "sparkles",
+                    spinning: memoryStore.isConsolidating
+                ) {
+                    Task {
+                        await memoryStore.consolidateMemory(
+                            project: consolidateTargetProject,
+                            sshAlias: p620Alias,
+                            activeScope: selectedScope,
+                            query: searchText
+                        )
+                    }
+                }
+                .disabled(memoryStore.isConsolidating)
+                .help("调用 DeepSeek Flash 合并冗余记忆并归档过期条目（零 AGY 配额）")
 
                 if let rendered = preview?.renderedText, !rendered.isEmpty {
                     headerActionButton(title: "复制", icon: "doc.on.doc") {
@@ -870,6 +910,23 @@ struct MemoryView: View {
                 ) {
                     memoryStore.reloadFromDisk(scope: selectedScope, query: searchText)
                 }
+            }
+
+            if let msg = memoryStore.lastConsolidateMessage, !msg.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DS.Palette.accent)
+                    Text(msg)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.Palette.accent.opacity(0.07)))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.Palette.accent.opacity(0.2), lineWidth: 1))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {

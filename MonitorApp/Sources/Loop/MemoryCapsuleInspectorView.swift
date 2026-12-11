@@ -126,6 +126,7 @@ struct MemoryCapsuleInspectorView: View {
                     }
 
                     repoFactsSection(capsule: capsule)
+                    injectionBudgetSection(capsule: capsule)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -379,6 +380,109 @@ struct MemoryCapsuleInspectorView: View {
                 }
             }
         }
+    }
+
+    private func injectionBudgetSection(capsule: MemoryCapsule) -> some View {
+        let preview = MemoryMarkdownCodec.renderCapsulePromptPreview(
+            entries: memoryStore.entries,
+            capsule: capsule,
+            query: searchText
+        )
+        let targetProject = capsule.memoryProjects.first {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("global") != .orderedSame
+        } ?? "global"
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                sectionLabel("注入预算")
+                Spacer()
+                Button {
+                    Task {
+                        await memoryStore.consolidateMemory(
+                            project: targetProject,
+                            sshAlias: sshAlias,
+                            activeScope: activeScope,
+                            query: searchText
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if memoryStore.isConsolidating {
+                            ProgressView().controlSize(.mini).scaleEffect(0.62)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        Text(memoryStore.isConsolidating ? "整理中…" : "蒸馏整理")
+                            .font(DS.Font.mono(9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(DS.Palette.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(DS.Palette.accent.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .disabled(memoryStore.isConsolidating)
+                .help("使用 DeepSeek Flash 合并冗余记忆并归档过期条目")
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                budgetRow(label: "全局铁律", used: preview.globalChars, cap: preview.globalMaxChars, note: "\(preview.globalIncludedCount) 条")
+                budgetRow(label: "专属记忆", used: preview.memoryChars, cap: preview.maxChars, note: "\(preview.includedIDs.count)/\(preview.activeCount) 条")
+                HStack {
+                    Text("胶囊骨架")
+                        .font(DS.Font.mono(9.5))
+                        .foregroundStyle(DS.Palette.textTertiary)
+                    Spacer()
+                    Text("\(preview.capsuleHeaderChars) chars")
+                        .font(DS.Font.mono(9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textSecondary)
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(DS.Palette.surface.opacity(0.6)))
+
+            if let msg = memoryStore.lastConsolidateMessage, !msg.isEmpty {
+                Text(msg)
+                    .font(DS.Font.mono(9.5))
+                    .foregroundStyle(DS.Palette.textSecondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func budgetRow(label: String, used: Int, cap: Int, note: String) -> some View {
+        let ratio = min(1.0, Double(used) / Double(max(1, cap)))
+        let barColor: Color = ratio >= 0.85 ? DS.Palette.warning : DS.Palette.accent
+        return HStack(spacing: 8) {
+            Text(label)
+                .font(DS.Font.mono(9.5))
+                .foregroundStyle(DS.Palette.textTertiary)
+                .frame(width: 48, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DS.Palette.border)
+                    Capsule()
+                        .fill(barColor)
+                        .frame(width: max(used > 0 ? 3 : 0, geo.size.width * ratio))
+                }
+            }
+            .frame(height: 3.5)
+            Text("\(formatCompactChars(used))/\(formatCompactChars(cap)) · \(note)")
+                .font(DS.Font.mono(9))
+                .monospacedDigit()
+                .foregroundStyle(DS.Palette.textSecondary)
+                .fixedSize()
+        }
+    }
+
+    private func formatCompactChars(_ count: Int) -> String {
+        if count >= 1000 {
+            return String(format: "%.1fk", Double(count) / 1000.0)
+        }
+        return "\(count)"
     }
 
     private var preferenceSignalsSection: some View {

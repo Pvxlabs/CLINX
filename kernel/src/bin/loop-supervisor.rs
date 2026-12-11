@@ -14,6 +14,7 @@
 //!   loop-supervisor memory-sync [--peer <alias>]
 //!   loop-supervisor memory-merge-stdin
 //!   loop-supervisor memory-backfill [--days <n>] [--limit <n>] [--project <name>] [--host <name>] [--db <path>] [--dry-run] [--peer <alias>] [--no-sync]
+//!   loop-supervisor memory-consolidate [--project <name|global>] [--host <name>] [--dry-run] [--peer <alias>] [--no-sync]
 //!   loop-supervisor triage "<waiting_prompt>"
 //!   loop-supervisor run [--cwd <dir>] "<local_task_prompt>"
 //!   loop-supervisor supervise [--cwd <dir>] "<waiting_prompt>"
@@ -37,7 +38,7 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         return Err(
-            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|memory-backfill|triage|run|supervise> [options] <text>".to_owned(),
+            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|memory-backfill|memory-consolidate|triage|run|supervise> [options] <text>".to_owned(),
         );
     };
 
@@ -269,6 +270,33 @@ fn run() -> Result<(), String> {
             };
             let report = memory::backfill_from_engine_db(&config, &opts)?;
             let synced = if !dry_run && report.entries_added_total > 0 {
+                maybe_sync_peer(&root, no_sync, peer)
+            } else {
+                None
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"report": report, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-consolidate" => {
+            let config = SupervisorConfig::load();
+            let root = memory::memory_root();
+            let host_label = host.unwrap_or_else(memory::detect_host_label);
+            let opts = memory::ConsolidateOptions {
+                memory_root: root.clone(),
+                project,
+                host: host_label,
+                dry_run,
+            };
+            let report = memory::consolidate_memory(&config, &opts)?;
+            let has_mutations = report.merged_count > 0
+                || report.archived_count > 0
+                || report.demoted_to_project > 0
+                || report.promoted_to_global > 0;
+            let synced = if !dry_run && has_mutations {
                 maybe_sync_peer(&root, no_sync, peer)
             } else {
                 None
