@@ -178,4 +178,157 @@ final class CruiseTests: XCTestCase {
         XCTAssertFalse(store.cruiseActivated)
         XCTAssertFalse(store.isCruiseActiveOrRunning)
     }
+
+    @MainActor
+    func testAdoptCruiseProposalBindsCapsuleAndProjectUntilSubmitCompletes() {
+        let suite = "com.pvxlabs.loop.cruise.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = MonitorStore(service: SyntheticObserverService(scenario: .healthy), defaults: defaults)
+        let dispatch = DispatchStore(defaults: defaults)
+        dispatch.localWorkspaceRoot = "/tmp/nonexistent-root-\(UUID().uuidString)"
+        dispatch.localProjects = ["/tmp/fake/loop", "/tmp/fake/ORION"]
+        let p620Profile = SSHHostProfile(
+            alias: "p620",
+            hostname: "p620.local",
+            recentProjects: ["/work/dev/ORION", "/home/pvxlabs/dev/loop"]
+        )
+        if let idx = dispatch.hosts.firstIndex(where: { $0.alias.caseInsensitiveCompare("p620") == .orderedSame }) {
+            dispatch.hosts[idx] = p620Profile
+        } else {
+            dispatch.hosts.append(p620Profile)
+        }
+        dispatch.selectedTarget = .local
+
+        let proposal = CruiseProposal(
+            id: "crp_strat_1",
+            capsuleId: "strategy-dev",
+            capsuleName: "策略研发",
+            title: "ORION 回测滑点基线",
+            whyNow: "验证胶囊与项目绑定",
+            actionPrompt: "检查 ORION 回测滑点统计"
+        )
+        let draft = store.makeAdoptedCruiseDraft(for: proposal)
+        let applied = dispatch.applyAdoptedCruiseDraft(draft, capsules: store.capsules)
+
+        XCTAssertEqual(applied.capsuleID, "strategy-dev")
+        XCTAssertEqual(applied.workspace, "/tmp/fake/ORION")
+        XCTAssertEqual(dispatch.selectedCapsuleID, "strategy-dev")
+        XCTAssertEqual(dispatch.selectedProject, "/tmp/fake/ORION")
+
+        let binding = dispatch.currentNewTaskSubmissionBinding()
+        let args = DispatchClient.makeSubmitTaskArguments(
+            workspace: binding.workspace,
+            provider: "claude",
+            prompt: proposal.actionPrompt,
+            title: nil,
+            project: binding.projectName,
+            parentTaskID: nil,
+            continueSession: false,
+            capsuleID: binding.capsuleID
+        )
+        XCTAssertEqual(args["capsule_id"] as? String, "strategy-dev")
+        XCTAssertEqual(args["workspace"] as? String, "/tmp/fake/ORION")
+        XCTAssertEqual(args["project"] as? String, "ORION")
+
+        dispatch.selectedTarget = .ssh(alias: "p620")
+        let sshApplied = dispatch.applyAdoptedCruiseDraft(draft, capsules: store.capsules)
+        XCTAssertEqual(sshApplied.capsuleID, "strategy-dev")
+        XCTAssertEqual(sshApplied.workspace, "/work/dev/ORION")
+        XCTAssertEqual(dispatch.selectedCapsuleID, "strategy-dev")
+        XCTAssertEqual(dispatch.selectedProject, "/work/dev/ORION")
+
+        dispatch.resetNewTaskSubmissionBinding()
+        XCTAssertEqual(dispatch.selectedCapsuleID, "auto")
+        XCTAssertEqual(dispatch.selectedProject, "")
+
+        let unmatchedProposal = CruiseProposal(
+            id: "crp_infra_1",
+            capsuleId: "infra-ops",
+            capsuleName: "数据与运维",
+            title: "节点磁盘巡检",
+            whyNow: "无本地路径匹配时不应清空 capsuleId",
+            actionPrompt: "巡检 infra 存储状态"
+        )
+        let unmatchedDraft = store.makeAdoptedCruiseDraft(for: unmatchedProposal)
+        let unmatchedApplied = dispatch.applyAdoptedCruiseDraft(unmatchedDraft, capsules: store.capsules)
+        XCTAssertEqual(unmatchedApplied.capsuleID, "infra-ops")
+        XCTAssertEqual(unmatchedApplied.workspace, "")
+        XCTAssertEqual(dispatch.selectedCapsuleID, "infra-ops")
+        XCTAssertEqual(dispatch.selectedProject, "")
+    }
+
+    @MainActor
+    func testNewTaskAppearResetGuardRespectsStagedBoundAndRestoredDrafts() {
+        XCTAssertFalse(
+            TaskComposerCard.shouldResetBindingOnNewTaskAppear(
+                hasStagedDraft: true,
+                hasBoundAdoptedDraft: false,
+                restoredDraft: nil
+            )
+        )
+        XCTAssertFalse(
+            TaskComposerCard.shouldResetBindingOnNewTaskAppear(
+                hasStagedDraft: false,
+                hasBoundAdoptedDraft: true,
+                restoredDraft: nil
+            )
+        )
+        XCTAssertFalse(
+            TaskComposerCard.shouldResetBindingOnNewTaskAppear(
+                hasStagedDraft: false,
+                hasBoundAdoptedDraft: false,
+                restoredDraft: ComposerDraftRestore(
+                    text: "retry prompt",
+                    capsuleID: "loop-dev",
+                    workspace: "/Users/tinzleung/github/loop"
+                )
+            )
+        )
+        XCTAssertTrue(
+            TaskComposerCard.shouldResetBindingOnNewTaskAppear(
+                hasStagedDraft: false,
+                hasBoundAdoptedDraft: false,
+                restoredDraft: nil
+            )
+        )
+        XCTAssertTrue(
+            TaskComposerCard.shouldResetBindingOnNewTaskAppear(
+                hasStagedDraft: false,
+                hasBoundAdoptedDraft: false,
+                restoredDraft: ComposerDraftRestore(
+                    text: "plain prompt",
+                    capsuleID: "auto",
+                    workspace: ""
+                )
+            )
+        )
+    }
+
+    @MainActor
+    func testInspectorAdoptStagesDraftWithPromptCapsuleAndRepoHintsOnce() {
+        let store = MonitorStore(service: SyntheticObserverService(scenario: .healthy))
+        let proposal = CruiseProposal(
+            id: "crp_inspector_1",
+            capsuleId: "strategy-dev",
+            capsuleName: "策略研发",
+            title: "ORION Stage 4 采样",
+            whyNow: "需要进入 +Loop 确认参数后发送",
+            actionPrompt: "检查 ORION Stage 4 采样频率"
+        )
+
+        let staged = store.stageAdoptedCruiseProposal(proposal)
+        XCTAssertEqual(store.stagedCruiseDraft?.id, staged.id)
+        XCTAssertEqual(staged.proposalID, "crp_inspector_1")
+        XCTAssertEqual(staged.capsuleID, "strategy-dev")
+        XCTAssertEqual(staged.actionPrompt, "检查 ORION Stage 4 采样频率")
+        XCTAssertTrue(staged.repoHints.contains("ORION"))
+
+        let consumed = store.consumeStagedCruiseDraft()
+        XCTAssertEqual(consumed, staged)
+        XCTAssertNil(store.stagedCruiseDraft)
+        XCTAssertNil(store.consumeStagedCruiseDraft())
+    }
 }

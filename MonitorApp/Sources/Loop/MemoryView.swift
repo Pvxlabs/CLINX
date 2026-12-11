@@ -769,6 +769,9 @@ struct MemoryView: View {
                             graphSelection = .capsule(id: capID)
                         }
                     },
+                    onAdoptProposal: { prop in
+                        adoptCruiseProposal(prop)
+                    },
                     onOpenTask: { taskRef in
                         openTaskRef(taskRef)
                     },
@@ -1135,6 +1138,15 @@ struct MemoryView: View {
             workspace.open(task: task, store: store, placement: .currentPane)
         } else {
             store.beginSelection(taskRef)
+        }
+    }
+
+    private func adoptCruiseProposal(_ proposal: CruiseProposal) {
+        let draft = store.stageAdoptedCruiseProposal(proposal)
+        _ = dispatch.applyAdoptedCruiseDraft(draft, capsules: store.capsules)
+        workspace.openNewChat(placement: .currentPane)
+        Task {
+            await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
         }
     }
 

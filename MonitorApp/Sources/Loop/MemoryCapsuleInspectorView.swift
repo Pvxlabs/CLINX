@@ -10,6 +10,7 @@ struct MemoryCapsuleInspectorView: View {
     let activeScope: MemoryScope
     let searchText: String
     let onSelectCapsule: (String) -> Void
+    let onAdoptProposal: (CruiseProposal) -> Void
     let onOpenTask: (String) -> Void
     let onCopyText: (String, String) -> Void
     let onClose: () -> Void
@@ -311,7 +312,7 @@ struct MemoryCapsuleInspectorView: View {
                     }
                     HStack(spacing: 6) {
                         Button("采纳") {
-                            Task { await store.decideCruiseProposal(id: prop.id, decision: "adopt") }
+                            onAdoptProposal(prop)
                         }
                         .buttonStyle(.plain)
                         .font(DS.Font.mono(9.5, weight: .semibold))

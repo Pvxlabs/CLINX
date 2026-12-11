@@ -1395,6 +1395,42 @@ enum DispatchClient {
         }.value
     }
 
+    static func makeSubmitTaskArguments(
+        workspace: String,
+        provider: String,
+        model: String? = nil,
+        effort: String? = nil,
+        prompt: String,
+        title: String?,
+        project: String?,
+        parentTaskID: String?,
+        continueSession: Bool,
+        capsuleID: String? = nil
+    ) -> [String: Any] {
+        var arguments: [String: Any] = [
+            "provider": provider,
+            "prompt": prompt,
+        ]
+        let trimmedWorkspace = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedWorkspace.isEmpty {
+            arguments["workspace"] = trimmedWorkspace
+        }
+        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            arguments["model"] = model
+        }
+        if let effort = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty {
+            arguments["effort"] = effort
+        }
+        if let title, !title.isEmpty { arguments["title"] = title }
+        if let project, !project.isEmpty { arguments["project"] = project }
+        if let parentTaskID, !parentTaskID.isEmpty { arguments["parent_task_id"] = parentTaskID }
+        if continueSession { arguments["continue_session"] = true }
+        if let capsuleID = capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines), !capsuleID.isEmpty {
+            arguments["capsule_id"] = capsuleID
+        }
+        return arguments
+    }
+
     static func submitTask(
         target: ExecutionTarget,
         workspace: String,
@@ -1415,26 +1451,18 @@ enum DispatchClient {
             resolvedWorkspace = try await fetchTaskWorkspace(target: target, taskRef: parentTaskID)
         }
 
-        var arguments: [String: Any] = [
-            "provider": provider,
-            "prompt": prompt,
-        ]
-        if !resolvedWorkspace.isEmpty {
-            arguments["workspace"] = resolvedWorkspace
-        }
-        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-            arguments["model"] = model
-        }
-        if let effort = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty {
-            arguments["effort"] = effort
-        }
-        if let title, !title.isEmpty { arguments["title"] = title }
-        if let project, !project.isEmpty { arguments["project"] = project }
-        if let parentTaskID, !parentTaskID.isEmpty { arguments["parent_task_id"] = parentTaskID }
-        if continueSession { arguments["continue_session"] = true }
-        if let capsuleID = capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines), !capsuleID.isEmpty {
-            arguments["capsule_id"] = capsuleID
-        }
+        let arguments = makeSubmitTaskArguments(
+            workspace: resolvedWorkspace,
+            provider: provider,
+            model: model,
+            effort: effort,
+            prompt: prompt,
+            title: title,
+            project: project,
+            parentTaskID: parentTaskID,
+            continueSession: continueSession,
+            capsuleID: capsuleID
+        )
 
         let rpc: [String: Any] = [
             "jsonrpc": "2.0",
@@ -1734,6 +1762,15 @@ enum DispatchClient {
 
 // MARK: - Dispatch Store
 
+struct NewTaskSubmissionBinding: Equatable, Sendable {
+    let capsuleID: String
+    let workspace: String
+
+    var projectName: String? {
+        workspace.isEmpty ? nil : (workspace as NSString).lastPathComponent
+    }
+}
+
 @MainActor
 final class DispatchStore: ObservableObject {
     private static let hostsKey = "monitor.dispatch.sshHosts.v1"
@@ -2027,6 +2064,99 @@ final class DispatchStore: ObservableObject {
         return (selectedProject as NSString).lastPathComponent
     }
 
+    func currentNewTaskSubmissionBinding() -> NewTaskSubmissionBinding {
+        let trimmedCapsule = selectedCapsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCapsuleID = trimmedCapsule.isEmpty ? "auto" : trimmedCapsule
+        let workspace = selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return NewTaskSubmissionBinding(capsuleID: resolvedCapsuleID, workspace: workspace)
+    }
+
+    func resetNewTaskSubmissionBinding() {
+        if selectedCapsuleID != "auto" {
+            selectedCapsuleID = "auto"
+        }
+        if !selectedProject.isEmpty {
+            selectedProject = ""
+        }
+    }
+
+    func resolveProjectPath(forRepoHints repoHints: [String]) -> String {
+        let cleanedHints = repoHints
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleanedHints.isEmpty else { return "" }
+
+        let options = currentProjectOptions
+
+        // Pass 1: exact path match against known project options for absolute hints
+        for hint in cleanedHints where hint.hasPrefix("/") {
+            if let exact = options.first(where: { $0 == hint }) {
+                return exact
+            }
+            if let caseInsensitive = options.first(where: { $0.caseInsensitiveCompare(hint) == .orderedSame }) {
+                return caseInsensitive
+            }
+        }
+
+        // Pass 2: basename match against known project options
+        for hint in cleanedHints {
+            let repoName = (hint as NSString).lastPathComponent
+            guard !repoName.isEmpty else { continue }
+            if let matched = options.first(where: {
+                ($0 as NSString).lastPathComponent.caseInsensitiveCompare(repoName) == .orderedSame
+            }) {
+                return matched
+            }
+        }
+
+        // Pass 3: local filesystem directory fallback under localWorkspaceRoot (or absolute hint)
+        if case .local = selectedTarget {
+            let fm = FileManager.default
+            var isDir: ObjCBool = false
+            for hint in cleanedHints {
+                if hint.hasPrefix("/") {
+                    if fm.fileExists(atPath: hint, isDirectory: &isDir), isDir.boolValue {
+                        return hint
+                    }
+                    continue
+                }
+                let repoName = (hint as NSString).lastPathComponent
+                guard !repoName.isEmpty, !localWorkspaceRoot.isEmpty else { continue }
+                let candidate = (localWorkspaceRoot as NSString).appendingPathComponent(repoName)
+                if fm.fileExists(atPath: candidate, isDirectory: &isDir), isDir.boolValue {
+                    return candidate
+                }
+            }
+        }
+
+        return ""
+    }
+
+    @discardableResult
+    func applyAdoptedCruiseDraft(_ draft: AdoptedCruiseDraft, capsules: [MemoryCapsule]) -> NewTaskSubmissionBinding {
+        let trimmedCapsule = draft.capsuleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCapsuleID = trimmedCapsule.isEmpty ? "auto" : trimmedCapsule
+        selectedCapsuleID = resolvedCapsuleID
+
+        var seen = Set<String>()
+        var repoHints: [String] = []
+        let capsuleRepos = capsules.first(where: { $0.id == resolvedCapsuleID }).map {
+            $0.repos + $0.repoFacts.map(\.repo)
+        } ?? []
+        for raw in draft.repoHints + capsuleRepos {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let key = clean.lowercased()
+            if seen.insert(key).inserted {
+                repoHints.append(clean)
+            }
+        }
+
+        let matchedProject = resolveProjectPath(forRepoHints: repoHints)
+        selectedProject = matchedProject
+        return NewTaskSubmissionBinding(capsuleID: resolvedCapsuleID, workspace: matchedProject)
+    }
+
     func selectLocalFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -2166,14 +2296,16 @@ final class DispatchStore: ObservableObject {
     ) async -> String? {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrompt.isEmpty || !attachments.isEmpty else { return nil }
-        let workspace = selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let binding = currentNewTaskSubmissionBinding()
+        let workspace = binding.workspace
+        let capsuleID = binding.capsuleID
 
         isSubmitting = true
         submitError = nil
         defer { isSubmitting = false }
 
         let basePrompt = trimmedPrompt.isEmpty ? "请查看并处理以下附件：" : trimmedPrompt
-        let projectName: String? = workspace.isEmpty ? nil : (workspace as NSString).lastPathComponent
+        let projectName: String? = binding.projectName
         let attachmentOnlyTitle: String? = trimmedPrompt.isEmpty
             ? "附件 · \(attachments.first?.name ?? "文件")"
             : nil
@@ -2214,7 +2346,7 @@ final class DispatchStore: ObservableObject {
                 project: projectName,
                 parentTaskID: nil,
                 continueSession: false,
-                capsuleID: selectedCapsuleID
+                capsuleID: capsuleID
             )
             Task { await monitor.refreshCapsules() }
             ConversationTurnStore.shared.record(

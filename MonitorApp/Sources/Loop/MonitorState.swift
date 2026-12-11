@@ -89,6 +89,28 @@ struct SidebarThreadSnapshot {
     let task: ObservedTask
 }
 
+struct AdoptedCruiseDraft: Equatable, Sendable {
+    let id: UUID
+    let proposalID: String
+    let capsuleID: String
+    let actionPrompt: String
+    let repoHints: [String]
+
+    init(
+        id: UUID = UUID(),
+        proposalID: String,
+        capsuleID: String,
+        actionPrompt: String,
+        repoHints: [String] = []
+    ) {
+        self.id = id
+        self.proposalID = proposalID
+        self.capsuleID = capsuleID
+        self.actionPrompt = actionPrompt
+        self.repoHints = repoHints
+    }
+}
+
 private struct ConversationThreadRecord {
     let id: String
     /// Chronological turns from oldest (`Turn 1`) to newest (`Turn N`).
@@ -154,6 +176,7 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var cruiseRunningCapsules: Set<String> = []
     @Published private(set) var cruiseActivated: Bool = false
     @Published private(set) var cruiseError: String? = nil
+    @Published private(set) var stagedCruiseDraft: AdoptedCruiseDraft? = nil
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
     /// Distilled concise titles (~10 CJK chars) extracted from P620 task transcripts.
@@ -666,6 +689,46 @@ final class MonitorStore: ObservableObject {
         } catch {
             cruiseError = Self.category(error)
         }
+    }
+
+    func makeAdoptedCruiseDraft(for proposal: CruiseProposal) -> AdoptedCruiseDraft {
+        let trimmedCapsule = proposal.capsuleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCapsuleID = trimmedCapsule.isEmpty ? "auto" : trimmedCapsule
+        var seen = Set<String>()
+        var repoHints: [String] = []
+        if let capsule = capsules.first(where: { $0.id == resolvedCapsuleID }) {
+            for raw in capsule.repos + capsule.repoFacts.map(\.repo) {
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                let key = clean.lowercased()
+                if seen.insert(key).inserted {
+                    repoHints.append(clean)
+                }
+            }
+        }
+        return AdoptedCruiseDraft(
+            proposalID: proposal.id,
+            capsuleID: resolvedCapsuleID,
+            actionPrompt: proposal.actionPrompt,
+            repoHints: repoHints
+        )
+    }
+
+    @discardableResult
+    func stageAdoptedCruiseProposal(_ proposal: CruiseProposal) -> AdoptedCruiseDraft {
+        let draft = makeAdoptedCruiseDraft(for: proposal)
+        stagedCruiseDraft = draft
+        return draft
+    }
+
+    func consumeStagedCruiseDraft() -> AdoptedCruiseDraft? {
+        guard let draft = stagedCruiseDraft else { return nil }
+        stagedCruiseDraft = nil
+        return draft
+    }
+
+    func clearStagedCruiseDraft() {
+        stagedCruiseDraft = nil
     }
 
     func applyCruiseSnapshotForTesting(_ snap: CruiseStateSnapshot) {

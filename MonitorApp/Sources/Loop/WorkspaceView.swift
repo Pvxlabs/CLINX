@@ -931,6 +931,7 @@ private struct NewPaneChatView: View {
         let providerID = dispatch.selectedCLI.lowercased()
         let providerName = CLIProviderOption.displayName(for: providerID)
         let startedAt = Date()
+        let submittedBinding = dispatch.currentNewTaskSubmissionBinding()
 
         restoredDraft = nil
         withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
@@ -949,6 +950,7 @@ private struct NewPaneChatView: View {
                 monitor: store
             )
             if let created {
+                dispatch.resetNewTaskSubmissionBinding()
                 let elapsed = Date().timeIntervalSince(startedAt)
                 let remaining = max(0, 0.30 - elapsed)
                 if remaining > 0.01 {
@@ -956,7 +958,14 @@ private struct NewPaneChatView: View {
                 }
                 onCreated(created)
             } else {
-                restoredDraft = ComposerDraftRestore(text: prompt, attachments: attachments)
+                dispatch.selectedCapsuleID = submittedBinding.capsuleID
+                dispatch.selectedProject = submittedBinding.workspace
+                restoredDraft = ComposerDraftRestore(
+                    text: prompt,
+                    attachments: attachments,
+                    capsuleID: submittedBinding.capsuleID,
+                    workspace: submittedBinding.workspace
+                )
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.90)) {
                     launching = nil
                 }

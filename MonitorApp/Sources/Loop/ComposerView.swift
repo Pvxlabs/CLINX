@@ -84,11 +84,34 @@ struct ComposerDraftRestore: Equatable {
     let id: UUID
     let text: String
     let attachments: [ComposerAttachment]
+    let capsuleID: String?
+    let workspace: String?
 
-    init(id: UUID = UUID(), text: String, attachments: [ComposerAttachment] = []) {
+    init(
+        id: UUID = UUID(),
+        text: String,
+        attachments: [ComposerAttachment] = [],
+        capsuleID: String? = nil,
+        workspace: String? = nil
+    ) {
         self.id = id
         self.text = text
         self.attachments = attachments
+        self.capsuleID = capsuleID
+        self.workspace = workspace
+    }
+
+    var hasExplicitBinding: Bool {
+        if let capsuleID = capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !capsuleID.isEmpty,
+           capsuleID.caseInsensitiveCompare("auto") != .orderedSame {
+            return true
+        }
+        if let workspace = workspace?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !workspace.isEmpty {
+            return true
+        }
+        return false
     }
 }
 
@@ -129,11 +152,23 @@ struct TaskComposerCard: View {
     @State private var attachments: [ComposerAttachment] = []
     @State private var editorHeight: CGFloat = 28
     @State private var isEditorFocused = false
+    @State private var activeAdoptedDraft: AdoptedCruiseDraft? = nil
+    @State private var hasBoundAdoptedDraft = false
+    @State private var isSubmissionInFlight = false
     @State private var hostMenuHovering = false
     @State private var sendButtonHovering = false
     @State private var cruiseButtonHovering = false
     @State private var usageStripHovering = false
     @State private var usagePopoverOpen = false
+    @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
+
+    static func shouldResetBindingOnNewTaskAppear(
+        hasStagedDraft: Bool,
+        hasBoundAdoptedDraft: Bool,
+        restoredDraft: ComposerDraftRestore?
+    ) -> Bool {
+        !hasStagedDraft && !hasBoundAdoptedDraft && restoredDraft?.hasExplicitBinding != true
+    }
 
     private var isFollowUpTurnBusy: Bool {
         guard case .followUp(let task, _) = mode else { return false }
@@ -234,14 +269,38 @@ struct TaskComposerCard: View {
         }
         .onAppear {
             if let restoredDraft, text.isEmpty, attachments.isEmpty {
-                text = restoredDraft.text
-                attachments = restoredDraft.attachments
+                applyRestoredDraft(restoredDraft)
+            }
+            consumeStagedCruiseDraftIfNeeded()
+        }
+        .onChange(of: restoredDraft?.id) {
+            guard let restoredDraft else { return }
+            applyRestoredDraft(restoredDraft)
+        }
+        .onChange(of: store.stagedCruiseDraft?.id) {
+            consumeStagedCruiseDraftIfNeeded()
+        }
+        .onChange(of: isPaneDimmed) {
+            if !isPaneDimmed {
+                consumeStagedCruiseDraftIfNeeded()
             }
         }
-        .onChange(of: restoredDraft?.id) { _ in
-            guard let restoredDraft else { return }
-            text = restoredDraft.text
-            attachments = restoredDraft.attachments
+        .onChange(of: dispatch.selectedTarget) {
+            if case .newTask = mode, hasBoundAdoptedDraft, let draft = activeAdoptedDraft {
+                _ = dispatch.applyAdoptedCruiseDraft(draft, capsules: store.capsules)
+            }
+        }
+        .onChange(of: text) {
+            if case .newTask = mode,
+               hasBoundAdoptedDraft,
+               !isSubmissionInFlight,
+               !dispatch.isSubmitting,
+               text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               attachments.isEmpty {
+                activeAdoptedDraft = nil
+                hasBoundAdoptedDraft = false
+                dispatch.resetNewTaskSubmissionBinding()
+            }
         }
     }
 
@@ -382,13 +441,19 @@ struct TaskComposerCard: View {
             }
         }
         .task {
-            if dispatch.selectedCapsuleID != "auto" {
-                dispatch.selectedCapsuleID = "auto"
-            }
-            if !dispatch.selectedProject.isEmpty {
-                dispatch.selectedProject = ""
+            consumeStagedCruiseDraftIfNeeded()
+            if Self.shouldResetBindingOnNewTaskAppear(
+                hasStagedDraft: store.stagedCruiseDraft != nil,
+                hasBoundAdoptedDraft: hasBoundAdoptedDraft,
+                restoredDraft: restoredDraft
+            ) {
+                dispatch.resetNewTaskSubmissionBinding()
             }
             await store.refreshCapsules()
+            if hasBoundAdoptedDraft && dispatch.selectedProject.isEmpty,
+               let activeDraft = activeAdoptedDraft {
+                _ = dispatch.applyAdoptedCruiseDraft(activeDraft, capsules: store.capsules)
+            }
             await store.refreshCruise()
         }
     }
@@ -716,11 +781,7 @@ struct TaskComposerCard: View {
                     CruiseProposalCard(
                         proposal: proposal,
                         onAdopt: {
-                            text = proposal.actionPrompt
-                            isEditorFocused = true
-                            Task {
-                                await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
-                            }
+                            adoptCruiseProposal(proposal)
                         },
                         onDismiss: {
                             Task {
@@ -754,20 +815,64 @@ struct TaskComposerCard: View {
         }
     }
 
+    private func applyRestoredDraft(_ restored: ComposerDraftRestore) {
+        text = restored.text
+        attachments = restored.attachments
+        if restored.hasExplicitBinding {
+            hasBoundAdoptedDraft = true
+            if let capsuleID = restored.capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !capsuleID.isEmpty {
+                dispatch.selectedCapsuleID = capsuleID
+            }
+            if let workspace = restored.workspace {
+                dispatch.selectedProject = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+
+    private func applyAdoptedCruiseDraft(_ draft: AdoptedCruiseDraft) {
+        activeAdoptedDraft = draft
+        hasBoundAdoptedDraft = true
+        isSubmissionInFlight = false
+        text = draft.actionPrompt
+        _ = dispatch.applyAdoptedCruiseDraft(draft, capsules: store.capsules)
+        isEditorFocused = true
+    }
+
+    private func consumeStagedCruiseDraftIfNeeded() {
+        guard case .newTask = mode, !isPaneDimmed else { return }
+        guard let staged = store.consumeStagedCruiseDraft() else { return }
+        applyAdoptedCruiseDraft(staged)
+    }
+
+    private func adoptCruiseProposal(_ proposal: CruiseProposal) {
+        let draft = store.makeAdoptedCruiseDraft(for: proposal)
+        applyAdoptedCruiseDraft(draft)
+        Task {
+            await store.decideCruiseProposal(id: proposal.id, decision: "adopt")
+        }
+    }
+
     private func triggerSubmit() {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!content.isEmpty || !attachments.isEmpty), !dispatch.isSubmitting, !isFollowUpTurnBusy else { return }
         let draftText = text
         let draftAttachments = attachments
+        let isNewTask: Bool
+        if case .newTask = mode {
+            isNewTask = true
+        } else {
+            isNewTask = false
+        }
+        let submittedBinding = isNewTask ? dispatch.currentNewTaskSubmissionBinding() : nil
+        let hadBoundAdoptedDraft = hasBoundAdoptedDraft
+        let previousAdoptedDraft = activeAdoptedDraft
+        isSubmissionInFlight = true
         text = ""
         attachments = []
-        if case .newTask = mode {
-            dispatch.selectedCapsuleID = "auto"
-            dispatch.selectedProject = ""
-            if let onSubmitNewTask {
-                onSubmitNewTask(content, draftAttachments)
-                return
-            }
+        if isNewTask, let onSubmitNewTask {
+            onSubmitNewTask(content, draftAttachments)
+            return
         }
         Task {
             let created: String?
@@ -788,8 +893,21 @@ struct TaskComposerCard: View {
                 )
             }
             if let created {
+                if isNewTask {
+                    activeAdoptedDraft = nil
+                    hasBoundAdoptedDraft = false
+                    dispatch.resetNewTaskSubmissionBinding()
+                }
+                isSubmissionInFlight = false
                 onTaskCreated?(created)
             } else {
+                isSubmissionInFlight = false
+                if isNewTask, let submittedBinding {
+                    dispatch.selectedCapsuleID = submittedBinding.capsuleID
+                    dispatch.selectedProject = submittedBinding.workspace
+                    activeAdoptedDraft = previousAdoptedDraft
+                    hasBoundAdoptedDraft = hadBoundAdoptedDraft
+                }
                 text = draftText
                 attachments = draftAttachments
             }
@@ -1355,7 +1473,16 @@ struct EnterToSendTextEditor: NSViewRepresentable {
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
-        DispatchQueue.main.async { context.coordinator.recalculateHeight() }
+        DispatchQueue.main.async {
+            context.coordinator.recalculateHeight()
+            if context.coordinator.parent.isFocused,
+               let window = textView.window,
+               window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+                let end = (textView.string as NSString).length
+                textView.setSelectedRange(NSRange(location: end, length: 0))
+            }
+        }
         return scrollView
     }
 
@@ -1377,6 +1504,16 @@ struct EnterToSendTextEditor: NSViewRepresentable {
             textView.string = text
             textView.needsDisplay = true
             DispatchQueue.main.async { context.coordinator.recalculateHeight() }
+        }
+        if isFocused && textView.window?.firstResponder !== textView {
+            DispatchQueue.main.async {
+                guard context.coordinator.parent.isFocused,
+                      let window = textView.window,
+                      window.firstResponder !== textView else { return }
+                window.makeFirstResponder(textView)
+                let end = (textView.string as NSString).length
+                textView.setSelectedRange(NSRange(location: end, length: 0))
+            }
         }
     }
 
