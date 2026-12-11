@@ -229,40 +229,56 @@ extension EnvironmentValues {
     }
 }
 
-// MARK: - Unified Liquid Glass Surface Modifier & Floating Popover
+// MARK: - Unified Liquid Glass Surface Modifier & Native Floating Popover
 
 extension View {
     /// Applies Loop's unified translucent frosted-glass surface matching the task pane's
     /// top Runtime module (`ManagedJobsPanelView`).
     ///
-    /// Both the Liquid Glass material and the outer drop shadow live strictly in `.background`,
-    /// so child controls inside modals and popovers stay completely flat with zero leaked shadows.
+    /// `.glassEffect(.regular, in: shape)` is applied directly to `self` so macOS 26 hosts
+    /// the view's content inside `NSGlassEffectView` (never occluded by a sibling layer).
+    /// The outer elevation shadow is rendered strictly outside `shape` in `.background` via
+    /// an inverted cutout mask so child controls inside modals stay completely flat with zero
+    /// shadow propagation and live backdrop blur remains untouched.
     func loopGlassSurface(
         cornerRadius: CGFloat = DS.Glass.cornerRadius,
         elevated: Bool = true
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shadowOpacity = elevated ? DS.Glass.elevatedShadowOpacity : DS.Glass.compactShadowOpacity
+        let shadowRadius = elevated ? DS.Glass.elevatedShadowRadius : DS.Glass.compactShadowRadius
+        let shadowY = elevated ? DS.Glass.elevatedShadowY : DS.Glass.compactShadowY
+        let shadowBleed = shadowRadius * 2 + shadowY + 8
         return self
             .clipShape(shape)
+            .glassEffect(.regular, in: shape)
             .background {
-                Color.clear
-                    .glassEffect(.regular, in: shape)
+                shape
+                    .fill(Color.black)
                     .shadow(
-                        color: Color.black.opacity(elevated ? DS.Glass.elevatedShadowOpacity : DS.Glass.compactShadowOpacity),
-                        radius: elevated ? DS.Glass.elevatedShadowRadius : DS.Glass.compactShadowRadius,
+                        color: Color.black.opacity(shadowOpacity),
+                        radius: shadowRadius,
                         x: 0,
-                        y: elevated ? DS.Glass.elevatedShadowY : DS.Glass.compactShadowY
+                        y: shadowY
                     )
+                    .mask {
+                        Rectangle()
+                            .padding(-shadowBleed)
+                            .overlay {
+                                shape.blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                    }
+                    .allowsHitTesting(false)
             }
     }
 }
 
-/// Borderless translucent floating popover backed by a non-activating `NSPanel`
-/// hosting SwiftUI content styled with `.loopGlassSurface(...)`.
+/// Official AppKit `NSPopover` bridge for Loop's translucent Liquid Glass popovers.
 ///
-/// Replaces legacy `NSPopover` chrome so startup Model Selector, Usage, Task Summary,
-/// Mesh Status, and custom-path popovers share the exact Liquid Glass material,
-/// corner radius, and elevation shadow of the task pane's top Runtime module.
+/// Keeping the hosted SwiftUI content completely transparent (without opaque card fills)
+/// lets AppKit's macOS 26 `NSPopover` own the native Liquid Glass material, rim, shadow,
+/// anchor positioning, and dynamic content sizing with zero backdrop/content detachment.
 struct NativeFloatingPopover<Content: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
     var preferredEdge: NSRectEdge = .maxY
@@ -271,234 +287,87 @@ struct NativeFloatingPopover<Content: View>: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
 
+    private final class PopoverHostingController: NSHostingController<AnyView> {
+        weak var owningPopover: NSPopover?
+
+        override func viewDidLayout() {
+            super.viewDidLayout()
+            guard let popover = owningPopover, popover.isShown else { return }
+            let fitting = view.fittingSize
+            guard fitting.width > 0, fitting.height > 0 else { return }
+            if abs(popover.contentSize.width - fitting.width) > 0.5 ||
+               abs(popover.contentSize.height - fitting.height) > 0.5 {
+                popover.contentSize = fitting
+            }
+        }
+    }
+
     func updateNSView(_ view: NSView, context: Context) {
         let coordinator = context.coordinator
         coordinator.presentation = $isPresented
         coordinator.anchor = view
-        coordinator.preferredEdge = preferredEdge
 
         if isPresented, let hostWindow = view.window {
-            let wrapped = AnyView(
+            coordinator.popover.appearance = hostWindow.effectiveAppearance
+            let root = AnyView(
                 content()
-                    .onExitCommand { coordinator.dismiss() }
-                    .loopGlassSurface(cornerRadius: DS.Glass.cornerRadius, elevated: true)
-                    .padding(DS.Glass.popoverShadowPadding)
+                    .onExitCommand { coordinator.popover.performClose(nil) }
             )
-            coordinator.show(content: wrapped, relativeTo: view, in: hostWindow)
-        } else {
-            coordinator.closePanel(notifyBinding: false)
+            if let host = coordinator.popover.contentViewController as? PopoverHostingController {
+                host.rootView = root
+                let fitting = host.view.fittingSize
+                if fitting.width > 0, fitting.height > 0,
+                   (abs(coordinator.popover.contentSize.width - fitting.width) > 0.5 ||
+                    abs(coordinator.popover.contentSize.height - fitting.height) > 0.5) {
+                    coordinator.popover.contentSize = fitting
+                }
+            } else {
+                let host = PopoverHostingController(rootView: root)
+                host.owningPopover = coordinator.popover
+                host.sizingOptions = [.preferredContentSize]
+                host.view.wantsLayer = true
+                host.view.layer?.backgroundColor = NSColor.clear.cgColor
+                coordinator.popover.contentViewController = host
+            }
+            if !coordinator.popover.isShown, let vc = coordinator.popover.contentViewController {
+                let fitting = vc.view.fittingSize
+                if fitting.width > 0, fitting.height > 0 {
+                    coordinator.popover.contentSize = fitting
+                }
+                coordinator.popover.show(relativeTo: view.bounds, of: view, preferredEdge: preferredEdge)
+                vc.view.window?.isOpaque = false
+                vc.view.window?.backgroundColor = .clear
+                vc.view.window?.makeKey()
+            }
+        } else if coordinator.popover.isShown {
+            coordinator.popover.close()
         }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         coordinator.presentation = nil
-        coordinator.closePanel(notifyBinding: false)
+        coordinator.popover.close()
+        coordinator.popover.contentViewController = nil
     }
 
-    private final class FloatingGlassPanel: NSPanel {
-        override var canBecomeKey: Bool { true }
-        override var canBecomeMain: Bool { false }
-    }
-
-    private final class PopoverHostingController: NSHostingController<AnyView> {
-        var onLayoutSizeChanged: (() -> Void)?
-
-        override func viewDidLayout() {
-            super.viewDidLayout()
-            onLayoutSizeChanged?()
-        }
-    }
-
-    @MainActor final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject, NSPopoverDelegate {
+        let popover: NSPopover = {
+            let p = NSPopover()
+            p.behavior = .transient
+            p.animates = true
+            return p
+        }()
         var presentation: Binding<Bool>?
         weak var anchor: NSView?
-        var preferredEdge: NSRectEdge = .maxY
 
-        private var panel: FloatingGlassPanel?
-        private weak var parentWindow: NSWindow?
-        private var hostingController: PopoverHostingController?
-        private var localMouseMonitor: Any?
-        private var globalMouseMonitor: Any?
-        private var localKeyMonitor: Any?
-        private var windowCloseObserver: NSObjectProtocol?
-        private var lastPanelSize: NSSize = .zero
-
-        func show(content: AnyView, relativeTo anchorView: NSView, in hostWindow: NSWindow) {
-            if let existing = panel, let host = hostingController {
-                existing.appearance = hostWindow.effectiveAppearance
-                host.rootView = content
-                reposition(relativeTo: anchorView, in: hostWindow)
-                if !existing.isVisible {
-                    attachAndOrderFront(existing, to: hostWindow)
-                }
-                return
-            }
-
-            let host = PopoverHostingController(rootView: content)
-            host.sizingOptions = [.preferredContentSize]
-            host.view.wantsLayer = true
-            host.view.layer?.backgroundColor = NSColor.clear.cgColor
-            host.onLayoutSizeChanged = { [weak self] in
-                guard let self, let anchor = self.anchor, let hostWin = anchor.window else { return }
-                self.reposition(relativeTo: anchor, in: hostWin)
-            }
-
-            let newPanel = FloatingGlassPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            newPanel.isOpaque = false
-            newPanel.backgroundColor = .clear
-            newPanel.hasShadow = false
-            newPanel.isMovable = false
-            newPanel.isReleasedWhenClosed = false
-            newPanel.level = hostWindow.level
-            newPanel.collectionBehavior = [.moveToActiveSpace, .transient, .ignoresCycle]
-            newPanel.appearance = hostWindow.effectiveAppearance
-            newPanel.contentViewController = host
-
-            self.panel = newPanel
-            self.hostingController = host
-            self.lastPanelSize = .zero
-
-            reposition(relativeTo: anchorView, in: hostWindow)
-            attachAndOrderFront(newPanel, to: hostWindow)
-            installMonitors(for: hostWindow)
+        override init() {
+            super.init()
+            popover.delegate = self
         }
 
-        private func attachAndOrderFront(_ panel: FloatingGlassPanel, to hostWindow: NSWindow) {
-            if parentWindow !== hostWindow {
-                if let oldParent = parentWindow {
-                    oldParent.removeChildWindow(panel)
-                }
-                hostWindow.addChildWindow(panel, ordered: .above)
-                parentWindow = hostWindow
-            }
-            panel.orderFront(nil)
-        }
-
-        private func reposition(relativeTo anchorView: NSView, in hostWindow: NSWindow) {
-            guard let panel, let host = hostingController else { return }
-            host.view.layoutSubtreeIfNeeded()
-            let fitting = host.view.fittingSize
-            guard fitting.width > 1, fitting.height > 1 else { return }
-
-            let pad = DS.Glass.popoverShadowPadding
-            let gap: CGFloat = 8
-            let margin: CGFloat = 8
-            let cardWidth = max(1, fitting.width - pad * 2)
-            let cardHeight = max(1, fitting.height - pad * 2)
-
-            let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
-            let anchorScreen = hostWindow.convertToScreen(anchorInWindow)
-            let visible = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
-                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-            var cardX = anchorScreen.midX - cardWidth / 2
-            let minCardX = visible.minX + margin
-            let maxCardX = max(minCardX, visible.maxX - margin - cardWidth)
-            cardX = min(max(cardX, minCardX), maxCardX)
-
-            let openAboveY = anchorScreen.maxY + gap
-            let openBelowY = anchorScreen.minY - gap - cardHeight
-            var cardY: CGFloat
-            if preferredEdge == .maxY {
-                cardY = (openAboveY + cardHeight <= visible.maxY - margin) ? openAboveY : openBelowY
-            } else {
-                cardY = (openBelowY >= visible.minY + margin) ? openBelowY : openAboveY
-            }
-            let minCardY = visible.minY + margin
-            let maxCardY = max(minCardY, visible.maxY - margin - cardHeight)
-            cardY = min(max(cardY, minCardY), maxCardY)
-
-            let targetFrame = NSRect(
-                x: round(cardX - pad),
-                y: round(cardY - pad),
-                width: ceil(fitting.width),
-                height: ceil(fitting.height)
-            )
-            if abs(panel.frame.origin.x - targetFrame.origin.x) > 0.5 ||
-               abs(panel.frame.origin.y - targetFrame.origin.y) > 0.5 ||
-               abs(lastPanelSize.width - targetFrame.width) > 0.5 ||
-               abs(lastPanelSize.height - targetFrame.height) > 0.5 {
-                lastPanelSize = targetFrame.size
-                panel.setFrame(targetFrame, display: true)
-            }
-        }
-
-        private func installMonitors(for hostWindow: NSWindow) {
-            removeMonitors()
-
-            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-                guard let self, let panel = self.panel, panel.isVisible else { return event }
-                if event.window === panel {
-                    return event
-                }
-                if let anchor = self.anchor, event.window === anchor.window {
-                    let pt = anchor.convert(event.locationInWindow, from: nil)
-                    if anchor.bounds.contains(pt) {
-                        return event
-                    }
-                }
-                self.dismiss()
-                return event
-            }
-
-            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                Task { @MainActor in
-                    self?.dismiss()
-                }
-            }
-
-            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let panel = self.panel, panel.isVisible else { return event }
-                if event.keyCode == 53 {
-                    self.dismiss()
-                    return nil
-                }
-                return event
-            }
-
-            windowCloseObserver = NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification,
-                object: hostWindow,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.dismiss()
-                }
-            }
-        }
-
-        private func removeMonitors() {
-            if let m = localMouseMonitor { NSEvent.removeMonitor(m); localMouseMonitor = nil }
-            if let m = globalMouseMonitor { NSEvent.removeMonitor(m); globalMouseMonitor = nil }
-            if let m = localKeyMonitor { NSEvent.removeMonitor(m); localKeyMonitor = nil }
-            if let obs = windowCloseObserver { NotificationCenter.default.removeObserver(obs); windowCloseObserver = nil }
-        }
-
-        func dismiss() {
-            closePanel(notifyBinding: true)
-        }
-
-        func closePanel(notifyBinding: Bool) {
-            removeMonitors()
-            if let panel {
-                if let parent = parentWindow {
-                    parent.removeChildWindow(panel)
-                }
-                panel.orderOut(nil)
-                panel.contentViewController = nil
-            }
-            parentWindow = nil
-            hostingController = nil
-            panel = nil
-            lastPanelSize = .zero
-
-            if notifyBinding, let binding = presentation, binding.wrappedValue {
-                Task { @MainActor in
+        func popoverDidClose(_ notification: Notification) {
+            if let binding = presentation, binding.wrappedValue {
+                DispatchQueue.main.async {
                     binding.wrappedValue = false
                 }
             }
@@ -507,8 +376,7 @@ struct NativeFloatingPopover<Content: View>: NSViewRepresentable {
 }
 
 extension View {
-    /// Presents content inside a unified Liquid Glass floating popover matching the
-    /// task pane's top Runtime module (`DS.Glass`).
+    /// Presents content inside a unified macOS 26 native Liquid Glass popover.
     /// Note: in AppKit unflipped coordinates, `.maxY` opens above the anchor and `.minY` opens below.
     func nativeFloatingPopover<Content: View>(
         isPresented: Binding<Bool>,

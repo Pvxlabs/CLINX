@@ -474,16 +474,7 @@ struct WorkspacePaneView: View {
             buttons()
         }
         .padding(3)
-        .background {
-            Color.clear
-                .glassEffect(.regular, in: .capsule)
-                .shadow(
-                    color: Color.black.opacity(DS.Glass.compactShadowOpacity),
-                    radius: DS.Glass.compactShadowRadius,
-                    x: 0,
-                    y: DS.Glass.compactShadowY
-                )
-        }
+        .glassEffect(.regular, in: .capsule)
     }
 
     private func summaryControlButton(latest: ObservedTask, threadID: String) -> some View {
@@ -599,16 +590,7 @@ struct WorkspacePaneView: View {
                 baseLabel
             } else {
                 baseLabel
-                    .background {
-                        Color.clear
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(
-                                color: Color.black.opacity(DS.Glass.compactShadowOpacity),
-                                radius: DS.Glass.compactShadowRadius,
-                                x: 0,
-                                y: DS.Glass.compactShadowY
-                            )
-                    }
+                    .glassEffect(.regular.interactive(), in: .capsule)
             }
         }
         .buttonStyle(.plain)
