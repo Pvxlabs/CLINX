@@ -2333,7 +2333,7 @@ fn run_agy_attempt(
                     session_start = Some(record);
                 }
                 agy_hooks::EVENT_STOP => {
-                    if cancel_sent {
+                    if cancel_sent || !injected {
                         continue;
                     }
                     if let (Some(expected), Some(actual)) =

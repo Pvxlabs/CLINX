@@ -106,7 +106,7 @@ case "$cmd" in
       agy|agy-nohook|agy-cancel|agy-screen|agy-submit-retry|agy-retry-once)
         respawn_cnt=$(( $(cat "$dir/respawn_count" 2>/dev/null || echo 0) + 1 ))
         printf '%s' "$respawn_cnt" > "$dir/respawn_count"
-        rm -f "$dir/enter_count"
+        rm -f "$dir/enter_count" "$dir/agy_pending_stop"
         printf 'pid=4242\ndead=0\nstatus=\nsignal=\ncommand=agy.real\nattached=0\n' > "$dir/pane"
         cat > "$dir/screen" <<'AGYREADY'
 > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
@@ -127,7 +127,7 @@ AGYREADY
           if [ "$MODE" = "agy" ] || [ "$MODE" = "agy-screen" ] || [ "$MODE" = "agy-retry-once" ]; then
             stop_transcript="$tr"
             [ "$MODE" = "agy-screen" ] && stop_transcript="$dir/missing-transcript.jsonl"
-            ( sleep 1; printf '%s\n' "{\"hookEventName\":\"Stop\",\"conversationId\":\"conv-fixture\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$stop_transcript\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"error\":\"\"}" >> "$hook" ) >/dev/null 2>&1 </dev/null &
+            printf '%s\n' "{\"hookEventName\":\"Stop\",\"conversationId\":\"conv-fixture\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$stop_transcript\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"error\":\"\"}" > "$dir/agy_pending_stop"
           fi
         fi
         ;;
@@ -219,6 +219,10 @@ READY
       prev="$a"
     done
     cat "$STATE/buffers/$buf" >> "$dir/injected"
+    if [ -f "$dir/agy_pending_stop" ] && [ -f "$dir/hook" ]; then
+      cat "$dir/agy_pending_stop" >> "$(cat "$dir/hook")"
+      rm -f "$dir/agy_pending_stop"
+    fi
     # A follow-up fast path has no respawn; the fake provider answers the new
     # injected turn by appending evidence the runner can tail from its offset.
     if [ -f "$dir/followup" ]; then
