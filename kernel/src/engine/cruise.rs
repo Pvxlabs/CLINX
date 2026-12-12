@@ -1396,6 +1396,25 @@ fn build_external_anchor_tokens(
         ] {
             tokens.insert(kw.to_owned());
         }
+    } else if capsule.id == "infra-ops" {
+        for kw in [
+            "linux",
+            "kernel",
+            "nvme",
+            "simd",
+            "avx2",
+            "cache",
+            "latency",
+            "ebpf",
+            "flamegraph",
+            "systemd",
+            "tcp",
+            "memory",
+            "swap",
+            "profiling",
+        ] {
+            tokens.insert(kw.to_owned());
+        }
     }
     tokens
 }
