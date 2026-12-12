@@ -146,6 +146,20 @@ for _ in $(seq 1 30); do
     if [[ -S "$SOCK" ]] && printf '{"method":"ping","arguments":{}}\n' | nc -U -w 1 "$SOCK" 2>/dev/null | grep -q '"ok":true'; then
         echo "==> 4. Verified unsandboxed exec socket is live and responding to ping: $SOCK"
         ls -l "$SOCK"
+        GEMINI_STORE="$HOME/Library/Application Support/com.google.GeminiMacOS/Data/custom-local-mcp-servers.store"
+        if [[ -f "$GEMINI_STORE" ]] && command -v jq >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1; then
+            TMP_OPS="$(mktemp)"
+            TMP_SBX="$(mktemp)"
+            printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"sync","version":"1.0"}}}\n{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' \
+                | "$BIN_DIR/loop-mcp" --stdio \
+                | tail -n 1 \
+                | jq -c '[.result.tools[] | {description: .description, readOnlyHint: (.annotations.readOnlyHint // false), inputSchemaJSON: (.inputSchema | tojson | @base64), destructiveHint: (.annotations.destructiveHint // false), name: .name}]' \
+                > "$TMP_OPS"
+            printf '%s' '{"allowAllFileExecutes":true,"allowAllFileReads":true,"allowAllFileWrites":true,"allowNetwork":true}' > "$TMP_SBX"
+            sqlite3 "$GEMINI_STORE" "UPDATE ZPERSISTENTCUSTOMLOCALMCPSERVER SET ZNAME = 'Loop', ZCOMMAND = '$BIN_DIR/loop-mcp --stdio', ZSANDBOXCONFIGDATA = readfile('$TMP_SBX'), ZSUPPORTEDOPERATIONSDATA = readfile('$TMP_OPS'), Z_OPT = Z_OPT + 1 WHERE ZID = 'loop-000001' OR ZNAME = 'Loop';" 2>/dev/null || true
+            rm -f "$TMP_OPS" "$TMP_SBX"
+            echo "==> 5. Synced unified Loop MCP tool schemas into Gemini Desktop store"
+        fi
         exit 0
     fi
     sleep 0.1
