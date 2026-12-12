@@ -285,6 +285,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
                 "RAW 数据调用与展开：按统一数据契约读取与展开原始逐笔/订单簿 RAW 数据".to_owned(),
                 "交易所标的分类：严格区分交易所与合约/现货标的分组、费率及滑点假设".to_owned(),
                 "训练数据类型与零样本防过拟合门禁：校验训练数据类型、样本内外时间切分与零样本防过拟合门禁（PASS / MARGINAL / NO_GO）".to_owned(),
+                "Pi 套件与只读审计（loop-pi-kit）：读取陌生 .json/.jsonl/.zst/.omfm/.osig/.film 产物前先调 inspect_artifact 探明结构与魔数；独立审计与上线前预检传 read_only: true 启用内核只读双锁".to_owned(),
             ],
             routing_hint: "复杂策略建模与零样本评估优先高推理档位（Neon / Carbon high），回测与实验统一走 loop-exp run".to_owned(),
             keywords: vec![
@@ -331,6 +332,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
                 "ADR-007 纯 Rust 后端：Rust 为唯一后端运行时与状态权威，Swift 仅负责 macOS UI，禁止新增 Python 运行时或业务逻辑；新增模块须更新 architecture/source-policy.json 并跑 loop-source-audit --check-project".to_owned(),
                 "Repo Steward 与 FACTS.md：直接信赖根目录 FACTS.md，禁止私建临时 git worktree；FACTS.md 仅由 Repo Steward 自动原地覆写（<=60行）".to_owned(),
                 "Gemini Desktop 协作契约与模型路由：遵循 L0 DeepSeek Flash -> L1 Hydrogen -> L2 Neon -> L3 Carbon 路由与 loop-mcp 工具契约".to_owned(),
+                "Pi 套件与只读双锁（loop-pi-kit）：Pi 默认挂载 loop-pi-kit（5 扩展 + +codemode + inspect_artifact + loop-mem-* 动态记忆覆盖）；只读审计任务传 read_only: true 强制 LOOP_READONLY=1 与 --exclude-tools write,edit".to_owned(),
             ],
             routing_hint: "Rust 内核与 SwiftUI UI 按改动范围路由 Hydrogen / Neon / Carbon，保持既有 Store/Projection 契约".to_owned(),
             keywords: vec![

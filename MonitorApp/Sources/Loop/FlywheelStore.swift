@@ -1332,14 +1332,16 @@ final class FlywheelStore: ObservableObject {
             let taskRef = try await DispatchClient.submitTask(
                 target: .ssh(alias: alias),
                 workspace: "/work/dev/orion-hft",
-                provider: "agy",
+                provider: "pi",
                 model: "gemini-4-neon",
                 effort: "high",
                 prompt: prompt,
                 title: title,
                 project: "orion-hft",
                 parentTaskID: nil,
-                continueSession: false
+                continueSession: false,
+                capsuleID: "strategy-dev",
+                readOnly: true
             )
             ConversationTurnStore.shared.record(
                 taskRef: taskRef,

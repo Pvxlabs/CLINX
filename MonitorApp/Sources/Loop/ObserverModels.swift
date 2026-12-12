@@ -83,6 +83,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
     /// Resolved Memory Capsule identifier and display name.
     public var capsuleId: String? = nil
     public var capsuleName: String? = nil
+    /// Whether the task runs under kernel-enforced read-only audit isolation (`LOOP_READONLY=1`).
+    public var readOnly: Bool? = nil
 
     public init(
         schemaVersion: String,
@@ -129,7 +131,8 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         pendingQuestion: PendingQuestion? = nil,
         jobs: [ManagedJob] = [],
         capsuleId: String? = nil,
-        capsuleName: String? = nil
+        capsuleName: String? = nil,
+        readOnly: Bool? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.taskRef = taskRef
@@ -176,6 +179,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         self.jobs = jobs
         self.capsuleId = capsuleId
         self.capsuleName = capsuleName
+        self.readOnly = readOnly
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -187,7 +191,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         case menuState, observationId, nativeConversation, codexUri, observationFreshness
         case observationLivenessReason, observationLivenessValidUntil
         case executionMode, tmuxSession, attachCommand, attachNewCommand
-        case parentTaskId, pendingQuestion, jobs, capsuleId, capsuleName
+        case parentTaskId, pendingQuestion, jobs, capsuleId, capsuleName, readOnly
     }
 
     public init(from decoder: Decoder) throws {
@@ -243,6 +247,7 @@ public struct ObservedTask: Codable, Identifiable, Sendable {
         jobs = try c.decodeIfPresent([ManagedJob].self, forKey: .jobs) ?? []
         capsuleId = try? c.decodeIfPresent(String.self, forKey: .capsuleId)
         capsuleName = try? c.decodeIfPresent(String.self, forKey: .capsuleName)
+        readOnly = try? c.decodeIfPresent(Bool.self, forKey: .readOnly)
     }
 }
 

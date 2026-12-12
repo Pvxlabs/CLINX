@@ -286,4 +286,34 @@ final class FlywheelStoreTests: XCTestCase {
         XCTAssertEqual(dp.datasets.first?.sealed, true)
         XCTAssertEqual(dp.datasets.first?.hasTape, true)
     }
+
+    func testDispatchClientMakeSubmitTaskArgumentsEncodesReadOnlyAndCapsuleID() {
+        let roArgs = DispatchClient.makeSubmitTaskArguments(
+            workspace: "/work/dev/orion-hft",
+            provider: "pi",
+            model: "gemini-4-neon",
+            effort: "high",
+            prompt: "执行上线前只读一致性预检",
+            title: "上线前只读预检",
+            project: "orion-hft",
+            parentTaskID: nil,
+            continueSession: false,
+            capsuleID: "strategy-dev",
+            readOnly: true
+        )
+        XCTAssertEqual(roArgs["provider"] as? String, "pi")
+        XCTAssertEqual(roArgs["capsule_id"] as? String, "strategy-dev")
+        XCTAssertEqual(roArgs["read_only"] as? Bool, true)
+
+        let rwArgs = DispatchClient.makeSubmitTaskArguments(
+            workspace: "/work/dev/orion-hft",
+            provider: "pi",
+            prompt: "常规开发任务",
+            title: nil,
+            project: nil,
+            parentTaskID: nil,
+            continueSession: false
+        )
+        XCTAssertNil(rwArgs["read_only"])
+    }
 }

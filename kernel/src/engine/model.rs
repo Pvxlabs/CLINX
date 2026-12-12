@@ -573,7 +573,11 @@ pub fn project_name(workspace: &Path) -> String {
 /// (`#`, `**`, backticks) are presentation noise in a task list, so they are
 /// removed before the 80-character cut.
 pub fn default_title(prompt: &str) -> String {
-    let line = prompt.lines().next().unwrap_or("").trim();
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && *l != "[LOOP_READONLY]")
+        .unwrap_or("");
     let line = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '*' | '`'));
     let mut title: String = line.trim().chars().take(80).collect();
     if title.is_empty() {
@@ -865,6 +869,10 @@ mod tests {
         assert_eq!(default_title("```rust"), "rust");
         assert_eq!(default_title("   #      "), "Untitled task");
         assert_eq!(default_title("x".repeat(100).as_str()).chars().count(), 80);
+        assert_eq!(
+            default_title("[LOOP_READONLY]\n## Audit ToxShield SHA-256"),
+            "Audit ToxShield SHA-256"
+        );
     }
 
     #[test]

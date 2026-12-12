@@ -1479,7 +1479,8 @@ enum DispatchClient {
         project: String?,
         parentTaskID: String?,
         continueSession: Bool,
-        capsuleID: String? = nil
+        capsuleID: String? = nil,
+        readOnly: Bool = false
     ) -> [String: Any] {
         var arguments: [String: Any] = [
             "provider": provider,
@@ -1502,6 +1503,9 @@ enum DispatchClient {
         if let capsuleID = capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines), !capsuleID.isEmpty {
             arguments["capsule_id"] = capsuleID
         }
+        if readOnly {
+            arguments["read_only"] = true
+        }
         return arguments
     }
 
@@ -1516,7 +1520,8 @@ enum DispatchClient {
         project: String?,
         parentTaskID: String?,
         continueSession: Bool,
-        capsuleID: String? = nil
+        capsuleID: String? = nil,
+        readOnly: Bool = false
     ) async throws -> String {
         var resolvedWorkspace = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
         if !resolvedWorkspace.hasPrefix("/"),
@@ -1535,7 +1540,8 @@ enum DispatchClient {
             project: project,
             parentTaskID: parentTaskID,
             continueSession: continueSession,
-            capsuleID: capsuleID
+            capsuleID: capsuleID,
+            readOnly: readOnly
         )
 
         let rpc: [String: Any] = [
