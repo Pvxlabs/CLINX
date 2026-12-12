@@ -15,11 +15,13 @@
 //!   loop-supervisor memory-merge-stdin
 //!   loop-supervisor memory-backfill [--days <n>] [--limit <n>] [--project <name>] [--host <name>] [--db <path>] [--dry-run] [--peer <alias>] [--no-sync]
 //!   loop-supervisor memory-consolidate [--project <name|global>] [--host <name>] [--dry-run] [--peer <alias>] [--no-sync]
+//!   loop-supervisor memory-learn [--capsule <id>] [--workspace <dir>] [--url <https://...>] [--file <path>] [--peer <alias>] [--no-sync] ["<text>"]
+//!   loop-supervisor memory-skill-delete --capsule <id> --skill <skill_id> [--peer <alias>] [--no-sync]
 //!   loop-supervisor triage "<waiting_prompt>"
 //!   loop-supervisor run [--cwd <dir>] "<local_task_prompt>"
 //!   loop-supervisor supervise [--cwd <dir>] "<waiting_prompt>"
 
-use loop_decision_kernel::engine::memory;
+use loop_decision_kernel::engine::{capsules, memory};
 use loop_decision_kernel::engine::shell_exec::{Manager as ShellExecManager, default_child_path};
 use loop_decision_kernel::engine::supervisor::router::{EscalationRequest, RouteRequest};
 use loop_decision_kernel::engine::supervisor::{SupervisorConfig, SupervisorHarness};
@@ -38,7 +40,7 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         return Err(
-            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|memory-backfill|memory-consolidate|triage|run|supervise> [options] <text>".to_owned(),
+            "USAGE: loop-supervisor <usage|route|escalate|memory-read|memory-write|memory-edit|memory-delete|memory-restore|memory-prompt-preview|memory-sync|memory-merge-stdin|memory-backfill|memory-consolidate|memory-learn|memory-skill-delete|triage|run|supervise> [options] <text>".to_owned(),
         );
     };
 
@@ -64,6 +66,10 @@ fn run() -> Result<(), String> {
     let mut include_deleted = false;
     let mut peer: Option<String> = None;
     let mut no_sync = false;
+    let mut capsule_id: Option<String> = None;
+    let mut url: Option<String> = None;
+    let mut file_path: Option<std::path::PathBuf> = None;
+    let mut skill_id: Option<String> = None;
     let mut rest = Vec::new();
 
     while let Some(arg) = args.next() {
@@ -113,6 +119,15 @@ fn run() -> Result<(), String> {
             "--include-deleted" => include_deleted = true,
             "--peer" => peer = Some(next_val(&mut args, "MISSING_PEER_VALUE")?),
             "--no-sync" => no_sync = true,
+            "--capsule" => capsule_id = Some(next_val(&mut args, "MISSING_CAPSULE_VALUE")?),
+            "--url" => url = Some(next_val(&mut args, "MISSING_URL_VALUE")?),
+            "--file" => {
+                file_path = Some(std::path::PathBuf::from(next_val(
+                    &mut args,
+                    "MISSING_FILE_VALUE",
+                )?));
+            }
+            "--skill" => skill_id = Some(next_val(&mut args, "MISSING_SKILL_VALUE")?),
             "--prompt" | "--text" => rest.push(next_val(&mut args, "MISSING_TEXT_VALUE")?),
             _ => rest.push(arg),
         }
@@ -295,7 +310,9 @@ fn run() -> Result<(), String> {
             let has_mutations = report.merged_count > 0
                 || report.archived_count > 0
                 || report.demoted_to_project > 0
-                || report.promoted_to_global > 0;
+                || report.promoted_to_global > 0
+                || report.skills_updated > 0
+                || report.skills_pruned > 0;
             let synced = if !dry_run && has_mutations {
                 maybe_sync_peer(&root, no_sync, peer)
             } else {
@@ -304,6 +321,56 @@ fn run() -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({"report": report, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-learn" => {
+            let config = SupervisorConfig::load();
+            let root = memory::memory_root();
+            let cap_root = capsules::capsules_root_for_memory_root(&root);
+            let resolved_text = if !text.is_empty() {
+                Some(text)
+            } else if url.is_none() && file_path.is_none() {
+                let mut stdin_raw = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut stdin_raw)
+                    .map_err(|e| format!("MEMORY_LEARN_STDIN_READ:{e}"))?;
+                let trimmed = stdin_raw.trim().to_owned();
+                (!trimmed.is_empty()).then_some(trimmed)
+            } else {
+                None
+            };
+            let opts = memory::LearnSkillOptions {
+                memory_root: root.clone(),
+                capsules_root: cap_root,
+                capsule_id,
+                workspace: workspace.map(std::path::PathBuf::from),
+                text: resolved_text,
+                url,
+                file_path,
+            };
+            let report = memory::learn_skill_from_input(&config, &opts)?;
+            let synced = maybe_sync_peer(&root, no_sync, peer);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"report": report, "synced": synced}))
+                    .map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        "memory-skill-delete" => {
+            let target_capsule = capsule_id.ok_or_else(|| "CAPSULE_ID_REQUIRED".to_owned())?;
+            let target_skill = skill_id
+                .or_else(|| (!text.is_empty()).then_some(text))
+                .ok_or_else(|| "SKILL_ID_REQUIRED".to_owned())?;
+            let root = memory::memory_root();
+            let cap_root = capsules::capsules_root_for_memory_root(&root);
+            let capsule = capsules::delete_capsule_skill(&cap_root, &target_capsule, &target_skill)?;
+            let synced = maybe_sync_peer(&root, no_sync, peer);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"capsule": capsule, "synced": synced}))
                     .map_err(|e| e.to_string())?
             );
             return Ok(());

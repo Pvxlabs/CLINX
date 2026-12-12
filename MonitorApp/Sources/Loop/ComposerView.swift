@@ -160,7 +160,29 @@ struct TaskComposerCard: View {
     @State private var cruiseButtonHovering = false
     @State private var usageStripHovering = false
     @State private var usagePopoverOpen = false
+    @State private var learnStatusBanner: String? = nil
+    @State private var learnBannerClearTask: Task<Void, Never>? = nil
     @Environment(\.isWorkspacePaneDimmed) private var isPaneDimmed
+
+    /// Recognizes `/learn ...`, `学习：...`, or `学一下：...` direct-teaching prompts.
+    static func extractLearnSkillPayload(from raw: String, hasAttachments: Bool) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower == "/learn" || trimmed == "学习" || trimmed == "学一下" {
+            return hasAttachments ? "" : nil
+        }
+        let prefixes = ["/learn ", "/learn\n", "学习：", "学习:", "学一下：", "学一下:"]
+        for prefix in prefixes {
+            if lower.hasPrefix(prefix) {
+                let remainder = String(trimmed.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !remainder.isEmpty || hasAttachments {
+                    return remainder
+                }
+            }
+        }
+        return nil
+    }
 
     static func shouldResetBindingOnNewTaskAppear(
         hasStagedDraft: Bool,
@@ -310,7 +332,13 @@ struct TaskComposerCard: View {
         let isMultiline = editorHeight > 36
 
         return VStack(alignment: .leading, spacing: 6) {
-            if let error = dispatch.submitError {
+            if let learnMsg = learnStatusBanner {
+                Text(learnMsg)
+                    .font(DS.Font.micro)
+                    .foregroundStyle(DS.Palette.accent)
+                    .lineLimit(2)
+                    .padding(.horizontal, 12)
+            } else if let error = dispatch.submitError {
                 Text(error)
                     .font(DS.Font.micro)
                     .foregroundStyle(DS.Palette.error)
@@ -416,7 +444,13 @@ struct TaskComposerCard: View {
                             appendPickedAttachments()
                         }
 
-                        if let error = dispatch.submitError {
+                        if let learnMsg = learnStatusBanner {
+                            Text(learnMsg)
+                                .font(DS.Font.micro)
+                                .foregroundStyle(DS.Palette.accent)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let error = dispatch.submitError {
                             Text(error)
                                 .font(DS.Font.micro)
                                 .foregroundStyle(DS.Palette.error)
@@ -851,11 +885,60 @@ struct TaskComposerCard: View {
         }
     }
 
+    private var p620AliasForLearning: String {
+        if let host = dispatch.hosts.first(where: {
+            $0.alias.lowercased().contains("p620") || $0.hostname.lowercased().contains("p620")
+        }) {
+            return host.alias
+        }
+        return "p620"
+    }
+
+    private func showLearnBanner(_ message: String) {
+        learnBannerClearTask?.cancel()
+        learnStatusBanner = message
+        learnBannerClearTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled else { return }
+            if learnStatusBanner == message {
+                learnStatusBanner = nil
+            }
+        }
+    }
+
     private func triggerSubmit() {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!content.isEmpty || !attachments.isEmpty), !dispatch.isSubmitting, !isFollowUpTurnBusy else { return }
         let draftText = text
         let draftAttachments = attachments
+
+        if let learnPayload = Self.extractLearnSkillPayload(from: content, hasAttachments: !draftAttachments.isEmpty) {
+            text = ""
+            attachments = []
+            showLearnBanner("正在蒸馏学习技能…")
+            let capID = dispatch.selectedCapsuleID == "auto" ? nil : dispatch.selectedCapsuleID
+            let ws = dispatch.selectedProject.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fileURLs = draftAttachments.map(\.url)
+            let peer = p620AliasForLearning
+            Task {
+                if let report = await MemoryStore.shared.learnSkill(
+                    input: learnPayload,
+                    fileURLs: fileURLs,
+                    capsuleID: capID,
+                    workspace: ws.isEmpty ? nil : ws,
+                    sshAlias: peer
+                ) {
+                    await store.refreshCapsules()
+                    showLearnBanner("已学习 → \(report.capsuleName) (\(report.afterCount)/\(MemoryCapsule.maxSkillsPerCapsule))")
+                } else {
+                    learnStatusBanner = nil
+                    dispatch.submitError = MemoryStore.shared.errorMessage ?? "技能学习失败"
+                    text = draftText
+                    attachments = draftAttachments
+                }
+            }
+            return
+        }
         let isNewTask: Bool
         if case .newTask = mode {
             isNewTask = true

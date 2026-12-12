@@ -4,6 +4,7 @@ import SwiftUI
 enum MemoryCanvasMode: String, CaseIterable, Identifiable, Sendable {
     case graph
     case list
+    case skills
     case preview
 
     var id: String { rawValue }
@@ -12,6 +13,7 @@ enum MemoryCanvasMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .graph: return "图谱"
         case .list: return "列表"
+        case .skills: return "技能"
         case .preview: return "注入预览"
         }
     }
@@ -38,6 +40,10 @@ struct MemoryView: View {
     @State private var canvasMode: MemoryCanvasMode = .graph
     @State private var graphSelection: MemoryGraphSelection?
     @State private var previewCapsuleID: String?
+    @State private var skillFilterCapsuleID: String? = nil
+    @State private var learnTargetCapsuleID: String = "auto"
+    @State private var learnInputText = ""
+    @State private var learnAttachmentURL: URL? = nil
 
     @State private var draftProject: String = "global"
     @State private var draftBucket: MemoryBucket = .decisions
@@ -186,8 +192,10 @@ struct MemoryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 topBar
                 Divider().overlay(DS.Palette.divider)
-                secondaryToolbar
-                Divider().overlay(DS.Palette.divider)
+                if canvasMode != .skills {
+                    secondaryToolbar
+                    Divider().overlay(DS.Palette.divider)
+                }
 
                 if let error = memoryStore.errorMessage {
                     errorBanner(error)
@@ -199,6 +207,8 @@ struct MemoryView: View {
                     neuralGraphCanvas
                 case .list:
                     entriesCanvas
+                case .skills:
+                    skillsCanvas
                 case .preview:
                     promptPreviewCanvas
                 }
@@ -821,6 +831,303 @@ struct MemoryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Skills Canvas
+
+    private var skillsCanvas: some View {
+        let capsulesToShow: [MemoryCapsule] = {   
+            if let filterID = skillFilterCapsuleID {
+                return store.capsules.filter { $0.id == filterID }
+            }
+            return store.capsules
+        }()
+        let totalSkills = store.capsules.reduce(0) { $0 + $1.effectiveSkills.count }
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                inlineLearnSkillBar
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        skillCapsuleFilterPill(
+                            title: "全部",
+                            countText: "\(totalSkills)",
+                            selected: skillFilterCapsuleID == nil
+                        ) {
+                            skillFilterCapsuleID = nil
+                        }
+                        ForEach(store.capsules) { cap in
+                            skillCapsuleFilterPill(
+                                title: cap.name,
+                                countText: "\(cap.effectiveSkills.count)/\(MemoryCapsule.maxSkillsPerCapsule)",
+                                selected: skillFilterCapsuleID == cap.id
+                            ) {
+                                skillFilterCapsuleID = cap.id
+                            }
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+
+                if capsulesToShow.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 18))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        Text("暂无记忆体技能")
+                            .font(DS.Font.meta)
+                            .foregroundStyle(DS.Palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 44)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary.opacity(0.3)))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        ForEach(capsulesToShow) { cap in
+                            capsuleSkillsSection(cap)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 14)
+            .padding(.bottom, 28)
+        }
+    }
+
+    private var inlineLearnSkillBar: some View {
+        let targetName: String = {
+            if learnTargetCapsuleID == "auto" { return "自动归类" }
+            return store.capsules.first(where: { $0.id == learnTargetCapsuleID })?.name ?? "自动归类"
+        }()
+        let canSubmit = (!learnInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || learnAttachmentURL != nil)
+            && !memoryStore.isLearningSkill
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Menu {
+                    Button("自动归类") { learnTargetCapsuleID = "auto" }
+                    if !store.capsules.isEmpty {
+                        Divider()
+                        ForEach(store.capsules) { cap in
+                            Button(cap.name) { learnTargetCapsuleID = cap.id }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(targetName)
+                            .font(DS.Font.mono(10.5, weight: .medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(DS.Palette.surfaceSecondary))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                TextField("粘贴经验、https:// 链接，或附带文档让 Loop 学习…", text: $learnInputText)
+                    .textFieldStyle(.plain)
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Palette.textPrimary)
+
+                Button {
+                    pickSkillAttachment()
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(learnAttachmentURL != nil ? DS.Palette.accent : DS.Palette.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(learnAttachmentURL != nil ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(learnAttachmentURL != nil ? DS.Palette.accent.opacity(0.4) : DS.Palette.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help("选择本地文档或代码文件")
+
+                Button {
+                    submitLearnSkill()
+                } label: {
+                    HStack(spacing: 4) {
+                        if memoryStore.isLearningSkill {
+                            ProgressView().controlSize(.mini).scaleEffect(0.7)
+                        } else {
+                            Text("学习 ⌘↵")
+                                .font(DS.Font.mono(9.5, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(canSubmit ? DS.Palette.accent : DS.Palette.textTertiary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(canSubmit ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(canSubmit ? DS.Palette.accent.opacity(0.4) : DS.Palette.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSubmit)
+                .keyboardShortcut(.return, modifiers: .command)
+            }
+
+            if let fileURL = learnAttachmentURL {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10))
+                        .foregroundStyle(DS.Palette.accent)
+                    Text(fileURL.lastPathComponent)
+                        .font(DS.Font.mono(10, weight: .medium))
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .lineLimit(1)
+                    Button {
+                        learnAttachmentURL = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(DS.Palette.surfaceSecondary))
+            }
+
+            if let msg = memoryStore.lastLearnMessage, !msg.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(DS.Palette.accent)
+                    Text(msg)
+                        .font(DS.Font.meta)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary.opacity(0.45)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+    }
+
+    private func skillCapsuleFilterPill(title: String, countText: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .interfaceFont(size: 11.5, weight: selected ? .semibold : .medium)
+                    .lineLimit(1)
+                Text(countText)
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textTertiary)
+            }
+            .foregroundStyle(selected ? DS.Palette.accent : DS.Palette.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(Capsule().fill(selected ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary.opacity(0.75)))
+            .overlay(Capsule().strokeBorder(selected ? DS.Palette.accent.opacity(0.45) : DS.Palette.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+
+    private func capsuleSkillsSection(_ capsule: MemoryCapsule) -> some View {
+        let skills = capsule.effectiveSkills
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(capsule.name)
+                    .interfaceFont(size: 12.5, weight: .semibold)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Text("\(skills.count)/\(MemoryCapsule.maxSkillsPerCapsule)")
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(skills.count >= MemoryCapsule.maxSkillsPerCapsule ? DS.Palette.warning : DS.Palette.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                Spacer(minLength: 0)
+            }
+
+            if skills.isEmpty {
+                Text("暂无沉淀技能")
+                    .font(DS.Font.meta)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surfaceSecondary.opacity(0.25)))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(skills) { skill in
+                        MemorySkillRow(
+                            skill: skill,
+                            onCopy: {
+                                let text = skill.body.isEmpty ? skill.title : "\(skill.title)：\(skill.body)"
+                                copyValue(text, label: skill.title)
+                            },
+                            onDelete: {
+                                Task {
+                                    let ok = await memoryStore.deleteSkill(
+                                        capsuleID: capsule.id,
+                                        skillID: skill.id,
+                                        sshAlias: p620Alias
+                                    )
+                                    if ok {
+                                        await store.refreshCapsules()
+                                    }
+                                }
+                            }
+                        )
+                        if skill.id != skills.last?.id {
+                            Divider().overlay(DS.Palette.divider.opacity(0.7))
+                        }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(DS.Palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.Palette.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    private func pickSkillAttachment() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if panel.runModal() == .OK {
+            learnAttachmentURL = panel.url
+        }
+    }
+
+    private func submitLearnSkill() {
+        let text = learnInputText
+        let files = learnAttachmentURL.map { [$0] } ?? []
+        let targetCap = learnTargetCapsuleID == "auto" ? nil : learnTargetCapsuleID
+        Task {
+            if let _ = await memoryStore.learnSkill(
+                input: text,
+                fileURLs: files,
+                capsuleID: targetCap,
+                workspace: nil,
+                sshAlias: p620Alias
+            ) {
+                learnInputText = ""
+                learnAttachmentURL = nil
+                await store.refreshCapsules()
+            }
+        }
     }
 
     // MARK: - Prompt Preview Canvas
@@ -1558,5 +1865,104 @@ private struct MemoryEntryRow: View {
                 .focusable(false)
         }
         .padding(.top, 2)
+    }
+}
+
+// MARK: - Flat Memory Skill Row
+
+private struct MemorySkillRow: View {
+    let skill: CapsuleSkill
+    let onCopy: () -> Void
+    let onDelete: () -> Void
+
+    @State private var hovering = false
+    @State private var menuButtonHovering = false
+    @State private var isMenuOpen = false
+
+    private var showActionMenu: Bool {
+        hovering || menuButtonHovering || isMenuOpen
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(skill.title)
+                        .interfaceFont(size: 12.5, weight: .semibold)
+                        .foregroundStyle(DS.Palette.textPrimary)
+                    if let hint = skill.sourceHint, !hint.isEmpty {
+                        Text(hint)
+                            .font(DS.Font.mono(9))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                if !skill.body.isEmpty {
+                    Text(skill.body)
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8) {
+                Text("\(skill.hits) hits")
+                    .font(DS.Font.mono(9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(skill.hits > 0 ? DS.Palette.accent : DS.Palette.textTertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(skill.hits > 0 ? DS.Palette.accent.opacity(0.1) : DS.Palette.surfaceSecondary))
+
+                ZStack(alignment: .trailing) {
+                    Text(WorkspaceRelativeTime.short(since: skill.lastUsedDate))
+                        .font(DS.Font.mono(9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textTertiary)
+                        .opacity(showActionMenu ? 0 : 1)
+
+                    Menu {
+                        Button(action: onCopy) {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
+                        Divider()
+                        Button(role: .destructive, action: onDelete) {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(isMenuOpen ? DS.Palette.accent : DS.Palette.textSecondary)
+                            .frame(width: 24, height: 20)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isMenuOpen ? DS.Palette.accent.opacity(0.12) : DS.Palette.surfaceSecondary))
+                            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(isMenuOpen ? DS.Palette.accent.opacity(0.4) : DS.Palette.border, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .onHover { menuButtonHovering = $0 }
+                    .opacity(showActionMenu ? 1 : 0)
+                    .allowsHitTesting(showActionMenu)
+                }
+                .frame(width: 44, height: 20, alignment: .trailing)
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background((hovering || isMenuOpen) ? DS.Palette.hover : Color.clear)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            if hovering || menuButtonHovering { isMenuOpen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            if isMenuOpen { isMenuOpen = false }
+        }
     }
 }

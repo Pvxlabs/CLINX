@@ -525,6 +525,24 @@
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
     },
     {
+      "name": "loop_memory_learn",
+      "description": "Teach Loop a reusable procedural skill from pasted text, an HTTPS URL, or a local document/file. Distills and merges in-place into the matching Memory Capsule (strictly capped at 6 skills per capsule, zero AGY quota) and optionally syncs via P620 Hub.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "maxLength": 16000, "description": "Inline text, notes, URL, or file path to learn from." },
+          "url": { "type": "string", "maxLength": 2048, "description": "Optional HTTPS URL to fetch and distill into a skill." },
+          "file_path": { "type": "string", "maxLength": 1024, "description": "Optional local file or document path to read and distill into a skill." },
+          "capsule_id": { "type": "string", "maxLength": 64, "description": "Optional target Memory Capsule slug (auto-routed when omitted)." },
+          "workspace": { "type": "string", "maxLength": 1024, "description": "Optional workspace path hint for capsule routing." },
+          "peer": { "type": "string", "description": "Optional SSH host alias to sync with after learning." },
+          "sync": { "type": "boolean", "default": true }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+    },
+    {
       "name": "loop_cruise_list",
       "description": "Read proactive cruise configuration, pending/decided proposals, and per-capsule last run summaries.",
       "inputSchema": {

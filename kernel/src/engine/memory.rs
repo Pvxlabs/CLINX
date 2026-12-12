@@ -942,12 +942,20 @@ pub fn inject_memory_into_prompt_with_capsule(
         render_prompt_context_for_projects(root, &domain_projects, project, prompt, max_chars)
     };
     let facts_block = workspace.and_then(render_live_repo_facts_block);
-    let capsule_block = crate::engine::capsules::render_capsule_block(
+    let (capsule_block, selected_skill_ids) = crate::engine::capsules::render_capsule_block_for_prompt(
         cap,
         workspace,
         known_workspaces,
         facts_block.is_some(),
+        Some(prompt),
     );
+    if !cfg!(test) && !selected_skill_ids.is_empty() {
+        let cap_root = crate::engine::capsules::capsules_root_for_memory_root(root);
+        let cap_id = cap.id.clone();
+        std::thread::spawn(move || {
+            let _ = crate::engine::capsules::record_skill_hits(&cap_root, &cap_id, &selected_skill_ids);
+        });
+    }
     let mut sections: Vec<String> = Vec::with_capacity(6);
     if let Some(global) = global_block {
         sections.push(global);
@@ -1338,6 +1346,10 @@ pub struct ConsolidateReport {
     pub archived_count: usize,
     pub demoted_to_project: usize,
     pub promoted_to_global: usize,
+    #[serde(default)]
+    pub skills_updated: usize,
+    #[serde(default)]
+    pub skills_pruned: usize,
     pub summary: String,
     pub actions: Vec<ConsolidateAction>,
 }
@@ -1494,6 +1506,24 @@ pub fn consolidate_memory(
         }
         Ok(combined)
     })
+    .map(|mut report| {
+        if !opts.dry_run && report.scope != "global" {
+            let cap_root = crate::engine::capsules::capsules_root_for_memory_root(&opts.memory_root);
+            if let Ok((updated, pruned)) =
+                consolidate_skills_for_project(config, &opts.memory_root, &cap_root, &report.scope)
+            {
+                report.skills_updated = updated;
+                report.skills_pruned = pruned;
+                if updated > 0 || pruned > 0 {
+                    report.summary = format!(
+                        "{}（技能蒸馏 {} 条，淘汰过期 {} 条）",
+                        report.summary, updated, pruned
+                    );
+                }
+            }
+        }
+        report
+    })
 }
 
 fn consolidate_memory_with_planner<F>(
@@ -1526,6 +1556,8 @@ where
             archived_count: 0,
             demoted_to_project: 0,
             promoted_to_global: 0,
+            skills_updated: 0,
+            skills_pruned: 0,
             summary: "当前作用域暂无活跃记忆条目".to_owned(),
             actions: Vec::new(),
         });
@@ -1714,8 +1746,529 @@ where
         archived_count,
         demoted_to_project,
         promoted_to_global,
+        skills_updated: 0,
+        skills_pruned: 0,
         summary,
         actions,
+    })
+}
+
+// MARK: - Self-Evolving Skills Consolidation & Direct Learning (DeepSeek Flash, Zero AGY Cost)
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LearnSkillOptions {
+    pub memory_root: PathBuf,
+    pub capsules_root: PathBuf,
+    pub capsule_id: Option<String>,
+    pub workspace: Option<PathBuf>,
+    pub text: Option<String>,
+    pub url: Option<String>,
+    pub file_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LearnSkillReport {
+    pub capsule_id: String,
+    pub capsule_name: String,
+    pub source_kind: String,
+    pub source_hint: String,
+    pub before_count: usize,
+    pub after_count: usize,
+    pub skills: Vec<crate::engine::capsules::CapsuleSkill>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct SkillRewritePlan {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    skills: Vec<SkillDraftItem>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    summary: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SkillDraftItem {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    title: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    body: String,
+}
+
+fn parse_skill_rewrite_plan(raw: &str) -> SkillRewritePlan {
+    let trimmed = raw.trim();
+    let unwrapped = if let Some(rest) = trimmed.strip_prefix("```") {
+        let body = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest)
+            .trim_start_matches(['\r', '\n']);
+        body.strip_suffix("```").unwrap_or(body).trim()
+    } else {
+        trimmed
+    };
+    if let Ok(plan) = serde_json::from_str::<SkillRewritePlan>(unwrapped) {
+        return plan;
+    }
+    if let (Some(start), Some(end)) = (unwrapped.find('{'), unwrapped.rfind('}'))
+        && start < end
+        && let Ok(plan) = serde_json::from_str::<SkillRewritePlan>(&unwrapped[start..=end])
+    {
+        return plan;
+    }
+    SkillRewritePlan::default()
+}
+
+/// Strip HTML tags, scripts, and styles into compact readable plain text.
+pub fn strip_html_to_text(raw: &str) -> String {
+    let mut lower_buf = String::new();
+    let mut cleaned = raw.to_owned();
+    for tag in ["script", "style", "noscript"] {
+        let open_pat = format!("<{tag}");
+        let close_pat = format!("</{tag}>");
+        loop {
+            lower_buf.clear();
+            lower_buf.push_str(&cleaned.to_ascii_lowercase());
+            let Some(start) = lower_buf.find(&open_pat) else {
+                break;
+            };
+            let end = lower_buf[start..]
+                .find(&close_pat)
+                .map(|rel| start + rel + close_pat.len())
+                .unwrap_or(cleaned.len());
+            cleaned.replace_range(start..end, " ");
+        }
+    }
+    let mut out = String::with_capacity(cleaned.len().min(16_384));
+    let mut in_tag = false;
+    for ch in cleaned.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => {
+                in_tag = false;
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ingest_skill_source(opts: &LearnSkillOptions) -> Result<(String, String, String)> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut source_kind = "text".to_owned();
+    let mut source_hint = String::new();
+
+    let mut resolved_url = opts
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut resolved_file = opts.file_path.clone();
+    let inline_text = opts
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if resolved_url.is_none()
+        && resolved_file.is_none()
+        && let Some(ref txt) = inline_text
+    {
+        let trimmed = txt.trim();
+        if !trimmed.contains(char::is_whitespace) {
+            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                resolved_url = Some(trimmed.to_owned());
+            } else {
+                let expanded = expand_tilde_path(trimmed);
+                if expanded.is_file() {
+                    resolved_file = Some(expanded);
+                }
+            }
+        }
+    }
+
+    if let Some(ref url) = resolved_url {
+        if !url.starts_with("https://") {
+            return Err("LEARN_URL_MUST_BE_HTTPS".into());
+        }
+        let fetched = crate::engine::supervisor::http_client::get_text(url, &[], 15, 256 * 1024)?.body;
+        let plain = if fetched.contains('<') && fetched.contains('>') {
+            strip_html_to_text(&fetched)
+        } else {
+            fetched
+        };
+        let clipped: String = plain.chars().take(10_000).collect();
+        if clipped.trim().is_empty() {
+            return Err("LEARN_URL_EMPTY_CONTENT".into());
+        }
+        source_kind = "url".to_owned();
+        source_hint = url.chars().take(120).collect();
+        parts.push(format!("[URL: {url}]\n{clipped}"));
+    }
+
+    if let Some(ref file) = resolved_file {
+        let expanded = expand_tilde_path(&file.to_string_lossy());
+        let bytes = fs::read(&expanded).map_err(|e| format!("LEARN_FILE_READ:{e}"))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let clipped: String = text.chars().take(12_000).collect();
+        if clipped.trim().is_empty() {
+            return Err("LEARN_FILE_EMPTY".into());
+        }
+        source_kind = if resolved_url.is_some() {
+            "mixed".to_owned()
+        } else {
+            "file".to_owned()
+        };
+        source_hint = expanded
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document")
+            .chars()
+            .take(120)
+            .collect();
+        parts.push(format!("[File: {}]\n{clipped}", expanded.display()));
+    }
+
+    if let Some(ref txt) = inline_text {
+        let redundant = resolved_url.as_deref() == Some(txt.as_str())
+            || resolved_file
+                .as_ref()
+                .is_some_and(|f| f.to_string_lossy() == txt.as_str());
+        if !redundant {
+            let clipped: String = txt.chars().take(8_000).collect();
+            if source_hint.is_empty() {
+                source_hint = clipped
+                    .lines()
+                    .next()
+                    .unwrap_or("text")
+                    .chars()
+                    .take(60)
+                    .collect();
+            }
+            parts.push(format!("[Note]\n{clipped}"));
+        }
+    }
+
+    if parts.is_empty() {
+        return Err("LEARN_INPUT_REQUIRED".into());
+    }
+    Ok((source_kind, source_hint, parts.join("\n\n")))
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn merge_planned_skills(
+    existing: &[crate::engine::capsules::CapsuleSkill],
+    planned: Vec<SkillDraftItem>,
+    source_hint: Option<&str>,
+) -> Vec<crate::engine::capsules::CapsuleSkill> {
+    let now = model::now();
+    let by_id: BTreeMap<String, &crate::engine::capsules::CapsuleSkill> =
+        existing.iter().map(|s| (s.id.clone(), s)).collect();
+    let by_title: BTreeMap<String, &crate::engine::capsules::CapsuleSkill> = existing
+        .iter()
+        .map(|s| (s.title.to_ascii_lowercase(), s))
+        .collect();
+
+    let mut out = Vec::new();
+    for draft in planned {
+        let prev = by_id
+            .get(draft.id.trim())
+            .copied()
+            .or_else(|| by_title.get(&draft.title.trim().to_ascii_lowercase()).copied());
+        let changed = prev.is_none_or(|p| {
+            p.title.trim() != draft.title.trim() || p.body.trim() != draft.body.trim()
+        });
+        let skill = crate::engine::capsules::CapsuleSkill {
+            id: if !draft.id.trim().is_empty() {
+                draft.id
+            } else {
+                prev.map(|p| p.id.clone()).unwrap_or_default()
+            },
+            title: draft.title,
+            body: draft.body,
+            hits: prev.map(|p| p.hits).unwrap_or(0),
+            created_at: prev
+                .map(|p| p.created_at.clone())
+                .unwrap_or_else(|| now.clone()),
+            last_used_at: if changed {
+                now.clone()
+            } else {
+                prev.map(|p| p.last_used_at.clone())
+                    .unwrap_or_else(|| now.clone())
+            },
+            source_hint: if changed {
+                source_hint
+                    .map(str::to_owned)
+                    .or_else(|| prev.and_then(|p| p.source_hint.clone()))
+            } else {
+                prev.and_then(|p| p.source_hint.clone())
+            },
+        };
+        out.push(skill);
+    }
+    crate::engine::capsules::normalize_skill_list(out)
+}
+
+/// L2 background skill evolution: prunes stale (>30d, 0-hit) skills and distills/merges
+/// durable SOPs from a project's consolidated memory into its matching capsule (<= 6 skills).
+fn consolidate_skills_for_project(
+    config: &SupervisorConfig,
+    memory_root: &Path,
+    capsules_root: &Path,
+    project: &str,
+) -> Result<(usize, usize)> {
+    let Some(api_key) = config
+        .opencode_go_api_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+    else {
+        return Ok((0, 0));
+    };
+    let capsules = crate::engine::capsules::ensure_builtin_capsules(capsules_root)?;
+    let Some(capsule) = capsules.into_iter().find(|c| {
+        c.memory_projects
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(project))
+            || c.repos.iter().any(|r| r.eq_ignore_ascii_case(project))
+    }) else {
+        return Ok((0, 0));
+    };
+
+    let entries = collect_ranked_whitelist_entries(
+        memory_root,
+        &capsule.memory_projects,
+        Some(project),
+        None,
+        false,
+    );
+    if entries.len() < 3 {
+        return Ok((0, 0));
+    }
+
+    let existing = capsule.effective_skills();
+    let (active_skills, pruned) = crate::engine::capsules::prune_stale_skills(
+        existing,
+        DateTime::<Utc>::from(std::time::SystemTime::now()),
+    );
+    let client =
+        OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
+    let sys = "You maintain a Loop Memory Capsule's procedural skills ledger (like an endogenous human brain skill set).\n\
+        Given the capsule's current skills and its recent verified memory entries, distill ONLY genuinely recurring, reusable SOPs/workflows/iron rules into the unified skill list.\n\
+        STRICT ANTI-BLOAT RULES:\n\
+        - Total skills MUST be <= 6.\n\
+        - MERGE OVER SPLIT: if a new pattern overlaps an existing skill's topic, REWRITE and enrich that existing skill in-place (keeping its `id`) instead of creating a new one.\n\
+        - Keep every skill ultra-crisp in Simplified Chinese: `title` <= 36 chars, `body` <= 120 chars. Preserve exact English CLI commands, file paths, flags, and numbers verbatim.\n\
+        - Do NOT turn one-off bug fixes or temporary status into skills. If no skill update is needed, return the existing skills unchanged.\n\
+        Return ONLY valid JSON: {\"skills\": [{\"id\": \"existing-id-or-kebab-slug\", \"title\": \"...\", \"body\": \"...\"}], \"summary\": \"一句简短中文说明\"}";
+
+    let mut user = format!(
+        "capsule: {} ({})\ndescription: {}\n\n[Existing Skills ({}/{})]\n",
+        capsule.id,
+        capsule.name,
+        capsule.description,
+        active_skills.len(),
+        crate::engine::capsules::MAX_CAPSULE_SKILLS
+    );
+    for sk in &active_skills {
+        user.push_str(&format!(
+            "- id={} hits={} title={} | body={}\n",
+            sk.id, sk.hits, sk.title, sk.body
+        ));
+    }
+    user.push_str("\n[Verified Project Memory]\n");
+    for entry in entries.iter().take(20) {
+        user.push_str(&format!("- [{}] {}\n", entry.bucket, entry.text));
+    }
+
+    let session_id = format!("loop-skill-consolidate-{}-{}", capsule.id, model::now());
+    let completion = client.chat(
+        &session_id,
+        &[ChatMessage::system(sys), ChatMessage::user(user)],
+        &[],
+        Some(2048),
+    )?;
+    let plan = parse_skill_rewrite_plan(&completion.content.unwrap_or_default());
+    if plan.skills.is_empty() {
+        if pruned > 0 {
+            let _ = crate::engine::capsules::replace_capsule_skills(
+                capsules_root,
+                &capsule.id,
+                active_skills,
+            )?;
+        }
+        return Ok((0, pruned));
+    }
+    let merged = merge_planned_skills(&active_skills, plan.skills, Some("L2 自动蒸馏"));
+    if merged.is_empty() {
+        return Ok((0, pruned));
+    }
+    let changed_count = merged
+        .iter()
+        .filter(|sk| {
+            !active_skills
+                .iter()
+                .any(|old| old.id == sk.id && old.title == sk.title && old.body == sk.body)
+        })
+        .count();
+    if changed_count > 0 || pruned > 0 || merged.len() != active_skills.len() {
+        let _ = crate::engine::capsules::replace_capsule_skills(
+            capsules_root,
+            &capsule.id,
+            merged,
+        )?;
+    }
+    Ok((changed_count, pruned))
+}
+
+/// Directly teach Loop a skill from text, an HTTPS URL, or a local document/file.
+/// Distills and merges in-place into the target capsule (<= 6 skills) via DeepSeek Flash.
+pub fn learn_skill_from_input(
+    config: &SupervisorConfig,
+    opts: &LearnSkillOptions,
+) -> Result<LearnSkillReport> {
+    let Some(api_key) = config
+        .opencode_go_api_key
+        .as_deref()
+        .filter(|k| !k.is_empty())
+    else {
+        return Err("OPENCODE_GO_API_KEY_MISSING".into());
+    };
+    let client =
+        OpenCodeGoClient::new(api_key.to_owned()).with_model(config.opencode_model.clone());
+
+    learn_skill_with_planner(
+        opts,
+        true,
+        |capsule, existing, source_kind, source_hint, material| {
+            let sys = "You are Loop's skill acquisition engine. The user sent material (a note, web article, or document) so Loop learns a reusable procedural skill.\n\
+                Distill the actionable workflow, rules, commands, or decision criteria from the material and integrate it into the capsule's unified skill ledger.\n\
+                STRICT ANTI-BLOAT RULES:\n\
+                - Total skills returned MUST be <= 6.\n\
+                - MERGE OVER SPLIT: if the new material refines or overlaps an existing skill, REWRITE that existing skill in-place (preserving its `id`) instead of adding a duplicate.\n\
+                - If already at 6 skills and the new skill is distinct, merge the two closest existing skills or evict the least useful one so total stays <= 6.\n\
+                - Write every skill in crisp Simplified Chinese (`title` <= 36 chars, `body` <= 120 chars), keeping exact English commands, APIs, paths, flags, and numbers verbatim.\n\
+                - Preserve all unrelated existing skills intact.\n\
+                Return ONLY valid JSON: {\"skills\": [{\"id\": \"existing-id-or-kebab-slug\", \"title\": \"...\", \"body\": \"...\"}], \"summary\": \"一句简短中文总结学到了什么\"}";
+
+            let mut user = format!(
+                "capsule: {} ({})\ndescription: {}\nsource_kind: {}\nsource_hint: {}\n\n[Existing Skills ({}/{})]\n",
+                capsule.id,
+                capsule.name,
+                capsule.description,
+                source_kind,
+                source_hint,
+                existing.len(),
+                crate::engine::capsules::MAX_CAPSULE_SKILLS
+            );
+            for sk in existing {
+                user.push_str(&format!(
+                    "- id={} hits={} title={} | body={}\n",
+                    sk.id, sk.hits, sk.title, sk.body
+                ));
+            }
+            user.push_str("\n[Material To Learn]\n");
+            user.push_str(material);
+
+            let session_id = format!("loop-skill-learn-{}-{}", capsule.id, model::now());
+            let completion = client.chat(
+                &session_id,
+                &[ChatMessage::system(sys), ChatMessage::user(user)],
+                &[],
+                Some(2048),
+            )?;
+            let plan = parse_skill_rewrite_plan(&completion.content.unwrap_or_default());
+            if plan.skills.is_empty() {
+                return Err("LEARN_SKILL_EMPTY_PLAN".into());
+            }
+            Ok(plan)
+        },
+    )
+}
+
+fn learn_skill_with_planner<F>(
+    opts: &LearnSkillOptions,
+    allow_jev: bool,
+    mut planner: F,
+) -> Result<LearnSkillReport>
+where
+    F: FnMut(
+        &crate::engine::capsules::MemoryCapsule,
+        &[crate::engine::capsules::CapsuleSkill],
+        &str,
+        &str,
+        &str,
+    ) -> Result<SkillRewritePlan>,
+{
+    let (source_kind, source_hint, material) = ingest_skill_source(opts)?;
+    let routing_sample: String = material.chars().take(800).collect();
+    let requested_cap = opts
+        .capsule_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let resolution = crate::engine::capsules::resolve_capsule_for_prompt(
+        &opts.capsules_root,
+        requested_cap,
+        &routing_sample,
+        opts.workspace.as_deref(),
+        allow_jev,
+    )?;
+    let capsule = resolution
+        .capsule
+        .ok_or_else(|| "LEARN_CAPSULE_UNRESOLVED".to_owned())?;
+
+    let existing = capsule.effective_skills();
+    let before_count = existing.len();
+    let plan = planner(&capsule, &existing, &source_kind, &source_hint, &material)?;
+    let merged = merge_planned_skills(&existing, plan.skills, Some(&source_hint));
+    if merged.is_empty() {
+        return Err("LEARN_SKILL_EMPTY_RESULT".into());
+    }
+    let saved = crate::engine::capsules::replace_capsule_skills(
+        &opts.capsules_root,
+        &capsule.id,
+        merged,
+    )?;
+    let summary = if !plan.summary.trim().is_empty() {
+        plan.summary.trim().to_owned()
+    } else {
+        format!(
+            "已将新技能吸收至「{}」（{}/{}）",
+            saved.name,
+            saved.learned_skills.len(),
+            crate::engine::capsules::MAX_CAPSULE_SKILLS
+        )
+    };
+    Ok(LearnSkillReport {
+        capsule_id: saved.id,
+        capsule_name: saved.name,
+        source_kind,
+        source_hint,
+        before_count,
+        after_count: saved.learned_skills.len(),
+        skills: saved.learned_skills,
+        summary,
     })
 }
 
@@ -3716,6 +4269,7 @@ mod tests {
                 updated_at: String::new(),
                 preference_signals: Default::default(),
                 external_sources: Vec::new(),
+                learned_skills: Vec::new(),
             },
         )
         .unwrap();
@@ -3747,6 +4301,7 @@ mod tests {
                 updated_at: String::new(),
                 preference_signals: Default::default(),
                 external_sources: Vec::new(),
+                learned_skills: Vec::new(),
             },
         )
         .unwrap();
@@ -3855,5 +4410,75 @@ mod tests {
         assert!(global_all.iter().any(|e| e.id == leaked.id && e.deleted));
         assert!(global_all.iter().any(|e| e.id == dup1.id && e.deleted));
         assert!(global_all.iter().any(|e| e.id == dup2.id && e.deleted));
+    }
+
+    #[test]
+    fn strip_html_and_learn_skill_merge_in_place_preserving_hits() {
+        let html = "<html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>Rust Tips</h1><p>Use <code>cargo clippy</code> &amp; tests.</p></body></html>";
+        let text = strip_html_to_text(html);
+        assert!(text.contains("Rust Tips"));
+        assert!(text.contains("cargo clippy & tests."));
+        assert!(!text.contains("alert(1)"));
+        assert!(!text.contains("color:red"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        let cap_root = dir.path().join("capsules");
+        let doc_file = dir.path().join("guide.md");
+        fs::write(&doc_file, "# SQLite WAL 指南\n每次打开连接设置 busy_timeout=5000ms").unwrap();
+
+        crate::engine::capsules::ensure_builtin_capsules(&cap_root).unwrap();
+        crate::engine::capsules::replace_capsule_skills(
+            &cap_root,
+            "loop-dev",
+            vec![crate::engine::capsules::CapsuleSkill {
+                id: "sqlite-wal".to_owned(),
+                title: "SQLite 并发".to_owned(),
+                body: "开启 WAL 模式".to_owned(),
+                hits: 7,
+                created_at: "2026-12-01T00:00:00Z".to_owned(),
+                last_used_at: "2026-12-02T00:00:00Z".to_owned(),
+                source_hint: Some("old".to_owned()),
+            }],
+        )
+        .unwrap();
+
+        let opts = LearnSkillOptions {
+            memory_root: mem_root,
+            capsules_root: cap_root.clone(),
+            capsule_id: Some("loop-dev".to_owned()),
+            workspace: None,
+            text: None,
+            url: None,
+            file_path: Some(doc_file),
+        };
+        let report = learn_skill_with_planner(
+            &opts,
+            false,
+            |cap, existing, source_kind, source_hint, material| {
+                assert_eq!(cap.id, "loop-dev");
+                assert_eq!(existing.len(), 1);
+                assert_eq!(source_kind, "file");
+                assert_eq!(source_hint, "guide.md");
+                assert!(material.contains("busy_timeout=5000ms"));
+                Ok(SkillRewritePlan {
+                    skills: vec![SkillDraftItem {
+                        id: "sqlite-wal".to_owned(),
+                        title: "SQLite 并发".to_owned(),
+                        body: "开启 WAL 并设置 busy_timeout=5000ms".to_owned(),
+                    }],
+                    summary: "已合并 SQLite WAL 规范".to_owned(),
+                })
+            },
+        )
+        .unwrap();
+
+        assert_eq!(report.before_count, 1);
+        assert_eq!(report.after_count, 1);
+        assert_eq!(report.skills[0].id, "sqlite-wal");
+        assert_eq!(report.skills[0].hits, 7);
+        assert_eq!(report.skills[0].created_at, "2026-12-01T00:00:00Z");
+        assert_eq!(report.skills[0].source_hint.as_deref(), Some("guide.md"));
+        assert!(report.skills[0].body.contains("busy_timeout=5000ms"));
     }
 }

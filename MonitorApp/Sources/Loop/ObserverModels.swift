@@ -571,7 +571,56 @@ public struct RepoFactsStatus: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct CapsuleSkill: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let body: String
+    public let hits: UInt64
+    public let createdAt: String
+    public let lastUsedAt: String
+    public let sourceHint: String?
+
+    public init(
+        id: String,
+        title: String,
+        body: String,
+        hits: UInt64 = 0,
+        createdAt: String = "",
+        lastUsedAt: String = "",
+        sourceHint: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.hits = hits
+        self.createdAt = createdAt
+        self.lastUsedAt = lastUsedAt
+        self.sourceHint = sourceHint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, body, hits, createdAt, lastUsedAt, sourceHint
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        hits = try c.decodeIfPresent(UInt64.self, forKey: .hits) ?? 0
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        lastUsedAt = try c.decodeIfPresent(String.self, forKey: .lastUsedAt) ?? createdAt
+        sourceHint = try c.decodeIfPresent(String.self, forKey: .sourceHint)
+    }
+
+    public var lastUsedDate: Date? {
+        TimestampParser.date(from: lastUsedAt) ?? TimestampParser.date(from: createdAt)
+    }
+}
+
 public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
+    public static let maxSkillsPerCapsule = 6
+
     public enum Origin: String, Codable, Sendable, Equatable {
         case builtin
         case auto
@@ -593,6 +642,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
     public let memoryProjects: [String]
     public let mcps: [String]
     public let skillsAndRunbooks: [String]
+    public let learnedSkills: [CapsuleSkill]
     public let routingHint: String
     public let keywords: [String]
     public let useCount: UInt64
@@ -610,6 +660,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         memoryProjects: [String] = [],
         mcps: [String] = [],
         skillsAndRunbooks: [String] = [],
+        learnedSkills: [CapsuleSkill] = [],
         routingHint: String = "",
         keywords: [String] = [],
         useCount: UInt64 = 0,
@@ -626,6 +677,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         self.memoryProjects = memoryProjects
         self.mcps = mcps
         self.skillsAndRunbooks = skillsAndRunbooks
+        self.learnedSkills = learnedSkills
         self.routingHint = routingHint
         self.keywords = keywords
         self.useCount = useCount
@@ -636,7 +688,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, icon, origin, description, repos
-        case memoryProjects, mcps, skillsAndRunbooks, routingHint, keywords, useCount, updatedAt
+        case memoryProjects, mcps, skillsAndRunbooks, learnedSkills, routingHint, keywords, useCount, updatedAt
         case preferenceSignals, repoFacts
     }
 
@@ -651,6 +703,7 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         memoryProjects = try c.decodeIfPresent([String].self, forKey: .memoryProjects) ?? []
         mcps = try c.decodeIfPresent([String].self, forKey: .mcps) ?? []
         skillsAndRunbooks = try c.decodeIfPresent([String].self, forKey: .skillsAndRunbooks) ?? []
+        learnedSkills = try c.decodeIfPresent([CapsuleSkill].self, forKey: .learnedSkills) ?? []
         routingHint = try c.decodeIfPresent(String.self, forKey: .routingHint) ?? ""
         keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
         useCount = try c.decodeIfPresent(UInt64.self, forKey: .useCount) ?? 0
@@ -670,11 +723,51 @@ public struct MemoryCapsule: Codable, Identifiable, Sendable, Equatable {
         try c.encode(memoryProjects, forKey: .memoryProjects)
         try c.encode(mcps, forKey: .mcps)
         try c.encode(skillsAndRunbooks, forKey: .skillsAndRunbooks)
+        try c.encode(learnedSkills, forKey: .learnedSkills)
         try c.encode(routingHint, forKey: .routingHint)
         try c.encode(keywords, forKey: .keywords)
         try c.encode(useCount, forKey: .useCount)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(preferenceSignals, forKey: .preferenceSignals)
+    }
+
+    /// Unified skills view matching Rust `MemoryCapsule::effective_skills()`.
+    public var effectiveSkills: [CapsuleSkill] {
+        if !learnedSkills.isEmpty {
+            return Array(learnedSkills.prefix(Self.maxSkillsPerCapsule))
+        }
+        return skillsAndRunbooks
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(Self.maxSkillsPerCapsule)
+            .enumerated()
+            .map { idx, raw in
+                let parts = raw.split(separator: "：", maxSplits: 1, omittingEmptySubsequences: false)
+                let title: String
+                let body: String
+                if parts.count == 2 {
+                    title = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    body = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    let asciiParts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                    if asciiParts.count == 2, asciiParts[0].count <= 36 {
+                        title = String(asciiParts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        body = String(asciiParts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        title = String(raw.prefix(24))
+                        body = raw
+                    }
+                }
+                return CapsuleSkill(
+                    id: "legacy-\(id)-\(idx)",
+                    title: title,
+                    body: body,
+                    hits: 0,
+                    createdAt: updatedAt,
+                    lastUsedAt: updatedAt,
+                    sourceHint: nil
+                )
+            }
     }
 
     /// Fallback built-in presets matching the kernel defaults before the first `/v1/capsules` poll.

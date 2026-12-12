@@ -224,6 +224,8 @@ struct MemoryConsolidateReport: Codable, Equatable, Sendable {
     let archivedCount: Int
     let demotedToProject: Int
     let promotedToGlobal: Int
+    let skillsUpdated: Int?
+    let skillsPruned: Int?
     let summary: String
 
     enum CodingKeys: String, CodingKey {
@@ -235,12 +237,76 @@ struct MemoryConsolidateReport: Codable, Equatable, Sendable {
         case archivedCount = "archived_count"
         case demotedToProject = "demoted_to_project"
         case promotedToGlobal = "promoted_to_global"
+        case skillsUpdated = "skills_updated"
+        case skillsPruned = "skills_pruned"
         case summary
     }
 }
 
 private struct MemoryConsolidateEnvelope: Codable {
     let report: MemoryConsolidateReport
+    let synced: MemorySyncReport?
+}
+
+struct MemoryLearnSkillReport: Equatable, Sendable {
+    let capsuleId: String
+    let capsuleName: String
+    let sourceKind: String
+    let sourceHint: String
+    let beforeCount: Int
+    let afterCount: Int
+    let skills: [CapsuleSkill]
+    let summary: String
+}
+
+private struct LearnedSkillWire: Decodable {
+    let id: String?
+    let title: String?
+    let body: String?
+    let hits: UInt64?
+    let created_at: String?
+    let last_used_at: String?
+    let source_hint: String?
+
+    func toModel() -> CapsuleSkill {
+        CapsuleSkill(
+            id: id ?? UUID().uuidString,
+            title: title ?? "",
+            body: body ?? "",
+            hits: hits ?? 0,
+            createdAt: created_at ?? "",
+            lastUsedAt: last_used_at ?? created_at ?? "",
+            sourceHint: source_hint
+        )
+    }
+}
+
+private struct MemoryLearnSkillReportWire: Decodable {
+    let capsule_id: String
+    let capsule_name: String
+    let source_kind: String
+    let source_hint: String
+    let before_count: Int
+    let after_count: Int
+    let skills: [LearnedSkillWire]?
+    let summary: String
+
+    func toModel() -> MemoryLearnSkillReport {
+        MemoryLearnSkillReport(
+            capsuleId: capsule_id,
+            capsuleName: capsule_name,
+            sourceKind: source_kind,
+            sourceHint: source_hint,
+            beforeCount: before_count,
+            afterCount: after_count,
+            skills: (skills ?? []).map { $0.toModel() },
+            summary: summary
+        )
+    }
+}
+
+private struct MemoryLearnSkillEnvelope: Decodable {
+    let report: MemoryLearnSkillReportWire
     let synced: MemorySyncReport?
 }
 
@@ -340,6 +406,8 @@ enum MemoryMarkdownCodec {
     static let maxActiveEntriesPerFile = 160
     static let promptHeader = "[Loop Shared Memory — cross-host decisions & research]"
     static let globalIronRulesHeader = "[Loop Global Iron Rules — cross-project constraints]"
+    static let maxInjectedSkillsPerPrompt = 4
+    static let maxInjectedSkillsChars = 700
 
     static func sanitizeProject(_ raw: String) -> String {
         let trimmedInput = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -673,8 +741,9 @@ enum MemoryMarkdownCodec {
         if !capsule.mcps.isEmpty {
             capLines.append("- MCP Whitelist: \(capsule.mcps.joined(separator: ", "))")
         }
-        for skill in capsule.skillsAndRunbooks where !skill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            capLines.append("- Skill/Runbook: \(skill.trimmingCharacters(in: .whitespacesAndNewlines))")
+        for skill in selectSkillsForPrompt(capsule: capsule, query: query) {
+            let rendered = skill.body.isEmpty ? skill.title : "\(skill.title)：\(skill.body)"
+            capLines.append("- Skill/Runbook: \(rendered)")
         }
         if !capsule.routingHint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             capLines.append("- Routing Hint: \(capsule.routingHint.trimmingCharacters(in: .whitespacesAndNewlines))")
@@ -702,6 +771,46 @@ enum MemoryMarkdownCodec {
             memoryChars: memoryChars,
             capsuleHeaderChars: capsuleHeaderChars
         )
+    }
+
+    static func selectSkillsForPrompt(capsule: MemoryCapsule, query: String?) -> [CapsuleSkill] {
+        let candidates = capsule.effectiveSkills
+        guard !candidates.isEmpty else { return [] }
+        let queryTokens = query.map(extractKeywords)?.map { $0.lowercased() } ?? []
+        let now = Date()
+        let ranked = candidates.sorted { lhs, rhs in
+            let sl = skillRelevanceScore(lhs, queryTokens: queryTokens, now: now)
+            let sr = skillRelevanceScore(rhs, queryTokens: queryTokens, now: now)
+            if sl != sr { return sl > sr }
+            if lhs.hits != rhs.hits { return lhs.hits > rhs.hits }
+            return lhs.id < rhs.id
+        }
+        var selected: [CapsuleSkill] = []
+        var usedChars = 0
+        for skill in ranked {
+            if selected.count >= maxInjectedSkillsPerPrompt { break }
+            let line = skill.body.isEmpty ? skill.title : "\(skill.title)：\(skill.body)"
+            let cost = line.unicodeScalars.count + 18
+            if !selected.isEmpty && usedChars + cost > maxInjectedSkillsChars { continue }
+            usedChars += cost
+            selected.append(skill)
+        }
+        return selected
+    }
+
+    private static func skillRelevanceScore(_ skill: CapsuleSkill, queryTokens: [String], now: Date) -> Int {
+        var score = min(Int(skill.hits), 12) * 3
+        if !queryTokens.isEmpty {
+            let hay = "\(skill.title) \(skill.body)".lowercased()
+            let matches = queryTokens.filter { hay.contains($0) }.count
+            score += matches * 25
+        }
+        if let last = skill.lastUsedDate {
+            let ageDays = max(0, Int(now.timeIntervalSince(last) / 86_400))
+            if ageDays <= 7 { score += 10 }
+            else if ageDays <= 30 { score += 4 }
+        }
+        return score
     }
 
     static func defaultMemoryRoot(
@@ -1123,6 +1232,8 @@ final class MemoryStore: ObservableObject {
     @Published private(set) var isMutating = false
     @Published private(set) var isConsolidating = false
     @Published private(set) var lastConsolidateMessage: String?
+    @Published private(set) var isLearningSkill = false
+    @Published private(set) var lastLearnMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var mountItems: [InstructionMountItem] = []
     @Published private(set) var localBinaryPath: String?
@@ -1584,6 +1695,151 @@ final class MemoryStore: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    @discardableResult
+    func learnSkill(
+        input: String,
+        fileURLs: [URL] = [],
+        capsuleID: String? = nil,
+        workspace: String? = nil,
+        sshAlias: String
+    ) async -> MemoryLearnSkillReport? {
+        guard !isLearningSkill else { return nil }
+        let trimmedInput = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedInput.isEmpty || !fileURLs.isEmpty else { return nil }
+
+        isLearningSkill = true
+        defer { isLearningSkill = false }
+
+        let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
+        let normalizedCap = capsuleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedWs = workspace?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isURL = trimmedInput.lowercased().hasPrefix("http://") || trimmedInput.lowercased().hasPrefix("https://")
+
+        var localArgs = ["memory-learn", "--peer", peer]
+        var remoteArgs = ["memory-learn", "--no-sync"]
+
+        if let normalizedCap, !normalizedCap.isEmpty, normalizedCap.lowercased() != "auto" {
+            localArgs.append(contentsOf: ["--capsule", normalizedCap])
+            remoteArgs.append(contentsOf: ["--capsule", normalizedCap])
+        }
+        if let normalizedWs, !normalizedWs.isEmpty {
+            localArgs.append(contentsOf: ["--workspace", normalizedWs])
+            remoteArgs.append(contentsOf: ["--workspace", normalizedWs])
+        }
+
+        if let firstFile = fileURLs.first {
+            localArgs.append(contentsOf: ["--file", firstFile.path])
+            if !trimmedInput.isEmpty {
+                localArgs.append(contentsOf: ["--text", trimmedInput])
+            }
+            // For remote SSH fallback, inline local file text so P620 does not need Air's local path.
+            var combinedRemote = trimmedInput
+            for fileURL in fileURLs.prefix(3) {
+                if let raw = try? String(contentsOf: fileURL, encoding: .utf8) {
+                    let snippet = String(raw.prefix(6000))
+                    let header = "\n[File: \(fileURL.lastPathComponent)]\n"
+                    combinedRemote += header + snippet
+                }
+            }
+            let remoteText = combinedRemote.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remoteText.isEmpty {
+                remoteArgs.append(contentsOf: ["--text", remoteText])
+            } else {
+                remoteArgs.append(contentsOf: ["--file", firstFile.path])
+            }
+        } else if isURL {
+            localArgs.append(contentsOf: ["--url", trimmedInput])
+            remoteArgs.append(contentsOf: ["--url", trimmedInput])
+        } else {
+            localArgs.append(contentsOf: ["--text", trimmedInput])
+            remoteArgs.append(contentsOf: ["--text", trimmedInput])
+        }
+
+        do {
+            let bin = localBinaryResolver()
+            let stdout: String
+            var usedFallback = false
+            var syncReport: MemorySyncReport?
+
+            if let bin {
+                let runner = processRunner
+                let result = await Task.detached(priority: .userInitiated) {
+                    runner(bin, localArgs, nil)
+                }.value
+                if result.status == 0 {
+                    stdout = result.stdout
+                } else if Self.isUnknownSubcommandError(stderr: result.stderr, stdout: result.stdout) {
+                    stdout = try await runRemoteSupervisor(remoteArgs, sshAlias: peer)
+                    syncReport = try await syncViaMergeStdin(sshAlias: peer)
+                    usedFallback = true
+                } else {
+                    throw MemoryStoreError.commandFailed(result.stderr, result.status)
+                }
+            } else {
+                stdout = try await runRemoteSupervisor(remoteArgs, sshAlias: peer)
+                syncReport = try await syncViaMergeStdin(sshAlias: peer)
+                usedFallback = true
+            }
+
+            var decodedReport: MemoryLearnSkillReport?
+            if let data = stdout.data(using: .utf8),
+               let envelope = try? JSONDecoder().decode(MemoryLearnSkillEnvelope.self, from: data) {
+                decodedReport = envelope.report.toModel()
+                if syncReport == nil { syncReport = envelope.synced }
+            }
+
+            applyMutationSuccess(
+                outcome: MutationExecutionOutcome(
+                    syncReport: syncReport,
+                    usedSSHFallback: usedFallback,
+                    resolvedBinary: bin
+                ),
+                scope: activeScope,
+                query: activeQuery
+            )
+            if let report = decodedReport {
+                lastLearnMessage = report.summary.isEmpty
+                    ? "已学习 → \(report.capsuleName) (\(report.afterCount)/\(MemoryCapsule.maxSkillsPerCapsule))"
+                    : report.summary
+            } else {
+                lastLearnMessage = "技能学习已完成"
+            }
+            return decodedReport
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    func deleteSkill(
+        capsuleID: String,
+        skillID: String,
+        sshAlias: String
+    ) async -> Bool {
+        guard !isMutating else { return false }
+        isMutating = true
+        defer { isMutating = false }
+
+        let peer = sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "p620" : sshAlias
+        let baseArgs = ["memory-skill-delete", "--capsule", capsuleID, "--skill", skillID]
+        let localArgs = baseArgs + ["--peer", peer]
+        let remoteArgs = baseArgs + ["--no-sync"]
+
+        do {
+            let outcome = try await executeMutationWithFallback(
+                localArgs: localArgs,
+                remoteArgs: remoteArgs,
+                sshAlias: peer
+            )
+            applyMutationSuccess(outcome: outcome, scope: activeScope, query: activeQuery)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 

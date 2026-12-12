@@ -83,6 +83,27 @@ impl CapsuleOrigin {
 }
 
 pub const MAX_CAPSULE_PREFERENCES: usize = 20;
+pub const MAX_CAPSULE_SKILLS: usize = 6;
+pub const MAX_SKILL_TITLE_CHARS: usize = 36;
+pub const MAX_SKILL_BODY_CHARS: usize = 120;
+pub const MAX_INJECTED_SKILLS_PER_PROMPT: usize = 4;
+pub const MAX_INJECTED_SKILLS_CHARS: usize = 700;
+pub const SKILL_DECAY_DAYS: i64 = 30;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapsuleSkill {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub hits: u64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub last_used_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_hint: Option<String>,
+}
 
 fn default_external_source_enabled() -> bool {
     true
@@ -203,6 +224,49 @@ pub struct MemoryCapsule {
     pub preference_signals: CapsulePreferences,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_sources: Vec<ExternalSourceSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learned_skills: Vec<CapsuleSkill>,
+}
+
+impl MemoryCapsule {
+    /// Return unified procedural skills for this capsule (capped at `MAX_CAPSULE_SKILLS`).
+    /// Transparently projects legacy `skills_and_runbooks` strings when `learned_skills` is empty.
+    pub fn effective_skills(&self) -> Vec<CapsuleSkill> {
+        if !self.learned_skills.is_empty() {
+            return self
+                .learned_skills
+                .iter()
+                .cloned()
+                .take(MAX_CAPSULE_SKILLS)
+                .collect();
+        }
+        let fallback_ts = if self.updated_at.trim().is_empty() {
+            model::now()
+        } else {
+            self.updated_at.clone()
+        };
+        self.skills_and_runbooks
+            .iter()
+            .filter_map(|raw| parse_legacy_skill(raw, &fallback_ts))
+            .take(MAX_CAPSULE_SKILLS)
+            .collect()
+    }
+
+    /// Mirror `learned_skills` back into `skills_and_runbooks` so legacy readers stay in sync.
+    pub fn sync_legacy_skills_from_learned(&mut self) {
+        self.skills_and_runbooks = self
+            .learned_skills
+            .iter()
+            .take(MAX_CAPSULE_SKILLS)
+            .map(|s| {
+                if s.body.trim().is_empty() {
+                    s.title.clone()
+                } else {
+                    format!("{}：{}", s.title, s.body)
+                }
+            })
+            .collect();
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -313,6 +377,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             updated_at: ts.clone(),
             preference_signals: CapsulePreferences::default(),
             external_sources: default_external_sources_for_capsule("strategy-dev"),
+            learned_skills: Vec::new(),
         },
         MemoryCapsule {
             id: "loop-dev".to_owned(),
@@ -356,6 +421,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             updated_at: ts.clone(),
             preference_signals: CapsulePreferences::default(),
             external_sources: Vec::new(),
+            learned_skills: Vec::new(),
         },
         MemoryCapsule {
             id: "infra-ops".to_owned(),
@@ -400,6 +466,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             updated_at: ts,
             preference_signals: CapsulePreferences::default(),
             external_sources: Vec::new(),
+            learned_skills: Vec::new(),
         },
     ]
 }
@@ -615,7 +682,14 @@ pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule
         default_external_sources_for_capsule(&slug)
     };
 
-    let capsule = MemoryCapsule {
+    let learned_skills = if !input.learned_skills.is_empty() {
+        normalize_skill_list(input.learned_skills)
+    } else if let Some(ref prev) = existing {
+        prev.learned_skills.clone()
+    } else {
+        Vec::new()
+    };
+    let mut capsule = MemoryCapsule {
         id: slug,
         name,
         icon,
@@ -640,7 +714,11 @@ pub fn upsert_capsule(root: &Path, input: MemoryCapsule) -> Result<MemoryCapsule
             ),
         },
         external_sources,
+        learned_skills,
     };
+    if !capsule.learned_skills.is_empty() && capsule.skills_and_runbooks.is_empty() {
+        capsule.sync_legacy_skills_from_learned();
+    }
     save_capsule_unlocked(root, &capsule)?;
     Ok(capsule)
 }
@@ -1182,6 +1260,7 @@ fn incubate_capsule(
         updated_at: model::now(),
         preference_signals: CapsulePreferences::default(),
         external_sources: Vec::new(),
+        learned_skills: Vec::new(),
     };
     save_capsule_unlocked(capsules_root, &capsule)?;
     Ok(capsule)
@@ -1276,6 +1355,25 @@ pub fn render_capsule_block(
     known_workspaces: &[WorkspaceMemoryRow],
     current_workspace_has_facts: bool,
 ) -> String {
+    render_capsule_block_for_prompt(
+        capsule,
+        current_workspace,
+        known_workspaces,
+        current_workspace_has_facts,
+        None,
+    )
+    .0
+}
+
+/// Format `[Active Memory Capsule: <name>]` block with Top-N / char-budgeted skill selection
+/// (`MAX_INJECTED_SKILLS_PER_PROMPT`, `MAX_INJECTED_SKILLS_CHARS`), returning `(rendered, selected_skill_ids)`.
+pub fn render_capsule_block_for_prompt(
+    capsule: &MemoryCapsule,
+    current_workspace: Option<&Path>,
+    known_workspaces: &[WorkspaceMemoryRow],
+    current_workspace_has_facts: bool,
+    prompt: Option<&str>,
+) -> (String, Vec<String>) {
     let mut lines = vec![format!("[Active Memory Capsule: {}]", capsule.name)];
     lines.push(format!(
         "- Capsule: {} ({}) — {}",
@@ -1353,18 +1451,301 @@ pub fn render_capsule_block(
         lines.push(format!("- MCP Whitelist: {}", capsule.mcps.join(", ")));
     }
 
-    for skill in &capsule.skills_and_runbooks {
-        let clean = skill.trim();
-        if !clean.is_empty() {
-            lines.push(format!("- Skill/Runbook: {clean}"));
-        }
+    let selected_skills = select_skills_for_prompt(capsule, prompt.unwrap_or(""));
+    let mut selected_ids = Vec::with_capacity(selected_skills.len());
+    for skill in selected_skills {
+        let line = format_skill_prompt_line(&skill);
+        selected_ids.push(skill.id);
+        lines.push(line);
     }
 
     if !capsule.routing_hint.trim().is_empty() {
         lines.push(format!("- Routing Hint: {}", capsule.routing_hint.trim()));
     }
 
-    lines.join("\n")
+    (lines.join("\n"), selected_ids)
+}
+
+fn format_skill_prompt_line(skill: &CapsuleSkill) -> String {
+    if skill.body.trim().is_empty() {
+        format!("- Skill/Runbook: {}", skill.title.trim())
+    } else {
+        format!("- Skill/Runbook: {}：{}", skill.title.trim(), skill.body.trim())
+    }
+}
+
+/// Normalize and sanitize a single `CapsuleSkill` within hard title/body budgets.
+pub fn normalize_skill(skill: CapsuleSkill) -> Option<CapsuleSkill> {
+    let clean_title: String = skill
+        .title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_SKILL_TITLE_CHARS)
+        .collect();
+    let title = clean_title.trim().to_owned();
+    let clean_body: String = skill
+        .body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_SKILL_BODY_CHARS)
+        .collect();
+    let body = clean_body.trim().to_owned();
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    let final_title = if title.is_empty() {
+        body.chars().take(MAX_SKILL_TITLE_CHARS).collect()
+    } else {
+        title
+    };
+    let raw_id = skill.id.trim();
+    let id = {
+        let candidate = if raw_id.is_empty() {
+            sanitize_capsule_slug(&final_title)
+        } else {
+            sanitize_capsule_slug(raw_id)
+        };
+        if candidate.is_empty() {
+            format!("sk-{}", &model::sha(final_title.as_bytes())[..8])
+        } else {
+            candidate
+        }
+    };
+    let now = model::now();
+    let created_at = if skill.created_at.trim().is_empty() {
+        now.clone()
+    } else {
+        skill.created_at.trim().to_owned()
+    };
+    let last_used_at = if skill.last_used_at.trim().is_empty() {
+        created_at.clone()
+    } else {
+        skill.last_used_at.trim().to_owned()
+    };
+    let source_hint = skill
+        .source_hint
+        .map(|s| s.trim().chars().take(120).collect::<String>())
+        .filter(|s| !s.is_empty());
+    Some(CapsuleSkill {
+        id,
+        title: final_title,
+        body,
+        hits: skill.hits,
+        created_at,
+        last_used_at,
+        source_hint,
+    })
+}
+
+/// Deduplicate by id/title and cap at `MAX_CAPSULE_SKILLS`.
+pub fn normalize_skill_list(skills: Vec<CapsuleSkill>) -> Vec<CapsuleSkill> {
+    let mut out = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_titles = BTreeSet::new();
+    for raw in skills {
+        let Some(skill) = normalize_skill(raw) else {
+            continue;
+        };
+        let title_key = skill.title.to_ascii_lowercase();
+        if !seen_ids.insert(skill.id.clone()) || !seen_titles.insert(title_key) {
+            continue;
+        }
+        out.push(skill);
+        if out.len() >= MAX_CAPSULE_SKILLS {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_legacy_skill(raw: &str, fallback_ts: &str) -> Option<CapsuleSkill> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (title, body) = if let Some((l, r)) = trimmed.split_once('：') {
+        (l.trim(), r.trim())
+    } else if let Some((l, r)) = trimmed.split_once(": ") {
+        (l.trim(), r.trim())
+    } else {
+        (trimmed, "")
+    };
+    let slug = sanitize_capsule_slug(title);
+    let id = if slug.is_empty() {
+        format!("sk-{}", &model::sha(title.as_bytes())[..8])
+    } else {
+        slug
+    };
+    normalize_skill(CapsuleSkill {
+        id,
+        title: title.to_owned(),
+        body: body.to_owned(),
+        hits: 0,
+        created_at: fallback_ts.to_owned(),
+        last_used_at: fallback_ts.to_owned(),
+        source_hint: None,
+    })
+}
+
+/// Select top `MAX_INJECTED_SKILLS_PER_PROMPT` skills within `MAX_INJECTED_SKILLS_CHARS`
+/// ranked by prompt keyword relevance, usage hits, and recency.
+pub fn select_skills_for_prompt(capsule: &MemoryCapsule, prompt: &str) -> Vec<CapsuleSkill> {
+    let skills = capsule.effective_skills();
+    if skills.is_empty() {
+        return Vec::new();
+    }
+    let tokens: Vec<String> = workspace_memory::extract_keywords(prompt)
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+
+    let mut scored: Vec<(usize, CapsuleSkill)> = skills
+        .into_iter()
+        .map(|skill| {
+            let hay = format!("{} {}", skill.title, skill.body).to_ascii_lowercase();
+            let kw_hits = tokens.iter().filter(|t| hay.contains(t.as_str())).count();
+            let recency_bonus = DateTime::parse_from_rfc3339(&skill.last_used_at)
+                .ok()
+                .map(|dt| {
+                    let age_days = (now - dt.with_timezone(&Utc)).num_days();
+                    if age_days <= 7 {
+                        10
+                    } else if age_days <= SKILL_DECAY_DAYS {
+                        4
+                    } else {
+                        0
+                    }
+                })
+                .unwrap_or(0);
+            let score = kw_hits * 25 + (skill.hits.min(20) as usize) * 2 + recency_bonus;
+            (score, skill)
+        })
+        .collect();
+
+    scored.sort_by(|(sa, a), (sb, b)| {
+        sb.cmp(sa)
+            .then_with(|| b.hits.cmp(&a.hits))
+            .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut selected = Vec::new();
+    let mut used_chars = 0usize;
+    for (_, skill) in scored {
+        if selected.len() >= MAX_INJECTED_SKILLS_PER_PROMPT {
+            break;
+        }
+        let line_chars = format_skill_prompt_line(&skill).chars().count();
+        if !selected.is_empty() && used_chars + 1 + line_chars > MAX_INJECTED_SKILLS_CHARS {
+            continue;
+        }
+        used_chars += if selected.is_empty() {
+            line_chars
+        } else {
+            1 + line_chars
+        };
+        selected.push(skill);
+    }
+    selected
+}
+
+/// Prune skills that have `hits == 0` and have been unused for more than `SKILL_DECAY_DAYS` days.
+pub fn prune_stale_skills(skills: Vec<CapsuleSkill>, now: DateTime<Utc>) -> (Vec<CapsuleSkill>, usize) {
+    let mut kept = Vec::with_capacity(skills.len());
+    let mut pruned = 0usize;
+    for skill in skills {
+        let is_stale = skill.hits == 0
+            && DateTime::parse_from_rfc3339(&skill.last_used_at)
+                .or_else(|_| DateTime::parse_from_rfc3339(&skill.created_at))
+                .ok()
+                .is_some_and(|dt| (now - dt.with_timezone(&Utc)).num_days() > SKILL_DECAY_DAYS);
+        if is_stale {
+            pruned += 1;
+        } else {
+            kept.push(skill);
+        }
+    }
+    (kept, pruned)
+}
+
+/// Record usage hits & `last_used_at` on a capsule's skills after prompt injection.
+pub fn record_skill_hits(root: &Path, capsule_id: &str, skill_ids: &[String]) -> Result<()> {
+    if skill_ids.is_empty() {
+        return Ok(());
+    }
+    let wanted: BTreeSet<&str> = skill_ids.iter().map(String::as_str).collect();
+    let _lock = acquire_capsule_write_lock(root)?;
+    let Some(mut cap) = load_capsule_unlocked(root, capsule_id)? else {
+        return Ok(());
+    };
+    if cap.learned_skills.is_empty() && !cap.skills_and_runbooks.is_empty() {
+        cap.learned_skills = cap.effective_skills();
+    }
+    let now = model::now();
+    let mut touched = false;
+    for skill in &mut cap.learned_skills {
+        if wanted.contains(skill.id.as_str()) {
+            skill.hits = skill.hits.saturating_add(1);
+            skill.last_used_at = now.clone();
+            touched = true;
+        }
+    }
+    if touched {
+        cap.updated_at = now;
+        save_capsule_unlocked(root, &cap)?;
+    }
+    Ok(())
+}
+
+/// Atomically replace a capsule's `learned_skills` (normalized & capped at `MAX_CAPSULE_SKILLS`)
+/// and keep legacy `skills_and_runbooks` mirrored.
+pub fn replace_capsule_skills(
+    root: &Path,
+    capsule_id: &str,
+    skills: Vec<CapsuleSkill>,
+) -> Result<MemoryCapsule> {
+    let _lock = acquire_capsule_write_lock(root)?;
+    let _ = ensure_builtin_capsules_unlocked(root)?;
+    let mut cap = load_capsule_unlocked(root, capsule_id)?
+        .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{capsule_id}"))?;
+    cap.learned_skills = normalize_skill_list(skills);
+    cap.sync_legacy_skills_from_learned();
+    cap.updated_at = model::now();
+    save_capsule_unlocked(root, &cap)?;
+    Ok(cap)
+}
+
+/// Delete one skill by `skill_id` from a capsule and persist atomically.
+pub fn delete_capsule_skill(
+    root: &Path,
+    capsule_id: &str,
+    skill_id: &str,
+) -> Result<MemoryCapsule> {
+    let target = skill_id.trim();
+    if target.is_empty() {
+        return Err("SKILL_ID_REQUIRED".into());
+    }
+    let _lock = acquire_capsule_write_lock(root)?;
+    let _ = ensure_builtin_capsules_unlocked(root)?;
+    let mut cap = load_capsule_unlocked(root, capsule_id)?
+        .ok_or_else(|| format!("CAPSULE_NOT_FOUND:{capsule_id}"))?;
+    if cap.learned_skills.is_empty() && !cap.skills_and_runbooks.is_empty() {
+        cap.learned_skills = cap.effective_skills();
+    }
+    let before = cap.learned_skills.len();
+    cap.learned_skills.retain(|s| s.id != target);
+    if cap.learned_skills.len() == before {
+        return Err(format!("SKILL_NOT_FOUND:{target}"));
+    }
+    cap.sync_legacy_skills_from_learned();
+    cap.updated_at = model::now();
+    save_capsule_unlocked(root, &cap)?;
+    Ok(cap)
 }
 
 pub(crate) fn resolve_repo_path(
@@ -1493,6 +1874,52 @@ fn merge_preference_lists(primary: &[String], secondary: &[String]) -> Vec<Strin
     merged
 }
 
+fn merge_learned_skills(primary: &[CapsuleSkill], secondary: &[CapsuleSkill]) -> Vec<CapsuleSkill> {
+    let mut by_id: BTreeMap<String, CapsuleSkill> = BTreeMap::new();
+    for skill in primary.iter().chain(secondary.iter()) {
+        let Some(norm) = normalize_skill(skill.clone()) else {
+            continue;
+        };
+        by_id
+            .entry(norm.id.clone())
+            .and_modify(|existing| {
+                let max_hits = existing.hits.max(norm.hits);
+                let newest_used = if norm.last_used_at > existing.last_used_at {
+                    norm.last_used_at.clone()
+                } else {
+                    existing.last_used_at.clone()
+                };
+                let earliest_created = if !norm.created_at.is_empty()
+                    && (existing.created_at.is_empty() || norm.created_at < existing.created_at)
+                {
+                    norm.created_at.clone()
+                } else {
+                    existing.created_at.clone()
+                };
+                if norm.last_used_at > existing.last_used_at {
+                    existing.title = norm.title.clone();
+                    existing.body = norm.body.clone();
+                    if norm.source_hint.is_some() {
+                        existing.source_hint = norm.source_hint.clone();
+                    }
+                }
+                existing.hits = max_hits;
+                existing.last_used_at = newest_used;
+                existing.created_at = earliest_created;
+            })
+            .or_insert(norm);
+    }
+    let mut merged: Vec<CapsuleSkill> = by_id.into_values().collect();
+    merged.sort_by(|a, b| {
+        b.hits
+            .cmp(&a.hits)
+            .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    merged.truncate(MAX_CAPSULE_SKILLS);
+    merged
+}
+
 /// Merge two capsule versions using `updated_at` LWW and max `use_count`.
 pub fn merge_capsule_documents(local_raw: &str, remote_raw: &str) -> Option<MemoryCapsule> {
     let local = serde_json::from_str::<MemoryCapsule>(local_raw).ok();
@@ -1513,6 +1940,11 @@ pub fn merge_capsule_documents(local_raw: &str, remote_raw: &str) -> Option<Memo
                 &winner.preference_signals.disliked,
                 &loser.preference_signals.disliked,
             );
+            if !winner.learned_skills.is_empty() || !loser.learned_skills.is_empty() {
+                winner.learned_skills =
+                    merge_learned_skills(&winner.learned_skills, &loser.learned_skills);
+                winner.sync_legacy_skills_from_learned();
+            }
             Some(winner)
         }
         (Some(l), None) => Some(l),
@@ -1901,6 +2333,7 @@ mod tests {
                 updated_at: String::new(),
                 preference_signals: CapsulePreferences::default(),
                 external_sources: Vec::new(),
+                learned_skills: Vec::new(),
             },
         )
         .unwrap();
@@ -1969,6 +2402,7 @@ mod tests {
                 disliked: Vec::new(),
             },
             external_sources: Vec::new(),
+            learned_skills: Vec::new(),
         };
         save_capsule(&root, &local_custom).unwrap();
 
@@ -2077,5 +2511,122 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .count();
         assert_eq!(leftover_tmps, 0);
+    }
+
+    #[test]
+    fn skills_cap_prompt_budget_hits_decay_and_crdt_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capsules");
+        ensure_builtin_capsules(&root).unwrap();
+
+        let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+        let recent_ts = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let stale_ts = (now - chrono::Duration::days(SKILL_DECAY_DAYS + 5))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+
+        // 1. Cap at MAX_CAPSULE_SKILLS (6) and enforce title/body char limits
+        let mut raw_skills = Vec::new();
+        for idx in 0..8 {
+            raw_skills.push(CapsuleSkill {
+                id: format!("skill-{idx}"),
+                title: format!("技能标题 {idx} {}", "很长".repeat(30)),
+                body: format!("技能正文 {idx} keyword{idx} {}", "步骤说明".repeat(50)),
+                hits: idx as u64,
+                created_at: recent_ts.clone(),
+                last_used_at: recent_ts.clone(),
+                source_hint: Some("test".to_owned()),
+            });
+        }
+        let updated = replace_capsule_skills(&root, "loop-dev", raw_skills).unwrap();
+        assert_eq!(updated.learned_skills.len(), MAX_CAPSULE_SKILLS);
+        assert_eq!(updated.skills_and_runbooks.len(), MAX_CAPSULE_SKILLS);
+        for sk in &updated.learned_skills {
+            assert!(sk.title.chars().count() <= MAX_SKILL_TITLE_CHARS);
+            assert!(sk.body.chars().count() <= MAX_SKILL_BODY_CHARS);
+        }
+
+        // 2. Prompt selection respects Top-4 and MAX_INJECTED_SKILLS_CHARS (700), boosting keyword match
+        let (rendered, selected_ids) =
+            render_capsule_block_for_prompt(&updated, None, &[], false, Some("请处理 keyword0 问题"));
+        assert!(!selected_ids.is_empty());
+        assert!(selected_ids.len() <= MAX_INJECTED_SKILLS_PER_PROMPT);
+        assert_eq!(selected_ids[0], "skill-0");
+        let skill_lines_chars: usize = rendered
+            .lines()
+            .filter(|l| l.starts_with("- Skill/Runbook:"))
+            .map(|l| l.chars().count())
+            .sum();
+        assert!(skill_lines_chars <= MAX_INJECTED_SKILLS_CHARS + 10);
+
+        // 3. Hit tracking bumps hits and last_used_at
+        record_skill_hits(&root, "loop-dev", &["skill-0".to_owned()]).unwrap();
+        let after_hit = load_capsule(&root, "loop-dev").unwrap().unwrap();
+        let sk0 = after_hit
+            .learned_skills
+            .iter()
+            .find(|s| s.id == "skill-0")
+            .unwrap();
+        assert_eq!(sk0.hits, 1);
+
+        // 4. Prune stale skills (>30d & hits == 0) while keeping used or recent skills
+        let prune_pool = vec![
+            CapsuleSkill {
+                id: "stale-zero".to_owned(),
+                title: "过期未用".to_owned(),
+                body: "应被自动淘汰".to_owned(),
+                hits: 0,
+                created_at: stale_ts.clone(),
+                last_used_at: stale_ts.clone(),
+                source_hint: None,
+            },
+            CapsuleSkill {
+                id: "stale-used".to_owned(),
+                title: "老但常用".to_owned(),
+                body: "有命中应保留".to_owned(),
+                hits: 3,
+                created_at: stale_ts.clone(),
+                last_used_at: stale_ts,
+                source_hint: None,
+            },
+            CapsuleSkill {
+                id: "fresh-zero".to_owned(),
+                title: "新学未用".to_owned(),
+                body: "30天内保留".to_owned(),
+                hits: 0,
+                created_at: recent_ts.clone(),
+                last_used_at: recent_ts.clone(),
+                source_hint: None,
+            },
+        ];
+        let (kept, pruned) = prune_stale_skills(prune_pool, now);
+        assert_eq!(pruned, 1);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().all(|s| s.id != "stale-zero"));
+
+        // 5. Delete one skill
+        let after_del = delete_capsule_skill(&root, "loop-dev", "skill-1").unwrap();
+        assert_eq!(after_del.learned_skills.len(), MAX_CAPSULE_SKILLS - 1);
+        assert!(after_del.learned_skills.iter().all(|s| s.id != "skill-1"));
+
+        // 6. CRDT merge takes max hits and latest body
+        let mut peer_copy = after_del.clone();
+        peer_copy.updated_at = "2099-01-01T00:00:00Z".to_owned();
+        if let Some(s0) = peer_copy.learned_skills.iter_mut().find(|s| s.id == "skill-0") {
+            s0.hits = 9;
+            s0.last_used_at = "2099-01-01T00:00:00Z".to_owned();
+            s0.body = "远端升级后的精简技能正文".to_owned();
+        }
+        let merged = merge_capsule_documents(
+            &serde_json::to_string(&after_del).unwrap(),
+            &serde_json::to_string(&peer_copy).unwrap(),
+        )
+        .unwrap();
+        let merged_s0 = merged
+            .learned_skills
+            .iter()
+            .find(|s| s.id == "skill-0")
+            .unwrap();
+        assert_eq!(merged_s0.hits, 9);
+        assert_eq!(merged_s0.body, "远端升级后的精简技能正文");
     }
 }

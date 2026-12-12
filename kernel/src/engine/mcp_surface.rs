@@ -285,6 +285,7 @@ impl Surface {
             "loop_memory_restore" => self.memory_restore(arguments),
             "loop_memory_prompt_preview" => self.memory_prompt_preview(arguments),
             "loop_memory_sync" => self.memory_sync(arguments),
+            "loop_memory_learn" => self.memory_learn(arguments),
             "loop_cruise_list" => self.cruise_list(arguments),
             "loop_cruise_run" => self.cruise_run(arguments),
             _ => Err("TOOL_NOT_FOUND".into()),
@@ -1336,6 +1337,38 @@ impl Surface {
         serde_json::to_value(report).map_err(|e| format!("MEMORY_ENCODE:{e}"))
     }
 
+    fn memory_learn(&self, arguments: &Value) -> Result<Value> {
+        let text = optional_str(arguments, "text")?;
+        let url = optional_str(arguments, "url")?;
+        let file_path = optional_str(arguments, "file_path")?.map(PathBuf::from);
+        let capsule_id = optional_str(arguments, "capsule_id")?;
+        let workspace = optional_str(arguments, "workspace")?.map(PathBuf::from);
+        let sync = optional_bool(arguments, "sync")?.unwrap_or(true);
+        let peer = optional_str(arguments, "peer")?;
+        let root = memory::memory_root();
+        let cap_root = capsules::capsules_root_for_memory_root(&root);
+        let opts = memory::LearnSkillOptions {
+            memory_root: root.clone(),
+            capsules_root: cap_root,
+            capsule_id,
+            workspace,
+            text,
+            url,
+            file_path,
+        };
+        let report = memory::learn_skill_from_input(&SupervisorConfig::load(), &opts)?;
+        let sync_report = if sync {
+            peer.or_else(memory::default_sync_peer)
+                .and_then(|target| memory::sync_with_peer(&root, &target).ok())
+        } else {
+            None
+        };
+        Ok(json!({
+            "report": report,
+            "synced": sync_report,
+        }))
+    }
+
     fn cruise_list(&self, arguments: &Value) -> Result<Value> {
         let capsule_id = optional_str(arguments, "capsule_id")?;
         let cruise_root = cruise::cruise_dir_for_db(self.store.path());
@@ -1395,6 +1428,7 @@ fn is_known_tool(name: &str) -> bool {
             | "loop_memory_restore"
             | "loop_memory_prompt_preview"
             | "loop_memory_sync"
+            | "loop_memory_learn"
             | "loop_cruise_list"
             | "loop_cruise_run"
     )
@@ -1824,6 +1858,7 @@ mod tests {
             "loop_memory_restore",
             "loop_memory_prompt_preview",
             "loop_memory_sync",
+            "loop_memory_learn",
         ] {
             assert!(
                 tools.iter().any(|t| t["name"].as_str() == Some(expected)),
