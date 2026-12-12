@@ -56,7 +56,36 @@ else
     echo "    WARNING: jq not found; skipping hooks.json update at $HOOKS_PATH"
 fi
 
-echo "==> 2. Writing LaunchAgent plist: $PLIST"
+DETECTED_HOST="$(/bin/hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo imac)"
+NODE_HOST="${LOOP_ENGINE_HOST:-$DETECTED_HOST}"
+CONFIG_DIR="$HOME/.config/loop"
+NODES_TOML="$CONFIG_DIR/nodes.toml"
+mkdir -p "$CONFIG_DIR"
+
+if [[ ! -f "$NODES_TOML" ]]; then
+    cat > "$NODES_TOML" <<'NODES_EOF'
+connect_timeout_s = 4
+
+[nodes.p620]
+aliases = ["p620", "workstation-p620"]
+ssh_target = "p620"
+mcp_bin = "/home/pvxlabs/.local/bin/loop-mcp"
+workspace_prefixes = ["/work/", "/hot/", "/cold/", "/data/", "/home/pvxlabs"]
+
+[nodes.imac]
+aliases = ["imac", "imac.local"]
+ssh_target = "imac"
+mcp_bin = "/Users/tinzleung/.local/bin/loop-mcp"
+
+[nodes.air]
+aliases = ["air", "air.local", "macbook-air"]
+ssh_target = "air"
+mcp_bin = "/Users/tinzleung/.local/bin/loop-mcp"
+NODES_EOF
+    echo "    wrote default 3-node topology to $NODES_TOML"
+fi
+
+echo "==> 2. Writing LaunchAgent plist: $PLIST (LOOP_ENGINE_HOST=$NODE_HOST)"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -79,7 +108,7 @@ cat > "$PLIST" <<EOF
         <key>HOME</key>
         <string>$HOME</string>
         <key>LOOP_ENGINE_HOST</key>
-        <string>imac</string>
+        <string>$NODE_HOST</string>
         <key>SSL_CERT_FILE</key>
         <string>/etc/ssl/cert.pem</string>
         <key>PATH</key>
@@ -114,7 +143,7 @@ launchctl bootstrap "gui/$UID_NUM" "$PLIST"
 launchctl kickstart -k "gui/$UID_NUM/$LABEL"
 
 for _ in $(seq 1 30); do
-    if [[ -S "$SOCK" ]] && printf '{"tool":"ping","args":{}}\n' | nc -U -w 1 "$SOCK" 2>/dev/null | grep -q '"ok":true'; then
+    if [[ -S "$SOCK" ]] && printf '{"method":"ping","arguments":{}}\n' | nc -U -w 1 "$SOCK" 2>/dev/null | grep -q '"ok":true'; then
         echo "==> 4. Verified unsandboxed exec socket is live and responding to ping: $SOCK"
         ls -l "$SOCK"
         exit 0

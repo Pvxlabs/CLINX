@@ -7,7 +7,7 @@
 use loop_decision_kernel::{
     engine::{
         EngineConfig, Result, Store, cruise, exec_socket, external, http, job_watcher,
-        scheduler::Scheduler, shell_exec, workspace_memory,
+        mcp_surface::Surface, scheduler::Scheduler, shell_exec, tmux, workspace_memory,
     },
     observer_http,
 };
@@ -101,8 +101,18 @@ fn run() -> Result<()> {
         .map(|parent| parent.join("shell-exec"))
         .unwrap_or_else(|| std::env::temp_dir().join("loop-shell-exec"));
     let shell_manager = Arc::new(shell_exec::Manager::new(shell_logs, config.child_path()));
+    let daemon_surface = Arc::new(
+        Surface::with_tmux_and_shell(
+            store.clone(),
+            tmux::Runtime::from_config(&config),
+            shell_manager.clone(),
+        )
+        .with_config(&config)
+        .without_exec_socket(),
+    );
     let exec_sock_path = exec_socket::socket_path_for_db(&config.db_path);
-    let exec_server = exec_socket::start(exec_sock_path.clone(), shell_manager)?;
+    let exec_server =
+        exec_socket::start_with_surface(exec_sock_path.clone(), shell_manager, daemon_surface)?;
     eprintln!("loop-engine: exec_socket={}", exec_sock_path.display());
 
     let runtime = observer_http::Runtime::default();

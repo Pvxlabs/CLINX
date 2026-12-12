@@ -5,8 +5,8 @@
 //! socket or provider credential crosses this boundary.
 
 use crate::engine::{
-    EngineConfig, MAX_CONCURRENT, Result, Store, capsules, cruise, exec_socket, jobs, memory,
-    model, projection, shell_exec,
+    EngineConfig, MAX_CONCURRENT, Result, Store, capsules, cruise, exec_socket, federation, jobs,
+    memory, model, projection, shell_exec,
     store::{CancelOutcome, SubmitRequest},
     supervisor::{
         SupervisorConfig, SupervisorHarness,
@@ -119,6 +119,7 @@ pub fn registry() -> Value {
             }
         }
     }
+    federation::inject_node_property(&mut reg);
     reg
 }
 
@@ -138,7 +139,8 @@ pub struct Surface {
     store: Arc<Store>,
     tmux: tmux::Runtime,
     shell: Arc<shell_exec::Manager>,
-    exec_socket: PathBuf,
+    exec_socket: Option<PathBuf>,
+    federation: Option<Arc<federation::Router>>,
     max_concurrent: usize,
     providers: Vec<ProviderStatus>,
 }
@@ -147,7 +149,7 @@ impl Surface {
     /// tmux-disabled surface for embedded/unit use. Production callers use
     /// `with_tmux` so placeholder sessions are created at submit time.
     pub fn new(store: Arc<Store>) -> Self {
-        let exec_socket = exec_socket::socket_path_for_db(store.path());
+        let exec_socket = Some(exec_socket::socket_path_for_db(store.path()));
         let shell = Arc::new(shell_exec::Manager::new(
             shell_log_dir(&store),
             shell_exec::default_child_path(),
@@ -157,25 +159,48 @@ impl Surface {
             tmux: tmux::Runtime::disabled(),
             shell,
             exec_socket,
+            federation: None,
             max_concurrent: MAX_CONCURRENT,
             providers: unknown_providers(),
         }
     }
 
     pub fn with_tmux(store: Arc<Store>, tmux: tmux::Runtime) -> Self {
-        let exec_socket = exec_socket::socket_path_for_db(store.path());
         let shell = Arc::new(shell_exec::Manager::new(
             shell_log_dir(&store),
             shell_exec::default_child_path(),
         ));
+        Self::with_tmux_and_shell(store, tmux, shell)
+    }
+
+    pub fn with_tmux_and_shell(
+        store: Arc<Store>,
+        tmux: tmux::Runtime,
+        shell: Arc<shell_exec::Manager>,
+    ) -> Self {
+        let exec_socket = Some(exec_socket::socket_path_for_db(store.path()));
         Self {
             store,
             tmux,
             shell,
             exec_socket,
+            federation: None,
             max_concurrent: MAX_CONCURRENT,
             providers: unknown_providers(),
         }
+    }
+
+    /// Disable socket forwarding when this `Surface` is hosted directly inside
+    /// the unsandboxed `loop-engine` daemon that owns `engine-exec.sock`.
+    pub fn without_exec_socket(mut self) -> Self {
+        self.exec_socket = None;
+        self
+    }
+
+    /// Attach an explicit multi-node federation router.
+    pub fn with_federation(mut self, router: Arc<federation::Router>) -> Self {
+        self.federation = Some(router);
+        self
     }
 
     /// Attach the runtime facts `loop_engine_status` reports: the configured
@@ -183,7 +208,9 @@ impl Surface {
     /// checks are read-only and never launch a provider.
     pub fn with_config(mut self, config: &EngineConfig) -> Self {
         self.max_concurrent = config.max_concurrent;
-        self.exec_socket = exec_socket::socket_path_for_db(&config.db_path);
+        if self.exec_socket.is_some() {
+            self.exec_socket = Some(exec_socket::socket_path_for_db(&config.db_path));
+        }
         let path = config.child_path();
         self.shell.set_child_path(path.clone());
         self.providers = vec![
@@ -191,36 +218,43 @@ impl Surface {
             provider_status("agy", &config.agy_bin, &path),
             provider_status("pi", &config.pi_bin, &path),
         ];
+        if self.federation.is_none() {
+            self.federation = Some(Arc::new(federation::Router::new(
+                federation::FederationConfig::from_engine_config(config),
+            )));
+        }
         self
+    }
+
+    pub fn has_local_task(&self, task_ref: &str) -> bool {
+        self.store.get_task(task_ref).ok().flatten().is_some()
     }
 
     pub fn invoke(&self, name: &str, arguments: &Value) -> Result<Value> {
         if !arguments.is_object() {
             return Err("INVALID_ARGUMENTS".into());
         }
-        if matches!(
-            name,
-            "loop_exec"
-                | "loop_exec_read"
-                | "loop_exec_stop"
-                | "loop_supervisor_triage"
-                | "loop_supervisor_run"
-                | "loop_supervisor_supervise"
-                | "loop_supervisor_usage"
-                | "loop_supervisor_route"
-                | "loop_supervisor_escalate"
-                | "loop_memory_read"
-                | "loop_memory_write"
-                | "loop_memory_edit"
-                | "loop_memory_delete"
-                | "loop_memory_restore"
-                | "loop_memory_prompt_preview"
-                | "loop_memory_sync"
-                | "loop_cruise_list"
-                | "loop_cruise_run"
-        ) && let Some(proxied) = exec_socket::try_invoke(&self.exec_socket, name, arguments)
+        let needs_caller_pane_env = name == "loop_ask_user"
+            && arguments.get("task_ref").is_none()
+            && arguments.get("node").is_none();
+        if !needs_caller_pane_env
+            && let Some(sock) = self.exec_socket.as_deref()
+            && let Some(proxied) = exec_socket::try_invoke(sock, name, arguments)
         {
-            return proxied;
+            match proxied {
+                Err(ref code) if code == "TOOL_NOT_FOUND" && is_known_tool(name) => {}
+                other => return other,
+            }
+        }
+        if let Some(router) = self.federation.as_ref() {
+            return router.dispatch(self, name, arguments);
+        }
+        self.invoke_local(name, arguments)
+    }
+
+    pub fn invoke_local(&self, name: &str, arguments: &Value) -> Result<Value> {
+        if !arguments.is_object() {
+            return Err("INVALID_ARGUMENTS".into());
         }
         match name {
             "loop_submit_task" => self.submit(arguments),
@@ -1328,6 +1362,42 @@ impl Surface {
 
 fn default_home_dir() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned())
+}
+
+fn is_known_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "loop_submit_task"
+            | "loop_resolve_workspace"
+            | "loop_list_tasks"
+            | "loop_get_task"
+            | "loop_get_events"
+            | "loop_wait_task"
+            | "loop_cancel_task"
+            | "loop_rename_task"
+            | "loop_ask_user"
+            | "loop_send_input"
+            | "loop_peek_pane"
+            | "loop_engine_status"
+            | "loop_exec"
+            | "loop_exec_read"
+            | "loop_exec_stop"
+            | "loop_supervisor_triage"
+            | "loop_supervisor_run"
+            | "loop_supervisor_supervise"
+            | "loop_supervisor_usage"
+            | "loop_supervisor_route"
+            | "loop_supervisor_escalate"
+            | "loop_memory_read"
+            | "loop_memory_write"
+            | "loop_memory_edit"
+            | "loop_memory_delete"
+            | "loop_memory_restore"
+            | "loop_memory_prompt_preview"
+            | "loop_memory_sync"
+            | "loop_cruise_list"
+            | "loop_cruise_run"
+    )
 }
 
 fn shell_log_dir(store: &Store) -> PathBuf {

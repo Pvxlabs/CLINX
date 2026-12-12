@@ -1591,6 +1591,12 @@
     "kernel/src/engine/mod.rs"
    ]
   },
+  "kernel/src/engine/federation.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
   "kernel/src/engine/mod.rs": {
    "role": "runtime",
    "dependencies": [
@@ -1603,6 +1609,7 @@
     "kernel/src/engine/exec_socket.rs",
     "kernel/src/engine/experiments.rs",
     "kernel/src/engine/external/mod.rs",
+    "kernel/src/engine/federation.rs",
     "kernel/src/engine/http.rs",
     "kernel/src/engine/job_watcher.rs",
     "kernel/src/engine/jobs.rs",
@@ -1806,6 +1813,12 @@
    ]
   },
   "kernel/tests/engine_jobs.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_federation.rs": {
    "role": "qualification",
    "dependencies": [
     "kernel/src/engine/mod.rs"

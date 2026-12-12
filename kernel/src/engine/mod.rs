@@ -16,6 +16,7 @@ pub mod dataprep;
 pub mod exec_socket;
 pub mod experiments;
 pub mod external;
+pub mod federation;
 pub mod http;
 pub mod job_watcher;
 pub mod jobs;

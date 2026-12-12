@@ -9,7 +9,9 @@
 //! executes `loop_exec*` and `loop_supervisor_*` with full user permissions.
 
 use crate::engine::{
-    Result, capsules, cruise, memory,
+    Result, capsules, cruise,
+    mcp_surface::Surface,
+    memory,
     shell_exec::{self, ExecRequest},
     supervisor::{
         SupervisorConfig, SupervisorHarness,
@@ -38,6 +40,8 @@ use std::{
 const MAX_SOCKET_LINE_BYTES: usize = 2 * 1024 * 1024;
 /// Socket connect/read timeout generous enough for `MAX_TIMEOUT_MS` (300s).
 const CLIENT_READ_TIMEOUT_SECS: u64 = 315;
+/// Extended timeout for interactive `loop_ask_user` calls (up to 3600s).
+const ASK_USER_READ_TIMEOUT_SECS: u64 = 3615;
 
 /// Default socket path alongside the engine SQLite store:
 /// `<db_dir>/engine-exec.sock` (e.g. `~/.local/share/loop/engine-exec.sock`),
@@ -74,8 +78,26 @@ impl ServerHandle {
     }
 }
 
-/// Start the `0600` Unix-domain socket server inside `loop-engine`.
+/// Start the `0600` Unix-domain socket server inside `loop-engine` (shell-only mode).
 pub fn start(socket_path: PathBuf, shell: Arc<shell_exec::Manager>) -> Result<ServerHandle> {
+    start_internal(socket_path, shell, None)
+}
+
+/// Start the `0600` Unix-domain socket server backed by the full unsandboxed
+/// engine `Surface` (including tmux task lifecycle and multi-node SSH federation).
+pub fn start_with_surface(
+    socket_path: PathBuf,
+    shell: Arc<shell_exec::Manager>,
+    surface: Arc<Surface>,
+) -> Result<ServerHandle> {
+    start_internal(socket_path, shell, Some(surface))
+}
+
+fn start_internal(
+    socket_path: PathBuf,
+    shell: Arc<shell_exec::Manager>,
+    surface: Option<Arc<Surface>>,
+) -> Result<ServerHandle> {
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent).map_err(|_| "EXEC_SOCKET_DIR_UNAVAILABLE")?;
     }
@@ -97,7 +119,8 @@ pub fn start(socket_path: PathBuf, shell: Arc<shell_exec::Manager>) -> Result<Se
             match listener.accept() {
                 Ok((stream, _)) => {
                     let shell_clone = shell.clone();
-                    thread::spawn(move || handle_client(stream, shell_clone));
+                    let surface_clone = surface.clone();
+                    thread::spawn(move || handle_client(stream, shell_clone, surface_clone));
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(40));
@@ -127,7 +150,12 @@ pub fn try_invoke(socket_path: &Path, method: &str, arguments: &Value) -> Option
         return None;
     }
     let mut stream = UnixStream::connect(socket_path).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(CLIENT_READ_TIMEOUT_SECS)));
+    let read_timeout = if method == "loop_ask_user" {
+        ASK_USER_READ_TIMEOUT_SECS
+    } else {
+        CLIENT_READ_TIMEOUT_SECS
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
     let request = json!({
@@ -161,7 +189,11 @@ pub fn try_invoke(socket_path: &Path, method: &str, arguments: &Value) -> Option
     }
 }
 
-fn handle_client(stream: UnixStream, shell: Arc<shell_exec::Manager>) {
+fn handle_client(
+    stream: UnixStream,
+    shell: Arc<shell_exec::Manager>,
+    surface: Option<Arc<Surface>>,
+) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
@@ -189,10 +221,28 @@ fn handle_client(stream: UnixStream, shell: Arc<shell_exec::Manager>) {
             return;
         }
     };
-    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let arguments = req.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let method = req
+        .get("method")
+        .or_else(|| req.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let arguments = req
+        .get("arguments")
+        .or_else(|| req.get("args"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
 
-    let outcome = dispatch(&shell, method, &arguments);
+    let outcome = if method == "ping" {
+        Ok(json!({
+            "pong": true,
+            "pid": std::process::id(),
+            "full_surface": surface.is_some(),
+        }))
+    } else if let Some(ref full_surface) = surface {
+        full_surface.invoke(method, &arguments)
+    } else {
+        dispatch(&shell, method, &arguments)
+    };
     let _ = write_response(&mut writer, outcome);
 }
 
