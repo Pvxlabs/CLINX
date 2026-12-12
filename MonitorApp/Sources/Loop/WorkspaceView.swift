@@ -792,7 +792,8 @@ struct WorkspacePaneView: View {
             return order.compactMap { byRef[$0] }
         }()
 
-        let hasRuntimeBar = !threadJobs.isEmpty
+        let visiblePanelJobs = threadJobs.filter(\.shouldDisplayInPanel)
+        let hasRuntimeBar = !visiblePanelJobs.isEmpty
         let hasStandaloneBlocker = latest.blocker != nil && !hasRuntimeBar
 
         return ZStack(alignment: .topTrailing) {
@@ -880,6 +881,12 @@ struct WorkspacePaneView: View {
                         onCancel: { job in
                             let target = dispatch.targetForTask(latest)
                             let message = await ManagedJobCancellation.cancel(job, on: target)
+                            await store.refresh()
+                            return message
+                        },
+                        onAnnotateVerdict: { job, verdict in
+                            let target = dispatch.targetForTask(latest)
+                            let message = await ManagedJobVerdictAnnotation.annotate(job, verdict: verdict, on: target)
                             await store.refresh()
                             return message
                         }

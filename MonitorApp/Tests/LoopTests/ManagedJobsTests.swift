@@ -238,4 +238,160 @@ final class ManagedJobsTests: XCTestCase {
         let task = try decoder.decode(ObservedTask.self, from: data)
         XCTAssertTrue(task.jobs.isEmpty)
     }
+
+    // MARK: - Misc/Noise Job Filtering & Experiment Board Models
+
+    func testShortMiscNonExperimentJobsAreHiddenFromPanel() throws {
+        let diagJob = try decodeJob([
+            "job_ref": "job_diag_1",
+            "name": "diagnose_snxx_nvdl",
+            "command": "python diagnose_snxx_nvdl.py",
+            "state": "COMPLETED",
+            "exit_code": 0,
+            "elapsed_seconds": 10,
+            "params": ["adopted": true, "source": "auto_adopt"],
+            "log_tail": "ok\n",
+        ])
+        XCTAssertFalse(diagJob.isExperiment)
+        XCTAssertTrue(diagJob.isNoiseOrShortMiscJob)
+        XCTAssertFalse(diagJob.shouldDisplayInPanel)
+
+        let shortCargo = try decodeJob([
+            "job_ref": "job_build_1",
+            "name": "cargo build --release",
+            "command": "cargo build --release",
+            "state": "COMPLETED",
+            "exit_code": 0,
+            "elapsed_seconds": 45,
+            "log_tail": "Finished release\n",
+        ])
+        XCTAssertTrue(shortCargo.isNoiseOrShortMiscJob)
+        XCTAssertFalse(shortCargo.shouldDisplayInPanel)
+
+        let shortCompletedScript = try decodeJob([
+            "job_ref": "job_quick_1",
+            "name": "sync_snapshot",
+            "state": "COMPLETED",
+            "exit_code": 0,
+            "elapsed_seconds": 8,
+            "log_tail": "done\n",
+        ])
+        XCTAssertTrue(shortCompletedScript.isNoiseOrShortMiscJob)
+        XCTAssertFalse(shortCompletedScript.shouldDisplayInPanel)
+
+        // Long-running non-experiment job remains visible.
+        let longDataPrep = try decodeJob([
+            "job_ref": "job_prep_1",
+            "name": "stage_q1_dataset",
+            "state": "RUNNING",
+            "elapsed_seconds": 120,
+            "progress": ["done": 12, "total": 47],
+            "log_tail": "staging...\n",
+        ])
+        XCTAssertFalse(longDataPrep.isExperiment)
+        XCTAssertFalse(longDataPrep.isNoiseOrShortMiscJob)
+        XCTAssertTrue(longDataPrep.shouldDisplayInPanel)
+
+        // First-class experiment is ALWAYS displayed, even if fast (8s).
+        let fastExp = try decodeJob([
+            "job_ref": "exp_smoke_1",
+            "name": "q1_smoke",
+            "state": "COMPLETED",
+            "exit_code": 0,
+            "elapsed_seconds": 8,
+            "params": ["kind": "experiment", "tag": "smoke"],
+            "log_tail": "best_arm=B0_Control\nnet_bp=+0.42\n",
+        ])
+        XCTAssertTrue(fastExp.isExperiment)
+        XCTAssertFalse(fastExp.isNoiseOrShortMiscJob)
+        XCTAssertTrue(fastExp.shouldDisplayInPanel)
+        XCTAssertEqual(fastExp.logPreviewLines(maxLines: 4), ["best_arm=B0_Control", "net_bp=+0.42"])
+    }
+
+    func testHeroKPIsAndArmLatencyMatrixPivot() throws {
+        let expJob = try decodeJob([
+            "job_ref": "exp_q1_47sym",
+            "name": "q1_47sym_ablation",
+            "state": "COMPLETED",
+            "exit_code": 0,
+            "elapsed_seconds": 64,
+            "params": [
+                "kind": "experiment",
+                "tag": "leadmm-v113",
+                "hypothesis": "Event-driven hotpath eliminates 7ms lag",
+                "git_branch": "main",
+                "git_sha": "5ce00eb1234567",
+            ],
+            "metrics": [
+                "best_arm": "leadmm_v113_stage2_5",
+                "net_bp": 0.48,
+                "net_usd": 14.25,
+                "maker_pct": 96.4,
+                "fills": 1240,
+                "n_symbols": 47,
+                "boot_p05": 0.12,
+            ],
+            "progress": [
+                "done": 47,
+                "total": 47,
+                "lanes": [
+                    [
+                        "id": "arm_0",
+                        "group": "arm",
+                        "label": "B0_Control @2.5ms",
+                        "state": "done",
+                        "done": 47,
+                        "total": 47,
+                        "metrics": ["net_bp": -0.15, "net_usd": -3.10, "fills": 980],
+                    ],
+                    [
+                        "id": "arm_1",
+                        "group": "arm",
+                        "label": "B0_Control @1.2ms",
+                        "state": "done",
+                        "done": 47,
+                        "total": 47,
+                        "metrics": ["net_bp": 0.05, "net_usd": 1.05, "fills": 1010],
+                    ],
+                    [
+                        "id": "arm_2",
+                        "group": "arm",
+                        "label": "leadmm_v113_stage2_5 @1.2ms",
+                        "state": "done",
+                        "done": 47,
+                        "total": 47,
+                        "metrics": ["net_bp": 0.62, "net_usd": 18.40, "fills": 1280],
+                    ],
+                    [
+                        "id": "arm_3",
+                        "group": "arm",
+                        "label": "leadmm_v113_stage2_5 @2.5ms",
+                        "state": "done",
+                        "done": 47,
+                        "total": 47,
+                        "metrics": ["net_bp": 0.48, "net_usd": 14.25, "fills": 1240],
+                    ],
+                ],
+            ],
+            "log_tail": "done\n",
+        ])
+
+        XCTAssertTrue(expJob.isExperiment)
+        XCTAssertTrue(expJob.shouldDisplayInPanel)
+
+        let kpis = expJob.heroKPIs
+        XCTAssertEqual(kpis.map(\.id), ["net_bp", "net_usd", "maker_pct", "fills", "boot_p05", "best_arm"])
+        XCTAssertEqual(kpis[0].value, "+0.48 bp")
+        XCTAssertEqual(kpis[0].polarity, .positive)
+        XCTAssertEqual(kpis[1].value, "+$14.25")
+        XCTAssertEqual(kpis[3].detail, "47 syms")
+        XCTAssertEqual(kpis[5].value, "leadmm_v113_stage2_5")
+
+        let matrix = try XCTUnwrap(expJob.armLatencyMatrix)
+        XCTAssertEqual(matrix.latencies, ["1.2ms", "2.5ms"])
+        XCTAssertEqual(matrix.rows.map(\.armName), ["B0_Control", "leadmm_v113_stage2_5"])
+        XCTAssertFalse(matrix.rows[0].isBest)
+        XCTAssertTrue(matrix.rows[1].isBest)
+        XCTAssertEqual(matrix.rows[1].fills, 1240)
+    }
 }

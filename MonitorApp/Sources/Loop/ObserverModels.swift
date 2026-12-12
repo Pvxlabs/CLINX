@@ -1381,8 +1381,9 @@ extension ManagedJob {
     public var metricRows: [ManagedJobDisplayRow] { Self.rows(from: metrics) }
 
     /// True when this job is a first-class strategy experiment (`loop-exp run`,
-    /// explicit `params.kind == "experiment"`, or carries experiment telemetry).
+    /// explicit `params.kind == "experiment"`, `exp_` ref, arm lanes, or carries experiment telemetry).
     public var isExperiment: Bool {
+        if jobRef.lowercased().hasPrefix("exp_") { return true }
         if let kind = paramsObject?["kind"]?.stringValue?.lowercased(), kind == "experiment" {
             return true
         }
@@ -1390,7 +1391,431 @@ extension ManagedJob {
         if !baselineDeltas.isEmpty || !equityCurve.isEmpty || !anomalies.isEmpty || advisoryGate != nil {
             return true
         }
+        if progressLanes.contains(where: { $0.group == "arm" }) {
+            return true
+        }
         return false
+    }
+
+    /// True when a non-experiment job is a short-lived or miscellaneous utility/build/diagnostic
+    /// task (e.g., 10s `diagnose_snxx_nvdl`, `cargo build`, auto-adopted short scripts) that
+    /// should stay hidden from the primary conversation top bar.
+    public var isNoiseOrShortMiscJob: Bool {
+        if isExperiment { return false }
+
+        let loweredName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let loweredCmd = (command ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let miscNamePrefixes = [
+            "diagnose_", "diag_", "debug_", "check_", "verify_", "inspect_", "probe_",
+            "cargo", "rustc", "swift", "git", "pytest", "tmp_", "test_",
+            "ls", "cat", "grep", "rg", "jq", "sed", "awk", "cp", "mv", "rm",
+            "rsync", "scp", "ssh", "tar", "zstd", "gzip", "curl", "wget", "pip", "npm", "brew",
+        ]
+        let isMiscByName = miscNamePrefixes.contains { prefix in
+            loweredName == prefix || loweredName.hasPrefix(prefix) || loweredName.hasPrefix("\(prefix) ")
+        }
+        let isMiscByCmd = loweredCmd.contains("cargo build")
+            || loweredCmd.contains("cargo test")
+            || loweredCmd.contains("cargo check")
+            || loweredCmd.contains("swift test")
+            || loweredCmd.contains("swift build")
+            || loweredCmd.contains("diagnose_")
+
+        let isAutoAdopted: Bool = {
+            if case .bool(true)? = paramsObject?["adopted"] { return true }
+            if let src = paramsObject?["source"]?.stringValue?.lowercased(), src == "auto_adopt" {
+                return true
+            }
+            return false
+        }()
+
+        let hasRichTelemetry = !metricRows.isEmpty || !progressLanes.isEmpty
+        let elapsed = elapsedSeconds ?? 0
+
+        if isTerminal {
+            if isMiscByName || isMiscByCmd { return true }
+            if elapsed < 30 && !hasRichTelemetry { return true }
+            if isAutoAdopted && !hasRichTelemetry && elapsed < 120 { return true }
+            return false
+        }
+
+        // Active non-experiment job: hide trivial short utilities until they run >= 30s or report progress.
+        if (isMiscByName || isMiscByCmd) && progressFraction == nil && !hasRichTelemetry && elapsed < 30 {
+            return true
+        }
+        return false
+    }
+
+    /// True when this job warrants surfacing the top runtime / experiment panel.
+    public var shouldDisplayInPanel: Bool {
+        if isExperiment { return true }
+        return !isNoiseOrShortMiscJob
+    }
+
+    /// Concise 1-line command summary for un-instrumented experiments (strips PATH / env boilerplate).
+    public var compactCommandSummary: String? {
+        guard let raw = command?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let cleaned = raw
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.count <= 110 { return cleaned }
+        return String(cleaned.prefix(107)) + "…"
+    }
+
+    /// Last `maxLines` non-empty trimmed lines of `logTail` for un-instrumented fallback cards.
+    public func logPreviewLines(maxLines: Int = 4) -> [String] {
+        guard maxLines > 0 else { return [] }
+        let lines = logTail
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return [] }
+        return Array(lines.suffix(maxLines))
+    }
+
+    /// High-contrast Hero KPI cards for the Experiment Board (up to 6 cards).
+    public var heroKPIs: [ManagedJobHeroKPI] {
+        guard let obj = metricsObject, !obj.isEmpty else { return [] }
+
+        func lookupNumber(_ keys: [String]) -> Double? {
+            for key in keys {
+                if let v = obj[key]?.doubleValue, v.isFinite { return v }
+                if let s = obj[key]?.stringValue, let v = Self.parseNumericMetric(s) { return v }
+            }
+            // Fallback to nested latency buckets (prefer 2.5ms, then 1.2ms, then first sorted).
+            let preferredBuckets = ["2.5ms", "1.2ms", "5.0ms"]
+            let nestedKeys = preferredBuckets.filter { obj[$0] != nil } + obj.keys.sorted()
+            for bucket in nestedKeys {
+                guard case .object(let sub)? = obj[bucket] else { continue }
+                for key in keys {
+                    if let v = sub[key]?.doubleValue, v.isFinite { return v }
+                    if let s = sub[key]?.stringValue, let v = Self.parseNumericMetric(s) { return v }
+                }
+            }
+            return nil
+        }
+
+        func lookupString(_ keys: [String]) -> String? {
+            for key in keys {
+                if let s = obj[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                    return s
+                }
+            }
+            return nil
+        }
+
+        var cards: [ManagedJobHeroKPI] = []
+
+        if let netBp = lookupNumber(["net_bp", "mean_net_bp", "pnl_bp"]) {
+            cards.append(ManagedJobHeroKPI(
+                id: "net_bp",
+                label: "NET BP",
+                value: String(format: "%+.2f bp", netBp),
+                detail: nil,
+                polarity: netBp > 0 ? .positive : (netBp < 0 ? .negative : .neutral)
+            ))
+        }
+
+        if let netUsd = lookupNumber(["net_usd", "pnl_usd", "total_pnl_usd", "mean_net_usd"]) {
+            let formatted = netUsd >= 0
+                ? String(format: "+$%.2f", netUsd)
+                : String(format: "-$%.2f", abs(netUsd))
+            cards.append(ManagedJobHeroKPI(
+                id: "net_usd",
+                label: "NET USD",
+                value: formatted,
+                detail: nil,
+                polarity: netUsd > 0 ? .positive : (netUsd < 0 ? .negative : .neutral)
+            ))
+        }
+
+        if let makerPct = lookupNumber(["maker_pct", "maker_fill_pct"]) {
+            let pct = makerPct <= 1.0 && makerPct >= 0.0 ? makerPct * 100.0 : makerPct
+            cards.append(ManagedJobHeroKPI(
+                id: "maker_pct",
+                label: "MAKER %",
+                value: String(format: "%.1f%%", pct),
+                detail: nil,
+                polarity: pct >= 85.0 ? .positive : .neutral
+            ))
+        }
+
+        if let fills = lookupNumber(["fills", "total_fills", "n_fills"]) {
+            let intVal = Int64(fills.rounded())
+            cards.append(ManagedJobHeroKPI(
+                id: "fills",
+                label: "FILLS",
+                value: Self.formatGroupedInt(intVal),
+                detail: lookupNumber(["n_symbols"]).map { "\(Int($0.rounded())) syms" },
+                polarity: .neutral
+            ))
+        }
+
+        if let bootP05 = lookupNumber(["boot_p05", "boot_p5"]) {
+            cards.append(ManagedJobHeroKPI(
+                id: "boot_p05",
+                label: "BOOT P05",
+                value: String(format: "%+.2f bp", bootP05),
+                detail: nil,
+                polarity: bootP05 > 0 ? .positive : .negative
+            ))
+        } else if let maxDd = lookupNumber(["max_dd", "max_drawdown", "max_dd_usd"]) {
+            let formatted = maxDd < 0
+                ? String(format: "-$%.2f", abs(maxDd))
+                : String(format: "$%.2f", maxDd)
+            let stopsDetail = lookupNumber(["stops", "stop_count"]).map { "\(Int($0.rounded())) stops" }
+            cards.append(ManagedJobHeroKPI(
+                id: "max_dd",
+                label: "MAX DD",
+                value: formatted,
+                detail: stopsDetail,
+                polarity: abs(maxDd) > 0 ? .negative : .neutral
+            ))
+        } else if let stops = lookupNumber(["stops", "stop_count"]) {
+            let count = Int(stops.rounded())
+            cards.append(ManagedJobHeroKPI(
+                id: "stops",
+                label: "STOPS",
+                value: "\(count)",
+                detail: nil,
+                polarity: count == 0 ? .positive : .negative
+            ))
+        }
+
+        if let bestArm = lookupString(["best_arm", "winner", "champion"]) {
+            cards.append(ManagedJobHeroKPI(
+                id: "best_arm",
+                label: "BEST ARM",
+                value: bestArm,
+                detail: nil,
+                polarity: .positive
+            ))
+        } else if let sharpe = lookupNumber(["sharpe"]) {
+            cards.append(ManagedJobHeroKPI(
+                id: "sharpe",
+                label: "SHARPE",
+                value: String(format: "%.2f", sharpe),
+                detail: nil,
+                polarity: sharpe > 0 ? .positive : (sharpe < 0 ? .negative : .neutral)
+            ))
+        } else if let inflight = lookupNumber(["inflight_pct"]) {
+            cards.append(ManagedJobHeroKPI(
+                id: "inflight_pct",
+                label: "INFLIGHT",
+                value: String(format: "%.1f%%", inflight),
+                detail: nil,
+                polarity: inflight >= 10.0 ? .negative : .positive
+            ))
+        }
+
+        if !cards.isEmpty {
+            return Array(cards.prefix(6))
+        }
+
+        // Generic scalar fallback for non-HFT experiments.
+        return scalarMetricRows.prefix(6).map { row in
+            let polarity: ManagedJobKPIPolarity = {
+                let k = row.key.lowercased()
+                guard k.contains("pnl") || k.contains("bp") || k.contains("usd")
+                        || k.contains("return") || k.contains("sharpe") else {
+                    return .neutral
+                }
+                if let n = Self.parseNumericMetric(row.value) {
+                    if n > 0 { return .positive }
+                    if n < 0 { return .negative }
+                }
+                return .neutral
+            }()
+            return ManagedJobHeroKPI(
+                id: row.key,
+                label: row.key.replacingOccurrences(of: "_", with: " ").uppercased(),
+                value: row.value,
+                detail: nil,
+                polarity: polarity
+            )
+        }
+    }
+
+    /// Pivots `progressLanes` whose labels carry `@<lat>ms` (e.g. `"B0_Control @1.2ms"`,
+    /// `"leadmm_v113_stage2_5 @2.5ms"`) into an Arm × Latency matrix table.
+    public var armLatencyMatrix: ManagedJobArmMatrix? {
+        let lanes = progressLanes
+        guard !lanes.isEmpty else { return nil }
+
+        var latencySet = Set<String>()
+        var armOrder: [String] = []
+        var cellsByArm: [String: [String: ManagedJobLane]] = [:]
+        var fallbackLaneByArm: [String: ManagedJobLane] = [:]
+
+        for lane in lanes {
+            if let (armName, latency) = Self.splitArmLatencyLabel(lane.label) {
+                latencySet.insert(latency)
+                if cellsByArm[armName] == nil {
+                    armOrder.append(armName)
+                    cellsByArm[armName] = [:]
+                }
+                cellsByArm[armName]?[latency] = lane
+            } else if lane.group == "arm" {
+                let armName = lane.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !armName.isEmpty {
+                    if cellsByArm[armName] == nil {
+                        armOrder.append(armName)
+                        cellsByArm[armName] = [:]
+                    }
+                    fallbackLaneByArm[armName] = lane
+                }
+            }
+        }
+
+        guard !latencySet.isEmpty, !armOrder.isEmpty else { return nil }
+
+        let sortedLatencies = latencySet.sorted { lhs, rhs in
+            let lNum = Self.parseLatencyMs(lhs) ?? Double.greatestFiniteMagnitude
+            let rNum = Self.parseLatencyMs(rhs) ?? Double.greatestFiniteMagnitude
+            if lNum != rNum { return lNum < rNum }
+            return lhs < rhs
+        }
+
+        let explicitBestArm = metricsObject?["best_arm"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? metricsObject?["winner"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var draftRows: [ManagedJobArmMatrixRow] = armOrder.map { armName in
+            let cells = cellsByArm[armName] ?? [:]
+            let allLanes = Array(cells.values) + (fallbackLaneByArm[armName].map { [$0] } ?? [])
+
+            let rowState: ManagedJobLaneState = {
+                if allLanes.contains(where: \.state.isRunning) { return .running }
+                if allLanes.contains(where: { $0.state == .failed }) { return .failed }
+                if !allLanes.isEmpty && allLanes.allSatisfy(\.state.isDone) { return .done }
+                if allLanes.contains(where: \.state.isQueued) { return .queued }
+                return .idle
+            }()
+
+            let liveLane = fallbackLaneByArm[armName]
+            let progressFraction: Double? = {
+                if let f = liveLane?.fraction { return f }
+                let fractions = cells.values.compactMap(\.fraction)
+                if !fractions.isEmpty {
+                    return fractions.reduce(0, +) / Double(fractions.count)
+                }
+                let doneCount = cells.values.filter(\.state.isDone).count
+                return sortedLatencies.isEmpty ? nil : Double(doneCount) / Double(sortedLatencies.count)
+            }()
+
+            let progressText: String? = {
+                if let text = liveLane?.progressText { return text }
+                if rowState.isRunning {
+                    let doneCount = cells.values.filter(\.state.isDone).count
+                    return "\(doneCount)/\(sortedLatencies.count)"
+                }
+                return nil
+            }()
+
+            let primaryCell = cells["2.5ms"]
+                ?? sortedLatencies.compactMap({ cells[$0] }).first
+            let primaryNetBp = primaryCell.flatMap { Self.laneMetricDouble($0, keys: ["net_bp", "pnl_bp"]) }
+            let primaryNetUsd = primaryCell.flatMap { Self.laneMetricDouble($0, keys: ["net_usd", "pnl_usd"]) }
+            let fills = primaryCell.flatMap { Self.laneMetricDouble($0, keys: ["fills", "n_fills"]) }.map { Int($0.rounded()) }
+            let gate = primaryCell?.advisoryGate ?? allLanes.compactMap(\.advisoryGate).first
+
+            return ManagedJobArmMatrixRow(
+                armName: armName,
+                state: rowState,
+                progressFraction: progressFraction,
+                progressText: progressText,
+                cellsByLatency: cells,
+                primaryNetBp: primaryNetBp,
+                primaryNetUsd: primaryNetUsd,
+                fills: fills,
+                advisoryGate: gate,
+                isBest: false
+            )
+        }
+
+        // Determine winning arm (explicit metrics.best_arm or highest primaryNetBp among done rows).
+        var bestArmName: String? = nil
+        if let explicit = explicitBestArm, !explicit.isEmpty,
+           draftRows.contains(where: { $0.armName == explicit }) {
+            bestArmName = explicit
+        } else if draftRows.count >= 2 {
+            bestArmName = draftRows
+                .filter { $0.state.isDone && $0.primaryNetBp != nil }
+                .max(by: { ($0.primaryNetBp ?? -.infinity) < ($1.primaryNetBp ?? -.infinity) })?
+                .armName
+        }
+
+        if let bestArmName {
+            draftRows = draftRows.map { row in
+                ManagedJobArmMatrixRow(
+                    armName: row.armName,
+                    state: row.state,
+                    progressFraction: row.progressFraction,
+                    progressText: row.progressText,
+                    cellsByLatency: row.cellsByLatency,
+                    primaryNetBp: row.primaryNetBp,
+                    primaryNetUsd: row.primaryNetUsd,
+                    fills: row.fills,
+                    advisoryGate: row.advisoryGate,
+                    isBest: row.armName == bestArmName
+                )
+            }
+        }
+
+        return ManagedJobArmMatrix(latencies: sortedLatencies, rows: draftRows)
+    }
+
+    public static func splitArmLatencyLabel(_ label: String) -> (arm: String, latency: String)? {
+        guard let atRange = label.range(of: "@", options: .backwards) else { return nil }
+        let arm = label[..<atRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let latency = label[atRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !arm.isEmpty, !latency.isEmpty, parseLatencyMs(latency) != nil else { return nil }
+        return (arm, latency)
+    }
+
+    public static func parseLatencyMs(_ raw: String) -> Double? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasSuffix("ms") {
+            return Double(lower.dropLast(2).trimmingCharacters(in: .whitespaces))
+        }
+        if lower.hasSuffix("us") {
+            return Double(lower.dropLast(2).trimmingCharacters(in: .whitespaces)).map { $0 / 1000.0 }
+        }
+        if lower.hasSuffix("s") {
+            return Double(lower.dropLast(1).trimmingCharacters(in: .whitespaces)).map { $0 * 1000.0 }
+        }
+        return nil
+    }
+
+    public static func parseNumericMetric(_ raw: String) -> Double? {
+        let cleaned = raw
+            .replacingOccurrences(of: "bp", with: "")
+            .replacingOccurrences(of: "%", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(cleaned), v.isFinite else { return nil }
+        return v
+    }
+
+    public static func laneMetricDouble(_ lane: ManagedJobLane, keys: [String]) -> Double? {
+        for key in keys {
+            if let row = lane.metrics.first(where: { $0.key.lowercased() == key }),
+               let v = parseNumericMetric(row.value) {
+                return v
+            }
+        }
+        return nil
+    }
+
+    private static func formatGroupedInt(_ value: Int64) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     /// Clean scalar KPI metric rows for the Experiment Card grid, flattening
@@ -1629,6 +2054,47 @@ extension ManagedJob {
         if case .object(let object)? = params { return object }
         return nil
     }
+}
+
+public enum ManagedJobKPIPolarity: String, Sendable, Equatable {
+    case positive
+    case negative
+    case neutral
+}
+
+public struct ManagedJobHeroKPI: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let value: String
+    public let detail: String?
+    public let polarity: ManagedJobKPIPolarity
+
+    public init(id: String, label: String, value: String, detail: String? = nil, polarity: ManagedJobKPIPolarity = .neutral) {
+        self.id = id
+        self.label = label
+        self.value = value
+        self.detail = detail
+        self.polarity = polarity
+    }
+}
+
+public struct ManagedJobArmMatrixRow: Sendable, Equatable, Identifiable {
+    public var id: String { armName }
+    public let armName: String
+    public let state: ManagedJobLaneState
+    public let progressFraction: Double?
+    public let progressText: String?
+    public let cellsByLatency: [String: ManagedJobLane]
+    public let primaryNetBp: Double?
+    public let primaryNetUsd: Double?
+    public let fills: Int?
+    public let advisoryGate: ManagedJobAdvisoryGate?
+    public let isBest: Bool
+}
+
+public struct ManagedJobArmMatrix: Sendable, Equatable {
+    public let latencies: [String]
+    public let rows: [ManagedJobArmMatrixRow]
 }
 
 public struct ManagedJobAnomaly: Sendable, Equatable, Identifiable {
