@@ -1228,13 +1228,13 @@ fn strip_node_arg(arguments: &Value) -> Value {
 
 fn stamp_node(mut value: Value, node_id: &str) -> Value {
     if let Some(obj) = value.as_object_mut() {
-        obj.entry("node").or_insert_with(|| json!(node_id));
+        obj.insert("node".into(), json!(node_id));
         if let Some(items) = obj.get_mut("items").and_then(Value::as_array_mut) {
             for item in items {
                 if let Some(item_obj) = item.as_object_mut()
                     && item_obj.contains_key("task_ref")
                 {
-                    item_obj.entry("node").or_insert_with(|| json!(node_id));
+                    item_obj.insert("node".into(), json!(node_id));
                 }
             }
         }
