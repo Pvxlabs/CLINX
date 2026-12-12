@@ -53,6 +53,11 @@
             "type": "string",
             "maxLength": 64,
             "description": "Optional Memory Capsule id ('auto' default for JEV matching/auto-incubation, 'none' for bare mode without capsule memory, or an explicit capsule slug such as 'strategy-dev', 'loop-dev', 'infra-ops')."
+          },
+          "read_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "Enforce kernel read-only audit isolation: exports LOOP_READONLY=1 into the tmux pane and disables native mutating file tools (such as pi --exclude-tools write,edit)."
           }
         },
         "required": ["prompt"],

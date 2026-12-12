@@ -583,6 +583,28 @@ pub fn build_resume_argv(
     argv
 }
 
+/// Prompt marker injected when `read_only: true` is requested on submission.
+pub const READONLY_MARKER: &str = "[LOOP_READONLY]";
+
+/// True when a task's prompt or title carries an explicit read-only audit marker.
+pub fn task_has_readonly_marker(task: &TaskRow) -> bool {
+    task.prompt.contains(READONLY_MARKER)
+        || task.prompt.contains("[Independent Read-Only Critic Audit")
+        || task.title.starts_with("[Critic Audit ")
+        || task.title.starts_with("[ReadOnly]")
+}
+
+/// True when a task must run under kernel-enforced read-only audit isolation
+/// (either via explicit marker or because it is a Campaign `critic` round).
+pub fn is_read_only_task(store: Option<&Store>, task: &TaskRow) -> bool {
+    if task_has_readonly_marker(task) {
+        return true;
+    }
+    store
+        .and_then(|s| s.get_campaign_round_by_task(&task.task_ref).ok().flatten())
+        .is_some_and(|round| round.role == model::CAMPAIGN_ROLE_CRITIC)
+}
+
 /// Interactive `pi` argv.
 ///
 /// `--approve` pre-trusts the workspace for this run; `--session-dir` keeps
@@ -594,6 +616,16 @@ pub fn build_pi_argv(
     config: &EngineConfig,
     model: Option<&str>,
     session_id: &str,
+) -> Vec<String> {
+    build_pi_argv_with_options(config, model, session_id, false)
+}
+
+/// Interactive `pi` argv with optional read-only tool exclusion.
+pub fn build_pi_argv_with_options(
+    config: &EngineConfig,
+    model: Option<&str>,
+    session_id: &str,
+    read_only: bool,
 ) -> Vec<String> {
     let mut argv = vec![config.pi_bin.clone()];
     argv.push("--approve".into());
@@ -608,6 +640,10 @@ pub fn build_pi_argv(
     if let Some(effort) = clean_effort {
         argv.push("--thinking".into());
         argv.push(effort.to_owned());
+    }
+    if read_only {
+        argv.push("--exclude-tools".into());
+        argv.push("write,edit".into());
     }
     argv.push("--session-dir".into());
     argv.push(config.pi_session_dir.to_string_lossy().into_owned());
@@ -707,6 +743,7 @@ fn pane_env(
     task: &TaskRow,
     session: &str,
     execution_ref: &str,
+    read_only: bool,
 ) -> Vec<(String, String)> {
     let mut env = config.tmux_env_for(&task.provider);
     env.push(("LOOP_TASK_REF".into(), task.task_ref.clone()));
@@ -716,6 +753,17 @@ fn pane_env(
         config.db_path.to_string_lossy().into_owned(),
     ));
     env.push(("LOOP_TMUX_SESSION".into(), session.to_owned()));
+    if let Some(capsule_id) = task
+        .capsule_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        env.push(("LOOP_CAPSULE_ID".into(), capsule_id.to_owned()));
+    }
+    if read_only {
+        env.push(("LOOP_READONLY".into(), "1".into()));
+    }
     env
 }
 
@@ -816,7 +864,8 @@ fn run_claude(
     effective_prompt: &str,
     session: &str,
 ) -> Result<()> {
-    let env = pane_env(config, task, session, execution_ref);
+    let read_only = is_read_only_task(Some(store), task);
+    let env = pane_env(config, task, session, execution_ref, read_only);
     let parent = if task.continue_session {
         parent_task(store, task)?
     } else {
@@ -828,14 +877,20 @@ fn run_claude(
             .as_ref()
             .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
-    // A follow-up that switches model or reasoning effort cannot reuse the
-    // live pane: the running TUI keeps its old flags, so respawn it with
-    // `--resume` plus the new `--model`/`--effort`.
+    // A follow-up that switches model, reasoning effort, or read-only isolation
+    // cannot reuse the live pane: respawn it with the updated flags/env.
     let model_switched = task.continue_session
         && task.model.is_some()
         && task.model != parent.as_ref().and_then(|parent| parent.model.clone());
-    let live_parent =
-        same_parent_session && pane_alive(&config.tmux_bin, session) && !model_switched;
+    let read_only_switched = task.continue_session
+        && read_only
+            != parent
+                .as_ref()
+                .is_some_and(|parent| is_read_only_task(Some(store), parent));
+    let live_parent = same_parent_session
+        && pane_alive(&config.tmux_bin, session)
+        && !model_switched
+        && !read_only_switched;
     let mode = if !task.continue_session {
         ClaudeMode::Fresh
     } else if let Some(session_id) = parent_session.clone() {
@@ -1366,13 +1421,22 @@ fn run_pi(
             .as_ref()
             .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
-    // A follow-up that switches model or thinking level must respawn the TUI
-    // so the new `--model`/`--thinking` take effect.
+    // A follow-up that switches model, thinking level, or read-only isolation
+    // must respawn the TUI so `--model`/`--thinking`/`--exclude-tools` and
+    // `LOOP_READONLY` take effect.
+    let read_only = is_read_only_task(Some(store), task);
     let model_switched = task.continue_session
         && task.model.is_some()
         && task.model != parent.as_ref().and_then(|parent| parent.model.clone());
-    let live_parent =
-        same_parent_session && pane_alive(&config.tmux_bin, session) && !model_switched;
+    let read_only_switched = task.continue_session
+        && read_only
+            != parent
+                .as_ref()
+                .is_some_and(|parent| is_read_only_task(Some(store), parent));
+    let live_parent = same_parent_session
+        && pane_alive(&config.tmux_bin, session)
+        && !model_switched
+        && !read_only_switched;
     let mode = if !task.continue_session {
         PiMode::Fresh { fallback: None }
     } else if live_parent {
@@ -1437,10 +1501,10 @@ fn run_pi(
     let argv = match &mode {
         PiMode::FastPath { .. } => Vec::new(),
         PiMode::Resume { .. } | PiMode::Fresh { .. } => {
-            build_pi_argv(config, task.model.as_deref(), &session_id)
+            build_pi_argv_with_options(config, task.model.as_deref(), &session_id, read_only)
         }
     };
-    let env = pane_env(config, task, session, execution_ref);
+    let env = pane_env(config, task, session, execution_ref, read_only);
     match &mode {
         PiMode::FastPath { .. } => {
             let _ = tmux::set_option(&config.tmux_bin, session, tmux::OPT_TASK_REF, &task.task_ref);
@@ -1822,14 +1886,21 @@ fn run_agy(
             .as_ref()
             .and_then(|parent| parent.tmux_session.as_deref())
             == Some(session);
-    // A follow-up that switches model or reasoning effort must respawn the
-    // provider so the new `--model`/`--effort` take effect; a live pane keeps
-    // its original flags.
+    // A follow-up that switches model, reasoning effort, or read-only isolation
+    // must respawn the provider so updated flags and `LOOP_READONLY` take effect.
+    let read_only = is_read_only_task(Some(store), task);
     let model_switched = task.continue_session
         && task.model.is_some()
         && task.model != parent.as_ref().and_then(|parent| parent.model.clone());
-    let live_parent =
-        same_parent_session && pane_alive(&config.tmux_bin, session) && !model_switched;
+    let read_only_switched = task.continue_session
+        && read_only
+            != parent
+                .as_ref()
+                .is_some_and(|parent| is_read_only_task(Some(store), parent));
+    let live_parent = same_parent_session
+        && pane_alive(&config.tmux_bin, session)
+        && !model_switched
+        && !read_only_switched;
     let mode = if !task.continue_session {
         AgyMode::Fresh { fallback: None }
     } else if live_parent {
@@ -1885,7 +1956,7 @@ fn run_agy(
         AgyMode::FastPath { sink, .. } => sink.clone(),
         _ => agy_hooks::sink_path(&config.agy_hook_root, &task.task_ref)?,
     };
-    let mut env = pane_env(config, task, session, execution_ref);
+    let mut env = pane_env(config, task, session, execution_ref, read_only);
     env.push(("LOOP_HOOK_SINK".into(), sink.to_string_lossy().into_owned()));
     let argv = match &mode {
         AgyMode::FastPath { .. } => Vec::new(),
@@ -3974,5 +4045,53 @@ mod tests {
             "live background descendant must prevent early settlement"
         );
         assert!(watch.no_descendants_since.is_none());
+    }
+
+    #[test]
+    fn pi_argv_read_only_excludes_write_and_edit_tools() {
+        let cfg = config("pi");
+        let normal = build_pi_argv_with_options(&cfg, Some("gemini-4-hydrogen"), "sid-normal", false);
+        assert!(!normal.iter().any(|arg| arg == "--exclude-tools"));
+
+        let ro = build_pi_argv_with_options(&cfg, Some("gemini-4-hydrogen"), "sid-ro", true);
+        let idx = ro
+            .iter()
+            .position(|arg| arg == "--exclude-tools")
+            .expect("expected --exclude-tools flag");
+        assert_eq!(ro.get(idx + 1).map(String::as_str), Some("write,edit"));
+    }
+
+    #[test]
+    fn pane_env_exports_capsule_id_and_readonly_flag() {
+        use crate::engine::store::SubmitRequest;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("engine.sqlite3")).unwrap();
+        let cfg = config("pi");
+
+        let task = store
+            .submit(SubmitRequest {
+                provider: "pi".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "[LOOP_READONLY]\naudit repo".into(),
+                title: Some("Read-only audit".into()),
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: Some("none".into()),
+            })
+            .unwrap();
+
+        assert!(is_read_only_task(Some(&store), &task));
+        let env = pane_env(&cfg, &task, "loop-test", "exe_ro", true);
+        assert!(env.iter().any(|(k, v)| k == "LOOP_CAPSULE_ID" && v == "none"));
+        assert!(env.iter().any(|(k, v)| k == "LOOP_READONLY" && v == "1"));
+
+        let env_rw = pane_env(&cfg, &task, "loop-test", "exe_rw", false);
+        assert!(env_rw.iter().any(|(k, v)| k == "LOOP_CAPSULE_ID" && v == "none"));
+        assert!(!env_rw.iter().any(|(k, _)| k == "LOOP_READONLY"));
     }
 }

@@ -12,7 +12,7 @@ use crate::engine::{
         SupervisorConfig, SupervisorHarness,
         router::{EscalationRequest, RouteRequest},
     },
-    tmux, workspace_memory,
+    tmux, tmux_runner, workspace_memory,
 };
 use serde_json::{Value, json};
 use std::{
@@ -318,6 +318,7 @@ impl Surface {
         let tmux_tag = optional_str(arguments, "tmux_tag")?;
         let continue_session = optional_bool(arguments, "continue_session")?.unwrap_or(false);
         let capsule_id = optional_str(arguments, "capsule_id")?;
+        let read_only = optional_bool(arguments, "read_only")?.unwrap_or(false);
         let mut raw_model = optional_str(arguments, "model")?;
         let mut raw_effort = optional_str(arguments, "effort")?;
         let routing_decision = if is_auto {
@@ -346,10 +347,15 @@ impl Surface {
             .unwrap_or(raw_provider);
         let encoded_model =
             model::encode_model_effort(raw_model.as_deref(), raw_effort.as_deref())?;
+        let stored_prompt = if read_only && !prompt.contains(tmux_runner::READONLY_MARKER) {
+            format!("{}\n{prompt}", tmux_runner::READONLY_MARKER)
+        } else {
+            prompt.to_owned()
+        };
         let task = self.store.submit(SubmitRequest {
             provider,
             workspace: resolution.workspace.clone(),
-            prompt: prompt.to_owned(),
+            prompt: stored_prompt,
             title: optional_str(arguments, "title")?,
             project: explicit_project.or_else(|| Some(resolution.project.clone())),
             model: encoded_model,
@@ -369,8 +375,13 @@ impl Surface {
         let mut attach_ready = false;
         let mut session_reused = false;
         let mut ensure_session = true;
+        let task_read_only = tmux_runner::is_read_only_task(Some(&self.store), &task);
         if let Some(current) = session.clone() {
+            let parent_read_only = parent
+                .as_ref()
+                .is_some_and(|parent| tmux_runner::is_read_only_task(Some(&self.store), parent));
             let reuse_candidate = task.continue_session
+                && task_read_only == parent_read_only
                 && parent
                     .as_ref()
                     .and_then(|parent| parent.tmux_session.as_deref())
@@ -492,6 +503,7 @@ impl Surface {
             "execution_mode": task.execution_mode,
             "capsule_id": task.capsule_id,
             "capsule_name": task.capsule_name,
+            "read_only": task_read_only,
             "continue_session": task.continue_session,
             "session_reused": session_reused,
             "tmux_session": session,
@@ -690,6 +702,7 @@ impl Surface {
             "execution_mode": task.execution_mode,
             "capsule_id": task.capsule_id,
             "capsule_name": task.capsule_name,
+            "read_only": tmux_runner::is_read_only_task(Some(&self.store), &task),
             "continue_session": task.continue_session,
             "tmux_session": task.tmux_session,
             "attach_command": task.tmux_session.as_deref().map(attach_command),
@@ -2051,5 +2064,61 @@ esac
 
         let missing = surface.invoke("loop_cruise_run", &json!({"capsule_id": "unknown-cap"}));
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn submit_read_only_marks_task_and_exposes_flag_in_submit_and_get() {
+        let reg = registry();
+        let submit_schema = reg["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"].as_str() == Some("loop_submit_task"))
+            .unwrap();
+        assert_eq!(
+            submit_schema["inputSchema"]["properties"]["read_only"]["type"].as_str(),
+            Some("boolean")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("ro_mcp.sqlite3")).unwrap());
+        let surface = Surface::new(store.clone());
+
+        let normal = surface
+            .invoke(
+                "loop_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": dir.path().to_string_lossy(),
+                    "prompt": "normal write task",
+                    "execution_mode": "stdio",
+                    "capsule_id": "none"
+                }),
+            )
+            .unwrap();
+        assert_eq!(normal["read_only"], false);
+
+        let ro = surface
+            .invoke(
+                "loop_submit_task",
+                &json!({
+                    "provider": "claude",
+                    "workspace": dir.path().to_string_lossy(),
+                    "prompt": "audit-only verification",
+                    "execution_mode": "stdio",
+                    "capsule_id": "none",
+                    "read_only": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(ro["read_only"], true);
+        let ro_ref = ro["task_ref"].as_str().unwrap();
+        let row = store.get_task(ro_ref).unwrap().unwrap();
+        assert!(tmux_runner::is_read_only_task(Some(&store), &row));
+
+        let fetched = surface
+            .invoke("loop_get_task", &json!({ "task_ref": ro_ref }))
+            .unwrap();
+        assert_eq!(fetched["read_only"], true);
     }
 }
