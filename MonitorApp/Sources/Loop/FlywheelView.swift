@@ -39,7 +39,7 @@ struct FlywheelDashboardView: View {
     @State private var prepThreads = 16
 
     @State private var schedEnabled = false
-    @State private var schedUTCTime = "01:15"
+    @State private var schedUTCTime = "00:35"
     @State private var schedIncludeParquet = true
     @State private var schedIncludeTape = true
     @State private var schedSymbolsText = ""
@@ -826,7 +826,7 @@ struct FlywheelDashboardView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 4) {
-                    TextField("01:15", text: $schedUTCTime)
+                    TextField("00:35", text: $schedUTCTime)
                         .textFieldStyle(.plain)
                         .font(DS.Font.mono(10.5, weight: .semibold))
                         .multilineTextAlignment(.center)
@@ -904,8 +904,8 @@ struct FlywheelDashboardView: View {
 
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                sectionHeader("ONE-CLICK PIPELINE TRIGGER · 6 阶段增量预处理")
-                Text("Stage → Gaps → Parquet → QA → Seal → HFTTAPE")
+                sectionHeader("ONE-CLICK PIPELINE TRIGGER · 7 阶段增量预处理")
+                Text("Stage → Gaps → Parquet → QA → Seal → HFTTAPE → 合并与淘汰")
                     .font(DS.Font.mono(9))
                     .foregroundStyle(DS.Palette.textTertiary)
                 Spacer()
@@ -938,7 +938,7 @@ struct FlywheelDashboardView: View {
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 1))
                 }
 
-                TextField("Dataset ID（留空自动 daily-YYYYMMDD）", text: $prepDatasetIDOverride)
+                TextField("Dataset ID（留空默认 canonical）", text: $prepDatasetIDOverride)
                     .textFieldStyle(.plain)
                     .font(DS.Font.mono(9.5))
                     .padding(.horizontal, 7)
