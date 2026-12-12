@@ -243,6 +243,10 @@ impl ParkedBgWatch {
 const READY_DEADLINE: Duration = Duration::from_secs(30);
 /// The interactive screen must stay stable this long before the prompt paste.
 const READY_STABLE: Duration = Duration::from_millis(500);
+/// Default stability window for `agy` before prompt paste (1500ms) so Ink's
+/// raw-mode stdin listener is attached before the first paste/Enter lands.
+#[allow(dead_code)]
+const AGY_READY_STABLE: Duration = Duration::from_millis(1_500);
 /// Ink only attaches its raw-mode stdin listener after the trust dialog has
 /// rendered; keys sent before that are silently dropped. Wait this long after
 /// the dialog first appears before the first keystroke.
@@ -267,8 +271,8 @@ const READY_MARKERS: [&str; 5] = [
     "← for agents",
 ];
 const TRUST_DIALOG_MARKERS: [&str; 2] = ["Quick safety check", "Yes, I trust this folder"];
-/// `agy` main view. `? for shortcuts` is shared with `claude`; `CTX:` and the
-/// mode banner are agy-specific but kept as independent alternatives.
+/// `agy` main view. Require at least two markers simultaneously so a partial
+/// first-frame paint never triggers prompt injection before stdin is attached.
 const AGY_READY_MARKERS: [&str; 3] = ["? for shortcuts", "CTX:", "Auto mode:"];
 const AGY_TRUST_DIALOG_MARKERS: [&str; 2] = [
     "Do you trust the contents of this project?",
@@ -1867,6 +1871,11 @@ fn run_pi(
 /// `executions.provider_handle`) and `Stop` terminates the turn. The transcript
 /// named by `Stop` is authoritative for the result text; `capture-pane` is only
 /// used when the transcript cannot be read. Missing hooks fail closed.
+enum AgyAttemptOutcome {
+    Finished(Terminal),
+    RetrySessionStartTimeout,
+}
+
 fn run_agy(
     store: &Store,
     config: &EngineConfig,
@@ -1875,6 +1884,81 @@ fn run_agy(
     effective_prompt: &str,
     session: &str,
 ) -> Result<()> {
+    if let Some(hooks_path) = config.agy_hooks_config_path.as_deref()
+        && let Err(reason) = agy_hooks::verify_hooks_config(hooks_path)
+    {
+        store.append_event(
+            &task.task_ref,
+            Some(execution_ref),
+            "provider.error",
+            "exact",
+            None,
+            &json!({
+                "source": "hook",
+                "error_code": "AGY_HOOK_NOT_CONFIGURED",
+                "hooks_config_path": hooks_path,
+                "reason": reason,
+            }),
+        )?;
+        return finish_terminal(
+            store,
+            task,
+            execution_ref,
+            Terminal::Failed {
+                code: "AGY_HOOK_NOT_CONFIGURED".into(),
+                message: format!("agy hooks not configured: {reason}"),
+            },
+        );
+    }
+
+    let mut current_exec_ref = execution_ref.to_owned();
+    let mut attempt = store
+        .latest_execution(&task.task_ref)?
+        .map(|exec| exec.attempt)
+        .unwrap_or(1);
+    loop {
+        match run_agy_attempt(
+            store,
+            config,
+            task,
+            &current_exec_ref,
+            effective_prompt,
+            session,
+            attempt,
+        )? {
+            AgyAttemptOutcome::Finished(terminal) => {
+                let _ = tmux::set_option(
+                    &config.tmux_bin,
+                    session,
+                    tmux::OPT_FINISHED_AT,
+                    &model::now(),
+                );
+                return finish_terminal(store, task, &current_exec_ref, terminal);
+            }
+            AgyAttemptOutcome::RetrySessionStartTimeout => {
+                let _ = tmux::kill_pane(&config.tmux_bin, session);
+                let next_exec_ref = model::new_execution_ref()?;
+                attempt = store.begin_retry_execution(
+                    &task.task_ref,
+                    &current_exec_ref,
+                    &next_exec_ref,
+                    "AGY_SESSION_START_TIMEOUT",
+                )?;
+                current_exec_ref = next_exec_ref;
+            }
+        }
+    }
+}
+
+fn run_agy_attempt(
+    store: &Store,
+    config: &EngineConfig,
+    task: &TaskRow,
+    execution_ref: &str,
+    effective_prompt: &str,
+    session: &str,
+    attempt: i64,
+) -> Result<AgyAttemptOutcome> {
     let parent = if task.continue_session {
         parent_task(store, task)?
     } else {
@@ -2090,12 +2174,15 @@ fn run_agy(
     let mut last_streamed_text: Option<String> = None;
     let mut transcript_path: Option<std::path::PathBuf> = None;
     let mut transcript_len = 0u64;
+    let ready_stable = Duration::from_millis(config.agy_ready_stable_ms);
+    let submit_retry_delays = config.agy_submit_retry_delays_ms.map(Duration::from_millis);
     let mut injected = false;
+    let mut injected_at: Option<Instant> = None;
+    let mut submit_retries: usize = 0;
     let mut trust = TrustAcceptance::default();
     let mut ready_since: Option<Instant> = None;
     let started = Instant::now();
     let ready_deadline = started + READY_DEADLINE;
-    let hook_deadline = started + Duration::from_secs(config.agy_hook_grace_s);
     let mut last_activity = Instant::now();
     let mut cancel_sent = false;
     let mut cancel_deadline: Option<Instant> = None;
@@ -2351,7 +2438,7 @@ fn run_agy(
                     trust.clear_dialog();
                     let now = Instant::now();
                     let stable =
-                        ready_since.is_some_and(|since| now.duration_since(since) >= READY_STABLE);
+                        ready_since.is_some_and(|since| now.duration_since(since) >= ready_stable);
                     if stable {
                         if let Err(error) = tmux::inject_prompt(
                             &config.tmux_bin,
@@ -2364,9 +2451,11 @@ fn run_agy(
                                 message: error,
                             };
                         }
+                        let now_injected = Instant::now();
                         injected = true;
+                        injected_at = Some(now_injected);
                         ready_since = None;
-                        last_activity = Instant::now();
+                        last_activity = now_injected;
                         let _ = store.touch(&task.task_ref);
                         store.append_event(
                             &task.task_ref,
@@ -2394,34 +2483,72 @@ fn run_agy(
             continue;
         }
 
-        if !fast_path && session_start.is_none() && Instant::now() >= hook_deadline {
-            let tail =
-                tmux::capture_tail(&config.tmux_bin, session, PANE_TAIL_LINES, PANE_TAIL_BYTES);
-            store.append_event(
-                &task.task_ref,
-                Some(execution_ref),
-                "provider.error",
-                "exact",
-                None,
-                &json!({
-                    "source": "hook",
-                    "error_code": "AGY_HOOK_UNAVAILABLE",
-                    "grace_s": config.agy_hook_grace_s,
-                    "pane_tail": tail,
-                }),
-            )?;
-            let mut message = format!(
-                "agy SessionStart hook missing after {}s",
-                config.agy_hook_grace_s
-            );
-            if !tail.is_empty() {
-                message.push('\n');
-                message.push_str(&tail);
+        if !fast_path && session_start.is_none() {
+            let elapsed = injected_at.map(|since| since.elapsed()).unwrap_or_default();
+            if submit_retries < submit_retry_delays.len()
+                && elapsed >= submit_retry_delays[submit_retries]
+            {
+                let screen =
+                    tmux::capture_lines(&config.tmux_bin, session, 60).unwrap_or_default();
+                if is_agy_idle_banner(&screen) {
+                    let _ = tmux::send_key(&config.tmux_bin, session, "Enter");
+                    submit_retries += 1;
+                    store.append_event(
+                        &task.task_ref,
+                        Some(execution_ref),
+                        "provider.tmux.prompt_submit_retry",
+                        "exact",
+                        None,
+                        &json!({
+                            "source": "tmux",
+                            "provider": "agy",
+                            "retry": submit_retries,
+                            "elapsed_ms": elapsed.as_millis() as u64,
+                            "tmux_session": session,
+                        }),
+                    )?;
+                } else {
+                    submit_retries = submit_retry_delays.len();
+                }
             }
-            break Terminal::Failed {
-                code: "AGY_HOOK_UNAVAILABLE".into(),
-                message,
-            };
+            if elapsed >= Duration::from_secs(config.agy_hook_grace_s) {
+                let tail = tmux::capture_tail(
+                    &config.tmux_bin,
+                    session,
+                    PANE_TAIL_LINES,
+                    PANE_TAIL_BYTES,
+                );
+                store.append_event(
+                    &task.task_ref,
+                    Some(execution_ref),
+                    "provider.error",
+                    "exact",
+                    None,
+                    &json!({
+                        "source": "hook",
+                        "error_code": "AGY_SESSION_START_TIMEOUT",
+                        "grace_s": config.agy_hook_grace_s,
+                        "attempt": attempt,
+                        "submit_retries": submit_retries,
+                        "pane_tail": tail,
+                    }),
+                )?;
+                if attempt == 1 {
+                    return Ok(AgyAttemptOutcome::RetrySessionStartTimeout);
+                }
+                let mut message = format!(
+                    "agy SessionStart hook missing after {}s (attempt {attempt})",
+                    config.agy_hook_grace_s
+                );
+                if !tail.is_empty() {
+                    message.push('\n');
+                    message.push_str(&tail);
+                }
+                break Terminal::Failed {
+                    code: "AGY_SESSION_START_TIMEOUT".into(),
+                    message,
+                };
+            }
         }
 
         // Track native `agy` `ask_user` tool calls and cross-CLI `loop_ask_user`
@@ -2494,13 +2621,7 @@ fn run_agy(
         std::thread::sleep(POLL);
     };
 
-    let _ = tmux::set_option(
-        &config.tmux_bin,
-        session,
-        tmux::OPT_FINISHED_AT,
-        &model::now(),
-    );
-    finish_terminal(store, task, execution_ref, terminal)
+    Ok(AgyAttemptOutcome::Finished(terminal))
 }
 
 fn reattach_claude(
@@ -3497,13 +3618,18 @@ fn classify_agy_screen(screen: &str) -> Screen {
             highlight_on_yes: trust_highlight_on_yes(screen),
         };
     }
-    if AGY_READY_MARKERS
+    let ready_hits = AGY_READY_MARKERS
         .iter()
-        .any(|marker| screen.contains(marker))
-    {
+        .filter(|marker| screen.contains(**marker))
+        .count();
+    if ready_hits >= 2 {
         return Screen::Ready;
     }
     Screen::Waiting
+}
+
+fn is_agy_idle_banner(screen: &str) -> bool {
+    matches!(classify_agy_screen(screen), Screen::Ready)
 }
 
 /// Classify a `capture-pane -p` snapshot. Trust detection is checked first so
@@ -3766,6 +3892,16 @@ mod tests {
         ));
         let ready = "> Auto mode: edits & safe commands auto-approved\n? for shortcuts\nCTX: 1%";
         assert!(matches!(classify_agy_screen(ready), Screen::Ready));
+        assert!(is_agy_idle_banner(ready));
+        let two_markers = "? for shortcuts\nCTX: 1%";
+        assert!(matches!(classify_agy_screen(two_markers), Screen::Ready));
+        // A single marker on a partial first-frame paint must not trigger ready.
+        assert!(matches!(
+            classify_agy_screen("? for shortcuts"),
+            Screen::Waiting
+        ));
+        assert!(matches!(classify_agy_screen("CTX: 1%"), Screen::Waiting));
+        assert!(matches!(classify_agy_screen("Auto mode:"), Screen::Waiting));
         assert!(matches!(classify_agy_screen("starting"), Screen::Waiting));
     }
 

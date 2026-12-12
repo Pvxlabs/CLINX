@@ -426,6 +426,8 @@ pub(crate) fn event_label(kind: &str) -> String {
         "provider.tmux.resume" => "Provider session resumed",
         "provider.resume.fallback" => "Fresh session with upstream context",
         "provider.tmux.prompt_injected" => "Prompt injected",
+        "provider.tmux.prompt_submit_retry" => "Retrying prompt submit",
+        "provider.tmux.start_retry" => "Retrying provider startup",
         "provider.tmux.input_injected" => "Input injected",
         "provider.engine.waiting_input" => "Waiting for input",
         "provider.engine.input_received" => "Input received",
@@ -924,6 +926,38 @@ fn activity_item_opts(
         "provider.tmux.prompt_injected" => (
             "feedback",
             detail_line("prompt injected", &payload, &["tmux_session", "bytes"]),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
+        "provider.tmux.prompt_submit_retry" => (
+            "feedback",
+            detail_line(
+                "retrying prompt submit",
+                &payload,
+                &["retry", "elapsed_ms"],
+            ),
+            ItemMeta {
+                role: "system",
+                item_type: "status",
+                tool_name: None,
+                tool_use_id: None,
+                is_error: false,
+                ephemeral: true,
+            },
+        ),
+        "provider.tmux.start_retry" => (
+            "feedback",
+            detail_line(
+                "retrying provider startup",
+                &payload,
+                &["attempt", "error_code"],
+            ),
             ItemMeta {
                 role: "system",
                 item_type: "status",

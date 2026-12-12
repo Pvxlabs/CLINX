@@ -103,7 +103,10 @@ case "$cmd" in
       prev="$a"
     done
     case "$MODE" in
-      agy|agy-nohook|agy-cancel|agy-screen)
+      agy|agy-nohook|agy-cancel|agy-screen|agy-submit-retry|agy-retry-once)
+        respawn_cnt=$(( $(cat "$dir/respawn_count" 2>/dev/null || echo 0) + 1 ))
+        printf '%s' "$respawn_cnt" > "$dir/respawn_count"
+        rm -f "$dir/enter_count"
         printf 'pid=4242\ndead=0\nstatus=\nsignal=\ncommand=agy.real\nattached=0\n' > "$dir/pane"
         cat > "$dir/screen" <<'AGYREADY'
 > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
@@ -115,9 +118,13 @@ AGYREADY
         tr="$dir/agy-transcript.jsonl"
         printf '%s\n' '{"type":"USER_INPUT","content":"do the thing"}' > "$tr"
         printf '%s\n' '{"type":"PLANNER_RESPONSE","content":"AGY_HOOK_OK"}' >> "$tr"
-        if [ -n "$hook" ] && [ "$MODE" != "agy-nohook" ]; then
+        printf '%s\n%s\n%s\n' "$hook" "$ws" "$tr" > "$dir/hook_meta"
+        emit_now=1
+        if [ "$MODE" = "agy-nohook" ] || [ "$MODE" = "agy-submit-retry" ]; then emit_now=0; fi
+        if [ "$MODE" = "agy-retry-once" ] && [ "$respawn_cnt" -lt 2 ]; then emit_now=0; fi
+        if [ -n "$hook" ] && [ "$emit_now" = 1 ]; then
           printf '%s\n' "{\"hookEventName\":\"SessionStart\",\"conversationId\":\"conv-fixture\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$tr\",\"modelName\":\"fixture\"}" >> "$hook"
-          if [ "$MODE" = "agy" ] || [ "$MODE" = "agy-screen" ]; then
+          if [ "$MODE" = "agy" ] || [ "$MODE" = "agy-screen" ] || [ "$MODE" = "agy-retry-once" ]; then
             stop_transcript="$tr"
             [ "$MODE" = "agy-screen" ] && stop_transcript="$dir/missing-transcript.jsonl"
             ( sleep 1; printf '%s\n' "{\"hookEventName\":\"Stop\",\"conversationId\":\"conv-fixture\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$stop_transcript\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"error\":\"\"}" >> "$hook" ) >/dev/null 2>&1 </dev/null &
@@ -229,6 +236,20 @@ READY
     key=""
     for a in "$@"; do key="$a"; done
     printf '%s\n' "$key" >> "$dir/keys"
+    if [ "$MODE" = "agy-submit-retry" ] && [ "$key" = "Enter" ] && [ -f "$dir/hook_meta" ]; then
+      ec=$(( $(cat "$dir/enter_count" 2>/dev/null || echo 0) + 1 ))
+      printf '%s' "$ec" > "$dir/enter_count"
+      # First Enter comes from inject_prompt (simulated as swallowed by Ink);
+      # second Enter comes from prompt_submit_retry and starts the turn.
+      if [ "$ec" -eq 2 ]; then
+        hook=$(sed -n '1p' "$dir/hook_meta")
+        ws=$(sed -n '2p' "$dir/hook_meta")
+        tr=$(sed -n '3p' "$dir/hook_meta")
+        printf 'Working on prompt...\n' > "$dir/screen"
+        printf '%s\n' "{\"hookEventName\":\"SessionStart\",\"conversationId\":\"conv-retry-submit\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$tr\",\"modelName\":\"fixture\"}" >> "$hook"
+        ( sleep 1; printf '%s\n' "{\"hookEventName\":\"Stop\",\"conversationId\":\"conv-retry-submit\",\"cwd\":\"$ws\",\"workspacePaths\":[\"$ws\"],\"transcriptPath\":\"$tr\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true,\"error\":\"\"}" >> "$hook" ) >/dev/null 2>&1 </dev/null &
+      fi
+    fi
     if [ -f "$dir/trust_pending" ]; then
       case "$key" in
         Down)
@@ -1203,7 +1224,11 @@ fn agy_native_tmux_completes_from_hooks_and_transcript() {
 #[test]
 fn agy_missing_session_start_fails_closed() {
     let mut fixture = Fixture::new("agy-nohook", None, 30, 10);
-    fixture.config.agy_hook_grace_s = 1;
+    fixture.config = fixture
+        .config
+        .with_agy_hook_grace(1)
+        .with_agy_ready_stable_ms(100)
+        .with_agy_submit_retry_delays_ms([250, 600]);
     let task = fixture.submit("agy", None, Some("agy-nohook"));
     fixture
         .store
@@ -1215,19 +1240,152 @@ fn agy_missing_session_start_fails_closed() {
 
     let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
     assert_eq!(finished.state, model::TASK_FAILED);
-    assert_eq!(finished.error_code.as_deref(), Some("AGY_HOOK_UNAVAILABLE"));
+    assert_eq!(
+        finished.error_code.as_deref(),
+        Some("AGY_SESSION_START_TIMEOUT")
+    );
     let message = finished.error_message.as_deref().unwrap_or_default();
     assert!(message.contains("AGY_NO_HOOK_TAIL"), "{message}");
 
+    let execution = fixture
+        .store
+        .latest_execution(&task.task_ref)
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.attempt, 2);
+
     let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    let kinds = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&"provider.tmux.start_retry"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"provider.tmux.prompt_submit_retry"),
+        "{kinds:?}"
+    );
     let error = events
         .iter()
         .find(|event| event.kind == "provider.error")
         .unwrap();
     assert!(
-        error.payload.contains("AGY_HOOK_UNAVAILABLE"),
+        error.payload.contains("AGY_SESSION_START_TIMEOUT"),
         "{}",
         error.payload
+    );
+}
+
+#[test]
+fn agy_hooks_not_configured_fails_fast_without_launch() {
+    let mut fixture = Fixture::new("agy", None, 30, 10);
+    let missing_hooks = fixture.dir.path().join("missing-hooks.json");
+    fixture.config = fixture.config.with_agy_hooks_config_path(&missing_hooks);
+    let task = fixture.submit("agy", None, Some("agy-no-cfg"));
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_agy_no_cfg")
+        .unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(&fixture.store, &fixture.config, &snapshot, "exe_agy_no_cfg").unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_FAILED);
+    assert_eq!(
+        finished.error_code.as_deref(),
+        Some("AGY_HOOK_NOT_CONFIGURED")
+    );
+    let execution = fixture
+        .store
+        .latest_execution(&task.task_ref)
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.attempt, 1);
+    // Fail-fast before spawning any tmux pane.
+    let log = fixture.log("tmux.log");
+    assert!(!log.contains("respawn-pane"), "{log}");
+}
+
+#[test]
+fn agy_submit_retry_sends_enter_on_idle_banner_and_recovers() {
+    let mut fixture = Fixture::new("agy-submit-retry", None, 30, 10);
+    fixture.config = fixture
+        .config
+        .with_agy_hook_grace(5)
+        .with_agy_ready_stable_ms(100)
+        .with_agy_submit_retry_delays_ms([250, 600]);
+    let task = fixture.submit("agy", None, Some("agy-submit-retry"));
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_agy_submit_retry")
+        .unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(
+        &fixture.store,
+        &fixture.config,
+        &snapshot,
+        "exe_agy_submit_retry",
+    )
+    .unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    assert_eq!(finished.result_text.as_deref(), Some("AGY_HOOK_OK"));
+    let execution = fixture
+        .store
+        .latest_execution(&task.task_ref)
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.attempt, 1);
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "provider.tmux.prompt_submit_retry"),
+        "expected prompt_submit_retry event"
+    );
+}
+
+#[test]
+fn agy_session_start_timeout_auto_retries_once_and_succeeds_on_attempt_2() {
+    let mut fixture = Fixture::new("agy-retry-once", None, 30, 10);
+    fixture.config = fixture
+        .config
+        .with_agy_hook_grace(1)
+        .with_agy_ready_stable_ms(100)
+        .with_agy_submit_retry_delays_ms([300, 700]);
+    let task = fixture.submit("agy", None, Some("agy-retry-once"));
+    fixture
+        .store
+        .claim(&task.task_ref, "exe_agy_retry_once")
+        .unwrap();
+    let mut snapshot = task.clone();
+    snapshot.state = "RUNNING".into();
+    runner::run(
+        &fixture.store,
+        &fixture.config,
+        &snapshot,
+        "exe_agy_retry_once",
+    )
+    .unwrap();
+
+    let finished = fixture.store.get_task(&task.task_ref).unwrap().unwrap();
+    assert_eq!(finished.state, model::TASK_COMPLETED);
+    assert_eq!(finished.result_status.as_deref(), Some("PASS"));
+    assert_eq!(finished.result_text.as_deref(), Some("AGY_HOOK_OK"));
+    let execution = fixture
+        .store
+        .latest_execution(&task.task_ref)
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.attempt, 2);
+    let (events, _) = fixture.store.events_after(&task.task_ref, 0, 100).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "provider.tmux.start_retry"),
+        "expected start_retry event"
     );
 }
 

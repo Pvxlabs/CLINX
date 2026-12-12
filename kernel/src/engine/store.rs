@@ -357,7 +357,8 @@ pub const EXTERNAL_LIST_LIMIT: usize = 50;
 const PROTECTED_MANAGED_EVENT_SQL: &str = "(kind LIKE 'task.%' OR kind LIKE 'execution.%' \
     OR kind LIKE 'engine.%' OR kind IN ('provider.result','provider.tmux.launch',\
     'provider.tmux.resume','provider.tmux.started','provider.tmux.pane_dead',\
-    'provider.tmux.input_injected','provider.engine.waiting_input',\
+    'provider.tmux.input_injected','provider.tmux.prompt_submit_retry',\
+    'provider.tmux.start_retry','provider.engine.waiting_input',\
     'provider.engine.input_received','provider.hook.session_start','provider.hook.stop'))";
 
 /// Columns added after `engine-1`. `Store::open` replays these with
@@ -1427,7 +1428,7 @@ impl Store {
 /// of non-rendered telemetry (such as `job.progress` ticks emitted while a
 /// background workload finishes after `provider.result`) can fill the entire
 /// `LIMIT 40` window and make a completed conversation appear blank.
-const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking','provider.assistant.message','provider.assistant.content','provider.assistant.tool_use','provider.user.tool_result','provider.user.message','provider.result','provider.error','provider.interrupted','provider.stalled','provider.session.init','provider.turn.accepted','task.started','execution.started','provider.tmux.started','provider.tmux.launch','provider.tmux.resume','provider.resume.fallback','provider.tmux.trust_accepted','provider.tmux.prompt_injected','provider.tmux.cancel_requested','provider.tmux.pane_dead','provider.tmux.unavailable','provider.hook.session_start','provider.hook.stop','engine.cancel.requested')";
+const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking','provider.assistant.message','provider.assistant.content','provider.assistant.tool_use','provider.user.tool_result','provider.user.message','provider.result','provider.error','provider.interrupted','provider.stalled','provider.session.init','provider.turn.accepted','task.started','execution.started','provider.tmux.started','provider.tmux.launch','provider.tmux.resume','provider.resume.fallback','provider.tmux.trust_accepted','provider.tmux.prompt_injected','provider.tmux.prompt_submit_retry','provider.tmux.start_retry','provider.tmux.cancel_requested','provider.tmux.pane_dead','provider.tmux.unavailable','provider.hook.session_start','provider.hook.stop','engine.cancel.requested')";
 
     const EPHEMERAL_EXECUTION_KINDS: &str =
         "'provider.assistant.thinking','provider.assistant.tool_use','provider.user.tool_result'";
@@ -2236,6 +2237,61 @@ const ACTIVITY_EVENT_KIND_FILTER: &str = "kind IN ('provider.assistant.thinking'
         )?;
         db(transaction.commit())?;
         Ok(true)
+    }
+
+    /// Atomically close a zero-side-effect failed startup attempt and open the
+    /// next attempt (`attempt + 1`) under the same RUNNING task without
+    /// releasing the workspace slot.
+    pub fn begin_retry_execution(
+        &self,
+        task_ref: &str,
+        failed_execution_ref: &str,
+        next_execution_ref: &str,
+        error_code: &str,
+    ) -> Result<i64> {
+        let now = model::now();
+        let mut connection = self.lock()?;
+        let transaction = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(transaction.execute(
+            "UPDATE executions SET state = 'FAILED', completed_at = ?1, error_code = ?2 \
+             WHERE execution_ref = ?3",
+            params![now, error_code, failed_execution_ref],
+        ))?;
+        let next_attempt: i64 = db(transaction.query_row(
+            "SELECT COALESCE(MAX(attempt), 0) + 1 FROM executions WHERE task_ref = ?1",
+            params![task_ref],
+            |row| row.get(0),
+        ))?;
+        db(transaction.execute(
+            "INSERT INTO executions (execution_ref, task_ref, attempt, provider, \
+             connection_generation, state, started_at, execution_mode, tmux_session) \
+             SELECT ?1, task_ref, ?2, provider, 1, 'STARTING', ?3, execution_mode, tmux_session \
+             FROM tasks WHERE task_ref = ?4",
+            params![next_execution_ref, next_attempt, now, task_ref],
+        ))?;
+        db(transaction.execute(
+            "UPDATE tasks SET state = 'RUNNING', stage = 'STARTING', updated_at = ?1, \
+             last_progress_at = ?1, error_code = NULL, error_message = NULL \
+             WHERE task_ref = ?2",
+            params![now, task_ref],
+        ))?;
+        insert_event(
+            &transaction,
+            task_ref,
+            Some(next_execution_ref),
+            "provider.tmux.start_retry",
+            "exact",
+            Some(&now),
+            &json!({
+                "source": "tmux",
+                "previous_execution_ref": failed_execution_ref,
+                "next_execution_ref": next_execution_ref,
+                "attempt": next_attempt,
+                "error_code": error_code,
+            }),
+        )?;
+        db(transaction.commit())?;
+        Ok(next_attempt)
     }
 
     pub fn mark_execution_running(
@@ -6211,5 +6267,67 @@ value = 0.0
             .unwrap();
         assert_eq!(child.title, "Stage 4 热路径推理库");
         assert!(!store.needs_auto_title(&child.task_ref).unwrap());
+    }
+
+    #[test]
+    fn begin_retry_execution_advances_attempt_and_records_start_retry_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("retry.sqlite3")).unwrap();
+        let task = store
+            .submit(SubmitRequest {
+                provider: "agy".into(),
+                workspace: dir.path().display().to_string(),
+                prompt: "readonly probe".into(),
+                title: Some("Agy Start Retry".into()),
+                project: None,
+                model: None,
+                parent_task_id: None,
+                execution_mode: Some("tmux".into()),
+                tmux_tag: None,
+                continue_session: false,
+                capsule_id: None,
+            })
+            .unwrap();
+        assert!(store.claim(&task.task_ref, "exe_retry_1").unwrap());
+
+        let attempt = store
+            .begin_retry_execution(
+                &task.task_ref,
+                "exe_retry_1",
+                "exe_retry_2",
+                "AGY_SESSION_START_TIMEOUT",
+            )
+            .unwrap();
+        assert_eq!(attempt, 2);
+
+        let first = store
+            .execution_for_task(&task.task_ref, "exe_retry_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.state, model::TASK_FAILED);
+        assert_eq!(first.error_code.as_deref(), Some("AGY_SESSION_START_TIMEOUT"));
+
+        let second = store.latest_execution(&task.task_ref).unwrap().unwrap();
+        assert_eq!(second.execution_ref, "exe_retry_2");
+        assert_eq!(second.attempt, 2);
+        assert_eq!(second.state, "STARTING");
+
+        let refreshed = store.get_task(&task.task_ref).unwrap().unwrap();
+        assert_eq!(refreshed.state, model::TASK_RUNNING);
+        assert_eq!(refreshed.stage, "STARTING");
+        assert!(refreshed.error_code.is_none());
+
+        let (events, _) = store.events_after(&task.task_ref, 0, 50).unwrap();
+        let retry_event = events
+            .iter()
+            .find(|event| event.kind == "provider.tmux.start_retry")
+            .expect("provider.tmux.start_retry event recorded");
+        assert_eq!(retry_event.execution_ref.as_deref(), Some("exe_retry_2"));
+        let payload: Value = serde_json::from_str(&retry_event.payload).unwrap();
+        assert_eq!(payload["attempt"].as_i64(), Some(2));
+        assert_eq!(
+            payload["error_code"].as_str(),
+            Some("AGY_SESSION_START_TIMEOUT")
+        );
     }
 }

@@ -54,10 +54,18 @@ pub struct EngineConfig {
     pub tmux_cancel_grace_s: u64,
     pub tmux_reaper_enabled: bool,
     /// How long a launched `agy` may take to deliver its `SessionStart` hook
-    /// before the runner fails closed with `AGY_HOOK_UNAVAILABLE`.
+    /// after prompt injection before timing out with `AGY_SESSION_START_TIMEOUT`.
     pub agy_hook_grace_s: u64,
     /// Root of per-task hook sinks: `<root>/<task_ref>/agy-hooks.ndjson`.
     pub agy_hook_root: PathBuf,
+    /// Path to `~/.gemini/config/hooks.json` verified before launching `agy`.
+    /// `None` in tests unless explicitly configured.
+    pub agy_hooks_config_path: Option<PathBuf>,
+    /// Stability window (ms) the `agy` main view must hold before prompt paste.
+    pub agy_ready_stable_ms: u64,
+    /// Delays (ms) after prompt injection at which to resend `Enter` if `agy`
+    /// remains on its idle banner without firing `SessionStart`.
+    pub agy_submit_retry_delays_ms: [u64; 2],
     /// Read-only discovery of CLI sessions started outside the engine.
     /// Defaults on for the service and off for tests.
     pub external_observer: bool,
@@ -114,6 +122,11 @@ impl EngineConfig {
         let agy_hook_root = std::env::var_os("LOOP_ENGINE_AGY_HOOK_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("runs"));
+        let agy_hooks_config_path = Some(
+            std::env::var_os("LOOP_ENGINE_AGY_HOOKS_CONFIG")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".gemini/config/hooks.json")),
+        );
         let claude_env = env_pairs("LOOP_ENGINE_CLAUDE_ENV")?;
         let claude_state_path = Some(resolve_claude_state_path(&home, &claude_env));
         Ok(Self {
@@ -147,6 +160,9 @@ impl EngineConfig {
             tmux_reaper_enabled: boolean("LOOP_ENGINE_TMUX_REAPER", true),
             agy_hook_grace_s: number("LOOP_ENGINE_AGY_HOOK_GRACE_S", 60, 1, 3_600)?,
             agy_hook_root,
+            agy_hooks_config_path,
+            agy_ready_stable_ms: number("LOOP_ENGINE_AGY_READY_STABLE_MS", 1_500, 0, 30_000)?,
+            agy_submit_retry_delays_ms: [5_000, 12_000],
             external_observer: boolean("LOOP_ENGINE_EXTERNAL_OBSERVER", true),
             external_scan_ms: number("LOOP_ENGINE_EXTERNAL_SCAN_MS", 2_000, 100, 60_000)?,
         })
@@ -185,6 +201,9 @@ impl EngineConfig {
             tmux_reaper_enabled: false,
             agy_hook_grace_s: 60,
             agy_hook_root: home.join(".local/share/loop/runs"),
+            agy_hooks_config_path: None,
+            agy_ready_stable_ms: 1_500,
+            agy_submit_retry_delays_ms: [5_000, 12_000],
             // Tests must never adopt the developer's live CLI sessions.
             external_observer: false,
             external_scan_ms: 2_000,
@@ -263,6 +282,21 @@ impl EngineConfig {
 
     pub fn with_agy_hook_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.agy_hook_root = root.into();
+        self
+    }
+
+    pub fn with_agy_hooks_config_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.agy_hooks_config_path = Some(path.into());
+        self
+    }
+
+    pub fn with_agy_ready_stable_ms(mut self, ms: u64) -> Self {
+        self.agy_ready_stable_ms = ms;
+        self
+    }
+
+    pub fn with_agy_submit_retry_delays_ms(mut self, delays_ms: [u64; 2]) -> Self {
+        self.agy_submit_retry_delays_ms = delays_ms;
         self
     }
 

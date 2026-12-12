@@ -47,6 +47,67 @@ pub fn sink_path(root: &Path, task_ref: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Verify that `agy`'s user-level `~/.gemini/config/hooks.json` exists and
+/// registers non-empty command hooks for both `SessionStart` and `Stop`.
+///
+/// Supports both the standard nested group layout (`{ "loop-task": {
+/// "SessionStart": [...], "Stop": [...] } }`) and a flat top-level layout
+/// (`{ "SessionStart": [...], "Stop": [...] }`).
+pub fn verify_hooks_config(path: &Path) -> std::result::Result<(), String> {
+    let raw = fs::read_to_string(path).map_err(|err| {
+        format!("hooks config missing or unreadable at {}: {err}", path.display())
+    })?;
+    let value: Value = serde_json::from_str(&raw).map_err(|err| {
+        format!("hooks config invalid JSON at {}: {err}", path.display())
+    })?;
+    let Some(root) = value.as_object() else {
+        return Err(format!(
+            "hooks config at {} must be a JSON object",
+            path.display()
+        ));
+    };
+    let has_event = |event_name: &str| -> bool {
+        if root.get(event_name).is_some_and(has_non_empty_hook_entries) {
+            return true;
+        }
+        root.values().any(|group| {
+            group
+                .as_object()
+                .and_then(|obj| obj.get(event_name))
+                .is_some_and(has_non_empty_hook_entries)
+        })
+    };
+    let mut missing = Vec::new();
+    if !has_event(EVENT_SESSION_START) {
+        missing.push(EVENT_SESSION_START);
+    }
+    if !has_event(EVENT_STOP) {
+        missing.push(EVENT_STOP);
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "hooks config at {} missing required hook(s): {}",
+            path.display(),
+            missing.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn has_non_empty_hook_entries(value: &Value) -> bool {
+    let Some(items) = value.as_array() else {
+        return false;
+    };
+    items.iter().any(|entry| match entry {
+        Value::String(cmd) => !cmd.trim().is_empty(),
+        Value::Object(obj) => obj
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|cmd| !cmd.trim().is_empty()),
+        _ => false,
+    })
+}
+
 /// One parsed hook payload. Unknown fields are ignored; both camelCase (the
 /// observed `agy` shape) and snake_case spellings are accepted so a future CLI
 /// rename does not silently drop evidence.
@@ -420,5 +481,76 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(parent, 0o700);
+    }
+
+    #[test]
+    fn verify_hooks_config_accepts_nested_and_flat_and_rejects_missing_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let missing = dir.path().join("missing.json");
+        let err = verify_hooks_config(&missing).unwrap_err();
+        assert!(err.contains("missing or unreadable"), "{err}");
+
+        let bad = dir.path().join("bad.json");
+        fs::write(&bad, "{not json").unwrap();
+        let err = verify_hooks_config(&bad).unwrap_err();
+        assert!(err.contains("invalid JSON"), "{err}");
+
+        let nested = dir.path().join("nested.json");
+        fs::write(
+            &nested,
+            serde_json::json!({
+                "loop-task": {
+                    "SessionStart": [{"type": "command", "command": "cat >> $LOOP_HOOK_SINK"}],
+                    "Stop": [{"type": "command", "command": "cat >> $LOOP_HOOK_SINK"}]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(verify_hooks_config(&nested).is_ok());
+
+        let flat = dir.path().join("flat.json");
+        fs::write(
+            &flat,
+            serde_json::json!({
+                "SessionStart": [{"command": "hook-start"}],
+                "Stop": ["hook-stop"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(verify_hooks_config(&flat).is_ok());
+
+        let no_stop = dir.path().join("no_stop.json");
+        fs::write(
+            &no_stop,
+            serde_json::json!({
+                "loop-task": {
+                    "SessionStart": [{"type": "command", "command": "hook-start"}],
+                    "Stop": []
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err = verify_hooks_config(&no_stop).unwrap_err();
+        assert!(err.contains("Stop"), "{err}");
+        assert!(!err.contains("SessionStart"), "{err}");
+
+        let no_start = dir.path().join("no_start.json");
+        fs::write(
+            &no_start,
+            serde_json::json!({
+                "loop-task": {
+                    "SessionStart": [{"type": "command", "command": "   "}],
+                    "Stop": [{"type": "command", "command": "hook-stop"}]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err = verify_hooks_config(&no_start).unwrap_err();
+        assert!(err.contains("SessionStart"), "{err}");
     }
 }
