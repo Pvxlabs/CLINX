@@ -299,7 +299,11 @@ struct MemoryCapsuleInspectorView: View {
             ForEach(proposals) { prop in
                 InspectorCruiseProposalRow(
                     proposal: prop,
+                    isLearning: store.learningProposalID == prop.id,
                     onAdopt: { onAdoptProposal(prop) },
+                    onLearnSkill: {
+                        Task { _ = await store.learnSkillFromCruiseProposal(prop, sshAlias: sshAlias) }
+                    },
                     onDismiss: {
                         Task { await store.decideCruiseProposal(id: prop.id, decision: "dismiss") }
                     }
@@ -1179,7 +1183,9 @@ private struct FlowWrapLayout: Layout {
 
 private struct InspectorCruiseProposalRow: View {
     let proposal: CruiseProposal
+    let isLearning: Bool
     let onAdopt: () -> Void
+    let onLearnSkill: () -> Void
     let onDismiss: () -> Void
 
     @State private var expanded = false
@@ -1275,6 +1281,28 @@ private struct InspectorCruiseProposalRow: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Capsule().fill(DS.Palette.surfaceSecondary))
+
+                        Button(action: onLearnSkill) {
+                            HStack(spacing: 3) {
+                                if isLearning {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                }
+                                Text(isLearning ? "学习中…" : "学成技能")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(DS.Font.mono(9.5, weight: .medium))
+                        .foregroundStyle(DS.Palette.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(DS.Palette.surfaceSecondary))
+                        .overlay(Capsule().strokeBorder(DS.Palette.border, lineWidth: 0.8))
+                        .disabled(isLearning)
 
                         Button("采纳", action: onAdopt)
                             .buttonStyle(.plain)

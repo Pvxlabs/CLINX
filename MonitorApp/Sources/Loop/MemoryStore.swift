@@ -1701,6 +1701,7 @@ final class MemoryStore: ObservableObject {
     @discardableResult
     func learnSkill(
         input: String,
+        sourceURL: String? = nil,
         fileURLs: [URL] = [],
         capsuleID: String? = nil,
         workspace: String? = nil,
@@ -1708,7 +1709,10 @@ final class MemoryStore: ObservableObject {
     ) async -> MemoryLearnSkillReport? {
         guard !isLearningSkill else { return nil }
         let trimmedInput = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedInput.isEmpty || !fileURLs.isEmpty else { return nil }
+        let trimmedSourceURL = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasExplicitURL = trimmedSourceURL.lowercased().hasPrefix("http://")
+            || trimmedSourceURL.lowercased().hasPrefix("https://")
+        guard !trimmedInput.isEmpty || !fileURLs.isEmpty || hasExplicitURL else { return nil }
 
         isLearningSkill = true
         defer { isLearningSkill = false }
@@ -1749,6 +1753,13 @@ final class MemoryStore: ObservableObject {
                 remoteArgs.append(contentsOf: ["--text", remoteText])
             } else {
                 remoteArgs.append(contentsOf: ["--file", firstFile.path])
+            }
+        } else if hasExplicitURL {
+            localArgs.append(contentsOf: ["--url", trimmedSourceURL])
+            remoteArgs.append(contentsOf: ["--url", trimmedSourceURL])
+            if !trimmedInput.isEmpty {
+                localArgs.append(contentsOf: ["--text", trimmedInput])
+                remoteArgs.append(contentsOf: ["--text", trimmedInput])
             }
         } else if isURL {
             localArgs.append(contentsOf: ["--url", trimmedInput])

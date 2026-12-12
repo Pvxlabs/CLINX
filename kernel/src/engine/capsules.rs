@@ -167,6 +167,16 @@ pub fn default_external_sources_for_capsule(capsule_id: &str) -> Vec<ExternalSou
                 max_items: 2,
             },
         ],
+        "loop-dev" => vec![
+            ExternalSourceSpec {
+                id: "arxiv-cs-se-ai-agents".to_owned(),
+                label: "arXiv Agent/工程前沿".to_owned(),
+                kind: "arxiv".to_owned(),
+                target: "cat:cs.SE OR cat:cs.AI".to_owned(),
+                enabled: true,
+                max_items: 4,
+            },
+        ],
         _ => Vec::new(),
     }
 }
@@ -420,7 +430,7 @@ pub fn builtin_capsules() -> Vec<MemoryCapsule> {
             use_count: 0,
             updated_at: ts.clone(),
             preference_signals: CapsulePreferences::default(),
-            external_sources: Vec::new(),
+            external_sources: default_external_sources_for_capsule("loop-dev"),
             learned_skills: Vec::new(),
         },
         MemoryCapsule {

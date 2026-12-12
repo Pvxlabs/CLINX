@@ -45,7 +45,7 @@ pub const MAX_PENDING_PER_CAPSULE: usize = 15;
 pub const NO_HIGH_VALUE_SUMMARY: &str = "暂无高价值演进建议";
 const MAX_STORED_DECIDED_PROPOSALS: usize = 120;
 const MAX_SEEN_EXTERNAL_URLS: usize = 400;
-const EXTERNAL_FETCH_TIMEOUT_SECS: u64 = 8;
+const EXTERNAL_FETCH_TIMEOUT_SECS: u64 = 15;
 const EXTERNAL_FETCH_MAX_BYTES: usize = 512 * 1024;
 const MAX_EXTERNAL_SIGNALS_IN_PROMPT: usize = 8;
 
@@ -453,7 +453,10 @@ impl CruiseExternalFetcher for LiveCruiseExternalFetcher {
                 );
                 let resp = http_client::get_text(
                     &url,
-                    &[("Accept", "application/atom+xml")],
+                    &[
+                        ("Accept", "application/atom+xml"),
+                        ("User-Agent", "loop-cruise/1.0"),
+                    ],
                     EXTERNAL_FETCH_TIMEOUT_SECS,
                     EXTERNAL_FETCH_MAX_BYTES,
                 )?;
@@ -475,7 +478,10 @@ impl CruiseExternalFetcher for LiveCruiseExternalFetcher {
                 let url = format!("https://{host}/{repo_path}/commits/{branch}.atom");
                 let resp = http_client::get_text(
                     &url,
-                    &[("Accept", "application/atom+xml")],
+                    &[
+                        ("Accept", "application/atom+xml"),
+                        ("User-Agent", "loop-cruise/1.0"),
+                    ],
                     EXTERNAL_FETCH_TIMEOUT_SECS,
                     EXTERNAL_FETCH_MAX_BYTES,
                 )?;
@@ -490,10 +496,13 @@ impl CruiseExternalFetcher for LiveCruiseExternalFetcher {
                 }
                 let resp = http_client::get_text(
                     target,
-                    &[(
-                        "Accept",
-                        "application/atom+xml, application/rss+xml, application/xml, text/xml",
-                    )],
+                    &[
+                        (
+                            "Accept",
+                            "application/atom+xml, application/rss+xml, application/xml, text/xml",
+                        ),
+                        ("User-Agent", "loop-cruise/1.0"),
+                    ],
                     EXTERNAL_FETCH_TIMEOUT_SECS,
                     EXTERNAL_FETCH_MAX_BYTES,
                 )?;
@@ -561,18 +570,19 @@ pub fn run_cruise_for_capsule(
 
 /// Resolve the target capsule for a cruise pass.
 ///
-/// When `capsule_id` is empty or `"auto"` (case-insensitive), automatically select
-/// the capsule with the highest `use_count` (tie-broken by most recent `updated_at`,
-/// then workspace match / canonical order) rather than looking up a literal `auto.json`.
+/// When `capsule_id` is empty or `"auto"` (case-insensitive), rotate across active
+/// capsules (`use_count > 0`) by missing/oldest `last_runs` timestamp (tie-broken by
+/// highest `use_count` and newest `updated_at`), so no active capsule is starved.
 fn resolve_cruise_capsule(
     capsules_root: &Path,
     capsule_id: &str,
     known_workspaces: &[WorkspaceMemoryRow],
+    last_runs: &BTreeMap<String, CruiseRunStatus>,
 ) -> Result<MemoryCapsule> {
     let all_capsules = capsules::ensure_builtin_capsules(capsules_root)?;
     let trimmed = capsule_id.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-        return select_auto_cruise_capsule(&all_capsules, known_workspaces)
+        return select_auto_cruise_capsule(&all_capsules, known_workspaces, last_runs)
             .ok_or_else(|| "CAPSULE_NOT_FOUND:auto".to_owned());
     }
     let slug = capsules::sanitize_capsule_slug(trimmed);
@@ -585,18 +595,22 @@ fn resolve_cruise_capsule(
 fn select_auto_cruise_capsule(
     capsules: &[MemoryCapsule],
     known_workspaces: &[WorkspaceMemoryRow],
+    last_runs: &BTreeMap<String, CruiseRunStatus>,
 ) -> Option<MemoryCapsule> {
     if capsules.is_empty() {
         return None;
     }
     if let Some(best) = capsules
         .iter()
-        .rev()
         .filter(|c| c.use_count > 0)
-        .max_by(|a, b| {
-            a.use_count
-                .cmp(&b.use_count)
-                .then_with(|| a.updated_at.cmp(&b.updated_at))
+        .min_by(|a, b| {
+            let a_ran = last_runs.get(&a.id).map(|r| r.ran_at.as_str());
+            let b_ran = last_runs.get(&b.id).map(|r| r.ran_at.as_str());
+            a_ran
+                .cmp(&b_ran)
+                .then_with(|| b.use_count.cmp(&a.use_count))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
         })
     {
         return Some(best.clone());
@@ -652,7 +666,13 @@ pub fn run_cruise_for_capsule_with_deps(
     external_fetcher: &dyn CruiseExternalFetcher,
 ) -> Result<CruiseRunOutcome> {
     let config = load_config(cruise_root)?;
-    let capsule = resolve_cruise_capsule(capsules_root, capsule_id, known_workspaces)?;
+    let existing_file = load_proposals_file(cruise_root)?;
+    let capsule = resolve_cruise_capsule(
+        capsules_root,
+        capsule_id,
+        known_workspaces,
+        &existing_file.last_runs,
+    )?;
 
     // Strictly read-only context assembly: repo FACTS.md + capsule-scoped whitelist memory.
     let facts_blocks = collect_capsule_facts(&capsule, known_workspaces);
@@ -673,8 +693,6 @@ pub fn run_cruise_for_capsule_with_deps(
             recent_entries.push(entry.text);
         }
     }
-
-    let existing_file = load_proposals_file(cruise_root)?;
     let existing_pending_titles: BTreeSet<String> = existing_file
         .proposals
         .iter()
@@ -1358,6 +1376,23 @@ fn build_external_anchor_tokens(
             "rate-limit",
             "margin",
             "tick",
+        ] {
+            tokens.insert(kw.to_owned());
+        }
+    } else if capsule.id == "loop-dev" {
+        for kw in [
+            "agent",
+            "mcp",
+            "rust",
+            "swiftui",
+            "orchestration",
+            "memory",
+            "workflow",
+            "sandbox",
+            "cli",
+            "harness",
+            "tool-use",
+            "multi-agent",
         ] {
             tokens.insert(kw.to_owned());
         }
@@ -2304,6 +2339,54 @@ mod tests {
             cap.preference_signals.disliked,
             vec!["增加花哨的全屏仪表盘弹窗（原因：偏离 Linear 极简）"]
         );
+    }
+
+    #[test]
+    fn cruise_auto_rotates_across_active_capsules_by_last_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let cruise_root = dir.path();
+        let capsules_root = dir.path().join("capsules");
+        let memory_root = dir.path().join("memory");
+
+        let _ = capsules::ensure_builtin_capsules(&capsules_root).unwrap();
+        let mut strat = capsules::load_capsule(&capsules_root, "strategy-dev")
+            .unwrap()
+            .unwrap();
+        strat.use_count = 20;
+        capsules::save_capsule(&capsules_root, &strat).unwrap();
+        let mut loop_cap = capsules::load_capsule(&capsules_root, "loop-dev")
+            .unwrap()
+            .unwrap();
+        loop_cap.use_count = 8;
+        capsules::save_capsule(&capsules_root, &loop_cap).unwrap();
+
+        let mock = MockLlm {
+            response: Ok(r#"{"summary":"ok","proposals":[]}"#.into()),
+        };
+
+        // First auto pass picks highest use_count (strategy-dev) since neither has run.
+        let first = run_cruise_for_capsule_with_llm(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "auto",
+            &[],
+            Some(&mock),
+        )
+        .unwrap();
+        assert_eq!(first.capsule_id, "strategy-dev");
+
+        // Second auto pass rotates to unrun active capsule (loop-dev) instead of starving it.
+        let second = run_cruise_for_capsule_with_llm(
+            cruise_root,
+            &capsules_root,
+            &memory_root,
+            "auto",
+            &[],
+            Some(&mock),
+        )
+        .unwrap();
+        assert_eq!(second.capsule_id, "loop-dev");
     }
 
     #[test]

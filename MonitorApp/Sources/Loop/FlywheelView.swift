@@ -614,6 +614,31 @@ struct FlywheelDashboardView: View {
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
 
+                let isLearning = store.learningProposalID == proposal.id
+                Button {
+                    Task { _ = await store.learnSkillFromCruiseProposal(proposal, sshAlias: p620Alias) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isLearning {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        Text(isLearning ? "学习中…" : "学成技能")
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(DS.Font.mono(9.5, weight: .medium))
+                .foregroundStyle(DS.Palette.textPrimary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 5).fill(DS.Palette.surfaceSecondary))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.Palette.border, lineWidth: 0.8))
+                .disabled(isLearning)
+
                 Button("采纳并进入实验") {
                     adoptCruiseProposal(proposal)
                 }

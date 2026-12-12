@@ -809,11 +809,33 @@ struct TaskComposerCard: View {
     @ViewBuilder
     private var cruiseProposalStrip: some View {
         let pending = Array(store.pendingCruiseProposals(for: "auto").prefix(3))
+        if let feedback = store.cruiseSkillFeedback {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DS.Palette.accent)
+                Text(feedback)
+                    .interfaceFont(size: 11.5, weight: .medium)
+                    .foregroundStyle(DS.Palette.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(DS.Palette.surface))
+            .overlay(Capsule().strokeBorder(DS.Palette.border, lineWidth: 1))
+            .transition(.opacity)
+        }
         if !pending.isEmpty {
             CruiseProposalOrbStrip(
                 proposals: pending,
+                learningProposalID: store.learningProposalID,
                 onAdopt: { proposal in
                     adoptCruiseProposal(proposal)
+                },
+                onLearnSkill: { proposal in
+                    Task {
+                        _ = await store.learnSkillFromCruiseProposal(proposal, sshAlias: p620AliasForLearning)
+                    }
                 },
                 onDismiss: { proposal in
                     Task {
@@ -2769,7 +2791,9 @@ private final class FloatingOrbSimulation {
 
 private struct CruiseProposalOrbStrip: View {
     let proposals: [CruiseProposal]
+    let learningProposalID: String?
     let onAdopt: (CruiseProposal) -> Void
+    let onLearnSkill: (CruiseProposal) -> Void
     let onDismiss: (CruiseProposal) -> Void
 
     @State private var sim = FloatingOrbSimulation()
@@ -2844,11 +2868,15 @@ private struct CruiseProposalOrbStrip: View {
             if let proposal = expandedProposal {
                 CruiseProposalDetailCard(
                     proposal: proposal,
+                    isLearning: learningProposalID == proposal.id,
                     onAdopt: {
                         withAnimation(.easeOut(duration: 0.16)) {
                             expandedProposalID = nil
                         }
                         onAdopt(proposal)
+                    },
+                    onLearnSkill: {
+                        onLearnSkill(proposal)
                     },
                     onDismiss: {
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -3209,11 +3237,14 @@ private struct CruiseProposalOrb: View {
 /// Clean 3-element (标题 / 类型 / 影响) disclosure panel shown when a proposal orb is clicked.
 private struct CruiseProposalDetailCard: View {
     let proposal: CruiseProposal
+    let isLearning: Bool
     let onAdopt: () -> Void
+    let onLearnSkill: () -> Void
     let onDismiss: () -> Void
     let onClose: () -> Void
 
     @State private var adoptHovered = false
+    @State private var learnHovered = false
     @State private var dismissHovered = false
     @State private var closeHovered = false
 
@@ -3310,6 +3341,37 @@ private struct CruiseProposalDetailCard: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .onHover { dismissHovered = $0 }
+
+                Button(action: onLearnSkill) {
+                    HStack(spacing: 4) {
+                        if isLearning {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(isLearning ? "学习中…" : "学成技能")
+                            .interfaceFont(size: 11.5, weight: .medium)
+                    }
+                    .foregroundStyle(learnHovered ? DS.Palette.textPrimary : DS.Palette.textSecondary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 26)
+                    .background(
+                        Capsule()
+                            .fill(Color.primary.opacity(learnHovered ? 0.08 : 0.04))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(DS.Palette.border.opacity(0.9), lineWidth: 0.8)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .disabled(isLearning)
+                .onHover { learnHovered = $0 }
 
                 Button(action: onAdopt) {
                     Text("采纳")

@@ -176,6 +176,8 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var cruiseRunningCapsules: Set<String> = []
     @Published private(set) var cruiseActivated: Bool = false
     @Published private(set) var cruiseError: String? = nil
+    @Published private(set) var learningProposalID: String? = nil
+    @Published private(set) var cruiseSkillFeedback: String? = nil
     @Published private(set) var stagedCruiseDraft: AdoptedCruiseDraft? = nil
     @Published private(set) var navigationHistory: [NavigationEntry] = []
     @Published private(set) var navigationIndex: Int?
@@ -616,11 +618,26 @@ final class MonitorStore: ObservableObject {
             activeCruiseTask?.cancel()
             activeCruiseTask = nil
             cruiseRunningCapsules.removeAll()
+            if cruiseConfig.autoIdleEnabled {
+                var updated = cruiseConfig
+                updated.autoIdleEnabled = false
+                Task { [weak self] in
+                    await self?.updateCruiseConfig(updated)
+                }
+            }
         } else {
             cruiseActivated = true
             activeCruiseTask?.cancel()
+            var updated = cruiseConfig
+            updated.autoIdleEnabled = true
+            if updated.frequency.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "manual" {
+                updated.frequency = "hourly"
+            }
             activeCruiseTask = Task { [weak self] in
-                await self?.triggerCruiseRun(capsuleID: capsuleID)
+                guard let self else { return }
+                await self.updateCruiseConfig(updated)
+                guard !Task.isCancelled else { return }
+                await self.triggerCruiseRun(capsuleID: capsuleID)
             }
         }
     }
@@ -691,6 +708,52 @@ final class MonitorStore: ObservableObject {
         }
     }
 
+    @discardableResult
+    func learnSkillFromCruiseProposal(
+        _ proposal: CruiseProposal,
+        sshAlias: String
+    ) async -> MemoryLearnSkillReport? {
+        guard learningProposalID == nil else { return nil }
+        learningProposalID = proposal.id
+        cruiseError = nil
+        defer { learningProposalID = nil }
+
+        var sections: [String] = ["标题：\(proposal.title)"]
+        let impact = proposal.displayImpact.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !impact.isEmpty {
+            sections.append("影响与背景：\(impact)")
+        }
+        let prompt = proposal.actionPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prompt.isEmpty {
+            sections.append("可执行方法：\(prompt)")
+        }
+        let input = sections.joined(separator: "\n")
+
+        guard let report = await MemoryStore.shared.learnSkill(
+            input: input,
+            sourceURL: proposal.validSourceURL?.absoluteString,
+            capsuleID: proposal.capsuleId,
+            sshAlias: sshAlias
+        ) else {
+            cruiseError = "技能学习失败"
+            return nil
+        }
+
+        await decideCruiseProposal(id: proposal.id, decision: "adopt", reason: "已学成技能")
+        let summaryText = report.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let banner = summaryText.isEmpty
+            ? "已学成技能（\(report.capsuleName) · \(report.afterCount)/6）"
+            : summaryText
+        cruiseSkillFeedback = banner
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if self?.cruiseSkillFeedback == banner {
+                self?.cruiseSkillFeedback = nil
+            }
+        }
+        return report
+    }
+
     func makeAdoptedCruiseDraft(for proposal: CruiseProposal) -> AdoptedCruiseDraft {
         let trimmedCapsule = proposal.capsuleId.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCapsuleID = trimmedCapsule.isEmpty ? "auto" : trimmedCapsule
@@ -738,6 +801,9 @@ final class MonitorStore: ObservableObject {
     private func applyCruiseSnapshot(_ snap: CruiseStateSnapshot) {
         if cruiseConfig != snap.config {
             cruiseConfig = snap.config
+        }
+        if cruiseRunningCapsules.isEmpty && cruiseActivated != snap.config.autoIdleEnabled {
+            cruiseActivated = snap.config.autoIdleEnabled
         }
         if cruiseProposals != snap.proposals {
             cruiseProposals = snap.proposals
