@@ -42,6 +42,7 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
     @State private var cancelTarget: ManagedJob?
     @State private var cancelling: Set<String> = []
     @State private var cancelError: String?
+    @StateObject private var telemetryTracker = ExperimentTelemetryTracker()
 
     init(
         jobs: [ManagedJob],
@@ -210,14 +211,14 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
         selectedExperiment ?? activeJobs.first ?? displayJobs.first
     }
 
-    /// Overall progress fraction across canonical jobs (weighted by job count or single job fraction).
+    /// Overall progress fraction across canonical jobs (time-weighted when active, fallback to count).
     private var overallFraction: Double? {
-        if let exp = selectedExperiment { return exp.progressFraction }
-        if displayJobs.count == 1 { return displayJobs[0].progressFraction }
+        if let exp = selectedExperiment { return exp.timeWeightedProgressFraction }
+        if displayJobs.count == 1 { return displayJobs[0].timeWeightedProgressFraction }
         guard !displayJobs.isEmpty else { return nil }
         let total = displayJobs.reduce(0.0) { acc, job in
             if job.status == .completed { return acc + 1.0 }
-            return acc + (job.progressFraction ?? 0.0)
+            return acc + (job.timeWeightedProgressFraction ?? 0.0)
         }
         return min(1.0, max(0.0, total / Double(displayJobs.count)))
     }
@@ -249,9 +250,9 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
 
     private var aggregateEtaText: String? {
         guard !activeJobs.isEmpty else { return nil }
-        let etas = activeJobs.compactMap(\.effectiveEtaSeconds)
+        let etas = activeJobs.compactMap { telemetryTracker.smoothedEtaSeconds(for: $0) ?? $0.effectiveEtaSeconds }
         guard let maxEta = etas.max() else { return nil }
-        return "ETA \(ManagedJob.formatElapsed(maxEta))"
+        return "ETA ~\(ManagedJob.formatElapsed(maxEta))"
     }
 
     private var masterTitle: String {
@@ -317,10 +318,14 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .loopGlassSurface(cornerRadius: Self.cornerRadius, elevated: expanded)
         .onAppear {
+            telemetryTracker.record(jobs: jobs)
             if !didAutoExpand && !experimentJobs.isEmpty {
                 didAutoExpand = true
                 expanded = true
             }
+        }
+        .onChange(of: jobs) { _, latestJobs in
+            telemetryTracker.record(jobs: latestJobs)
         }
         .onChange(of: experimentJobs.map(\.jobRef)) { _, refs in
             if !didAutoExpand && !refs.isEmpty {
@@ -372,6 +377,8 @@ struct ManagedJobsPanelView<TrailingControls: View>: View {
                 if let exp = selectedExperiment {
                     ExperimentBoardCardView(
                         job: exp,
+                        samples: telemetryTracker.samples(for: exp.jobRef),
+                        smoothedEtaSeconds: telemetryTracker.smoothedEtaSeconds(for: exp),
                         isCancelling: cancelling.contains(exp.jobRef),
                         onStop: (onCancel != nil && exp.isActive) ? { cancelTarget = exp } : nil,
                         onAnnotateVerdict: onAnnotateVerdict
@@ -846,6 +853,8 @@ extension ManagedJobsPanelView where TrailingControls == EmptyView {
 
 private struct ExperimentBoardCardView: View {
     let job: ManagedJob
+    let samples: [ExperimentTelemetrySample]
+    let smoothedEtaSeconds: Int?
     let isCancelling: Bool
     let onStop: (() -> Void)?
     let onAnnotateVerdict: (@MainActor (ManagedJob, String) async -> String?)?
@@ -863,17 +872,31 @@ private struct ExperimentBoardCardView: View {
     private var isUninstrumented: Bool {
         heroKPIs.isEmpty && job.progressLanes.isEmpty && job.equityCurve.isEmpty
     }
+    private var shouldShowComputeStrip: Bool {
+        job.isActive || job.cpuPct != nil || job.rssBytes != nil || !samples.isEmpty
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             boardHeader
 
             if job.fingerprint != nil || !job.baselineDeltas.isEmpty {
                 provenanceStrip
             }
 
-            if job.isActive, let fraction = job.progressFraction {
-                activeProgressRow(fraction: fraction)
+            if shouldShowComputeStrip {
+                HostComputeTelemetryStrip(
+                    job: job,
+                    samples: samples,
+                    smoothedEtaSeconds: smoothedEtaSeconds
+                )
+            }
+
+            if job.isActive {
+                TimeWeightedProgressBarView(
+                    job: job,
+                    smoothedEtaSeconds: smoothedEtaSeconds
+                )
             }
 
             if !heroKPIs.isEmpty {
@@ -1056,23 +1079,7 @@ private struct ExperimentBoardCardView: View {
         }
     }
 
-    private func activeProgressRow(fraction: Double) -> some View {
-        HStack(spacing: 8) {
-            SegmentedProgressTrack(
-                fraction: fraction,
-                isActive: true,
-                isFailed: false,
-                lanes: job.progressLanes
-            )
-            .frame(height: 5)
 
-            Text(job.progressText ?? "\(Int((fraction * 100).rounded()))%")
-                .font(DS.Font.mono(9, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(DS.Palette.textSecondary)
-                .lineLimit(1)
-        }
-    }
 
     // MARK: Hero KPI Strip
 
@@ -1483,6 +1490,570 @@ private struct ExperimentBoardCardView: View {
         .focusable(false)
         .disabled(submittingVerdict != nil)
         .help("标记实验结论为 \(verdict) 并同步至 Flywheel 台账")
+    }
+}
+
+// MARK: - Live Telemetry History & EMA Time-Based Progress Tracker
+
+struct ExperimentTelemetrySample: Identifiable, Sendable, Equatable {
+    let id: UUID
+    let timestamp: Date
+    let cpuCores: Double
+    let rssMB: Double
+
+    init(id: UUID = UUID(), timestamp: Date, cpuCores: Double, rssMB: Double) {
+        self.id = id
+        self.timestamp = timestamp
+        self.cpuCores = cpuCores
+        self.rssMB = rssMB
+    }
+}
+
+@MainActor
+final class ExperimentTelemetryTracker: ObservableObject {
+    struct JobStepEMA {
+        var lastDone: Int
+        var lastStepAt: Date
+        var emaStepSeconds: Double?
+        var smoothedEta: Double?
+        var lastUpdatedAt: String?
+    }
+
+    @Published private(set) var historyByJob: [String: [ExperimentTelemetrySample]] = [:]
+    private var emaByJob: [String: JobStepEMA] = [:]
+    private let maxSamples = 36
+
+    func record(jobs: [ManagedJob], now: Date = Date()) {
+        var didChangeHistory = false
+        for job in jobs {
+            let ref = job.jobRef
+            guard !ref.isEmpty else { continue }
+
+            // 1. Append CPU / RAM telemetry sample if values exist.
+            if job.cpuPct != nil || job.rssBytes != nil {
+                let cpuCores = max(0, (job.cpuPct ?? 0) / 100.0)
+                let rssMB = max(0, Double(job.rssBytes ?? 0) / 1_048_576.0)
+                var list = historyByJob[ref] ?? []
+                let shouldAppend: Bool = {
+                    guard let last = list.last else { return true }
+                    if now.timeIntervalSince(last.timestamp) >= 1.2 { return true }
+                    if abs(last.cpuCores - cpuCores) >= 0.05 || abs(last.rssMB - rssMB) >= 4.0 { return true }
+                    return false
+                }()
+                if shouldAppend {
+                    list.append(ExperimentTelemetrySample(timestamp: now, cpuCores: cpuCores, rssMB: rssMB))
+                    if list.count > maxSamples { list.removeFirst(list.count - maxSamples) }
+                    historyByJob[ref] = list
+                    didChangeHistory = true
+                }
+            }
+
+            // 2. Update EMA step-time ETA smoother for active jobs.
+            guard job.isActive else {
+                emaByJob.removeValue(forKey: ref)
+                continue
+            }
+
+            let done = job.progressDone ?? 0
+            let total = job.progressTotal ?? 0
+            let serverEta = job.effectiveEtaSeconds.map(Double.init)
+            var state = emaByJob[ref] ?? JobStepEMA(
+                lastDone: done,
+                lastStepAt: now,
+                emaStepSeconds: nil,
+                smoothedEta: serverEta,
+                lastUpdatedAt: job.updatedAt
+            )
+
+            if done > state.lastDone {
+                let dt = max(0.5, now.timeIntervalSince(state.lastStepAt))
+                let deltaSteps = Double(done - state.lastDone)
+                let instStepSec = dt / deltaSteps
+                if let prev = state.emaStepSeconds {
+                    state.emaStepSeconds = 0.65 * prev + 0.35 * instStepSec
+                } else {
+                    state.emaStepSeconds = instStepSec
+                }
+                state.lastDone = done
+                state.lastStepAt = now
+            }
+
+            let localEta: Double? = {
+                guard let stepSec = state.emaStepSeconds, total > done else { return nil }
+                return stepSec * Double(total - done)
+            }()
+
+            let blendedRaw: Double? = {
+                switch (serverEta, localEta) {
+                case let (s?, l?): return 0.55 * s + 0.45 * l
+                case let (s?, nil): return s
+                case let (nil, l?): return l
+                case (nil, nil): return nil
+                }
+            }()
+
+            if let raw = blendedRaw, raw.isFinite, raw >= 0 {
+                if let prev = state.smoothedEta {
+                    state.smoothedEta = 0.60 * prev + 0.40 * raw
+                } else {
+                    state.smoothedEta = raw
+                }
+            }
+            state.lastUpdatedAt = job.updatedAt
+            emaByJob[ref] = state
+        }
+        if didChangeHistory {
+            objectWillChange.send()
+        }
+    }
+
+    func samples(for jobRef: String) -> [ExperimentTelemetrySample] {
+        historyByJob[jobRef] ?? []
+    }
+
+    func smoothedEtaSeconds(for job: ManagedJob) -> Int? {
+        guard job.isActive else { return nil }
+        if let smoothed = emaByJob[job.jobRef]?.smoothedEta, smoothed.isFinite, smoothed >= 0 {
+            return Int(smoothed.rounded())
+        }
+        return job.effectiveEtaSeconds
+    }
+}
+
+// MARK: - Live Host Compute Telemetry & Performance Release Strip
+
+private struct HostComputeTelemetryStrip: View {
+    let job: ManagedJob
+    let samples: [ExperimentTelemetrySample]
+    let smoothedEtaSeconds: Int?
+
+    private var cpuCores: Double {
+        max(0, (job.cpuPct ?? 0) / 100.0)
+    }
+
+    private var totalCoreSlots: Int {
+        if let maxW = job.maxWorkers, maxW >= 4 { return min(16, maxW) }
+        let inferred = Int(ceil(max(cpuCores, 8.0)))
+        return min(16, max(12, inferred))
+    }
+
+    private var cpuSaturation: Double {
+        min(1.0, cpuCores / Double(max(1, totalCoreSlots)))
+    }
+
+    private var cpuAccentColor: Color {
+        if !job.isActive { return DS.Palette.textSecondary }
+        if cpuSaturation >= 0.80 { return DS.Palette.warning }
+        if cpuSaturation >= 0.45 { return DS.Palette.success }
+        return DS.Palette.running
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            cpuReleaseCard
+            memoryTelemetryCard
+            timeEstimateCard
+        }
+    }
+
+    private var cpuReleaseCard: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                if job.isActive {
+                    Circle()
+                        .fill(cpuAccentColor)
+                        .frame(width: 5.5, height: 5.5)
+                        .shadow(color: cpuAccentColor.opacity(0.7), radius: 3)
+                }
+                Text("CPU 算力释放")
+                    .font(DS.Font.mono(8, weight: .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 2)
+                if let workers = job.workersText {
+                    Text(workers)
+                        .font(DS.Font.mono(8))
+                        .monospacedDigit()
+                        .foregroundStyle(DS.Palette.textTertiary)
+                }
+            }
+
+            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                Text(job.cpuText ?? (job.isActive ? "0.0c" : "—"))
+                    .font(DS.Font.mono(15, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(cpuAccentColor)
+                Text("/ \(totalCoreSlots)c")
+                    .font(DS.Font.mono(8.5))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 0)
+                if job.isActive {
+                    Text("\(Int((cpuSaturation * 100).rounded()))%")
+                        .font(DS.Font.mono(8.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(cpuAccentColor.opacity(0.9))
+                }
+            }
+
+            CoreReleaseEqualizerView(
+                activeCores: cpuCores,
+                totalSlots: totalCoreSlots,
+                isActive: job.isActive
+            )
+            .frame(height: 18)
+
+            if samples.count >= 2 {
+                telemetrySparkline(
+                    values: samples.map(\.cpuCores),
+                    color: cpuAccentColor
+                )
+                .frame(height: 18)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    job.isActive ? cpuAccentColor.opacity(0.30) : DS.Palette.border.opacity(0.6),
+                    lineWidth: 0.75
+                )
+        )
+    }
+
+    private var memoryTelemetryCard: some View {
+        let rssGB = Double(job.rssBytes ?? 0) / 1_073_741_824.0
+        let memTint = DS.Palette.accent
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Image(systemName: "memorychip")
+                    .font(.system(size: 8))
+                    .foregroundStyle(memTint)
+                Text("内存占用")
+                    .font(DS.Font.mono(8, weight: .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(DS.Palette.textTertiary)
+                Spacer(minLength: 0)
+            }
+
+            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                Text(job.rssText ?? "—")
+                    .font(DS.Font.mono(15, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.Palette.textPrimary)
+                Spacer(minLength: 0)
+            }
+
+            // Subtle memory pressure bar (scaled to 32 GB workstation headroom)
+            GeometryReader { geo in
+                let ratio = min(1.0, max(0.04, rssGB / 32.0))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DS.Palette.surface)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [memTint.opacity(0.65), DS.Palette.running],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(4, geo.size.width * ratio))
+                        .animation(.easeOut(duration: 0.3), value: ratio)
+                }
+            }
+            .frame(height: 5)
+            .padding(.top, 5)
+            .padding(.bottom, 8)
+
+            if samples.count >= 2 {
+                telemetrySparkline(
+                    values: samples.map(\.rssMB),
+                    color: memTint
+                )
+                .frame(height: 18)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(DS.Palette.surfaceSecondary.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(DS.Palette.border.opacity(0.65), lineWidth: 0.75)
+        )
+    }
+
+    private var timeEstimateCard: some View {
+        SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+            let estimate = job.liveTimeEstimate(now: context.date, smoothedEtaSeconds: smoothedEtaSeconds)
+            let pctText: String = estimate.fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
+            let remainingText: String = {
+                if !job.isActive { return job.status.label }
+                if let rem = estimate.remaining { return "剩余 ~\(ManagedJob.formatElapsed(rem))" }
+                return "估算中…"
+            }()
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    Image(systemName: "hourglass")
+                        .font(.system(size: 8))
+                        .foregroundStyle(DS.Palette.running)
+                    Text("时间进度预估")
+                        .font(DS.Font.mono(8, weight: .semibold))
+                        .tracking(0.5)
+                        .foregroundStyle(DS.Palette.textTertiary)
+                    Spacer(minLength: 2)
+                    if job.isTimeWeightedProgress {
+                        Text("按时间")
+                            .font(DS.Font.mono(7.5, weight: .bold))
+                            .foregroundStyle(DS.Palette.running)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(RoundedRectangle(cornerRadius: 3).fill(DS.Palette.running.opacity(0.14)))
+                    }
+                }
+
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(job.isTimeWeightedProgress && job.isActive ? "~\(pctText)" : pctText)
+                        .font(DS.Font.mono(15, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(job.isActive ? DS.Palette.running : DS.Palette.success)
+                    Spacer(minLength: 0)
+                }
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 4) {
+                        Text("已耗时")
+                            .font(DS.Font.mono(8))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        Spacer(minLength: 0)
+                        Text(ManagedJob.formatElapsed(estimate.elapsed))
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(DS.Palette.textPrimary)
+                    }
+                    HStack(spacing: 4) {
+                        Text(job.isActive ? "预计" : "状态")
+                            .font(DS.Font.mono(8))
+                            .foregroundStyle(DS.Palette.textTertiary)
+                        Spacer(minLength: 0)
+                        Text(remainingText)
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(job.isActive ? DS.Palette.running : DS.Palette.textSecondary)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(DS.Palette.surfaceSecondary.opacity(0.72))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        job.isActive ? DS.Palette.running.opacity(0.32) : DS.Palette.border.opacity(0.65),
+                        lineWidth: 0.75
+                    )
+            )
+        }
+    }
+
+    private func telemetrySparkline(values: [Double], color: Color) -> some View {
+        let minVal = max(0, (values.min() ?? 0) * 0.85)
+        let maxVal = max(minVal + 0.1, (values.max() ?? 1) * 1.12)
+        return Chart {
+            ForEach(Array(values.enumerated()), id: \.offset) { idx, val in
+                AreaMark(
+                    x: .value("T", idx),
+                    yStart: .value("Base", minVal),
+                    yEnd: .value("Val", val)
+                )
+                .interpolationMethod(.catmullRom)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [color.opacity(0.28), color.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                LineMark(
+                    x: .value("T", idx),
+                    y: .value("Val", val)
+                )
+                .interpolationMethod(.catmullRom)
+                .foregroundStyle(color.opacity(0.9))
+                .lineStyle(StrokeStyle(lineWidth: 1.3))
+            }
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartYScale(domain: minVal...maxVal)
+    }
+}
+
+// MARK: - Animated Multi-Core Performance Release Equalizer
+
+private struct CoreReleaseEqualizerView: View {
+    let activeCores: Double
+    let totalSlots: Int
+    let isActive: Bool
+
+    var body: some View {
+        SwiftUI.TimelineView(.animation(minimumInterval: isActive ? (1.0 / 16.0) : 1.0, paused: !isActive)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            GeometryReader { geo in
+                let slots = max(4, totalSlots)
+                let spacing: CGFloat = 2.5
+                let barWidth = max(2, (geo.size.width - spacing * CGFloat(slots - 1)) / CGFloat(slots))
+                HStack(alignment: .bottom, spacing: spacing) {
+                    ForEach(0..<slots, id: \.self) { idx in
+                        let slotLoad = max(0.0, min(1.0, activeCores - Double(idx)))
+                        let isSlotBusy = isActive && slotLoad > 0.05
+                        let harmonic: Double = {
+                            guard isSlotBusy else { return 0.0 }
+                            let speed = 2.6 + Double(idx % 5) * 0.45
+                            let phase = Double(idx) * 0.85
+                            return 0.72 + 0.28 * (0.5 + 0.5 * sin(t * speed + phase))
+                        }()
+                        let normalizedHeight = isSlotBusy
+                            ? max(0.28, min(1.0, slotLoad * harmonic))
+                            : 0.16
+                        let barHeight = max(2.5, geo.size.height * normalizedHeight)
+                        let barGradient: LinearGradient = {
+                            if !isSlotBusy {
+                                return LinearGradient(
+                                    colors: [DS.Palette.border.opacity(0.55), DS.Palette.border.opacity(0.35)],
+                                    startPoint: .bottom,
+                                    endPoint: .top
+                                )
+                            }
+                            let hotSlot = Double(idx) / Double(max(1, slots - 1))
+                            let topColor: Color = hotSlot > 0.75
+                                ? DS.Palette.warning
+                                : (hotSlot > 0.4 ? DS.Palette.success : DS.Palette.running)
+                            return LinearGradient(
+                                colors: [DS.Palette.accent.opacity(0.85), topColor],
+                                startPoint: .bottom,
+                                endPoint: .top
+                            )
+                        }()
+
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(barGradient)
+                            .frame(width: barWidth, height: barHeight)
+                            .shadow(color: isSlotBusy ? DS.Palette.running.opacity(0.28) : .clear, radius: 2, y: 0)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+        }
+    }
+}
+
+// MARK: - Energy-Shimmer Time-Weighted Progress Bar
+
+private struct TimeWeightedProgressBarView: View {
+    let job: ManagedJob
+    let smoothedEtaSeconds: Int?
+
+    var body: some View {
+        SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { tick in
+            let estimate = job.liveTimeEstimate(now: tick.date, smoothedEtaSeconds: smoothedEtaSeconds)
+            let fraction = min(1.0, max(0.02, estimate.fraction ?? job.progressFraction ?? 0.08))
+            let pct = Int((fraction * 100).rounded())
+
+            VStack(alignment: .leading, spacing: 5) {
+                SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !job.isActive)) { anim in
+                    let phase = anim.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.2) / 2.2
+                    GeometryReader { geo in
+                        let totalWidth = max(1, geo.size.width)
+                        let fillWidth = max(10, totalWidth * fraction)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(DS.Palette.surfaceSecondary)
+                                .overlay(Capsule().strokeBorder(DS.Palette.border.opacity(0.75), lineWidth: 0.6))
+
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [DS.Palette.accent, DS.Palette.running, DS.Palette.success.opacity(0.9)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .frame(width: fillWidth)
+                                .overlay(alignment: .leading) {
+                                    if job.isActive {
+                                        let shimmerWidth = max(36, fillWidth * 0.30)
+                                        let offsetX = (fillWidth + shimmerWidth) * phase - shimmerWidth
+                                        LinearGradient(
+                                            colors: [.clear, Color.white.opacity(0.38), .clear],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                        .frame(width: shimmerWidth)
+                                        .offset(x: offsetX)
+                                    }
+                                }
+                                .clipShape(Capsule())
+                                .shadow(color: DS.Palette.running.opacity(0.28), radius: 4, y: 0)
+                                .animation(.easeOut(duration: 0.35), value: fraction)
+                        }
+                    }
+                }
+                .frame(height: 8)
+
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Text(job.isTimeWeightedProgress ? "按时间预估" : "进度")
+                            .font(DS.Font.mono(8.5, weight: .semibold))
+                            .foregroundStyle(DS.Palette.running)
+                        Text("\(pct)%")
+                            .font(DS.Font.mono(9, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(DS.Palette.textPrimary)
+                        if let label = job.progressLabel, label != job.name {
+                            Text("· \(label)")
+                                .font(DS.Font.mono(8.5))
+                                .foregroundStyle(DS.Palette.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    HStack(spacing: 5) {
+                        if let done = job.progressDone, let total = job.progressTotal, total > 0 {
+                            Text("\(done)/\(total) 任务")
+                                .font(DS.Font.mono(8.5))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.textTertiary)
+                        }
+                        if let rem = estimate.remaining {
+                            Text("· 剩余 ~\(ManagedJob.formatElapsed(rem))")
+                                .font(DS.Font.mono(8.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Palette.running)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1915,28 +2486,55 @@ private struct ManagedJobParallelSectionView: View {
     }
 
     private func laneRows(_ lanes: [ManagedJobLane]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let maxChars = lanes.map(\.label.count).max() ?? 16
+        let labelColumnWidth = min(230, max(136, CGFloat(maxChars) * 6.3))
+
+        return VStack(alignment: .leading, spacing: 4.5) {
             ForEach(lanes) { lane in
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(laneStateColor(lane.state))
-                        .frame(width: 6, height: 6)
+                let stateTint = laneStateColor(lane.state)
+                HStack(spacing: 9) {
+                    ZStack {
+                        if lane.state.isRunning {
+                            Circle()
+                                .fill(stateTint.opacity(0.28))
+                                .frame(width: 11, height: 11)
+                        }
+                        Circle()
+                            .fill(stateTint)
+                            .frame(width: 6, height: 6)
+                    }
+                    .frame(width: 11, height: 11)
+
                     Text(lane.label)
                         .font(DS.Font.mono(9.5, weight: .semibold))
                         .foregroundStyle(lane.state.isQueued ? DS.Palette.textTertiary : DS.Palette.textPrimary)
-                        .frame(minWidth: 72, alignment: .leading)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(width: labelColumnWidth, alignment: .leading)
+                        .help(lane.label)
 
                     if let fraction = lane.fraction {
                         GeometryReader { geo in
+                            let fillWidth = max(fraction > 0 ? 4 : 0, geo.size.width * min(1, max(0, fraction)))
                             ZStack(alignment: .leading) {
-                                Capsule().fill(DS.Palette.surfaceSecondary)
                                 Capsule()
-                                    .fill(laneStateColor(lane.state))
-                                    .frame(width: max(fraction > 0 ? 3 : 0, geo.size.width * fraction))
+                                    .fill(DS.Palette.surface)
+                                    .overlay(Capsule().strokeBorder(DS.Palette.border.opacity(0.65), lineWidth: 0.5))
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: lane.state.isDone
+                                                ? [DS.Palette.success.opacity(0.85), DS.Palette.success]
+                                                : [DS.Palette.accent, stateTint],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: fillWidth)
+                                    .animation(.easeOut(duration: 0.28), value: fraction)
                             }
                         }
-                        .frame(width: 90, height: 4)
+                        .frame(width: 116, height: 5.5)
                     } else if lane.state.isQueued {
                         Text("QUEUED")
                             .font(DS.Font.mono(8, weight: .semibold))
@@ -1947,9 +2545,9 @@ private struct ManagedJobParallelSectionView: View {
                     }
 
                     Text(lane.progressText ?? lane.current ?? lane.state.label)
-                        .font(DS.Font.mono(9))
+                        .font(DS.Font.mono(9, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(DS.Palette.textSecondary)
+                        .foregroundStyle(lane.state.isRunning ? DS.Palette.textPrimary : DS.Palette.textSecondary)
                         .lineLimit(1)
 
                     Spacer(minLength: 4)
@@ -1970,10 +2568,19 @@ private struct ManagedJobParallelSectionView: View {
                         advisoryGatePill(gate)
                     }
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 5)
-                    .fill(DS.Palette.surfaceSecondary.opacity(lane.state.isQueued ? 0.30 : 0.55)))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(DS.Palette.surfaceSecondary.opacity(lane.state.isQueued ? 0.30 : (lane.state.isRunning ? 0.72 : 0.52)))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            lane.state.isRunning ? stateTint.opacity(0.28) : DS.Palette.border.opacity(0.45),
+                            lineWidth: 0.7
+                        )
+                )
             }
         }
     }

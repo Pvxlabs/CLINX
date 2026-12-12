@@ -1320,25 +1320,48 @@ extension ManagedJob {
             let id = obj["id"]?.stringValue ?? "lane-\(index)"
             let group = (obj["group"]?.stringValue ?? "plan").lowercased()
             let label = obj["label"]?.stringValue ?? id
-            let state = ManagedJobLaneState(raw: obj["state"]?.stringValue)
+            let rawStateStr = obj["state"]?.stringValue
             let current = obj["current"]?.stringValue
             let done = obj["done"]?.intValue
             let total = obj["total"]?.intValue
             let fraction: Double?
             if let done, let total, total > 0 {
                 fraction = min(1, max(0, Double(done) / Double(total)))
+            } else if let f = obj["fraction"]?.doubleValue, f.isFinite {
+                fraction = min(1, max(0, f))
             } else if let pct = obj["pct"]?.doubleValue ?? obj["percent"]?.doubleValue, pct.isFinite {
                 fraction = min(1, max(0, pct / 100.0))
             } else {
                 fraction = nil
             }
+            let inferredState: ManagedJobLaneState = {
+                if let rawStateStr, !rawStateStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return ManagedJobLaneState(raw: rawStateStr)
+                }
+                if let done, let total, total > 0, done >= total {
+                    return .done
+                }
+                if let fraction, fraction >= 0.999 {
+                    return .done
+                }
+                if isActive {
+                    return .running
+                }
+                if status == .completed {
+                    return .done
+                }
+                if status == .failed {
+                    return .failed
+                }
+                return .idle
+            }()
             let elapsed = obj["elapsed_s"]?.doubleValue ?? obj["elapsedSeconds"]?.doubleValue
             let laneMetrics = Self.rows(from: obj["metrics"])
             return ManagedJobLane(
                 id: id,
                 group: group,
                 label: label,
-                state: state,
+                state: inferredState,
                 current: current,
                 done: done,
                 total: total,
@@ -1347,6 +1370,72 @@ extension ManagedJob {
                 metrics: laneMetrics
             )
         }
+    }
+
+    /// Time-weighted progress fraction:
+    /// 1. Explicit backend `progress.time_fraction` / `progress.time_pct` / `weighted_done/weighted_total`
+    /// 2. Wall-clock time ratio `elapsed / (elapsed + effectiveEta)` when active
+    /// 3. Fallback to `progressFraction`.
+    public var timeWeightedProgressFraction: Double? {
+        if let tf = firstDouble(["time_fraction", "timeFraction", "weighted_fraction"]) {
+            return min(1, max(0, tf))
+        }
+        if let tp = firstDouble(["time_pct", "timePct", "time_percent"]) {
+            return min(1, max(0, tp / 100.0))
+        }
+        if let wd = firstDouble(["weighted_done", "done_bytes"]),
+           let wt = firstDouble(["weighted_total", "total_bytes"]), wt > 0 {
+            return min(1, max(0, wd / wt))
+        }
+        if isActive, let elapsed = elapsedSeconds, elapsed > 0, let eta = effectiveEtaSeconds, eta > 0 {
+            let ratio = Double(elapsed) / Double(elapsed + eta)
+            return min(0.99, max(0.01, ratio))
+        }
+        if status == .completed { return 1.0 }
+        return progressFraction
+    }
+
+    /// True when progress is driven by time/compute-weight rather than naive task count.
+    public var isTimeWeightedProgress: Bool {
+        if firstDouble(["time_fraction", "timeFraction", "weighted_fraction", "time_pct", "timePct", "time_percent"]) != nil {
+            return true
+        }
+        if firstDouble(["weighted_done", "done_bytes"]) != nil && firstDouble(["weighted_total", "total_bytes"]) != nil {
+            return true
+        }
+        if isActive, let elapsed = elapsedSeconds, elapsed > 0, let eta = effectiveEtaSeconds, eta > 0 {
+            return true
+        }
+        return false
+    }
+
+    /// Live-interpolated `(elapsed, remaining, fraction)` advancing smoothly between 2s polls.
+    public func liveTimeEstimate(now: Date = Date(), smoothedEtaSeconds: Int? = nil) -> (elapsed: Int, remaining: Int?, fraction: Double?) {
+        let baseElapsed = max(0, elapsedSeconds ?? 0)
+        let pollDelta: Int = {
+            guard isActive, let updatedAt, let updatedDate = TimestampParser.date(from: updatedAt) else { return 0 }
+            return max(0, min(12, Int(now.timeIntervalSince(updatedDate).rounded())))
+        }()
+        let liveElapsed = baseElapsed + pollDelta
+        let rawEta = smoothedEtaSeconds ?? effectiveEtaSeconds
+        let liveRemaining = rawEta.map { max(1, $0 - pollDelta) }
+
+        if status == .completed {
+            return (liveElapsed, 0, 1.0)
+        }
+        if let explicitTimeFrac = firstDouble(["time_fraction", "timeFraction", "weighted_fraction"]) {
+            let base = min(0.99, max(0.0, explicitTimeFrac))
+            if let rem = liveRemaining, liveElapsed > 0 {
+                let tickBoost = Double(pollDelta) / Double(max(1, liveElapsed + rem))
+                return (liveElapsed, rem, min(0.99, max(base, base + tickBoost * 0.5)))
+            }
+            return (liveElapsed, liveRemaining, base)
+        }
+        if let rem = liveRemaining, liveElapsed > 0 {
+            let ratio = Double(liveElapsed) / Double(liveElapsed + rem)
+            return (liveElapsed, rem, min(0.99, max(0.02, ratio)))
+        }
+        return (liveElapsed, liveRemaining, progressFraction)
     }
 
     /// Ordered distinct lane groups present in `progressLanes` (`worker`, `symbol`, `arm`, ...).
@@ -1380,18 +1469,30 @@ extension ManagedJob {
     public var paramRows: [ManagedJobDisplayRow] { Self.rows(from: params) }
     public var metricRows: [ManagedJobDisplayRow] { Self.rows(from: metrics) }
 
+    private var isBuildOrUtilityName: Bool {
+        let lowered = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let buildPrefixes = [
+            "build-", "build_", "export-", "export_", "compile-", "compile_",
+            "cargo-", "cargo_", "cargo ", "test-build", "diagnose_", "diag_",
+        ]
+        return buildPrefixes.contains { lowered.hasPrefix($0) }
+    }
+
     /// True when this job is a first-class strategy experiment (`loop-exp run`,
     /// explicit `params.kind == "experiment"`, `exp_` ref, arm lanes, or carries experiment telemetry).
+    /// Excludes pure build/export helper runs unless they carry arm lanes or HFT performance KPIs.
     public var isExperiment: Bool {
+        let hasArmLanes = progressLanes.contains(where: { $0.group == "arm" })
+        let hasPerfMetrics = !heroKPIs.isEmpty || !baselineDeltas.isEmpty || !equityCurve.isEmpty || advisoryGate != nil
+        if isBuildOrUtilityName && !hasArmLanes && !hasPerfMetrics {
+            return false
+        }
         if jobRef.lowercased().hasPrefix("exp_") { return true }
         if let kind = paramsObject?["kind"]?.stringValue?.lowercased(), kind == "experiment" {
             return true
         }
         if fingerprint != nil { return true }
-        if !baselineDeltas.isEmpty || !equityCurve.isEmpty || !anomalies.isEmpty || advisoryGate != nil {
-            return true
-        }
-        if progressLanes.contains(where: { $0.group == "arm" }) {
+        if hasPerfMetrics || !anomalies.isEmpty || hasArmLanes {
             return true
         }
         return false
@@ -1408,6 +1509,7 @@ extension ManagedJob {
 
         let miscNamePrefixes = [
             "diagnose_", "diag_", "debug_", "check_", "verify_", "inspect_", "probe_",
+            "build-", "build_", "export-", "export_", "compile-", "compile_",
             "cargo", "rustc", "swift", "git", "pytest", "tmp_", "test_",
             "ls", "cat", "grep", "rg", "jq", "sed", "awk", "cp", "mv", "rm",
             "rsync", "scp", "ssh", "tar", "zstd", "gzip", "curl", "wget", "pip", "npm", "brew",

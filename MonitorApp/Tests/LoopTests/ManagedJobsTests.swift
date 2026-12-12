@@ -394,4 +394,128 @@ final class ManagedJobsTests: XCTestCase {
         XCTAssertTrue(matrix.rows[1].isBest)
         XCTAssertEqual(matrix.rows[1].fills, 1240)
     }
+
+    func testTimeWeightedProgressAndLiveEstimate() throws {
+        // 1. Active job with elapsed=120s and eta=60s -> timeWeightedProgressFraction = 120/180 = 0.6667
+        // even if task count says 2/10 (20%) because slow symbols took most of the time.
+        let job = try decodeJob([
+            "job_ref": "exp_time_1",
+            "name": "smoke-3sym-inline-fastcore-ft",
+            "state": "RUNNING",
+            "elapsed_seconds": 120,
+            "eta_seconds": 60,
+            "updated_at": "2026-12-12T03:00:00Z",
+            "progress": ["done": 2, "total": 10, "label": "replaying BTC"],
+            "log_tail": "",
+        ])
+        XCTAssertTrue(job.isTimeWeightedProgress)
+        XCTAssertEqual(job.progressFraction ?? -1, 0.2, accuracy: 0.001)
+        XCTAssertEqual(job.timeWeightedProgressFraction ?? -1, 120.0 / 180.0, accuracy: 0.001)
+
+        // 2. Live estimate 5 seconds after updated_at advances elapsed to 125s and remaining to 55s.
+        let fiveSecondsLater = try XCTUnwrap(TimestampParser.date(from: "2026-12-12T03:00:05Z"))
+        let est = job.liveTimeEstimate(now: fiveSecondsLater, smoothedEtaSeconds: 60)
+        XCTAssertEqual(est.elapsed, 125)
+        XCTAssertEqual(est.remaining, 55)
+        XCTAssertEqual(est.fraction ?? -1, 125.0 / 180.0, accuracy: 0.001)
+
+        // 3. Explicit backend time_fraction takes precedence over naive task count.
+        let explicitTimeJob = try decodeJob([
+            "job_ref": "exp_time_2",
+            "name": "q1_replay_weighted",
+            "state": "RUNNING",
+            "elapsed_seconds": 40,
+            "progress": ["done": 1, "total": 10, "time_fraction": 0.42],
+            "log_tail": "",
+        ])
+        XCTAssertTrue(explicitTimeJob.isTimeWeightedProgress)
+        XCTAssertEqual(explicitTimeJob.timeWeightedProgressFraction ?? -1, 0.42, accuracy: 0.001)
+    }
+
+    func testLaneStateInferenceAndBuildExportExclusion() throws {
+        // Active experiment where backend omitted `state` on lanes (like q1_replay.rs)
+        let activeExp = try decodeJob([
+            "job_ref": "exp_lanes_1",
+            "name": "smoke-3sym-inline-fastcore-ft",
+            "state": "RUNNING",
+            "elapsed_seconds": 131,
+            "progress": [
+                "done": 12,
+                "total": 18,
+                "lanes": [
+                    ["id": "arm_0", "group": "arm", "label": "B0_Control", "done": 2, "total": 3],
+                    ["id": "arm_1", "group": "arm", "label": "B0_Prime", "done": 3, "total": 3],
+                ],
+            ],
+            "log_tail": "",
+        ])
+        XCTAssertTrue(activeExp.isExperiment)
+        XCTAssertEqual(activeExp.progressLanes.count, 2)
+        XCTAssertEqual(activeExp.progressLanes[0].state, .running)
+        XCTAssertEqual(activeExp.progressLanes[1].state, .done)
+
+        // Pure build/export helper jobs must NOT leak into EXP tabs even with exp_ ref or fingerprint.
+        let buildJob = try decodeJob([
+            "job_ref": "exp_build_1",
+            "name": "build-test-microfm-replay",
+            "state": "COMPLETED",
+            "exit_code": 0,
+            "elapsed_seconds": 24,
+            "params": ["kind": "experiment", "tag": "build"],
+            "log_tail": "Finished release target\n",
+        ])
+        XCTAssertFalse(buildJob.isExperiment)
+        XCTAssertTrue(buildJob.isNoiseOrShortMiscJob)
+
+        let exportJob = try decodeJob([
+            "job_ref": "exp_export_1",
+            "name": "export-inline-train-10ms",
+            "state": "FAILED",
+            "exit_code": 1,
+            "elapsed_seconds": 0,
+            "params": ["kind": "experiment"],
+            "log_tail": "",
+        ])
+        XCTAssertFalse(exportJob.isExperiment)
+        XCTAssertTrue(exportJob.isNoiseOrShortMiscJob)
+    }
+
+    @MainActor
+    func testExperimentTelemetryTrackerRecordsHistoryAndSmoothsEta() throws {
+        let tracker = ExperimentTelemetryTracker()
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        let job1 = try decodeJob([
+            "job_ref": "exp_track_1",
+            "name": "smoke-3sym",
+            "state": "RUNNING",
+            "cpu_pct": 600.0,
+            "rss_bytes": 4_294_967_296,
+            "elapsed_seconds": 60,
+            "eta_seconds": 90,
+            "progress": ["done": 6, "total": 18],
+            "log_tail": "",
+        ])
+        tracker.record(jobs: [job1], now: t0)
+        XCTAssertEqual(tracker.samples(for: "exp_track_1").count, 1)
+        XCTAssertEqual(tracker.samples(for: "exp_track_1").first?.cpuCores ?? -1, 6.0, accuracy: 0.01)
+        XCTAssertEqual(tracker.smoothedEtaSeconds(for: job1), 90)
+
+        let job2 = try decodeJob([
+            "job_ref": "exp_track_1",
+            "name": "smoke-3sym",
+            "state": "RUNNING",
+            "cpu_pct": 850.0,
+            "rss_bytes": 4_831_838_208,
+            "elapsed_seconds": 70,
+            "eta_seconds": 50,
+            "progress": ["done": 8, "total": 18],
+            "log_tail": "",
+        ])
+        tracker.record(jobs: [job2], now: t0.addingTimeInterval(10))
+        XCTAssertEqual(tracker.samples(for: "exp_track_1").count, 2)
+        // Smoothed ETA stays strictly between the sudden drop (50s) and previous (90s), avoiding jitter.
+        let smoothed = try XCTUnwrap(tracker.smoothedEtaSeconds(for: job2))
+        XCTAssertGreaterThan(smoothed, 50)
+        XCTAssertLessThan(smoothed, 90)
+    }
 }
