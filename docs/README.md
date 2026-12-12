@@ -27,6 +27,7 @@ REFERENCE 中的历史 implementation mapping 也不是当前路径定义，使�
 | [AGENTS.md](../AGENTS.md) | CURRENT | P620 LOOP project workspace policy；现行入口；按用途维护 |
 | [CHANGELOG.md](../CHANGELOG.md) | CURRENT | LOOP 变更记录；现行入口；按用途维护 |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | CURRENT | LOOP 贡献与编码规范；现行入口；按用途维护 |
+| [FACTS.md](../FACTS.md) | REFERENCE | LOOP 实时仓库事实与入口索引；专项技术参考；由 repo_steward 同步维护 |
 | [MonitorApp/README.md](../MonitorApp/README.md) | CURRENT | LOOP macOS app；现行入口；按用途维护 |
 | [README.md](../README.md) | CURRENT | LOOP；现行入口；按用途维护 |
 | [docs/AUTHORITY_STORAGE.md](AUTHORITY_STORAGE.md) | CURRENT | Authority 与存储边界；现行入口；按用途维护 |

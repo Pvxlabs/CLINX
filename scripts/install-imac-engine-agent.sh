@@ -33,33 +33,28 @@ for bin in loop-engine loop-mcp loop-supervisor loop-job loop-ask; do
 done
 
 echo "==> 1b. Ensuring AGY hook config in $HOME/.gemini/config/hooks.json"
-python3 - <<'PY'
-import json, os
-path = os.path.expanduser("~/.gemini/config/hooks.json")
-os.makedirs(os.path.dirname(path), exist_ok=True)
-data = {}
-if os.path.exists(path):
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-            if isinstance(loaded, dict):
-                data = loaded
-    except Exception:
-        pass
-cmd = "/bin/sh -c 'if [ -n \"${LOOP_HOOK_SINK:-}\" ]; then mkdir -p \"$(dirname \"$LOOP_HOOK_SINK\")\" 2>/dev/null; /usr/bin/env cat >> \"$LOOP_HOOK_SINK\"; printf \"\\n\" >> \"$LOOP_HOOK_SINK\"; else /usr/bin/env cat >/dev/null 2>&1; fi; printf \"%s\\n\" \"{}\"'"
-if "loop-task" not in data:
-    data["loop-task"] = {
-        "SessionStart": [{"type": "command", "command": cmd, "timeout": 10}],
-        "Stop": [{"type": "command", "command": cmd, "timeout": 10}],
-    }
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.chmod(path, 0o600)
-    print("    installed loop-task hook in", path)
-else:
-    print("    loop-task hook already present in", path)
-PY
+HOOKS_DIR="$HOME/.gemini/config"
+HOOKS_PATH="$HOOKS_DIR/hooks.json"
+mkdir -p "$HOOKS_DIR"
+HOOK_CMD='/bin/sh -c '\''if [ -n "${LOOP_HOOK_SINK:-}" ]; then mkdir -p "$(dirname "$LOOP_HOOK_SINK")" 2>/dev/null; /usr/bin/env cat >> "$LOOP_HOOK_SINK"; printf "\n" >> "$LOOP_HOOK_SINK"; else /usr/bin/env cat >/dev/null 2>&1; fi; printf "%s\n" "{}"'\'''
+if [[ -f "$HOOKS_PATH" ]] && grep -q '"loop-task"' "$HOOKS_PATH" 2>/dev/null; then
+    echo "    loop-task hook already present in $HOOKS_PATH"
+elif command -v jq >/dev/null 2>&1; then
+    TMP_HOOKS="$(mktemp)"
+    BASE_JSON="{}"
+    if [[ -s "$HOOKS_PATH" ]] && jq -e 'type == "object"' "$HOOKS_PATH" >/dev/null 2>&1; then
+        BASE_JSON="$(cat "$HOOKS_PATH")"
+    fi
+    printf '%s\n' "$BASE_JSON" | jq --arg cmd "$HOOK_CMD" '.["loop-task"] = {
+        "SessionStart": [{"type": "command", "command": $cmd, "timeout": 10}],
+        "Stop": [{"type": "command", "command": $cmd, "timeout": 10}]
+    }' > "$TMP_HOOKS"
+    chmod 600 "$TMP_HOOKS"
+    mv "$TMP_HOOKS" "$HOOKS_PATH"
+    echo "    installed loop-task hook in $HOOKS_PATH"
+else
+    echo "    WARNING: jq not found; skipping hooks.json update at $HOOKS_PATH"
+fi
 
 echo "==> 2. Writing LaunchAgent plist: $PLIST"
 cat > "$PLIST" <<EOF
@@ -119,15 +114,7 @@ launchctl bootstrap "gui/$UID_NUM" "$PLIST"
 launchctl kickstart -k "gui/$UID_NUM/$LABEL"
 
 for _ in $(seq 1 30); do
-    if [[ -S "$SOCK" ]] && python3 -c "
-import socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(1)
-s.connect('$SOCK')
-s.sendall(b'{\"tool\":\"ping\",\"args\":{}}\n')
-resp = s.recv(1024).decode()
-sys.exit(0 if '\"ok\":true' in resp else 1)
-" 2>/dev/null; then
+    if [[ -S "$SOCK" ]] && printf '{"tool":"ping","args":{}}\n' | nc -U -w 1 "$SOCK" 2>/dev/null | grep -q '"ok":true'; then
         echo "==> 4. Verified unsandboxed exec socket is live and responding to ping: $SOCK"
         ls -l "$SOCK"
         exit 0

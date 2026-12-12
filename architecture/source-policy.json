@@ -15,7 +15,10 @@
  ],
  "standalone_binaries": [
   "loop-tunnel",
-  "loop-engine"
+  "loop-engine",
+  "loop-supervisor",
+  "loop-job",
+  "loop-ask"
  ],
  "sources": {
   "scripts/install-imac-engine-agent.sh": {
@@ -762,6 +765,7 @@
   "kernel/src/observer_http.rs": {
    "role": "runtime",
    "dependencies": [
+    "kernel/src/engine/mod.rs",
     "kernel/src/platform.rs",
     "kernel/src/python_numeric.rs"
    ]
@@ -1467,7 +1471,8 @@
   "kernel/src/engine/pi_session.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/engine/mod.rs"
+    "kernel/src/engine/mod.rs",
+    "kernel/src/provider_adapter.rs"
    ]
   },
   "kernel/src/engine/config.rs": {
@@ -1540,7 +1545,8 @@
   "kernel/src/engine/mcp_surface.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/engine/mod.rs"
+    "kernel/src/engine/mod.rs",
+    "kernel/src/provider_adapter.rs"
    ]
   },
   "kernel/src/engine/model.rs": {
@@ -1555,18 +1561,53 @@
     "kernel/src/engine/mod.rs"
    ]
   },
+  "kernel/src/engine/campaigns.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/experiments.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/job_watcher.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/jobs.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/engine/memory.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
   "kernel/src/engine/mod.rs": {
    "role": "runtime",
    "dependencies": [
     "kernel/src/engine/agy_hooks.rs",
+    "kernel/src/engine/campaigns.rs",
     "kernel/src/engine/capsules.rs",
     "kernel/src/engine/config.rs",
     "kernel/src/engine/cruise.rs",
     "kernel/src/engine/dataprep.rs",
     "kernel/src/engine/exec_socket.rs",
+    "kernel/src/engine/experiments.rs",
     "kernel/src/engine/external/mod.rs",
     "kernel/src/engine/http.rs",
+    "kernel/src/engine/job_watcher.rs",
+    "kernel/src/engine/jobs.rs",
     "kernel/src/engine/mcp_surface.rs",
+    "kernel/src/engine/memory.rs",
     "kernel/src/engine/model.rs",
     "kernel/src/engine/pi_session.rs",
     "kernel/src/engine/projection.rs",
@@ -1596,15 +1637,20 @@
     "kernel/src/engine/supervisor/http_client.rs",
     "kernel/src/engine/supervisor/jev.rs",
     "kernel/src/engine/supervisor/opencode_go.rs",
+    "kernel/src/engine/supervisor/router.rs",
     "kernel/src/engine/supervisor/usage.rs"
+   ]
+  },
+  "kernel/src/engine/supervisor/router.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
    ]
   },
   "kernel/src/engine/supervisor/usage.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/engine/mod.rs",
-    "kernel/src/engine/supervisor/http_client.rs",
-    "kernel/src/engine/supervisor/opencode_go.rs"
+    "kernel/src/engine/mod.rs"
    ]
   },
   "kernel/src/engine/supervisor/http_client.rs": {
@@ -1616,15 +1662,25 @@
   "kernel/src/engine/supervisor/jev.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/engine/mod.rs",
-    "kernel/src/engine/supervisor/http_client.rs"
+    "kernel/src/engine/mod.rs"
    ]
   },
   "kernel/src/engine/supervisor/opencode_go.rs": {
    "role": "runtime",
    "dependencies": [
-    "kernel/src/engine/mod.rs",
-    "kernel/src/engine/supervisor/http_client.rs"
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/bin/loop-ask.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/src/bin/loop-job.rs": {
+   "role": "runtime",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
    ]
   },
   "kernel/src/bin/loop-supervisor.rs": {
@@ -1744,6 +1800,12 @@
    ]
   },
   "kernel/tests/engine_external_agy.rs": {
+   "role": "qualification",
+   "dependencies": [
+    "kernel/src/engine/mod.rs"
+   ]
+  },
+  "kernel/tests/engine_jobs.rs": {
    "role": "qualification",
    "dependencies": [
     "kernel/src/engine/mod.rs"
@@ -1990,6 +2052,48 @@
    "role": "qualification"
   },
   "MonitorApp/Tests/LoopTests/WindowReopenTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Sources/Loop/AgentInstructionsService.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/FlywheelStore.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/FlywheelView.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/GitWorktreeService.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/InteractiveMarkdownTableView.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/LoopVizBlockView.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/ManagedJobsPanelView.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Sources/Loop/StructuredOptionParser.swift": {
+   "role": "ui"
+  },
+  "MonitorApp/Tests/LoopTests/DispatchSelectionPersistenceTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/FlywheelStoreTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/ManagedJobsTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/PromptMarkdownAndTitleTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/StructuredOptionParserTests.swift": {
+   "role": "qualification"
+  },
+  "MonitorApp/Tests/LoopTests/SupervisorUsageDisplayTests.swift": {
    "role": "qualification"
   }
  }
