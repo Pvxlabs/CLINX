@@ -1395,25 +1395,49 @@ fn cleanup_empty_managed_parents(main_root: &Path, worktree_path: &Path) {
 // ---------------------------------------------------------------------------
 
 /// Read `<repo_root>/FACTS.md` for prompt injection, capped at 60 lines and 3200 chars.
-/// Resolves enclosing git root (preferring the main repository root when inside a linked worktree).
+/// Resolves enclosing git root (preferring the main repository root when inside a linked worktree),
+/// and falls back to non-Git workspace directories (such as `/hot/orion-research/orion-microfm`).
 pub fn read_live_repo_facts(workspace: &Path) -> Option<String> {
-    let git_root = workspace_memory::enclosing_git_root(workspace)?;
-    let main_root = list_git_worktrees(&git_root)
-        .ok()
-        .and_then(|list| list.into_iter().next())
-        .map(|wt| wt.path);
-
-    let candidate = main_root
-        .as_deref()
-        .map(|m| m.join(FACTS_FILE_NAME))
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let local = git_root.join(FACTS_FILE_NAME);
-            local.is_file().then_some(local)
-        })?;
+    let candidate = if let Some(git_root) = workspace_memory::enclosing_git_root(workspace) {
+        let main_root = list_git_worktrees(&git_root)
+            .ok()
+            .and_then(|list| list.into_iter().next())
+            .map(|wt| wt.path);
+        main_root
+            .as_deref()
+            .map(|m| m.join(FACTS_FILE_NAME))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let local = git_root.join(FACTS_FILE_NAME);
+                local.is_file().then_some(local)
+            })
+    } else {
+        non_git_workspace_facts_path(workspace)
+    }?;
 
     let raw = fs::read_to_string(candidate).ok()?;
     clamp_facts_for_prompt(&raw, MAX_FACTS_LINES, MAX_FACTS_CHARS)
+}
+
+fn non_git_workspace_facts_path(workspace: &Path) -> Option<PathBuf> {
+    let mut cur = Some(workspace);
+    let mut depth = 0usize;
+    while let Some(dir) = cur {
+        let raw = dir.to_string_lossy();
+        if raw == "/" || workspace_memory::is_node_root(&raw) {
+            break;
+        }
+        let candidate = dir.join(FACTS_FILE_NAME);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        depth += 1;
+        if depth >= 4 {
+            break;
+        }
+        cur = dir.parent();
+    }
+    None
 }
 
 pub fn clamp_facts_for_prompt(raw: &str, max_lines: usize, max_chars: usize) -> Option<String> {
@@ -3036,5 +3060,24 @@ mod tests {
         assert!(!run_git(&repo, &["branch", "--list", "loop-auto/conflict-run"]).is_empty());
         let (events, _) = store.events_after(&task.task_ref, 0, 50).unwrap();
         assert!(events.iter().any(|e| e.kind == "repo_steward.merge_conflict"));
+    }
+
+    #[test]
+    fn read_live_repo_facts_supports_non_git_research_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let non_git_root = tmp.path().join("orion-microfm");
+        let nested_sub = non_git_root.join("microfm-replay/src");
+        fs::create_dir_all(&nested_sub).unwrap();
+        fs::write(
+            non_git_root.join("FACTS.md"),
+            sample_valid_facts("non-git-v0.1.1"),
+        )
+        .unwrap();
+
+        let root_facts = read_live_repo_facts(&non_git_root).expect("root facts loaded");
+        assert!(root_facts.contains("non-git-v0.1.1"));
+
+        let nested_facts = read_live_repo_facts(&nested_sub).expect("nested facts loaded");
+        assert!(nested_facts.contains("non-git-v0.1.1"));
     }
 }
